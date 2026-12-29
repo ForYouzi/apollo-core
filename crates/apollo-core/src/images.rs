@@ -159,6 +159,29 @@ mod tests {
     }
 
     #[test]
+    fn a_link_in_the_last_column_stays_whole_while_a_wrap_waits() {
+        let image = "\x1b_Ga=T,f=24,s=1,v=1,c=2,r=1,q=2;AAAA\x1b\\\x1b[2H";
+        let (open, close) = ("\x1b]8;id=a;https://example.com/a\x1b\\", "\x1b]8;;\x1b\\");
+        let (link, wide) = ("x".repeat(10), "x".repeat(8) + "漢");
+        for (what, line) in [
+            ("a link that ended", format!("{open}{link}{close}")),
+            ("a wide character", format!("{open}{wide}{close}")),
+            ("a link that goes on", format!("{open}{link}")),
+            ("a link that begins behind it", format!("{link}{open}")),
+            ("another link behind it", format!("{open}{link}\x1b]8;;https://example.com/b\x1b\\")),
+        ] {
+            let mut screen = Terminal::new(20, 5, 1 << 20);
+            screen.write(format!("{image}{}{line}", "x".repeat(10)).as_bytes());
+            let mut restored = Terminal::restore(&screen.snapshot().unwrap(), 1 << 20).unwrap();
+            restored.write(&over(&screen));
+            for t in [&mut screen, &mut restored] {
+                t.write(b"next");
+            }
+            assert_eq!(restored.styled_text(0..5, false), screen.styled_text(0..5, false), "{what}");
+        }
+    }
+
+    #[test]
     fn an_image_with_the_anchors_id_is_shown_like_any_other() {
         let mut screen = Terminal::new(20, 5, 1 << 20);
         screen.write(format!("\x1b_Ga=T,f=24,s=1,v=1,i={ANCHOR},q=2;AAAA\x1b\\{}", "\r\n".repeat(9)).as_bytes());

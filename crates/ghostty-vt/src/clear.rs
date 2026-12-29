@@ -64,7 +64,21 @@ impl Terminal {
         // Rows count from the margins in origin mode, which the formatter only heeds with both.
         let before = self.state(around(Default::default())).len();
         let mut all = self.state(around(ffi::ScreenExtra { cursor: true, style: true, ..Default::default() }));
-        all.split_off(before)
+        let state = all.split_off(before);
+        // A wrap that waits comes back by writing the last cell again, which the formatter does
+        // without the cell's link: under the one for what comes next.
+        let (x, y, waits) = self.cursor();
+        let Some((place, rest)) = state.split_once('H').filter(|_| waits) else { return state };
+        let link = self.grid_ref(ffi::POINT_ACTIVE, x, y.into()).and_then(|cell| styled::link(&cell));
+        let link = link.unwrap_or_default();
+        let next = self.state(ffi::TerminalExtra {
+            screen: ffi::ScreenExtra { hyperlink: true, ..Default::default() },
+            ..Default::default()
+        });
+        if next.is_empty() && link.is_empty() || next.ends_with(&format!(";{link}\x1b\\")) {
+            return state;
+        }
+        format!("{place}H\x1b]8;;{link}\x1b\\{rest}\x1b]8;;\x1b\\{next}")
     }
 
     /// The bytes that restore this state, without any screen content.

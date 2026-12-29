@@ -107,7 +107,7 @@ fn add(links: &mut Vec<Link>, link: Link) {
 }
 
 /// Where the cell's link goes. One with control characters is left out: it could carry a sequence.
-fn link(grid: &ffi::GridRef) -> Option<String> {
+pub(super) fn link(grid: &ffi::GridRef) -> Option<String> {
     let mut len = 0;
     if unsafe { ffi::ghostty_grid_ref_hyperlink_uri(grid, ptr::null_mut(), 0, &mut len) } != ffi::OUT_OF_SPACE {
         return None;
