@@ -279,6 +279,7 @@ impl Holder {
             (generation, output)
         };
         debug!("core connected");
+        crate::logs::core_starts();
         if crate::logs::ended("no core") {
             info!("a core is connected again");
         }
@@ -409,7 +410,7 @@ impl Holder {
             Err(e) => {
                 let error = format!("cannot start {:?}: {e}", spec.argv.first().map_or("", |s| s.as_str()));
                 let cause = proto::Cause::of(&e, &spec.cwd);
-                debug!("{}: {error}", crate::terminals::address(id));
+                debug!("{}: {}", crate::terminals::address(id), crate::logs::failed_start(&error));
                 proto::json_frame(proto::SPAWN_FAILED, id, &proto::SpawnFailed::new(error, cause))
             }
             Ok((reader, mut writer, pty, child)) => {
@@ -551,8 +552,8 @@ impl Holder {
             }
             failing("no core", Level::Info, format_args!("no core is connected: starting one"));
             match crate::client::spawn_core(&self.paths, false, false, None) {
-                Ok(_) => drop(crate::logs::ended("core start")),
-                Err(e) => failing("core start", Level::Error, format_args!("cannot start core: {}", e.message)),
+                Ok(_) => crate::logs::core_starts(),
+                Err(e) => crate::logs::core_failed(&e.message),
             }
         }
     }

@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 use std::time::{Duration, SystemTime};
 
@@ -61,11 +61,13 @@ impl Level {
 
 /// `APC_LOG`: the level of one process, whatever the setting says.
 pub(crate) const VAR: &str = "APC_LOG";
+/// Tells a core that the one before it didn't start, and that its starter has said so. Only `start` sees it.
+pub(crate) const AGAIN: &str = "APC_START_AGAIN";
+const START: &str = "core start";
 const LEVELS: &str = "use error, info or debug; it counts as info";
 
 struct Own {
     who: &'static str,
-    log: PathBuf,
     config: PathBuf,
     /// Fixed by `APC_LOG`.
     fixed: bool,
@@ -74,8 +76,6 @@ struct Own {
 static OWN: OnceLock<Own> = OnceLock::new();
 /// The level of this process, as last read. A line only looks here: it can be written under a lock.
 static WANTED: AtomicU8 = AtomicU8::new(Level::Info as u8);
-/// Whether this process got as far as doing its work.
-static STARTED: AtomicBool = AtomicBool::new(false);
 
 /// Core or holder, if this process is one. Its arguments tell before `start`.
 fn who() -> Option<&'static str> {
@@ -94,9 +94,14 @@ pub(crate) fn is_ours() -> bool {
 /// From now on this process logs as `who`. Before it has threads: what it starts gets no `APC_LOG`.
 pub(crate) fn start(who: &'static str, paths: &crate::paths::Paths) {
     let asked = std::env::var(VAR).ok().filter(|name| !name.is_empty());
-    unsafe { std::env::remove_var(VAR) };
-    let log = paths.state.join(if who == "core" { CORE } else { HOLDER });
-    let own = OWN.get_or_init(|| Own { who, log, config: paths.config.clone(), fixed: asked.is_some() });
+    if std::env::var_os(AGAIN).is_some() {
+        began(START);
+    }
+    unsafe {
+        std::env::remove_var(VAR);
+        std::env::remove_var(AGAIN);
+    }
+    let own = OWN.get_or_init(|| Own { who, config: paths.config.clone(), fixed: asked.is_some() });
     std::panic::set_hook(Box::new(|panic| {
         let at = panic.location().map(|at| format!(" at {}:{}", at.file(), at.line())).unwrap_or_default();
         // Only a text that is written in the source: any other can hold what was read or typed.
@@ -112,7 +117,7 @@ pub(crate) fn start(who: &'static str, paths: &crate::paths::Paths) {
                 error!("{VAR} = {name:?}: {LEVELS}");
             }
         }
-        None => read_setting(own),
+        None => read_setting(own, &crate::config::text(&own.config)),
     }
 }
 
@@ -120,31 +125,27 @@ pub(crate) fn start(who: &'static str, paths: &crate::paths::Paths) {
 pub(crate) fn started(paths: &crate::paths::Paths) {
     let session = paths.state.file_name().unwrap_or_default().to_string_lossy();
     info!("started, apollo-core {}, session {session}", env!("CARGO_PKG_VERSION"));
-    STARTED.store(true, Ordering::Relaxed);
+    core_starts();
 }
 
 /// A changed setting counts within seconds. For a process that may have threads.
 pub(crate) fn follow_setting() {
     let Some(own) = OWN.get().filter(|own| !own.fixed) else { return };
     std::thread::spawn(move || {
-        let stamp = || std::fs::metadata(&own.config).ok().map(|file| (file.modified().ok(), file.len()));
-        // The first look reads it again: it may have changed since `start`.
-        let (mut seen, mut read) = (stamp(), None);
+        let mut read = None;
         loop {
             std::thread::sleep(every().min(Duration::from_secs(2)));
-            let now = stamp();
-            // Somebody may still be writing it.
-            if now == seen && read != Some(now) {
-                read_setting(own);
-                read = Some(now);
+            let text = crate::config::text(&own.config);
+            if text.is_err() || text.as_ref().ok() != read.as_ref() {
+                read_setting(own, &text);
+                read = text.ok(); // after a failure the next look is a new one
             }
-            seen = now;
         }
     });
 }
 
-fn read_setting(own: &Own) {
-    let config = crate::config::read(&own.config);
+fn read_setting(own: &Own, text: &io::Result<String>) {
+    let config = crate::config::parse(&own.config, text);
     // Holders read it too: only core says what is wrong with it.
     let core = own.who == "core";
     let config = if core { crate::config::or_defaults(config) } else { config.unwrap_or_default() };
@@ -227,18 +228,13 @@ fn one_line(text: &str) -> String {
 
 /// What the macros call.
 pub(crate) fn write(level: Level, text: fmt::Arguments) {
+    let who = who();
+    let level = if who == Some("core") { of_start(level) } else { level };
     if !shown(level) {
         return;
     }
     let text = text.to_string();
-    // One that can't start is started again and again, each time a new process.
-    if level == Level::Error
-        && !STARTED.load(Ordering::Relaxed)
-        && OWN.get().is_some_and(|own| platform::stderr_is(&own.log) && said(&own.log, &text))
-    {
-        return;
-    }
-    let line = match who() {
+    let line = match who {
         Some(who) => line(time::OffsetDateTime::now_utc(), level, who, &text),
         None => format!("apc: {}\n", one_line(&text)),
     };
@@ -247,29 +243,13 @@ pub(crate) fn write(level: Level, text: fmt::Arguments) {
 
 /// An error in the log of the core that this process starts, which has none yet.
 pub(crate) fn error_of_new_core(state: &Path, text: fmt::Arguments) {
-    let (log, text) = (state.join(CORE), text.to_string());
-    if said(&log, &text) {
+    let level = of_start(Level::Error);
+    if !shown(level) {
         return;
     }
-    let line = line(time::OffsetDateTime::now_utc(), Level::Error, who().unwrap_or("apc"), &text);
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(log);
+    let line = line(time::OffsetDateTime::now_utc(), level, who().unwrap_or("apc"), &text.to_string());
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(state.join(CORE));
     let _ = log.and_then(|mut log| log.write_all(line.as_bytes()));
-}
-
-/// Whether the log has this error already, from a process that tried to start since the last that did.
-fn said(log: &Path, text: &str) -> bool {
-    use std::io::{Read, Seek, SeekFrom};
-    let end = std::fs::File::open(log).and_then(|mut log| {
-        let from = log.metadata()?.len().saturating_sub(16 << 10);
-        log.seek(SeekFrom::Start(from))?;
-        let mut end = Vec::new();
-        log.read_to_end(&mut end).map(|_| String::from_utf8_lossy(&end).into_owned())
-    });
-    let text = one_line(text);
-    let texts = end.unwrap_or_default();
-    let texts = texts.lines().rev().filter_map(|line| Some((line.get(25..30)?, line.split_once("]: ")?.1)));
-    let mut since = texts.take_while(|(_, said)| !said.starts_with("started, "));
-    since.any(|(level, said)| level == "error" && said == text)
 }
 
 /// What goes on at the moment: things that fail and are tried again, a network that is joined.
@@ -280,9 +260,45 @@ pub(crate) fn began(what: &str) -> bool {
     GOING_ON.lock().unwrap_or_else(|p| p.into_inner()).insert(what.into())
 }
 
-/// Notes that `what` is over. Whether it went on until now.
+/// Notes that `what` is over, and every `what: …`. Whether any went on until now.
 pub(crate) fn ended(what: &str) -> bool {
-    GOING_ON.lock().unwrap_or_else(|p| p.into_inner()).remove(what)
+    let mut going_on = GOING_ON.lock().unwrap_or_else(|p| p.into_inner());
+    let before = going_on.len();
+    going_on.retain(|name| !name.strip_prefix(what).is_some_and(|rest| rest.is_empty() || rest.starts_with(": ")));
+    going_on.len() < before
+}
+
+/// A core that this process started didn't start. The next one it starts hears of it.
+pub(crate) fn core_failed(why: &str) {
+    failing(START, Level::Error, format_args!("cannot start core: {why}"));
+}
+
+pub(crate) fn core_starts() {
+    ended(START);
+}
+
+pub(crate) fn core_failed_before() -> bool {
+    GOING_ON.lock().unwrap_or_else(|p| p.into_inner()).contains(START)
+}
+
+/// The level of an error of a core that starts: the first try has said it already.
+fn of_start(level: Level) -> Level {
+    if level == Level::Error && core_failed_before() { Level::Debug } else { level }
+}
+
+/// A program by its file name. What doesn't look like one can be a whole command, or a variable.
+pub(crate) fn program(first: &str) -> String {
+    let name = Path::new(first).file_name().and_then(|name| name.to_str());
+    let plain = !first.contains(|c: char| c == '=' || c.is_whitespace());
+    name.filter(|_| plain).unwrap_or("its program").into()
+}
+
+/// What a holder says of a program that didn't start, with the program as `program` has it.
+pub(crate) fn failed_start(error: &str) -> String {
+    match error.strip_prefix("cannot start \"").and_then(|rest| rest.rsplit_once("\": ")) {
+        Some((first, why)) => format!("cannot start {}: {why}", program(first)),
+        None => error.into(),
+    }
 }
 
 /// `what` failed and is tried again: one line when that begins, and `debug` ones until it `ended`.
@@ -455,6 +471,24 @@ mod tests {
         assert!(!ended("logs test"));
         assert_eq!([began("logs test"), began("logs test"), began("logs test 2")], [true, false, true]);
         assert_eq!([ended("logs test"), ended("logs test"), ended("logs test 2")], [true, false, true]);
+        assert_eq!([began("logs test: a"), began("logs test: b"), began("logs test: a")], [true, true, false]);
+        assert_eq!([ended("logs test"), ended("logs test")], [true, false]);
+    }
+
+    #[test]
+    fn a_program_that_did_not_start_is_its_file_name_or_nothing() {
+        for (first, said) in [
+            ("/opt/x/tool", "tool"),
+            ("TOKEN=SECRET", "its program"),
+            ("tool --key=/a/SECRET", "its program"),
+            ("/opt/tool SECRET", "its program"),
+            ("a\": SECRET", "its program"),
+            ("", "its program"),
+        ] {
+            let error = format!("cannot start {first:?}: No such file or directory (os error 2)");
+            assert_eq!(failed_start(&error), format!("cannot start {said}: No such file or directory (os error 2)"));
+        }
+        assert_eq!(failed_start("the holder exited"), "the holder exited");
     }
 
     #[test]

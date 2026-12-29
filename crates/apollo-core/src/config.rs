@@ -104,16 +104,27 @@ pub fn load(path: &Path) -> Result<Config, RpcError> {
 }
 
 pub(crate) fn read(path: &Path) -> Result<Config, Wrong> {
+    parse(path, &text(path))
+}
+
+/// None is as good as an empty one.
+pub(crate) fn text(path: &Path) -> std::io::Result<String> {
+    std::fs::read_to_string(path).or_else(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => Ok(String::new()),
+        _ => Err(e),
+    })
+}
+
+pub(crate) fn parse(path: &Path, text: &std::io::Result<String>) -> Result<Config, Wrong> {
     let at = path.display();
-    match std::fs::read_to_string(path) {
-        Ok(text) => toml::from_str(&text).map_err(|e| {
+    match text {
+        Ok(text) => toml::from_str(text).map_err(|e| {
             let before = e.span().and_then(|span| text.get(..span.start)).unwrap_or_default();
             let (line, column) =
                 (before.split('\n').count(), before.chars().rev().take_while(|c| *c != '\n').count() + 1);
             // Its text can hold a program's arguments.
             Wrong { message: format!("{at}: {e}"), known: format!("{at}, line {line}, column {column}") }
         }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
         Err(e) => {
             let message = format!("{at}: {e}");
             Err(Wrong { known: message.clone(), message })

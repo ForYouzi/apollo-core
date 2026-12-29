@@ -292,6 +292,9 @@ fn spawn_with_environment(paths: &Paths, args: &[&str], log: &str, explicit: boo
     let clean = core
         && (crate::restart::apply_handoff(paths, &mut cmd)
             || platform::core_environment(&mut cmd, &paths.state, !explicit));
+    if core && crate::logs::core_failed_before() {
+        cmd.env(crate::logs::AGAIN, "1");
+    }
     cmd.args(args);
     spawn_service(cmd, &log, clean)
 }

@@ -461,19 +461,6 @@ impl Core {
         })
     }
 
-    /// The terminals that aren't as they were saved last, for the log.
-    pub(crate) fn unsaved(&self) -> String {
-        let now = serde_json::to_value(&self.lock().reg).unwrap_or_default();
-        let saved: serde_json::Value = serde_json::from_slice(&self.registry_writer.saved()).unwrap_or_default();
-        let none = serde_json::Map::new();
-        let [now, saved] = [&now, &saved].map(|reg| reg["terminals"].as_object().unwrap_or(&none));
-        let gone = saved.iter().filter(|(id, _)| !now.contains_key(*id));
-        let changed = now.iter().filter(|(id, t)| saved.get(*id) != Some(*t)).chain(gone);
-        let changed: std::collections::BTreeMap<u32, _> =
-            changed.map(|(id, t)| (id.parse().unwrap_or(0), crate::logs::terminal_record(t))).collect();
-        crate::logs::several(changed.into_values())
-    }
-
     /// Return the action's observed result even when a registry write failed.
     pub async fn flush_observed(&self) -> Result<(), crate::rpc::RpcError> {
         self.wait_for_save().await.map(drop)

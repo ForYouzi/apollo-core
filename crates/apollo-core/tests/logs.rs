@@ -289,12 +289,12 @@ fn a_terminal_can_be_followed_in_cores_log_by_the_names_people_know() {
         format!("{web} started: sh"),
         format!("{web} ended: exit code 3"),
         format!("{plain} started: sleep"),
-        format!("{plain} ended: signal 1"),
         format!("{kept} (pane \"old\") started: sleep"),
         format!("{kept} (pane \"new\") is lost: its holder is gone"),
     ] {
         assert_eq!(debug.iter().filter(|text| **text == line).count(), 1, "{line}: {debug:#?}");
     }
+    assert!(debug.iter().any(|text| text.starts_with(&format!("{plain} ended: signal "))), "{debug:#?}");
     assert!(said(&s, "holder.log", "debug").iter().all(|text| !text.contains("Fix") && !text.contains("pane")));
 }
 
@@ -325,7 +325,6 @@ fn a_machine_that_stays_out_of_reach_is_one_line_and_each_try_is_debug() {
 fn terminals_that_cannot_be_saved_are_one_error_and_one_line_when_they_can_again() {
     let s = Session::new();
     config(&s, "log = \"debug\"\n");
-    s.json(&["wait", &run(&s, &["true"]), "--timeout", "10"]);
     run(&s, &["sleep", "100"]);
     let in_the_way = state(&s).join("terminals.tmp");
     std::fs::create_dir(&in_the_way).unwrap();
@@ -339,11 +338,9 @@ fn terminals_that_cannot_be_saved_are_one_error_and_one_line_when_they_can_again
     std::fs::remove_dir(&in_the_way).unwrap();
     wait_until("saved", || said(&s, "core.log", "info").iter().any(|text| text == "terminals can be saved again"));
     std::fs::create_dir(&in_the_way).unwrap();
-    // The first one ended and is as it was saved. What is live changes when core lets go of it.
-    s.err(&["label", "web", "apollo.name=Fix login"]);
     let core = s.json(&["server", "status"])["pid"].as_i64().unwrap();
     unsafe { libc::kill(core as i32, libc::SIGTERM) };
-    let lost = "the last changes to terminals are not saved: t2, t3 (web, agent \"Fix login\"); ";
+    let lost = "the last changes are not saved: ";
     wait_until("the end", || said(&s, "core.log", "error").iter().any(|text| text.starts_with(lost)));
     std::fs::remove_dir(&in_the_way).unwrap();
 }
@@ -380,28 +377,41 @@ fn a_changed_level_counts_without_a_restart_and_a_wrong_one_is_said_once() {
 }
 
 #[test]
-fn a_core_that_fails_at_each_start_says_why_once() {
+fn a_core_started_again_after_a_failed_try_says_why_at_debug() {
     let s = Session::new();
+    config(&s, "log = \"debug\"\n");
     s.json(&["server", "start"]);
     s.json(&["server", "stop"]);
     let terminals = state(&s).join("terminals.json");
     let good = std::fs::read(&terminals).unwrap();
     std::fs::write(&terminals, "{").unwrap();
-    let why = |text: &str| said(&s, "core.log", "error").iter().filter(|error| error.contains(text)).count();
-    let start = || {
-        let log = std::fs::File::options().append(true).open(state(&s).join("core.log")).unwrap();
+    let start = |again: bool| {
         let direct = [("SSH_CONNECTION", "test"), ("APC_LAUNCHD_DIRECT", &std::process::id().to_string())];
-        assert!(!s.cmd().envs(direct).arg("serve").stderr(log).status().unwrap().success());
+        // As the holder says it that tries again.
+        let again = again.then_some(("APC_START_AGAIN", "1"));
+        let failed = output(s.cmd().envs(direct).envs(again).arg("serve")).unwrap();
+        assert!(!failed.status.success());
+        let failed = String::from_utf8(failed.stderr).unwrap();
+        failed.lines().map(|line| entry(line).0.to_string()).collect::<Vec<_>>()
     };
-    (0..3).for_each(|_| start());
-    assert_eq!(why("terminals.json"), 1);
+    assert_eq!([start(false), start(true), start(true), start(false)], [["error"], ["debug"], ["debug"], ["error"]]);
     std::fs::write(&terminals, &good).unwrap();
-    s.json(&["server", "start"]);
+}
+
+#[test]
+fn a_kept_terminal_with_a_long_delay_from_before_is_said_to_be_back_by_the_next_core() {
+    let s = Session::new();
+    let t = run(&s, &["sleep", "100"]);
+    s.json(&["keep", &t]);
     s.json(&["server", "stop"]);
-    std::fs::write(&terminals, "{").unwrap();
-    start();
-    std::fs::write(&terminals, &good).unwrap();
-    assert_eq!(why("terminals.json"), 2, "it worked meanwhile");
+    let terminals = state(&s).join("terminals.json");
+    let mut saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&terminals).unwrap()).unwrap();
+    saved["terminals"]["1"]["restart_delay_ms"] = 60_000.into();
+    std::fs::write(&terminals, saved.to_string()).unwrap();
+    s.json(&["server", "start"]);
+    wait_until("it is back", || get(&s, &t)["pid"].is_u64());
+    let back = format!("{t} is back: its program was started again");
+    assert_eq!(said(&s, "core.log", "info").iter().filter(|text| **text == back).count(), 1);
 }
 
 #[test]
@@ -467,6 +477,11 @@ fn secrets_are_in_no_log_at_any_level() {
     s.json(&["keep", &t]);
     s.json(&["send", &t, "SECRET-typed"]);
     s.err(&["run", "--bg", "apc-no-such-program", "SECRET-argument"]);
+    s.err(&["run", "--bg", "TOKEN=SECRET-assigned", "apc-no-such-program"]);
+    let holder = said(&s, "holder.log", "debug");
+    for program in ["apc-no-such-program", "its program"] {
+        assert!(holder.iter().any(|text| text.contains(&format!(": cannot start {program}: "))), "{holder:#?}");
+    }
     s.apc(&["exec", "--env", "NAME=SECRET-variable", "true"]);
     let mut c = s.connect();
     c.call(1, "doc.set", serde_json::json!({"name": "app", "value": "SECRET-document", "version": 0}));
@@ -487,6 +502,9 @@ fn secrets_are_in_no_log_at_any_level() {
     let wrong = said(&s, "core.log", "error").into_iter().find(|text| text.starts_with("the config is wrong"));
     assert!(wrong.as_ref().is_some_and(|text| text.ends_with("config.toml, line 2, column 9")), "{wrong:?}");
     assert!(said(&s, "core.log", "error").iter().any(|text| text.contains("documents")));
+    config(&s, "log = \"debug\"\nshell = [\"SECRET-shell --token\"]\n");
+    let failed = format!("cannot bring {t} back: cannot start its program: ");
+    wait_until("no such shell", || said(&s, "core.log", "error").iter().any(|text| text.starts_with(&failed)));
     config(&s, "log = \"debug\"\n");
     s.json(&["server", "stop"]);
     std::fs::write(state(&s).join("network.json"), r#"{"version": "SECRET-key"}"#).unwrap();

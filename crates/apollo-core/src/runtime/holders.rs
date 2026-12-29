@@ -580,16 +580,16 @@ impl Core {
                 let public = serde_json::to_value(crate::terminals::Public(created.clone())).unwrap_or_default();
                 self.emit(st, if restarted { "restarted" } else { "created" }, id, public);
                 let named = crate::logs::terminal(&created);
-                // One lost again and again is said to be back once, as is one that could not start.
+                // One lost again and again is said to be back once by each core, as is one that could not start.
                 let failed = crate::logs::ended(&start_of(id));
-                if restarted && (failed || created.restart_delay_ms <= crate::terminals::KEEP_RETRY_MS) {
+                let first = restarted && crate::logs::began(&format!("return of {}", created.address));
+                if restarted && (first || failed || created.restart_delay_ms <= crate::terminals::KEEP_RETRY_MS) {
                     info!("{named} is back: its program was started again");
                 } else if restarted {
                     debug!("{named} is back once more: its programs don't last");
                 } else {
-                    // Its name alone: the arguments can be secret.
-                    let program = created.argv.first().map(std::path::Path::new).and_then(|p| p.file_name());
-                    debug!("{named} started: {}", program.unwrap_or_default().to_string_lossy());
+                    let first = created.argv.first().map_or("", String::as_str);
+                    debug!("{named} started: {}", crate::logs::program(first));
                 }
                 self.save(st);
                 Ok(created)
@@ -606,7 +606,8 @@ impl Core {
                 if t.is_live() && t.holder.as_deref() == Some(instance) && (t.reason.is_some() || !waiting) =>
             {
                 if t.reason.as_deref().is_some_and(|reason| reason != "spawn_pending") {
-                    let text = format_args!("cannot bring {} back: {}", crate::logs::terminal(t), e.error);
+                    let why = crate::logs::failed_start(&e.error);
+                    let text = format_args!("cannot bring {} back: {why}", crate::logs::terminal(t));
                     failing(&start_of(id), Level::Error, text);
                 }
                 self.spawn_failed(st, id);

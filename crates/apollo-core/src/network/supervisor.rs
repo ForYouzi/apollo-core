@@ -575,7 +575,7 @@ async fn accept_loop(network: Arc<Network>, core: Arc<Core>, max_handshakes: usi
                 handshakes.spawn(async move {
                     let result = tokio::time::timeout(INCOMING_HANDSHAKE_TIMEOUT, incoming).await.ok()?;
                     let conn = result.inspect_err(net::log_incoming_kx_mismatch).ok()?;
-                    net::incoming_keys_exchanged(conn.remote_id());
+                    net::keys_exchanged(conn.remote_id());
                     if conn.alpn() == SHARED_CORE_ALPN {
                         network.share(&core, &conn, false).await.unwrap_or(false).then_some(Admitted::Shared(conn))
                     } else if conn.alpn() == NET_SYNC_ALPN {
@@ -995,7 +995,7 @@ async fn refresh_until_reload<F: Future<Output = Result<Option<u64>, RunError>>>
 
 fn no_sync(why: &str) {
     let text = format_args!("changes to the network don't arrive, its server doesn't answer: {}", why);
-    failing("network sync", Level::Info, text);
+    failing(&format!("network sync: {why}"), Level::Info, text);
 }
 
 fn no_relay(why: &str) {

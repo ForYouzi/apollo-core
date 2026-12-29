@@ -75,7 +75,8 @@ fn key_exchange(peer: Option<EndpointId>) -> String {
     format!("key exchange {}", peer.map_or("incoming".into(), |peer| peer.to_string()))
 }
 
-/// Who calls says who it is only after the keys are exchanged: all of those are one.
+/// Who calls says who it is only after the keys are exchanged. So all of those are one, and no
+/// connection that works says that theirs do now.
 pub(crate) fn log_kx_mismatch(peer: Option<EndpointId>) {
     let who = peer.map_or("a device that calls".into(), |peer| format!("device {}", peer.fmt_short()));
     let text = format_args!("no connection with {who}: {KX_UPDATE}");
@@ -85,11 +86,6 @@ pub(crate) fn log_kx_mismatch(peer: Option<EndpointId>) {
 /// A connection with this device works: a later fault is news again.
 pub(crate) fn keys_exchanged(peer: EndpointId) {
     crate::logs::ended(&key_exchange(Some(peer)));
-}
-
-pub(crate) fn incoming_keys_exchanged(peer: EndpointId) {
-    keys_exchanged(peer);
-    crate::logs::ended(&key_exchange(None));
 }
 
 pub(crate) fn resolve_ipv6_alias(host: &str) -> Option<Ipv6Addr> {
@@ -279,8 +275,8 @@ impl RelayConfigSpec {
     }
 }
 
-fn invalid_input(msg: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, msg.into())
+fn invalid_input(msg: impl Into<std::borrow::Cow<'static, str>>) -> io::Error {
+    crate::logs::said_by_us(io::ErrorKind::InvalidInput, msg.into())
 }
 
 fn parse_relay_parts(raw: &str) -> io::Result<(&'static str, String, Option<u16>, String)> {
@@ -586,7 +582,12 @@ mod tests {
         assert!(crate::logs::began(&key_exchange(Some(other))), "not said of this one");
         keys_exchanged(one);
         assert!(crate::logs::began(&key_exchange(Some(one))));
+        log_kx_mismatch(None);
         [one, other].into_iter().for_each(keys_exchanged);
+        assert!(!crate::logs::began(&key_exchange(None)), "nobody knows whose that was");
+        crate::logs::ended(&key_exchange(None));
+        let advice = "relays have conflicting proxy settings (check HTTPS_PROXY / NO_PROXY)";
+        assert_eq!(crate::logs::known(&invalid_input(advice)), advice);
     }
 
     #[tokio::test]

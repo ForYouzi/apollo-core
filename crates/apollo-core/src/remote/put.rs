@@ -84,7 +84,8 @@ pub(super) async fn forward(core: &Core, m: &Machine, params: Value) -> Result<V
     let address = format!("{}/{}", m.name, p.terminal);
     let named = {
         let st = core.lock();
-        let record = st.mirrors.get(&m.id).and_then(|mirror| mirror.get(&address));
+        let named = |t: &&Value| t["state"] == "live" && t["name"] == p.terminal.as_str();
+        let record = st.mirrors.get(&m.id).and_then(|all| all.get(&address).or_else(|| all.values().find(named)));
         record.map_or(address, crate::logs::terminal_record)
     };
     // Each put starts small: the link may be slower than when the last one ran.
