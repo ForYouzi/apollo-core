@@ -2841,6 +2841,12 @@
       },
       "WriteResult": {
         "properties": {
+          "turn": {
+            "description": "Turns that had ended before the first step: `terminal.wait` with this as `after_turn` waits for the next one.\nAn older core on another machine leaves it out.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "written": {
             "description": "Bytes handed on.",
             "format": "uint",
@@ -2849,8 +2855,31 @@
           }
         },
         "required": [
-          "written"
+          "written",
+          "turn"
         ],
+        "type": "object"
+      },
+      "WriteStep": {
+        "description": "Either bytes or a pause.",
+        "properties": {
+          "data": {
+            "description": "Bytes, base64.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pause_ms": {
+            "description": "Milliseconds to wait before the next step.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       }
     }
@@ -5195,6 +5224,20 @@
       "paramStructure": "by-name",
       "params": [
         {
+          "description": "End only once a later turn than this one ended: the `turn` that `terminal.write` answered.\nNot with `children` or `output`.",
+          "name": "after_turn",
+          "required": false,
+          "schema": {
+            "description": "End only once a later turn than this one ended: the `turn` that `terminal.write` answered.\nNot with `children` or `output`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
           "description": "See `terminal.send`.",
           "name": "caller",
           "required": false,
@@ -5356,7 +5399,7 @@
       }
     },
     {
-      "description": "Give the program exactly these bytes: no paste, no Enter. In order with send and keys, but waits for no person. Changes no size or colors. Answers once the bytes are on their way to the program.",
+      "description": "Give the program exactly these bytes: no paste, no Enter. In order with send and keys, but waits for no person. Changes no size or colors. Answers once the bytes are on their way to the program. `steps` go in as one piece, with pauses: agents wait and what viewers type is held. A condition (`if_front`, `if_not_blocked`) is looked at before each step; when it fails, the error's `data.steps` says how many steps went in.",
       "errors": [
         {
           "code": -32000,
@@ -5375,16 +5418,26 @@
         {
           "code": -32000,
           "data": {
-            "kind": "finished"
+            "kind": "finished",
+            "steps": "how many steps went in; without it nobody knows"
           },
           "message": "finished"
         },
         {
           "code": -32000,
           "data": {
-            "kind": "unavailable"
+            "kind": "unavailable",
+            "steps": "how many steps went in; without it nobody knows"
           },
           "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "refused",
+            "steps": "how many steps went in; without it nobody knows"
+          },
+          "message": "refused"
         },
         {
           "code": -32602,
@@ -5392,6 +5445,13 @@
             "kind": "invalid_params"
           },
           "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
         },
         {
           "code": -32000,
@@ -5405,12 +5465,54 @@
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "The bytes, base64; at most 1 MiB raw.",
+          "description": "The bytes, base64; at most 1 MiB raw. Give this or `steps`.",
           "name": "data",
-          "required": true,
+          "required": false,
           "schema": {
-            "description": "The bytes, base64; at most 1 MiB raw.",
-            "type": "string"
+            "description": "The bytes, base64; at most 1 MiB raw. Give this or `steps`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Only while this process is the one in front: the `pid` in the terminal's `foreground`.",
+          "name": "if_front",
+          "required": false,
+          "schema": {
+            "description": "Only while this process is the one in front: the `pid` in the terminal's `foreground`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Not while its status is `blocked`.",
+          "name": "if_not_blocked",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Not while its status is `blocked`.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Instead of `data`: up to 16 steps, with nothing else in between. At most 1 MiB raw and 2 s of pauses together.",
+          "name": "steps",
+          "required": false,
+          "schema": {
+            "description": "Instead of `data`: up to 16 steps, with nothing else in between. At most 1 MiB raw and 2 s of pauses together.",
+            "items": {
+              "$ref": "#/components/schemas/WriteStep"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         {

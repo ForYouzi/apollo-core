@@ -161,7 +161,21 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 ## 原样输入、清屏与带样式读取
 
-`terminal.write {terminal, data}` 把这些字节原样交给程序：base64 编码，最多 1 MiB。不作为粘贴，不加回车，也不做转换。它与 `terminal.send`、`terminal.keys` 以及查看端的输入保持先后顺序。它会等待另一次投递结束，但不等待人的草稿，也不等待静默。它不是查看端：尺寸、颜色和主控权都不变。core 把字节转交出去后，回复 `{written}`。
+`terminal.write {terminal, data}` 把这些字节原样交给程序：base64 编码，最多 1 MiB。不作为粘贴，不加回车，也不做转换。它与 `terminal.send`、`terminal.keys` 以及查看端的输入保持先后顺序。它会等待另一次投递结束，但不等待人的草稿，也不等待静默。它不是查看端：尺寸、颜色和主控权都不变。core 把字节转交出去后，回复 `{written, turn}`。
+
+如果输入必须作为一个整体送入，例如粘贴、停顿再加回车，请用 `steps` 代替 `data`：
+
+```
+{"terminal":"t7","steps":[{"data":"aGVsbG8="},{"pause_ms":200},{"data":"DQ=="}],"if_front":4242,"if_not_blocked":true}
+```
+
+- 每一步是 `data` 或 `pause_ms`。共 1 到 16 步，数据合计最多 1 MiB，停顿合计最多 2 秒。core 会先检查所有步骤，再输入第一步。
+- 步骤之间不会插入任何其他内容。智能体会等待；人在查看端中输入的内容会被暂存，在最后一步之后送入。一旦开始，即使调用方离开，步骤也会继续。
+- `if_front: <pid>`：仅当该进程是前台进程时才输入，即终端 `foreground` 中的 `pid`。`if_not_blocked: true`：状态为 `blocked` 时不输入。两者也可与 `data` 一起使用。
+- core 会在每一步之前（包括停顿之前）检查条件。如果条件不满足，或 core 无法得知前台是什么，调用会以 `refused` 失败，其余步骤不会送入。
+- 错误中的 `data.steps` 是已送入的步数，停顿也计算在内。程序或其 holder 消失时，`finished` 和 `unavailable` 也带有它。如果机器的链路中断，返回的 `unavailable` 不带它，表示无人知道送入了多少。
+- `turn` 是第一步之前终端的回合计数。`terminal.wait {terminal, after_turn: <turn>}` 会在更晚的回合结束时返回，即使它在等待开始之前就已结束。程序处于 `blocked`、出错或退出时也会返回。
+- 支持以上内容的 core 会在 `hello` 中列出特性 `write_steps`。如果终端所在机器的 core 较旧，步骤、条件和 `after_turn` 会以 `needs_update` 失败，且不会输入任何内容。
 
 `terminal.clear {terminal}` 清除回滚历史和主屏幕，只保留光标所在的行。该行连同它折行占用的所有行一起移到顶部。程序不会收到通知。每个查看端都会收到一次重绘，同时清空它自己的回滚历史（`CSI 3J`）。在备用屏幕上或在原点模式（`CSI ?6h`）下不做任何更改，回复 `{"cleared": false}`。该行中已进入回滚历史的部分会随之清除。core 绝不会把程序的序列切成两半：如果某个序列一秒后仍未结束，调用会以 `unavailable` 失败。core 崩溃后，屏幕会根据程序最近的输出重建，因此已清除的文本可能重新出现。计划内的重启和断电都会保持清除后的状态。
 

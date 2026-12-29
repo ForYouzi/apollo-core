@@ -43,7 +43,7 @@ fn written_bytes_reach_the_program_unchanged_and_in_order_with_keys() {
         shows(&s, &t, "ready");
         // A lone ESC, a NUL, a carriage return, bytes that are not UTF-8.
         let reply = write(&s, &t, b"\x1b\x00\r\xff\xfe");
-        assert_eq!(reply["result"], json!({"written": 5}), "{reply}");
+        assert_eq!(reply["result"], json!({"written": 5, "turn": 0}), "{reply}");
         write(&s, &t, b"a");
         write(&s, &t, b"b");
         s.json(&["keys", &t, "c"]);

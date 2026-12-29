@@ -25,6 +25,7 @@ pub const FEATURES: &[&str] = &[
     "restart_environment",
     "put_chunks",
     "read_modes",
+    "write_steps",
     crate::network::FEATURE,
     crate::stream::FEATURE,
 ];
@@ -43,6 +44,7 @@ mod report;
 mod run;
 mod ssh_agent;
 mod types;
+pub(crate) use self::io::MAX_PAUSE;
 use self::io::*;
 pub(crate) use doc::versions as doc_versions;
 use doc::*;
@@ -183,8 +185,8 @@ methods! { Ctx<'_>;
         "Press named keys, encoded for the program's current keyboard modes, after ~3 s of quiet. Does not wait for an unsent draft.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params", "denied"];
     "terminal.write" => terminal_write, WriteParams => WriteResult,
-        "Give the program exactly these bytes: no paste, no Enter. In order with send and keys, but waits for no person. Changes no size or colors. Answers once the bytes are on their way to the program.",
-        errors ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params", "denied"];
+        "Give the program exactly these bytes: no paste, no Enter. In order with send and keys, but waits for no person. Changes no size or colors. Answers once the bytes are on their way to the program. `steps` go in as one piece, with pauses: agents wait and what viewers type is held. A condition (`if_front`, `if_not_blocked`) is looked at before each step; when it fails, the error's `data.steps` says how many steps went in.",
+        errors ["not_found", "machine_unknown", "finished", "unavailable", "refused", "invalid_params", "needs_update", "denied"];
     "terminal.interrupt" => terminal_interrupt, InterruptParams => InterruptResult,
         "Press the stop key (esc if it reports status, else ctrl+c), then report what was observed. Never escalates. Refuses a suspended program: its shell would get the key.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "refused", "invalid_params", "denied"];

@@ -733,20 +733,6 @@ pub struct ClearResult {
     pub cleared: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
-pub struct WriteParams {
-    /// The terminal: `t7`, a name, or `machine/t7`.
-    pub terminal: String,
-    /// The bytes, base64; at most 1 MiB raw.
-    pub data: String,
-}
-
-#[derive(Serialize, JsonSchema)]
-pub struct WriteResult {
-    /// Bytes handed on.
-    pub written: usize,
-}
-
 #[derive(Serialize, JsonSchema)]
 pub struct ReadResult {
     pub text: String,
@@ -960,6 +946,10 @@ pub struct WaitParams {
     /// Seconds before it checks in (default: config `wait_timeout`, else 180).
     #[arg(long, value_parser = cli_seconds)]
     pub timeout: Option<f64>,
+    /// End only once a later turn than this one ended: the `turn` that `terminal.write` answered.
+    /// Not with `children` or `output`.
+    #[arg(skip)]
+    pub after_turn: Option<u64>,
     /// See `terminal.send`.
     #[arg(skip)]
     pub caller: Option<String>,

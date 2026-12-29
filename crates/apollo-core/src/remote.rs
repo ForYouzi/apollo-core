@@ -68,6 +68,8 @@ pub struct Line {
     network_peer: Option<crate::network::Peer>,
     /// The core there knows `rows` and `scroll` of `terminal.read`; an older one would ignore them.
     read_modes: AtomicBool,
+    /// It knows `steps` and conditions of `terminal.write`, and `after_turn` of `terminal.wait`.
+    write_steps: AtomicBool,
     closed: AtomicBool,
     /// Closed for good: what still answers on it is too late.
     over: AtomicBool,
@@ -83,6 +85,7 @@ impl Line {
             network_peer,
             frames,
             read_modes: AtomicBool::new(false),
+            write_steps: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             over: AtomicBool::new(false),
             pending: Mutex::default(),
@@ -130,8 +133,9 @@ impl Line {
 
     /// What the core there can do, by its hello.
     fn learn(&self, hello: &Value) {
-        let known = hello["features"].as_array().is_some_and(|all| all.iter().any(|f| f == "read_modes"));
-        self.read_modes.store(known, Ordering::Relaxed);
+        let known = |name: &str| hello["features"].as_array().is_some_and(|all| all.iter().any(|f| f == name));
+        self.read_modes.store(known("read_modes"), Ordering::Relaxed);
+        self.write_steps.store(known("write_steps"), Ordering::Relaxed);
     }
 
     /// A call bounded by its deadline and the line's health.
@@ -148,6 +152,20 @@ impl Line {
                 "needs_update",
                 format!("{machine}'s apc is older: it can't read rows, nor leave a program unscrolled"),
                 "update apc there, or read without `rows` and `scroll`",
+            ));
+        }
+        let steps = match method {
+            "terminal.write" => {
+                params["steps"].is_array() || !params["if_front"].is_null() || params["if_not_blocked"] == true
+            }
+            "terminal.wait" => !params["after_turn"].is_null(),
+            _ => false,
+        };
+        if steps && !self.write_steps.load(Ordering::Relaxed) {
+            return Err(RpcError::new(
+                "needs_update",
+                format!("{machine}'s apc is older: it knows no steps or conditions of a write, nor the turn after it"),
+                "nothing was typed; update apc there",
             ));
         }
         self.call_into(machine, method, params, None, deadline).await

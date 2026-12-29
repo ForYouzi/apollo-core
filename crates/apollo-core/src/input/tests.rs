@@ -67,6 +67,23 @@ fn a_draft_lasts_until_sent_or_cleared_in_legacy_and_kitty_modes() {
 }
 
 #[test]
+fn an_enter_that_goes_in_ends_the_draft_before_it_and_not_what_was_typed_meanwhile() {
+    let after = |meanwhile: &[u8]| {
+        let mut g = Gate::default();
+        g.viewer(b"abc", true);
+        g.set_busy(true);
+        assert_eq!((g.draft, g.draft_ended), (3, false), "nothing went in yet");
+        g.viewer(meanwhile, true);
+        g.submitted();
+        (g.draft, g.draft_ended)
+    };
+    assert_eq!(after(b""), (0, true));
+    assert_eq!(after(b"de"), (2, false));
+    assert_eq!(after(b"\r"), (0, true));
+    assert_eq!(after(b"\rde"), (2, false));
+}
+
+#[test]
 fn terminal_reply_strings_sent_as_typing_leave_no_draft() {
     let draft = |chunks: &[&[u8]]| {
         let mut g = Gate::default();

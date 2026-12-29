@@ -110,6 +110,33 @@ async fn removing_or_replacing_a_machine_drops_its_status_poll() {
 }
 
 #[tokio::test]
+async fn a_condition_an_older_core_would_ignore_is_refused() {
+    let (frames, mut sent) = mpsc::unbounded_channel();
+    let line = Line::new(frames, None);
+    line.learn(&json!({"features": ["framed", "read_modes"]}));
+    let call = |method: &'static str, params: Value| line.call("away", method, params, Duration::from_millis(1));
+    let new = [
+        ("terminal.write", json!({"terminal": "t1", "data": "YQ==", "if_front": 7})),
+        ("terminal.write", json!({"terminal": "t1", "data": "YQ==", "if_not_blocked": true})),
+        ("terminal.write", json!({"terminal": "t1", "steps": [{"data": "YQ=="}]})),
+        ("terminal.wait", json!({"terminal": "t1", "after_turn": 0})),
+    ];
+    for (method, params) in new.clone() {
+        assert_eq!(call(method, params).await.unwrap_err().kind, "needs_update");
+        assert!(sent.try_recv().is_err());
+    }
+    let plain = json!({"terminal": "t1", "data": "YQ==", "steps": null, "if_front": null, "if_not_blocked": false});
+    let _ = call("terminal.write", plain).await;
+    assert!(sent.try_recv().is_ok(), "a plain write goes on as before");
+    line.learn(&json!({"features": crate::api::FEATURES}));
+    for (method, params) in new {
+        while sent.try_recv().is_ok() {}
+        let _ = call(method, params).await;
+        assert!(sent.try_recv().is_ok());
+    }
+}
+
+#[tokio::test]
 async fn a_read_an_older_core_would_do_differently_is_refused() {
     let (frames, mut sent) = mpsc::unbounded_channel();
     let line = Line::new(frames, None);
