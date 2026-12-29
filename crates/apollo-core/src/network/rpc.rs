@@ -637,24 +637,44 @@ impl Network {
         }
     }
 
-    /// Saves whether the device at `target` is dialed: `reconcile` reads it too. First here, so
-    /// whoever saves meanwhile saves it as well.
+    /// Saves whether the device at `target` is dialed, and only then keeps to it: `reconcile` reads
+    /// it too. One at a time, from reading to keeping.
     pub(crate) async fn set_paused(&self, core: &Arc<Core>, target: &str, paused: bool) -> io::Result<()> {
         let key = super::peer_key(target).ok_or_else(|| io::Error::other("not a network device"))?;
-        let set = |paused: bool| {
+        let gone = || io::Error::other("network membership changed or left");
+        // Each write has a share: it goes on when whoever asked is gone.
+        let turn = Arc::new(core.network_enrollment.saves().lock_owned().await);
+        loop {
+            let before = self.lock_view().local.clone();
+            let mut next = before.clone();
+            if paused {
+                next.paused.insert(key)
+            } else {
+                next.paused.remove(&key)
+            };
+            let (writes, turn) = (core.clone(), turn.clone());
+            let file = tokio::task::spawn_blocking(move || {
+                let _turn = turn;
+                if !store::save_matching_network(&writes.paths, &next)? {
+                    return Ok(None);
+                }
+                store::network_file(&writes.paths).map(Some)
+            });
+            let file = file.await.map_err(io::Error::other)??.ok_or_else(gone)?;
+            if !core.network().is_some_and(|now| std::ptr::eq(&*now, self)) {
+                return Err(gone());
+            }
             let mut view = self.lock_view();
-            if paused { !view.local.paused.insert(key) } else { view.local.paused.remove(&key) }
-        };
-        let was = set(paused);
-        let saved = match self.save_view(core).await {
-            Ok(None) => Err(io::Error::other("network membership changed or left")),
-            saved => saved.map(drop),
-        };
-        if saved.is_err() {
-            set(was);
-            self.reconcile(core, self.lock_view());
+            // A block, say, saves by itself: then neither may write over the other.
+            if view.local == before && store::network_file(&core.paths)? == file {
+                if paused {
+                    view.local.paused.insert(key)
+                } else {
+                    view.local.paused.remove(&key)
+                };
+                return Ok(());
+            }
         }
-        saved
     }
 }
 

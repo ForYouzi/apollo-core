@@ -680,11 +680,45 @@ fn a_subscriber_that_asks_hears_every_change_of_a_machine() {
     });
 }
 
+/// `fake_ssh` that keeps what core sends over it.
+fn listening_ssh(s: &Session, hosts: &[(&str, &Session)]) -> (String, String) {
+    let (_, ssh) = fake_ssh(s, hosts);
+    ("APC_SSH".into(), executable(s, &format!("#!/bin/sh\ntee -a {}/sent | {ssh} \"$@\"\n", s.root.display())))
+}
+
+/// How many calls of `method` went over it.
+fn passed(s: &Session, method: &str) -> usize {
+    let sent = std::fs::read(s.root.join("sent")).unwrap_or_default();
+    String::from_utf8_lossy(&sent).matches(&format!("\"{method}\"")).count()
+}
+
+#[test]
+fn a_wait_asked_again_after_a_reconnect_still_knows_its_output() {
+    let rohan = Session::new();
+    let mut s = Session::new();
+    s.env.push(listening_ssh(&s, &[("rohan", &rohan)]));
+    s.env.push(("APC_RECONNECT_MS".into(), "50".into()));
+    s.json(&["machine", "add", "rohan"]);
+    let t = run(&s, &["--on", "rohan", "sh", "-c", &script(&rohan, "w go; echo READY; cat")]);
+    let mut c = framed::Framed::open(&s);
+    let wait =
+        json!({"id": "waits", "method": "terminal.wait", "params": {"terminal": t, "output": "READY", "timeout": 100}});
+    c.send(0, apollo_core::wire::DATA, wait.to_string().as_bytes());
+    wait_until("the wait is there", || passed(&s, "terminal.wait") == 1);
+    rohan.apc(&["server", "restart"]);
+    wait_until("it is asked again", || passed(&s, "terminal.wait") == 2);
+    get(&s, &t); // answered after it on the same line
+    touch(&rohan, "go");
+    let (_, _, answer) = c.read(std::time::Duration::from_secs(10)).expect("the output ends it");
+    let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+    assert_eq!((&answer["result"]["ended"], &answer["result"]["reason"]), (&json!(true), &json!("output")), "{answer}");
+}
+
 #[test]
 fn a_pause_in_the_middle_of_a_chain_ends_the_wait() {
     let sea = Session::new();
     let mut mid = Session::new();
-    mid.env.push(fake_ssh(&mid, &[("sea", &sea)]));
+    mid.env.push(listening_ssh(&mid, &[("sea", &sea)]));
     mid.json(&["machine", "add", "sea"]);
     let mut s = Session::new();
     s.env.push(fake_ssh(&s, &[("mid", &mid)]));
@@ -694,7 +728,7 @@ fn a_pause_in_the_middle_of_a_chain_ends_the_wait() {
     let mut c = framed::Framed::open(&s);
     let wait = json!({"id": "waits", "method": "terminal.wait", "params": {"terminal": "mid/sea/t1", "timeout": 100}});
     c.send(0, apollo_core::wire::DATA, wait.to_string().as_bytes());
-    std::thread::sleep(std::time::Duration::from_millis(300)); // it gets there
+    wait_until("the wait is there", || passed(&mid, "terminal.wait") == 1);
     mid.json(&["machine", "disconnect", "sea"]);
     let (_, _, answer) = c.read(std::time::Duration::from_secs(10)).expect("an answer");
     let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();

@@ -371,6 +371,11 @@ pub fn save_matching_network(paths: &Paths, data: &LocalNetwork) -> io::Result<b
     Ok(true)
 }
 
+/// Which file `network.json` is now: every write makes another.
+pub fn network_file(paths: &Paths) -> io::Result<String> {
+    std::fs::metadata(network_path(paths)).map(|m| crate::platform::file_identity(&m))
+}
+
 pub fn delete_network(paths: &Paths) -> io::Result<bool> {
     remove_if_exists(&network_path(paths))
 }
