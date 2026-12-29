@@ -148,6 +148,7 @@ fn a_version_only_called_apc_becomes_apollo_core_and_can_come_back() {
         let apps = bundled.then(|| (bundle(&s, &old, "apc"), bundle(&s, Path::new(BIN), "apollo-core")));
         releases(&mut s, &old, apps.as_ref().map(|a| a.0.as_path()), apps.as_ref().map(|a| a.1.as_path()));
         s.env.push(("PATH".into(), "/usr/bin:/bin".into()));
+        s.env.push(("APC_HOLDER_GRACE_MS".into(), "100".into()));
         if let Some((app, _)) = &apps {
             let exe = app.join("Contents/MacOS/apc");
             done(s.program(&exe).arg("--apc-install-bundle").args([&exe, &short]));
@@ -182,15 +183,24 @@ fn a_version_only_called_apc_becomes_apollo_core_and_can_come_back() {
         assert_eq!(name.canonicalize().unwrap().file_name().unwrap(), "apollo-core");
         assert_eq!(short.canonicalize().unwrap(), name.canonicalize().unwrap());
         answers(&s, "again", this);
+        let later = start(&s, &["sh", "-c", "while read l; do echo got-$l; done"]);
 
         s.json(&["update", "--version", "0.0.1", "--force"]);
         assert!(name.symlink_metadata().is_err(), "no name for a version that doesn't know it");
         s.bin = short.clone();
         assert_eq!(s.apc(&["--version"]).stdout, b"apollo-core 0.0.1\n");
         answers(&s, "back", "0.0.1");
+        // Its holder was started as `apollo-core`, which is gone: it finds the one that is there.
+        let core = s.json(&["server", "status"])["pid"].as_i64().unwrap();
+        s.connect().call(1, "terminal.kill", serde_json::json!({"terminal": t}));
+        unsafe { libc::kill(core as i32, libc::SIGKILL) };
+        wait_until("a holder starts the next core", || !pid_alive(core) && s.connect_ok());
+        s.json(&["send", &later, "still"]);
+        says(&s, &later, "got-still");
         assert_eq!(s.json(&["update"])["now"], format!("apollo-core {this}"));
         both(&s);
-        answers(&s, "forward", this);
+        s.json(&["send", &later, "forward"]);
+        says(&s, &later, "got-forward");
     }
 }
 

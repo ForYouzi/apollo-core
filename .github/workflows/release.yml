@@ -262,7 +262,7 @@ jobs:
           & $names[0] server stop
       - name: From v0.0.1 and back
         shell: bash
-        run: bash try-upgrade.sh dist "$VERSION" "$RUNNER_TEMP/upgrade"
+        run: bash try-upgrade.sh dist "$VERSION"
 
   publish:
     needs: [check, collect, try]
