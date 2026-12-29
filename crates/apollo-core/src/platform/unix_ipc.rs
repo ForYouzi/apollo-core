@@ -336,11 +336,17 @@ pub fn remove_endpoint(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
+/// Whether this file is a socket, or the TCP record of a listener.
+pub fn is_endpoint(path: &Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    path.symlink_metadata().is_ok_and(|found| found.file_type().is_socket()) || tcp::is_record(path)
+}
+
 /// Removes the socket (or TCP record) of a listener that is gone, and nothing else. Ok: none is there.
 pub fn remove_dead_endpoint(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::FileTypeExt;
     let dead = |path: &Path| {
-        if !path.symlink_metadata()?.file_type().is_socket() && !tcp::is_record(path) {
+        path.symlink_metadata()?;
+        if !is_endpoint(path) {
             return Err(io::Error::other("it is no socket of core"));
         }
         match connect(path) {
@@ -359,16 +365,6 @@ pub fn remove_dead_endpoint(path: &Path) -> io::Result<()> {
     match dead(&aside) {
         Ok(()) => std::fs::remove_file(&aside),
         Err(e) => super::rename_noreplace(&aside, path).and(Err(e)),
-    }
-}
-
-/// Removes core's own link to an SSH agent. Ok: none is there.
-pub fn remove_agent_link(link: &Path) -> io::Result<()> {
-    match link.symlink_metadata() {
-        Ok(found) if found.file_type().is_symlink() => std::fs::remove_file(link),
-        Ok(_) => Err(io::Error::other("it is no link of core")),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
     }
 }
 

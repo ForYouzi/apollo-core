@@ -159,8 +159,11 @@ pub(super) fn session_table(sessions: &[Value]) -> String {
 /// Deletes a session that has stopped. Its locks are held from the look that counts to the end, so
 /// no core of it starts meanwhile; whatever can't be told counts as running.
 pub(super) fn remove(name: &str, force: bool) -> Result<Out, RpcError> {
+    if name.trim().is_empty() {
+        return Err(crate::paths::no_session(name)); // not the default one: `rm "$unset"`
+    }
     let aside = crate::paths::removing(name)?;
-    let half = aside.symlink_metadata().is_ok();
+    let half = crate::paths::is_leftover(&aside);
     let s = match crate::paths::saved_session(name) {
         Err(_) if half => return clear(&aside).map(|()| removed(name.trim(), Vec::new())),
         found => found?,
@@ -179,6 +182,14 @@ pub(super) fn remove(name: &str, force: bool) -> Result<Out, RpcError> {
     if s.state.symlink_metadata().map_err(|e| unknown(e.to_string()))?.file_type().is_symlink() {
         let message = format!("{} is a link, and what it leads to isn't core's to delete", s.state.display());
         return Err(refused(message, "remove the link and what is behind it yourself"));
+    }
+    if !s.marked {
+        let message = format!("nothing in {} shows that it is core's", s.state.display());
+        return Err(refused(message, "delete it yourself if you know what it is"));
+    }
+    if !half && aside.symlink_metadata().is_ok() {
+        let message = format!("{:?} is in the way and not core's", aside.display().to_string());
+        return Err(refused(message, "move it away, then run this again"));
     }
     look()?; // a core that runs has its locks: no need to wait for them
     let held = locks(&s, Instant::now() + LOOK).map_err(unknown)?;
@@ -202,7 +213,7 @@ pub(super) fn remove(name: &str, force: bool) -> Result<Out, RpcError> {
     if registry.as_ref().is_ok_and(|r| held_by(r).into_iter().flatten().any(is_apc)) {
         return Err(run_on());
     }
-    let holders = crate::platform::holder_endpoints(&paths.holder_prefix()).map_err(|e| unknown(e.to_string()))?;
+    let holders = crate::platform::all_holder_endpoints(&paths.holder_prefix()).map_err(|e| unknown(e.to_string()))?;
     // Hearing nothing, a holder drops the connection and goes on.
     for holder in &holders {
         match crate::platform::connect(holder) {
@@ -215,6 +226,14 @@ pub(super) fn remove(name: &str, force: bool) -> Result<Out, RpcError> {
             Err(e) if shared => return Err(unknown(format!("programs run beside its socket, and {e}"))),
             _ => return Err(run_on()),
         }
+    }
+    let inside = match s.others_inside().map_err(|e| unknown(e.message))? {
+        None => in_use(&s.state).map_err(|e| unknown(e.to_string()))?,
+        found => found,
+    };
+    if let Some(path) = inside {
+        let message = format!("{} is in the folder of session {} and isn't its own", path.display(), s.name);
+        return Err(refused(message, "move it, or remove the session that has it, first"));
     }
     if !force {
         if s.name.eq_ignore_ascii_case("default") {
@@ -245,10 +264,33 @@ pub(super) fn remove(name: &str, force: bool) -> Result<Out, RpcError> {
     if half {
         clear(&aside)?; // of an older session with this name
     }
-    crate::platform::move_session(&s.state, &aside, held)
-        .map_err(|e| RpcError::new("io", format!("session {} can't be moved aside and stays: {e}", s.name), ""))?;
+    let stays = |e| RpcError::new("io", format!("session {} can't be moved aside and stays: {e}", s.name), "");
+    crate::paths::mark_removal(&s.state).map_err(stays)?;
+    crate::platform::move_session(&s.state, &aside, held).map_err(stays)?;
     clear(&aside)?;
     Ok(removed(&s.name, left))
+}
+
+/// A socket below `folder` that somebody listens on, or the folder of another session there: such a
+/// one is in another state home, or its files would have told. The session's own is known to be dead.
+fn in_use(folder: &Path) -> std::io::Result<Option<PathBuf>> {
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(dir) = folders.pop() {
+        if dir != folder && ["core.lock", "core.json"].iter().all(|name| dir.join(name).is_file()) {
+            return Ok(Some(dir));
+        }
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                folders.push(path);
+            } else if crate::platform::is_endpoint(&path) && !crate::platform::connect(&path).is_err_and(|e| nobody(&e))
+            {
+                return Ok(Some(path));
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn removed(name: &str, left: Vec<(PathBuf, std::io::Error)>) -> Out {
@@ -263,8 +305,23 @@ fn removed(name: &str, left: Vec<(PathBuf, std::io::Error)>) -> Out {
 }
 
 /// Deletes the folder of a session that is out of the way. Links in it are deleted, not followed.
+/// The mark goes last: with it, the next removal knows what is left.
 fn clear(aside: &Path) -> Result<(), RpcError> {
-    match std::fs::remove_dir_all(aside) {
+    let delete = |entry: std::io::Result<std::fs::DirEntry>| {
+        let entry = entry?;
+        match entry.file_type()?.is_dir() {
+            _ if entry.file_name() == crate::paths::REMOVAL => Ok(()),
+            true => std::fs::remove_dir_all(entry.path()),
+            // Windows: a link to a folder is removed like one.
+            false => std::fs::remove_file(entry.path()).or_else(|e| std::fs::remove_dir(entry.path()).map_err(|_| e)),
+        }
+    };
+    let cleared = std::fs::read_dir(aside).and_then(|entries| {
+        let entries: Vec<_> = entries.collect(); // a listing can skip some while others are deleted
+        let failed = entries.into_iter().map(delete).filter_map(Result::err).reduce(|first, _| first);
+        failed.map_or_else(|| std::fs::remove_dir_all(aside), Err)
+    });
+    match cleared {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(RpcError::new(
             "io",
             format!("the session is gone, but not all of its files in {:?}: {e}", aside.display().to_string()),

@@ -140,3 +140,22 @@ async fn a_write_that_stops_before_its_enter_leaves_the_draft_of_a_person() {
     assert_eq!(rig.typed(), ["draft", "\r", "text", "\r"]);
     rig.end();
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_after_a_turn_sees_one_that_was_counted_without_its_event() {
+    let rig = Rig::new(Some("working"));
+    let wait = call(&rig, "terminal.wait", json!({"after_turn": 0, "timeout": 30}));
+    a_moment().await;
+    // The holder is connected again, and its tail says that the turn is over.
+    let welcome = crashed_with(rig.id);
+    let instance = welcome.instance.clone();
+    let mut st = rig.core.lock();
+    st.reg.terminals.get_mut(&rig.id).unwrap().holder = Some(instance.clone());
+    st.holders.iter_mut().for_each(|link| link.instance = instance.clone());
+    let tail = b"\x1b]7501;state=done\x07".to_vec();
+    rig.core.adopt(&mut st, &welcome, HashMap::from([(rig.id, tail)]));
+    drop(st);
+    let ended = wait.await.unwrap().unwrap();
+    assert_eq!((&ended["reason"], &ended["status"], &ended["turn"]), (&json!("status"), &json!("done"), &json!(1)));
+    rig.end();
+}

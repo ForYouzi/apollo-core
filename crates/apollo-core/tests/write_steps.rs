@@ -157,6 +157,7 @@ fn a_write_whose_steps_make_no_sense_types_nothing() {
         json!(vec![&some; 17]),
         json!([some, pause(1000), pause(1001)]),
         json!([some, {}]),
+        json!([some, {"data": ""}]),
         json!([some, {"data": some["data"], "pause_ms": 1}]),
         json!([some, {"data": "not base64!"}]),
         json!([data(&half), data(&half)]),

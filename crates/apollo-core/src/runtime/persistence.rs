@@ -91,6 +91,13 @@ impl RegistryWriter {
     pub async fn flush(&self) -> io::Result<()> {
         let version = self.queue.0.lock().unwrap().submitted;
         let mut completed = self.completed.clone();
+        // The disk takes real time: a paused clock doesn't jump ahead while a blocking task runs.
+        #[cfg(test)]
+        let _writing = {
+            let (writing, done) = std::sync::mpsc::channel::<()>();
+            tokio::task::spawn_blocking(move || done.recv());
+            writing
+        };
         let result = completed
             .wait_for(|done| done.saved >= version || done.failed.as_ref().is_some_and(|(v, _)| *v >= version))
             .await

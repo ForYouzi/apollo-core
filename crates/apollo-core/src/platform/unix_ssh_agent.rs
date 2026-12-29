@@ -217,6 +217,21 @@ impl SshAgents {
     }
 }
 
+/// Removes the link of a core that is gone, if it leads where core lets one lead: by its whole path
+/// to a socket, or to what is no more. Ok: none is there.
+pub(crate) fn remove_agent_link(link: &Path) -> io::Result<()> {
+    let to = match link.read_link() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => return Err(io::Error::other("it is no link of core")),
+        to => to?,
+    };
+    let gone = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
+    if to.is_absolute() && (is_socket(link) || link.metadata().is_err_and(|e| gone(&e))) {
+        return std::fs::remove_file(link);
+    }
+    Err(io::Error::other(format!("core has no agent at {}", to.display())))
+}
+
 /// Whether `folder` is `uid`'s alone, and nobody else can put another in its place.
 fn only_mine(folder: &Path, uid: u32) -> bool {
     let kept = |path: &Path| {
@@ -299,6 +314,25 @@ mod tests {
         assert!(accept(&inside, uid + 1).unwrap_err().contains(refused));
         std::fs::remove_dir_all(folder).unwrap();
         std::fs::remove_file(beside).unwrap();
+    }
+
+    #[test]
+    fn only_a_link_core_could_have_made_is_removed() {
+        let folder = crate::test_tmp().join(format!("apc-agent-{}", crate::platform::random_hex()));
+        std::fs::create_dir(&folder).unwrap();
+        let [agent, gone, file, dir, link] = ["agent", "gone", "file", "dir", "link"].map(|name| folder.join(name));
+        let _listener = UnixListener::bind(&agent).unwrap();
+        std::fs::write(&file, "").unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        for (to, removes) in [(&agent, true), (&gone, true), (&file, false), (&dir, false), (&"agent".into(), false)] {
+            symlink(to, &link).unwrap();
+            assert_eq!(remove_agent_link(&link).is_ok(), removes, "{to:?}");
+            assert_eq!(link.symlink_metadata().is_err(), removes, "{to:?}");
+            let _ = std::fs::remove_file(&link);
+        }
+        assert!(remove_agent_link(&link).is_ok() && remove_agent_link(&file).is_err());
+        assert!(agent.exists() && file.exists() && dir.exists());
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

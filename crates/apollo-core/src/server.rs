@@ -461,9 +461,19 @@ pub fn heartbeat_every() -> std::time::Duration {
     std::time::Duration::from_millis(ms)
 }
 
+/// What a plain subscriber that fell behind gets in place of its queue. Under one lock: an event
+/// that comes between the two would be told after the snapshot that has it.
+fn caught_up(core: &Core, sub: &mut api::PlainSub) -> Option<String> {
+    let st = core.lock();
+    if !sub.behind.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+    while sub.rx.try_recv().is_ok() {}
+    Some(core.missed_line(&st, &sub.filter))
+}
+
 /// A plain connection after `events.subscribe`: notifications only, until it closes.
 async fn plain_events(core: &Arc<Core>, mut sub: api::PlainSub, mut read: Reader, mut write: Writer) -> io::Result<()> {
-    use std::sync::atomic::Ordering;
     let stuck = std::time::Duration::from_secs(30);
     let mut tick = tokio::time::interval(heartbeat_every());
     tick.tick().await;
@@ -481,17 +491,11 @@ async fn plain_events(core: &Arc<Core>, mut sub: api::PlainSub, mut read: Reader
                 continue;
             }
         };
-        let mut lines = vec![line];
-        if sub.behind.swap(false, Ordering::SeqCst) {
-            while sub.rx.try_recv().is_ok() {}
-            lines = vec![core.missed_line(&sub.filter)];
-        }
-        for line in lines {
-            // A client that stops reading for this long is dropped.
-            match tokio::time::timeout(stuck, write.write_all(line.as_bytes())).await {
-                Ok(result) => result?,
-                Err(_) => return Ok(()),
-            }
+        let line = caught_up(core, &mut sub).unwrap_or(line);
+        // A client that stops reading for this long is dropped.
+        match tokio::time::timeout(stuck, write.write_all(line.as_bytes())).await {
+            Ok(result) => result?,
+            Err(_) => return Ok(()),
         }
     }
 }
@@ -855,6 +859,37 @@ mod tests {
         drop(started.expect("a core endpoint must not hold up holder discovery").unwrap()?);
         let _ = std::fs::remove_dir_all(root);
         Ok(())
+    }
+
+    #[test]
+    fn nothing_the_snapshot_after_a_gap_has_is_told_again() {
+        let root = crate::test_tmp().join(format!("apc-caught-up-{}", platform::random_hex()));
+        let paths = Paths {
+            socket: root.join("core.sock"),
+            holder_socket: root.join("holder.sock"),
+            state: root.clone(),
+            config: root.join("config.toml"),
+        };
+        paths.create_dirs().unwrap();
+        let core = Core::start(paths, CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let behind = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        tx.try_send("old".into()).unwrap();
+        let mut sub = api::PlainSub { rx, behind, filter: Default::default() };
+        std::thread::scope(|scope| {
+            // Whoever has the lock can still send: until it is free, neither the queue nor the mark changes.
+            let st = core.lock();
+            let (core, taken) = (&core, sub.behind.clone());
+            let missed = scope.spawn(|| (caught_up(core, &mut sub), sub.rx.try_recv().is_err()));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(taken.load(std::sync::atomic::Ordering::SeqCst) && tx.capacity() == 3);
+            tx.try_send("late".into()).unwrap();
+            drop(st);
+            let (missed, empty) = missed.join().unwrap();
+            assert!(missed.unwrap().contains("missed") && empty);
+        });
+        drop(core);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

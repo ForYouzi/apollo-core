@@ -1057,7 +1057,7 @@ async fn whoever_missed_changes_of_machines_gets_them_all_again() {
     let states: Vec<_> =
         std::iter::from_fn(&mut hear).map(|e| (e["seq"].clone(), e["data"]["state"].clone())).collect();
     assert_eq!(states, [(json!(1), json!("connecting")), (json!(2), json!("needs_login"))]);
-    let missed: Value = serde_json::from_str(&core.missed_line(&filter)).unwrap();
+    let missed: Value = serde_json::from_str(&core.missed_line(&core.lock(), &filter)).unwrap();
     assert_eq!((&missed["method"], &missed["params"]["seq"]), (&json!("missed"), &json!(2)));
     assert_eq!(missed["params"]["machines"][0]["state"], "needs_login", "{missed}");
     drop(core);

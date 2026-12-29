@@ -136,12 +136,23 @@ pub fn serialized(docs: &Docs) -> Vec<u8> {
     serde_json::to_vec(docs).expect("documents serialize")
 }
 
-/// Saves them. `before`: what core last saved or read well, the backup from now on. What is on the
-/// disk may have been broken since, so it is never copied.
-pub fn save(state: &Path, before: &[u8], docs: &Docs) -> io::Result<()> {
+/// Whether `docs.json` can still be read, or is gone. Else a save would replace what nobody sees.
+pub fn readable(state: &Path) -> Result<(), String> {
+    let [(file, _), _] = files(state);
+    match std::fs::File::open(&file).and_then(|mut open| io::Read::read(&mut open, &mut [0])) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(format!("{}: {e}", file.display())),
+        _ => Ok(()),
+    }
+}
+
+/// Saves them. `before`: what core last saved or read well, the backup from now on; None if that
+/// was nothing. What is on the disk may have been broken since, so it is never copied.
+pub fn save(state: &Path, before: Option<&[u8]>, docs: &Docs) -> io::Result<()> {
     let [(file, _), (backup, _)] = files(state);
-    write_atomic(&backup, before)
-        .map_err(|e| io::Error::new(e.kind(), format!("no backup in {}: {e}", backup.display())))?;
+    if let Some(before) = before {
+        write_atomic(&backup, before)
+            .map_err(|e| io::Error::new(e.kind(), format!("no backup in {}: {e}", backup.display())))?;
+    }
     write_atomic(&file, &serialized(docs))?;
     let _ = std::fs::remove_file(mark(state)); // it counts no more either way
     Ok(())
@@ -176,7 +187,7 @@ mod tests {
         let [(file, _), _] = files(&state);
         let docs =
             |version| Docs::from([("app".to_string(), DocGetResult { value: serde_json::Value::Null, version })]);
-        save(&state, &serialized(&docs(1)), &docs(2)).unwrap();
+        save(&state, Some(&serialized(&docs(1))), &docs(2)).unwrap();
         let recover = || {
             std::fs::write(&file, "{broken").unwrap();
             let (docs, documents) = load(&state);
@@ -188,7 +199,7 @@ mod tests {
         let (docs5, documents) = load(&state);
         assert_eq!((docs5["app"].version, documents.state), (5, DocumentsState::Ok));
         recover();
-        save(&state, &serialized(&docs(1)), &docs(2)).unwrap();
+        save(&state, Some(&serialized(&docs(1))), &docs(2)).unwrap();
         assert_eq!(load(&state).1.state, DocumentsState::Ok);
         // A save that ended after the backup leaves two files that are the same, and nothing was lost.
         std::fs::copy(&file, files(&state)[1].0.clone()).unwrap();

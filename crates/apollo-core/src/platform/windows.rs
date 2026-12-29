@@ -344,6 +344,11 @@ pub(crate) fn holder_endpoints(prefix: &str) -> io::Result<Vec<PathBuf>> {
     Ok(sockets)
 }
 
+/// The same: a search that fails is an error.
+pub(crate) fn all_holder_endpoints(prefix: &str) -> io::Result<Vec<PathBuf>> {
+    holder_endpoints(prefix)
+}
+
 /// Holders are found by name, and a search cannot look below `\\.\pipe\`:
 /// refuse a pipe name with another `\` in it rather than lose its holders.
 pub fn check_socket(socket: &Path) -> Result<(), crate::rpc::RpcError> {
@@ -481,6 +486,11 @@ impl AsyncListener {
 
 /// Pipe names vanish with their last handle.
 pub fn remove_endpoint(_: &Path) {}
+
+/// None is a file.
+pub fn is_endpoint(_: &Path) -> bool {
+    false
+}
 
 pub fn remove_dead_endpoint(_: &Path) -> io::Result<()> {
     Ok(())
