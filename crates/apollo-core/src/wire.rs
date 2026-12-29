@@ -25,6 +25,10 @@ pub const FACTS: u8 = 5;
 pub const AUTOMATIC_INPUT: u8 = 6;
 /// Core → viewer: u16 LE cols, u16 LE rows, flags (bit 0: this viewer leads).
 pub const SIZE_CONTROL: u8 = 7;
+/// Core → viewer: the next piece of a snapshot. All pieces of one, joined, are
+/// its length (u32 LE) and then its bytes. A frame of another kind before its
+/// end cancels it.
+pub const SNAPSHOT: u8 = 8;
 
 /// Credit a stream starts with before the viewer acknowledges anything.
 pub const WINDOW: usize = 256 * 1024;
@@ -188,16 +192,47 @@ impl Conn {
     }
 }
 
+/// A whole screen among a stream's queued bytes.
+struct Paint {
+    /// Where the rest of it starts in `pending`, and how long that is.
+    at: usize,
+    left: usize,
+    /// The kind of frame it goes out in.
+    kind: u8,
+    /// Part of it is out.
+    started: bool,
+}
+
+#[derive(Default)]
 struct Stream {
     pending: VecDeque<u8>,
     /// SIZE_CONTROL payloads, each with how many pending bytes go before it.
     markers: VecDeque<(usize, Vec<u8>)>,
+    paints: VecDeque<Paint>,
     paused: bool,
     credit: usize,
     /// The program ended: CLOSE (with this reason) once `pending` is out.
     ending: Option<Vec<u8>>,
     /// This channel is relayed to another core.
     relayed: bool,
+}
+
+impl Stream {
+    /// Queued output of the program: a paint is no backlog, however large.
+    fn live(&self) -> usize {
+        self.pending.len() - self.paints.iter().map(|p| p.left).sum::<usize>()
+    }
+
+    /// Drops what is queued, for a new paint: `size` or else the latest size
+    /// stays. So does a paint partly out, or a slow viewer would never get one whole.
+    fn drop_backlog(&mut self, size: Option<Vec<u8>>) {
+        self.paints.truncate(self.paints.front().is_some_and(|p| p.started).into());
+        let kept = self.paints.front().map_or(0, |p| p.left);
+        self.pending.truncate(kept);
+        let latest = self.markers.pop_back().map(|(_, size)| size);
+        self.markers.clear();
+        self.markers.extend(size.or(latest).map(|size| (kept, size)));
+    }
 }
 
 /// What one connection still has to send. Control frames always go first;
@@ -227,17 +262,7 @@ impl Outbox {
     }
 
     pub fn open(&mut self, channel: u32) {
-        self.streams.insert(
-            channel,
-            Stream {
-                pending: VecDeque::new(),
-                markers: VecDeque::new(),
-                paused: false,
-                credit: WINDOW,
-                ending: None,
-                relayed: false,
-            },
-        );
+        self.streams.insert(channel, Stream { credit: WINDOW, ..Stream::default() });
     }
 
     pub fn set_relayed(&mut self, channel: u32, relayed: bool) {
@@ -262,13 +287,18 @@ impl Outbox {
         }
     }
 
-    /// Supersede pending output with a new grid and an authoritative repaint.
-    /// A partly delivered escape sequence is cancelled by the repaint's CAN.
-    pub fn repaint(&mut self, channel: u32, size: &[u8]) {
+    /// Makes room for a paint, whose grid is `size`.
+    pub fn drop_backlog(&mut self, channel: u32, size: Option<Vec<u8>>) {
         if let Some(s) = self.streams.get_mut(&channel) {
-            s.pending.clear();
-            s.markers.clear();
-            s.markers.push_back((0, size.to_vec()));
+            s.drop_backlog(size);
+        }
+    }
+
+    /// Queues a paint, or a piece of one, whatever its size.
+    pub fn paint(&mut self, channel: u32, kind: u8, bytes: &[u8]) {
+        if let Some(s) = self.streams.get_mut(&channel).filter(|_| !bytes.is_empty()) {
+            s.paints.push_back(Paint { at: s.pending.len(), left: bytes.len(), kind, started: false });
+            s.pending.extend(bytes);
         }
     }
 
@@ -302,13 +332,8 @@ impl Outbox {
     /// viewer is too far behind: the caller replaces it with a repaint.
     pub fn data(&mut self, channel: u32, bytes: &[u8]) -> bool {
         let Some(s) = self.streams.get_mut(&channel) else { return true };
-        if s.pending.len() + bytes.len() > MAX_PENDING {
-            s.pending.clear();
-            let latest = s.markers.pop_back();
-            s.markers.clear();
-            if let Some((_, size)) = latest {
-                s.markers.push_back((0, size));
-            }
+        if s.live() + bytes.len() > MAX_PENDING {
+            s.drop_backlog(None);
             return false;
         }
         s.pending.extend(bytes);
@@ -369,13 +394,25 @@ impl Outbox {
             return Some(encode(channel, SIZE_CONTROL, &size));
         }
         let boundary = s.markers.front().map_or(usize::MAX, |(at, _)| *at);
-        let n = s.pending.len().min(s.credit).min(CHUNK).min(boundary);
-        for (at, _) in &mut s.markers {
-            *at -= n;
+        let mut n = s.pending.len().min(s.credit).min(CHUNK).min(boundary);
+        let mut kind = DATA;
+        if let Some(paint) = s.paints.front_mut() {
+            if paint.at == 0 {
+                n = n.min(paint.left);
+                kind = paint.kind;
+                paint.left -= n;
+                paint.started = true;
+            } else {
+                n = n.min(paint.at);
+            }
+        }
+        s.paints.pop_front_if(|p| p.left == 0);
+        for at in s.markers.iter_mut().map(|(at, _)| at).chain(s.paints.iter_mut().map(|p| &mut p.at)) {
+            *at = at.saturating_sub(n);
         }
         s.credit -= n;
         let chunk: Vec<u8> = s.pending.drain(..n).collect();
-        Some(encode(channel, DATA, &chunk))
+        Some(encode(channel, kind, &chunk))
     }
 }
 
@@ -389,7 +426,7 @@ mod tests {
         out.open(1);
         out.data(1, &vec![b'a'; WINDOW + 10]);
         while out.next_frame().is_some() {}
-        out.repaint(1, &[90, 0, 30, 0, 1]);
+        out.drop_backlog(1, Some(vec![90, 0, 30, 0, 1]));
         out.data(1, b"\x18paint");
         let size = out.next_frame().unwrap();
         assert_eq!((size[4], &size[HEADER..]), (SIZE_CONTROL, &[90, 0, 30, 0, 1][..]), "a grid needs no credit");
@@ -402,6 +439,48 @@ mod tests {
         out.credit(1, 100);
         assert_eq!(&out.next_frame().unwrap()[HEADER..], b"\x18latest");
         assert!(out.next_frame().is_none());
+    }
+
+    #[test]
+    fn a_snapshot_is_no_backlog_and_one_partly_sent_is_finished_before_the_next() {
+        let mut out = Outbox::default();
+        out.open(1);
+        let queue = |out: &mut Outbox, size: u8, byte: u8| {
+            out.drop_backlog(1, Some(vec![size]));
+            out.paint(1, SNAPSHOT, &vec![byte; MAX_PENDING + 1]);
+            out.paint(1, DATA, b"state");
+        };
+        let sent = |out: &mut Outbox| {
+            let mut runs: Vec<(u8, u8, usize)> = Vec::new();
+            while let Some(frame) = out.next_frame() {
+                let (kind, byte, len) = (frame[4], frame[HEADER], frame.len() - HEADER);
+                match runs.last_mut().filter(|(k, b, _)| (*k, *b) == (kind, byte)) {
+                    Some(run) => run.2 += len,
+                    None => runs.push((kind, byte, len)),
+                }
+            }
+            runs
+        };
+        queue(&mut out, 80, b'a');
+        assert!(out.data(1, &vec![b'x'; MAX_PENDING]), "a paint does not count");
+        assert_eq!(sent(&mut out), [(SIZE_CONTROL, 80, 1), (SNAPSHOT, b'a', WINDOW)]);
+        // Behind twice while the first is on its way: it is finished, the second is replaced.
+        assert!(!out.data(1, b"x"));
+        queue(&mut out, 90, b'b');
+        assert!(out.data(1, &vec![b'y'; MAX_PENDING]) && !out.data(1, b"y"));
+        queue(&mut out, 100, b'c');
+        assert!(out.data(1, b"zz"));
+        out.credit(1, MAX_PENDING * 4);
+        assert_eq!(
+            sent(&mut out),
+            [
+                (SNAPSHOT, b'a', MAX_PENDING + 1 - WINDOW),
+                (SIZE_CONTROL, 100, 1),
+                (SNAPSHOT, b'c', MAX_PENDING + 1),
+                (DATA, b's', 5),
+                (DATA, b'z', 2),
+            ]
+        );
     }
 
     #[test]

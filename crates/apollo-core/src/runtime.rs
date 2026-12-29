@@ -300,12 +300,36 @@ impl Core {
         self.paths.state.join("screens").join(format!("{}.snap", crate::terminals::address(id)))
     }
 
+    /// What the snapshot leaves out: commands that show the images again, then an unfinished sequence.
+    fn saved_images_path(&self, id: u32) -> PathBuf {
+        self.snapshot_path(id).with_extension("images")
+    }
+
+    /// Before a planned restart. Ghostty's snapshot has no images.
+    fn save_screen(&self, id: u32, screen: &Screen) -> Option<()> {
+        let images = crate::images::over(screen);
+        if images.is_empty() {
+            return write_atomic(&self.snapshot_path(id), &screen.snapshot()?).ok();
+        }
+        // They can't go into the middle of a sequence.
+        let snapshot = screen.snapshot_at_ground()?;
+        write_atomic(&self.saved_images_path(id), &[images, screen.continuation()?].concat()).ok()?;
+        write_atomic(&self.snapshot_path(id), &snapshot).ok()
+    }
+
     /// A live terminal's saved screen, read once: a later loss must not bring back an older one.
     pub(crate) fn take_saved_screen(&self, id: u32, history: usize) -> Option<Screen> {
-        let path = self.snapshot_path(id);
-        let bytes = std::fs::read(&path).ok();
-        let _ = std::fs::remove_file(&path);
-        Screen::restore(&bytes?, history)
+        let [bytes, images] = [self.snapshot_path(id), self.saved_images_path(id)].map(|p| std::fs::read(p).ok());
+        self.forget_saved_screen(id);
+        let mut screen = Screen::restore(&bytes?, history)?;
+        screen.write(&images.unwrap_or_default());
+        Some(screen)
+    }
+
+    pub(crate) fn forget_saved_screen(&self, id: u32) {
+        for path in [self.snapshot_path(id), self.saved_images_path(id)] {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     pub fn save(&self, st: &State) {
@@ -413,6 +437,7 @@ impl Core {
         if let (Some(relay), Some(screen)) = (st.relays.get_mut(&id), st.screens.get_mut(&id)) {
             relay.flush(screen);
         }
+        self.queue_last_paints(st, id);
         for v in st.viewers.remove(&id).unwrap_or_default() {
             v.conn.with(|out| out.finish(v.channel, end.to_string().as_bytes()));
         }
@@ -464,7 +489,7 @@ impl Core {
         // fell behind must not bring it back.
         let Some(was) = st.reg.terminals.remove(&id) else { return };
         self.emit_from(st, "removed", id, serde_json::json!({}), Some(&was));
-        let _ = std::fs::remove_file(self.snapshot_path(id));
+        self.forget_saved_screen(id);
         crate::api::forget_puts(st, |t| matches!(t.to, crate::put::Target::Here(terminal) if terminal == id));
         let _ = std::fs::remove_dir_all(crate::put::dir(&self.paths.state, id));
         self.save(st);
@@ -626,9 +651,7 @@ impl Core {
                 if let Some(relay) = relays.get_mut(id) {
                     relay.flush(screen);
                 }
-                if let Some(snapshot) = screen.snapshot() {
-                    let _ = write_atomic(&self.snapshot_path(*id), &snapshot);
-                }
+                self.save_screen(*id, screen);
             }
             self.save(&st);
         }

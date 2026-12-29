@@ -136,6 +136,54 @@ fn display_changes_notify_an_idle_subscribed_program() {
 }
 
 #[test]
+fn a_program_gets_the_leading_viewers_palette_and_appearance() {
+    let s = Session::new();
+    let received = s.root.join("replies");
+    let ask = "printf '\\033]4;1;?;200;?\\007\\033[?996n'";
+    let probe = script(
+        &s,
+        &format!(
+            "stty raw -echo; (for n in 0 1 2 3; do w ask$n; {ask}; done) & \
+             printf '\\033[?2031h'; echo READY; cat > {}",
+            received.display()
+        ),
+    );
+    let t = run(&s, &["sh", "-c", &probe]);
+    wait_until("ready", || text(&s, &t).contains("READY"));
+    let replies = || String::from_utf8_lossy(&std::fs::read(&received).unwrap_or_default()).into_owned();
+    let mut expected = String::new();
+    let mut expect = |what: &str, bytes: &str| {
+        expected.push_str(bytes);
+        wait_until(what, || replies() == expected);
+    };
+    // Core's defaults: Ghostty's red, the 256-color cube, dark.
+    let default = "\x1b]4;1;rgb:cccc/6666/6666\x07\x1b]4;200;rgb:ffff/0000/d7d7\x07";
+    touch(&s, "ask0");
+    expect("the defaults", &format!("{default}\x1b[?997;1n"));
+
+    // A light theme on a dark background: what the viewer says wins over what its colors look like.
+    let display = json!({"palette": {"1": "#010203", "200": "#a0b0c0", "256": "#ffffff", "x": "#ffffff"},
+        "appearance": "light"});
+    let mut v = Viewer::attach(&s, &t, 80, 24, json!({"display": display}));
+    expect("told of the light theme", "\x1b[?997;2n");
+    touch(&s, "ask1");
+    let theirs = "\x1b]4;1;rgb:0101/0202/0303\x07\x1b]4;200;rgb:a0a0/b0b0/c0c0\x07";
+    expect("the viewer's", &format!("{theirs}\x1b[?997;2n"));
+
+    v.conn.send(v.channel, wire::FACTS, br#"{"appearance":"light"}"#);
+    v.conn.send(v.channel, wire::FACTS, br#"{"appearance":"dark"}"#);
+    expect("told once, of the dark theme", "\x1b[?997;1n");
+    touch(&s, "ask2");
+    expect("the palette stays", &format!("{theirs}\x1b[?997;1n"));
+
+    // The next leader says nothing of its colors.
+    let _other = Viewer::attach(&s, &t, 80, 24, json!({}));
+    expect("told of other colors", "\x1b[?997;1n");
+    touch(&s, "ask3");
+    expect("the defaults again", &format!("{default}\x1b[?997;1n"));
+}
+
+#[test]
 fn size_stays_at_the_last_active_viewers_grid() {
     let s = Session::new();
     let t = run(&s, &["sh", "-c", "trap 'stty size' WINCH; while :; do sleep 0.05; done"]);

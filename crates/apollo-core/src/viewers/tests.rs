@@ -33,6 +33,7 @@ fn resize_drags_serialize_no_paints() {
         caller: None,
         observe,
         size_control: true,
+        snapshot: false,
         history: 0,
         size: (80, 24),
         display: Display::default(),

@@ -43,12 +43,22 @@ pub struct Spawn {
     pub cwd: String,
     pub cols: u16,
     pub rows: u16,
+    /// The whole grid in pixels, when a viewer told its cell size (not on Windows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xpixel: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ypixel: Option<u16>,
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct Size {
     pub cols: u16,
     pub rows: u16,
+    /// The whole grid in pixels, when a viewer told its cell size (not on Windows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xpixel: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ypixel: Option<u16>,
 }
 
 #[derive(Serialize, Deserialize)]

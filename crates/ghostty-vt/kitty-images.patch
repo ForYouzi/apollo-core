@@ -1,0 +1,134 @@
+What apc needs to keep images for viewers that attach later, and is not in the
+C API: PNG decoding, the images of the screen that isn't shown, where a
+placement is in the history, and one limit for both screens.
+
+--- a/src/lib_vt.zig
++++ b/src/lib_vt.zig
+@@ -404,6 +404,9 @@ comptime {
+             @export(&c.kitty_graphics_placement_viewport_pos, .{ .name = "ghostty_kitty_graphics_placement_viewport_pos" });
+             @export(&c.kitty_graphics_placement_source_rect, .{ .name = "ghostty_kitty_graphics_placement_source_rect" });
+             @export(&c.kitty_graphics_placement_render_info, .{ .name = "ghostty_kitty_graphics_placement_render_info" });
++            @export(&c.kitty_graphics_on_screen, .{ .name = "apc_kitty_graphics_on_screen" });
++            @export(&c.kitty_graphics_placement_on_screen, .{ .name = "apc_kitty_graphics_placement_on_screen" });
++            @export(&c.kitty_graphics_trim, .{ .name = "apc_kitty_graphics_trim" });
+         }
+         if (features.grid_introspection) {
+             @export(&c.grid_ref_cell, .{ .name = "ghostty_grid_ref_cell" });
+--- a/src/terminal/c/kitty_graphics.zig
++++ b/src/terminal/c/kitty_graphics.zig
+@@ -585,6 +585,92 @@ pub fn placement_render_info(
+     return .success;
+ }
+ 
++/// apc: the image storage of either screen, not only the active one.
++pub fn on_screen(
++    terminal_: terminal_c.Terminal,
++    alternate: bool,
++    out: *KittyGraphics,
++) callconv(lib.calling_conv) Result {
++    if (comptime !build_options.kitty_graphics) return .no_value;
++    const wrapper = terminal_ orelse return .invalid_value;
++    const screen = wrapper.terminal.screens.get(
++        if (alternate) .alternate else .primary,
++    ) orelse return .no_value;
++    out.* = &screen.kitty_images;
++    return .success;
++}
++
++/// apc: where a placement is on its screen.
++pub const OnScreen = extern struct {
++    /// Row 0 is the top of the active area; history is above, so negative.
++    col: i32 = 0,
++    row: i32 = 0,
++    rows: u32 = 0,
++    /// The program chose the placement ID.
++    external: bool = false,
++};
++
++/// apc: returns no value for a placement without a place of its own: a virtual
++/// one, one below a virtual one, or one whose row left the history.
++pub fn placement_on_screen(
++    iter_: PlacementIterator,
++    terminal_: terminal_c.Terminal,
++    alternate: bool,
++    out: *OnScreen,
++) callconv(lib.calling_conv) Result {
++    if (comptime !build_options.kitty_graphics) return .no_value;
++    const wrapper = terminal_ orelse return .invalid_value;
++    const iter = iter_ orelse return .invalid_value;
++    const entry = iter.entry orelse return .invalid_value;
++    const screen = wrapper.terminal.screens.get(
++        if (alternate) .alternate else .primary,
++    ) orelse return .no_value;
++    out.* = .{ .external = entry.key_ptr.placement_id.tag == .external };
++
++    const p = entry.value_ptr;
++    const pin: *const PageList.Pin = switch (p.location) {
++        .pin => |pin| pin,
++        .virtual => return .no_value,
++        .relative => |rel| pin: {
++            const chain = screen.kitty_images.resolveChain(rel) orelse return .no_value;
++            out.col = chain.horizontal_offset;
++            out.row = chain.vertical_offset;
++            break :pin switch (chain.root.location) {
++                .pin => |pin| pin,
++                .virtual, .relative => return .no_value,
++            };
++        },
++    };
++    if (pin.garbage) return .no_value;
++
++    const at = screen.pages.pointFromPin(.screen, pin.*) orelse return .no_value;
++    const top = screen.pages.pointFromPin(
++        .screen,
++        screen.pages.getTopLeft(.active),
++    ) orelse return .no_value;
++    out.col +|= @intCast(at.screen.x);
++    out.row +|= @as(i32, @intCast(at.screen.y)) - @as(i32, @intCast(top.screen.y));
++    const image = screen.kitty_images.images.get(entry.key_ptr.image_id) orelse return .no_value;
++    out.rows = p.gridSize(image, wrapper.terminal).rows;
++    return .success;
++}
++
++/// apc: both screens together keep at most `limit` bytes of images; those of
++/// the screen that isn't shown go first.
++pub fn trim(terminal_: terminal_c.Terminal, limit: usize) callconv(lib.calling_conv) void {
++    if (comptime !build_options.kitty_graphics) return;
++    const t = (terminal_ orelse return).terminal;
++    const hidden = t.screens.get(switch (t.screens.active_key) {
++        .primary => .alternate,
++        .alternate => .primary,
++    }) orelse return;
++    const bytes = hidden.kitty_images.total_bytes;
++    const over = @min(bytes, (bytes +| t.screens.active.kitty_images.total_bytes) -| limit);
++    if (over == 0) return;
++    hidden.kitty_images.setLimit(t.io(), t.gpa(), hidden, bytes - over);
++    hidden.kitty_images.total_limit = limit;
++}
++
+ /// Compute viewport-relative position of a placement.
+ ///
+ /// Converts the placement's internal pin to viewport-relative column
+--- a/src/terminal/c/main.zig
++++ b/src/terminal/c/main.zig
+@@ -28,6 +28,9 @@ pub const kitty_graphics_placement_grid_size = kitty_graphics.placement_grid_siz
+ pub const kitty_graphics_placement_viewport_pos = kitty_graphics.placement_viewport_pos;
+ pub const kitty_graphics_placement_source_rect = kitty_graphics.placement_source_rect;
+ pub const kitty_graphics_placement_render_info = kitty_graphics.placement_render_info;
++pub const kitty_graphics_on_screen = kitty_graphics.on_screen;
++pub const kitty_graphics_placement_on_screen = kitty_graphics.placement_on_screen;
++pub const kitty_graphics_trim = kitty_graphics.trim;
+ pub const types = @import("types.zig");
+ pub const modes = @import("modes.zig");
+ pub const osc = @import("osc.zig");
+--- a/src/terminal/sys.zig
++++ b/src/terminal/sys.zig
+@@ -16,7 +16,7 @@ const build_options = @import("terminal_options");
+ /// and the exact semantics are up to callers. For example, the Kitty Graphics
+ /// Protocol will work but cannot accept PNG images.
+ pub var decode_png: ?DecodePngFn = png: {
+-    if (build_options.artifact == .lib) break :png null;
++    // apc: libghostty-vt has Wuffs for its pixel operations anyway.
+     break :png &decodePngWuffs;
+ };
+ 

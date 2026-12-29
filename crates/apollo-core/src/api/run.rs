@@ -224,12 +224,14 @@ async fn start<'a>(
         terminal.unset_env = p.unset_env;
         terminal.history_mb = p.history_mb;
         terminal.holder = Some(instance);
+        terminal.cell = p.display.and_then(|d| d.cell);
+        let proto::Size { xpixel, ypixel, .. } = terminal.grid(cols, rows);
         let (tx, rx) = tokio::sync::oneshot::channel();
         st.pending.insert(id, tx);
         if p.wait && p.rm {
             st.waited_removals.insert(id);
         }
-        let spawn = proto::Spawn { argv: p.argv, env, cwd, cols, rows };
+        let spawn = proto::Spawn { argv: p.argv, env, cwd, cols, rows, xpixel, ypixel };
         // Queue the snapshot before spawning; the next start kills any unrecorded spawn.
         core.save(&st);
         st.link(id).expect("assigned holder").send(&proto::json_frame(proto::SPAWN, id, &spawn));

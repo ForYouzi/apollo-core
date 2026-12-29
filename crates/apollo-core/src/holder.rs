@@ -79,6 +79,11 @@ struct Holder {
     draining: std::sync::atomic::AtomicBool,
 }
 
+/// Zero is how a terminal says it doesn't know.
+fn pixels(x: Option<u16>, y: Option<u16>) -> (u16, u16) {
+    (x.unwrap_or(0), y.unwrap_or(0))
+}
+
 /// Runs a holder on `socket` (each holder has its own; the core picks the path).
 pub fn run(socket: std::path::PathBuf) -> io::Result<()> {
     let login_session = platform::login_session();
@@ -291,7 +296,7 @@ impl Holder {
                         t.rows = size.rows;
                         let pty = t.pty.clone();
                         drop(st);
-                        pty.resize(size.cols, size.rows);
+                        pty.resize(size.cols, size.rows, pixels(size.xpixel, size.ypixel));
                     }
                 }
                 proto::SIGNAL => {
@@ -379,7 +384,8 @@ impl Holder {
                 ),
             );
         }
-        let started = platform::spawn_pty(&spec.argv, &spec.env, &spec.cwd, spec.cols, spec.rows)
+        let pixels = pixels(spec.xpixel, spec.ypixel);
+        let started = platform::spawn_pty(&spec.argv, &spec.env, &spec.cwd, (spec.cols, spec.rows), pixels)
             .and_then(|(pty, child)| Ok((pty.reader()?, pty.writer()?, pty, child)));
         let frame = match started {
             Err(e) => {

@@ -2,8 +2,8 @@ use super::*;
 
 fn overflow_kitty_upload(t: &mut Terminal, action: char) {
     let chunk = format!("\x1b_Ga={action},m=1;{}\x1b\\", "A".repeat(4096));
-    // Each chunk adds 3072 bytes. Cross libghostty-vt's 10 MB limit without a final chunk.
-    for _ in 0..10_000_000 / 3072 {
+    // Each chunk adds 3072 bytes. Cross the limit without a final chunk.
+    for _ in 0..images::LIMIT / 3072 {
         t.write(chunk.as_bytes());
     }
     assert!(t.take_responses().is_empty());
@@ -52,18 +52,20 @@ fn display_changes_report_to_subscribers_and_queries_use_the_latest_facts() {
     let mut t = Terminal::new(80, 24, 0);
     t.write(b"\x1b[?2031h");
     t.take_responses(); // Enabling reporting may itself report the current scheme.
-    t.set_display(Some([1, 2, 3]), Some([255; 3]), Some([4, 5, 6]), Some((9, 18)));
+    t.set_display(Some([1, 2, 3]), Some([255; 3]), Some([4, 5, 6]), &[], None);
+    t.set_cell_size((9, 18));
     assert_eq!(t.take_responses(), b"\x1b[?997;2n", "dark to light");
-    t.set_display(None, Some([0; 3]), None, None);
+    t.set_display(None, Some([0; 3]), None, &[], None);
     assert_eq!(t.take_responses(), b"\x1b[?997;1n", "light to dark");
 
     // Mode 2031 also tells subscribers to re-query colors within the same scheme.
-    t.set_display(Some([7, 8, 9]), None, None, None);
+    t.set_display(Some([7, 8, 9]), None, None, &[], None);
     assert_eq!(t.take_responses(), b"\x1b[?997;1n", "foreground changed");
-    t.set_display(None, None, Some([10, 11, 12]), None);
+    t.set_display(None, None, Some([10, 11, 12]), &[], None);
     assert_eq!(t.take_responses(), b"\x1b[?997;1n", "cursor changed");
-    t.set_display(Some([7, 8, 9]), Some([0; 3]), Some([10, 11, 12]), Some((10, 20)));
-    t.set_display(None, None, None, None);
+    t.set_display(Some([7, 8, 9]), Some([0; 3]), Some([10, 11, 12]), &[], None);
+    t.set_cell_size((10, 20));
+    t.set_display(None, None, None, &[], None);
     assert!(t.take_responses().is_empty(), "repeated colors and cell size are silent");
 
     t.write(b"\x1b]10;?\x07\x1b]11;?\x07\x1b]12;?\x07\x1b[?996n\x1b[16t");
@@ -76,11 +78,11 @@ fn display_changes_report_to_subscribers_and_queries_use_the_latest_facts() {
 #[test]
 fn display_changes_do_not_report_without_a_subscription() {
     let mut t = Terminal::new(80, 24, 0);
-    t.set_display(None, Some([255; 3]), None, None);
+    t.set_display(None, Some([255; 3]), None, &[], None);
     assert!(t.take_responses().is_empty());
     t.write(b"\x1b[?2031h\x1b[?2031l");
     t.take_responses();
-    t.set_display(None, Some([0; 3]), None, None);
+    t.set_display(None, Some([0; 3]), None, &[], None);
     assert!(t.take_responses().is_empty(), "disabled subscription stays silent");
 }
 
@@ -273,7 +275,8 @@ fn wheel_notches_follow_the_programs_mouse_mode_and_rows_keep_their_width() {
 fn answers_queries_like_ghostty_with_viewer_facts() {
     let mut t = Terminal::new(80, 24, 1 << 20);
     t.set_xtversion("WezTerm 20240203");
-    t.set_display(Some([1, 2, 3]), Some([0xff, 0xff, 0xff]), None, Some((9, 18)));
+    t.set_display(Some([1, 2, 3]), Some([0xff, 0xff, 0xff]), None, &[], None);
+    t.set_cell_size((9, 18));
     let ask = |t: &mut Terminal, q: &[u8]| {
         t.write(q);
         String::from_utf8_lossy(&t.take_responses()).into_owned()
@@ -445,4 +448,75 @@ fn styled_lines_are_the_plain_ones_with_links_in_place() {
     // As screen rows, the wrapped line is two.
     let rows = t.styled_text(0..2, false);
     assert_eq!(rows, format!("界e\u{301} {}\n{} z", link("a:1", "012345"), link("a:1", "6789")));
+}
+
+/// Red and green over blue and white, as a PNG.
+const PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGP4z8DAAMIM/4EAAB/uBfsL2WiLAAAAAElFTkSuQmCC";
+
+type Places = Vec<Option<(i32, i32)>>;
+
+/// `(image, where its placements are)` on one of the screens.
+fn kept(t: &Terminal, alternate: bool) -> Vec<(u32, Places)> {
+    t.images(alternate).iter().map(|i| (i.id, i.placements.iter().map(|p| p.at).collect())).collect()
+}
+
+#[test]
+fn images_are_kept_where_they_were_placed_until_they_or_their_rows_go() {
+    let mut t = Terminal::new(20, 5, 1 << 20);
+    t.write(format!("ab\x1b_Ga=T,f=100,i=7,p=3,z=-2,x=1,w=1,X=4,Y=5,c=4,r=2,q=2;{PNG}\x1b\\").as_bytes());
+    {
+        let images = t.images(false);
+        let [image] = &images[..] else { panic!("{} images", images.len()) };
+        assert_eq!((image.id, image.width, image.height, image.depth), (7, 2, 2, 32));
+        assert_eq!(image.data, [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]);
+        let [p] = &image.placements[..] else { panic!("{} placements", image.placements.len()) };
+        assert_eq!((p.id, p.at, p.rows, p.z), (3, Some((2, 0)), 2, -2));
+        assert_eq!((p.offset, p.crop, p.cells), ([4, 5], [1, 0, 1, 0], [4, 2]));
+    }
+    // Into the history, with a second placement the program gave no id, and one for placeholder text.
+    t.write(b"\r\n\n\n\n\n\n\x1b[3;1H\x1b_Ga=p,i=7,q=2\x1b\\\x1b_Ga=p,U=1,i=7,p=9,c=2,r=1,q=2\x1b\\");
+    assert_eq!(kept(&t, false), [(7, vec![None, Some((2, -3)), Some((0, 2))])]);
+    assert_eq!(t.images(false)[0].placements.iter().map(|p| p.id).collect::<Vec<_>>(), [9, 3, 0]);
+    // The other screen has its own, and hides these without losing them.
+    t.write(format!("\x1b[?1049h\x1b[2;3H\x1b_Ga=T,f=100,i=8,q=2;{PNG}\x1b\\").as_bytes());
+    assert_eq!((kept(&t, false).len(), kept(&t, true)), (1, vec![(8, vec![Some((2, 1))])]));
+    t.write(b"\x1b[?1049l\x1b_Ga=d,d=I,i=7,p=3,q=2\x1b\\");
+    assert_eq!(kept(&t, false), [(7, vec![None, Some((0, 2))])]);
+    t.write(b"\x1b_Ga=d,d=I,i=7,q=2\x1b\\");
+    assert!(kept(&t, false).is_empty());
+
+    // Rows that leave the history take their images along.
+    let mut short = Terminal::new(20, 5, 1 << 20);
+    short.write(format!("\x1b_Ga=T,f=100,i=7,q=2;{PNG}\x1b\\").as_bytes());
+    assert_eq!(kept(&short, false).len(), 1);
+    short.write(&b"\r\n".repeat(100));
+    assert_eq!(kept(&short, false), [(7, vec![Some((0, -96))])]);
+    short.write(&b"\r\n".repeat(50_000));
+    assert_eq!(kept(&short, false), []);
+}
+
+#[test]
+fn an_image_moves_the_cursor_by_its_size_in_cells() {
+    let mut t = Terminal::new(20, 5, 0);
+    t.set_cell_size((1, 1));
+    t.write(format!("\x1b_Ga=T,f=100,q=2;{PNG}\x1b\\\x1b[6n").as_bytes());
+    assert_eq!(t.take_responses(), b"\x1b[2;3R");
+}
+
+#[test]
+fn both_screens_together_keep_the_newest_images_up_to_the_limit() {
+    let mut t = Terminal::new(20, 5, 0);
+    // 12 MiB each: five fit in 64.
+    let upload = |t: &mut Terminal, id: u32| {
+        t.write(format!("\x1b_Ga=T,f=24,i={id},s=2048,v=2048,q=2;{}\x1b\\", "A".repeat(16 << 20)).as_bytes());
+    };
+    let ids = |t: &Terminal, alternate| kept(t, alternate).iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    for id in 1..=7 {
+        upload(&mut t, id);
+    }
+    assert_eq!(ids(&t, false), [3, 4, 5, 6, 7]);
+    t.write(b"\x1b[?1049h");
+    upload(&mut t, 8);
+    assert_eq!((ids(&t, false), ids(&t, true)), (vec![4, 5, 6, 7], vec![8]));
 }

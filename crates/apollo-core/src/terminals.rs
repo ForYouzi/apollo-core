@@ -59,6 +59,9 @@ pub struct Terminal {
     /// A launch size or viewer has set the grid at least once.
     #[serde(default = "default_true")]
     pub(crate) sized: bool,
+    /// A cell in pixels, once the leading viewer or the launch told it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cell: Option<[u32; 2]>,
     /// Which terminal the program believes it runs in (TERM_PROGRAM and
     /// version), fixed at start; XTVERSION answers with it.
     #[serde(default)]
@@ -168,6 +171,13 @@ impl Terminal {
     }
     pub fn is_live(&self) -> bool {
         self.state == "live"
+    }
+
+    /// A grid for the holder, with its pixels once they are known.
+    pub(crate) fn grid(&self, cols: u16, rows: u16) -> crate::holder_proto::Size {
+        let pixels = |cell: u32, count: u16| cell.saturating_mul(count.into()).try_into().unwrap_or(u16::MAX);
+        let (xpixel, ypixel) = self.cell.map(|[w, h]| (pixels(w, cols), pixels(h, rows))).unzip();
+        crate::holder_proto::Size { cols, rows, xpixel, ypixel }
     }
 
     pub(crate) fn program_lost(&self) -> bool {
@@ -309,6 +319,7 @@ impl Registry {
                 cols: new.cols,
                 rows: new.rows,
                 sized: new.sized,
+                cell: None,
                 identity: new.identity,
                 status: None,
                 status_ms: None,
@@ -448,6 +459,7 @@ impl Registry {
 /// The core's own bookkeeping in the record: saved with it, never shown.
 const PRIVATE: &[&str] = &[
     "sized",
+    "cell",
     "first_task_turn",
     "reporters",
     "report_seqs",

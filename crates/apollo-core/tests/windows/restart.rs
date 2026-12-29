@@ -221,6 +221,8 @@ while ($true) { [Console]::WriteLine('x' * 120) }
         cwd: s.root.to_string_lossy().into_owned(),
         cols: 120,
         rows: 24,
+        xpixel: None,
+        ypixel: None,
     };
     stuck.write_all(&proto::json_frame(proto::SPAWN, 1, &spawn)).unwrap();
     assert_eq!(proto::read(&mut stuck).unwrap().unwrap().0, proto::SPAWNED);

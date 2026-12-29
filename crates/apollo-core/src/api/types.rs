@@ -196,6 +196,9 @@ pub struct HelloResult {
     pub framed: bool,
     pub methods: Vec<String>,
     pub features: Vec<String>,
+    /// The terminal snapshots this core sends: Ghostty's snapshot version, `-`,
+    /// the Ghostty commit. See `codec` in `terminal.attach`.
+    pub codec: String,
     /// OS login inherited by this core. Absent when unavailable or unsupported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub login_session: Option<crate::platform::LoginSession>,
@@ -730,6 +733,17 @@ pub struct ReadResult {
     pub why: Option<String>,
 }
 
+/// How a viewer is sent the whole screen: when it attaches, when it fell too far behind, and when it is back.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum PaintFormat {
+    /// Escape sequences: the screen, and `history` lines above it at the start.
+    #[default]
+    Ansi,
+    /// SNAPSHOT frames (kind 8): Ghostty's binary snapshot with the whole history.
+    Snapshot,
+}
+
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct AttachParams {
     /// The terminal: `t7`, a name, or `machine/t7`.
@@ -744,7 +758,15 @@ pub struct AttachParams {
     #[arg(skip)]
     #[serde(default)]
     pub size_control: bool,
-    /// Scrollback lines to show first (main screen only).
+    /// The paint wanted. `snapshot` also needs `codec`.
+    #[arg(skip)]
+    #[serde(default)]
+    pub paint: PaintFormat,
+    /// The snapshots this viewer decodes, written like `codec` in `hello`. Any other than core's gets `ansi`.
+    #[arg(skip)]
+    #[serde(default)]
+    pub codec: Option<String>,
+    /// Scrollback lines to show first (main screen only). A snapshot has them all.
     #[arg(long, default_value_t = 0)]
     #[serde(default)]
     pub history: usize,
@@ -777,6 +799,8 @@ pub struct AttachResult {
     pub automatic_input: bool,
     /// SIZE_CONTROL (kind 7) announces the grid, in order with DATA.
     pub size_control: bool,
+    /// The paint it gets: `ansi` when `codec` isn't the one of the terminal's core.
+    pub paint: PaintFormat,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema, Default)]

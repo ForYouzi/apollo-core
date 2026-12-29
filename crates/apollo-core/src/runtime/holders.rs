@@ -246,12 +246,15 @@ impl Core {
             let saved = if handover {
                 self.take_saved_screen(id, history)
             } else {
-                let _ = std::fs::remove_file(self.snapshot_path(id));
+                self.forget_saved_screen(id);
                 None
             };
             let exact = saved.is_some();
             let mut screen = saved.unwrap_or_else(|| Screen::new(h.cols, h.rows, history));
             screen.set_xtversion(&st.reg.terminals[&id].identity);
+            if let Some(cell) = st.reg.terminals[&id].cell {
+                screen.set_cell_size(cell.into());
+            }
             let replay_from =
                 if exact { h.saved_offset.saturating_sub(h.raw_offset).min(tail.len() as u64) as usize } else { 0 };
             // Through a relay, like live output, so requests the screen doesn't keep are seen.
@@ -270,7 +273,9 @@ impl Core {
             rec.title = screen.title();
             rec.win32_input = relay.win32_input;
             st.screens.insert(id, screen);
-            st.relays.remove(&id); // half a sequence from the old link must not prefix the new
+            // Half a sequence from the old link must not prefix the new: it is flushed.
+            relay.resume(&st.screens[&id]);
+            st.relays.insert(id, relay);
             rec.pid = Some(h.pid);
             rec.cols = h.cols;
             rec.rows = h.rows;
@@ -324,8 +329,9 @@ impl Core {
     /// Resize down and back so full-screen programs repaint.
     fn nudge(&self, terminals: Vec<(u32, u16, u16)>) {
         let send = |id, cols, rows| {
-            if let Some(link) = self.lock().link(id) {
-                link.send(&proto::json_frame(proto::RESIZE, id, &proto::Size { cols, rows }));
+            let st = self.lock();
+            if let Some((link, t)) = st.link(id).zip(st.reg.terminals.get(&id)) {
+                link.send(&proto::json_frame(proto::RESIZE, id, &t.grid(cols, rows)));
             }
         };
         for &(id, cols, rows) in &terminals {

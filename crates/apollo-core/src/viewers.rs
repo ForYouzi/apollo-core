@@ -9,6 +9,7 @@ use crate::wire::{self, Conn};
 use ghostty_vt::Rgb;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -26,6 +27,71 @@ pub struct Display {
     pub cursor: Option<String>,
     /// Cell size in pixels: `[width, height]`.
     pub cell: Option<[u32; 2]>,
+    /// Palette colors by index, `"0"` to `"255"`, as `#rrggbb`. Replaces the
+    /// palette given before; indexes not in it are core's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palette: Option<BTreeMap<String, String>>,
+    /// Whether the theme is light or dark. Without it, the background decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<Appearance>,
+    /// It shows kitty images, and so answers the program about them. While no
+    /// viewer does, core answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graphics: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Appearance {
+    Light,
+    Dark,
+}
+
+/// How a screen is painted on a viewer: as escape sequences, those with soft
+/// wraps kept (for a viewer at the terminal's own grid), or Ghostty's snapshot.
+const ANSI: usize = 0;
+const REFLOW: usize = 1;
+const SNAPSHOT: usize = 2;
+/// Added to a form: with the images too.
+const IMAGES: usize = 3;
+pub(crate) const FORMS: usize = 6;
+/// The bare screen in each of these forms, where someone needs it.
+pub(crate) type Screens = [Option<Bare>; FORMS];
+pub(crate) type Paints = [Option<Paint>; FORMS];
+
+pub(crate) struct Bare {
+    pub(crate) screen: Vec<u8>,
+    /// Those a snapshot leaves out; escape sequences have them in `screen`.
+    images: Vec<u8>,
+}
+
+/// What puts the whole screen on a viewer: a snapshot if it takes those, then bytes.
+pub(crate) struct Paint {
+    snapshot: Vec<u8>,
+    bytes: Vec<u8>,
+}
+
+impl Paint {
+    /// Whatever its size, which the terminal's scrollback setting bounds: it still flows by credit.
+    fn queue(&self, out: &mut wire::Outbox, channel: u32) {
+        out.paint(channel, wire::SNAPSHOT, &self.snapshot);
+        out.paint(channel, wire::DATA, &self.bytes);
+    }
+}
+
+/// None: no snapshot can be taken inside a sequence too long to replay.
+pub(crate) fn bare_screen(screen: &ghostty_vt::Terminal, form: usize, history: usize) -> Option<Bare> {
+    let (form, images) = (form % IMAGES, form >= IMAGES);
+    if form == SNAPSHOT {
+        let images = if images { crate::images::over(screen) } else { Vec::new() };
+        return Some(Bare { screen: screen.snapshot_at_ground()?, images });
+    }
+    let below = |alternate, history| {
+        if images { crate::images::below_text(screen, alternate, history) } else { Vec::new() }
+    };
+    let below = [below(false, history), if screen.alt_screen() { below(true, 0) } else { Vec::new() }];
+    let screen = screen.paint_over(history, form == REFLOW, [&below[0], &below[1]]);
+    Some(Bare { screen, images: Vec::new() })
 }
 
 pub struct Viewer {
@@ -36,6 +102,7 @@ pub struct Viewer {
     pub observe: bool,
     /// It applies the terminal's grid, so it hears of every change.
     size_control: bool,
+    snapshot: bool,
     leads: bool,
     size: (u16, u16),
     display: Display,
@@ -51,11 +118,14 @@ pub(crate) struct Facts {
     pub size: Option<proto::Size>,
 }
 
-pub(crate) type RecoveryPaints = [Option<Vec<u8>>; 2];
-
 impl Viewer {
-    pub(crate) fn paint_slot(&self) -> usize {
-        usize::from(self.size_control)
+    fn form(&self) -> usize {
+        let form = match (self.snapshot, self.size_control) {
+            (true, _) => SNAPSHOT,
+            (_, true) => REFLOW,
+            _ => ANSI,
+        };
+        if self.display.graphics == Some(true) { form + IMAGES } else { form }
     }
 
     fn size_notice(&self, cols: u16, rows: u16) -> [u8; 5] {
@@ -64,23 +134,36 @@ impl Viewer {
         [c0, c1, r0, r1, u8::from(self.leads)]
     }
 
-    pub(crate) fn recover_paint(&self, out: &mut wire::Outbox, cols: u16, rows: u16, paint: &[u8]) {
-        if self.size_control {
-            out.repaint(self.channel, &self.size_notice(cols, rows));
+    /// A paint in place of what is queued.
+    fn recover(&self, out: &mut wire::Outbox, (cols, rows): (u16, u16), paint: Option<&Paint>) {
+        let size = self.size_control.then(|| self.size_notice(cols, rows).to_vec());
+        out.drop_backlog(self.channel, size);
+        if let Some(paint) = paint {
+            paint.queue(out, self.channel);
         }
-        out.data(self.channel, paint);
     }
 }
 
 impl Display {
     /// Answer the program's color and cell-size queries with these facts.
     pub(crate) fn apply(&self, screen: &mut ghostty_vt::Terminal) {
-        screen.set_display(rgb(&self.fg), rgb(&self.bg), rgb(&self.cursor), self.cell.map(|[w, h]| (w, h)));
+        let palette: Vec<_> = self
+            .palette
+            .iter()
+            .flatten()
+            .filter_map(|(index, color)| index.parse().ok().zip(rgb(Some(color))))
+            .collect();
+        let dark = self.appearance.map(|a| a == Appearance::Dark);
+        let color = |hex: &Option<String>| rgb(hex.as_deref());
+        screen.set_display(color(&self.fg), color(&self.bg), color(&self.cursor), &palette, dark);
+        if let Some(cell) = self.cell {
+            screen.set_cell_size(cell.into());
+        }
     }
 }
 
-fn rgb(hex: &Option<String>) -> Option<Rgb> {
-    let hex = hex.as_deref()?.strip_prefix('#')?;
+fn rgb(hex: Option<&str>) -> Option<Rgb> {
+    let hex = hex?.strip_prefix('#')?;
     let n = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6)?;
     Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
 }
@@ -89,6 +172,8 @@ pub struct AttachRequest {
     pub caller: Option<u32>,
     pub observe: bool,
     pub size_control: bool,
+    /// It decodes our snapshots: paint with them.
+    pub snapshot: bool,
     pub history: usize,
     pub size: (u16, u16),
     pub display: Display,
@@ -153,6 +238,7 @@ impl Core {
             caller: req.caller,
             observe: req.observe,
             size_control: req.size_control,
+            snapshot: req.snapshot,
             leads: false,
             size: req.size,
             display: req.display,
@@ -162,16 +248,20 @@ impl Core {
         if claim {
             self.apply_size(&mut st, id, index);
         }
-        let paint = first_paint(&st, id, req.history, req.size_control);
+        let form = st.viewers[&id][index].form();
+        let paint = paint(&st, id, req.history, form);
         let t = &st.reg.terminals[&id];
         let (cols, rows) = (t.cols, t.rows);
-        let v = st.viewers[&id].last().unwrap();
+        let v = st.viewers.get_mut(&id).unwrap().last_mut().unwrap();
+        v.recovering |= paint.is_none();
         conn.with(|out| {
             out.open_paused(channel);
             if v.size_control {
                 out.size_marker(channel, &v.size_notice(cols, rows));
             }
-            out.data(channel, &paint);
+            if let Some(paint) = &paint {
+                paint.queue(out, channel);
+            }
         });
         Ok(channel)
     }
@@ -211,17 +301,17 @@ impl Core {
 
     /// Gives every viewer the screen as it is now, then `after`.
     pub(crate) fn repaint(&self, st: &mut State, id: u32, after: &[u8]) {
-        let mut paints = recovery_paints(st, id, st.viewers.get(&id).into_iter().flatten());
-        paints.iter_mut().flatten().for_each(|paint| paint.extend_from_slice(after));
-        let recovering = st.screens[&id].continuation().is_none();
+        let (mut paints, recovering) = paints(st, id, st.viewers.get(&id).into_iter().flatten());
+        paints.iter_mut().flatten().for_each(|paint| paint.bytes.extend(after));
         let t = &st.reg.terminals[&id];
-        let (cols, rows) = (t.cols, t.rows);
         for v in st.viewers.get_mut(&id).into_iter().flatten() {
             v.recovering = recovering;
-            let paint = paints[v.paint_slot()].as_deref().expect("painted for this viewer");
+            let paint = paints[v.form()].as_ref();
             v.conn.with(|out| {
-                if !out.data(v.channel, paint) {
-                    v.recover_paint(out, cols, rows, paint);
+                // A snapshot has the history too: nothing queued is still needed. Bytes
+                // follow what is queued, and count: many reads must not pile them up.
+                if v.snapshot || !paint.is_some_and(|p| out.data(v.channel, &p.bytes)) {
+                    v.recover(out, (t.cols, t.rows), paint);
                 }
             });
         }
@@ -245,12 +335,13 @@ impl Core {
         let Some(screen) = screens.get_mut(&id) else { return };
         let relay = relays.entry(id).or_default();
         relay.win32_input = terminal.as_ref().is_some_and(|t| t.win32_input);
-        let mut recovery_formats = [false; 2];
+        relay.viewer_answers = shows_images(viewers.get(&id));
+        let mut recovery_forms = [false; FORMS];
         for viewer in viewers.get(&id).into_iter().flatten().filter(|v| v.recovering) {
-            recovery_formats[viewer.paint_slot()] = true;
+            recovery_forms[viewer.form()] = true;
         }
-        let (out, recovered) = if recovery_formats.contains(&true) {
-            relay.feed_to_ground(screen, bytes, recovery_formats)
+        let (out, recovered) = if recovery_forms.contains(&true) {
+            relay.feed_to_ground(screen, bytes, recovery_forms)
         } else {
             (relay.feed(screen, bytes), None)
         };
@@ -259,7 +350,7 @@ impl Core {
         }
         relay.expect_answers(viewers.get_mut(&id).into_iter().flatten().filter(|v| !v.observe).map(|v| &mut v.answers));
         let viewers_here = viewers.get(&id);
-        let (replies, wait) = relay.take_replies(screen, answering(viewers_here), answering(viewers_here));
+        let (replies, wait) = relay.take_replies(screen, attached(viewers_here), attached(viewers_here));
         let replies = ordered_replies(gates.entry(id).or_default(), &replies);
         if let Some(link) = holder {
             link.input(id, &replies);
@@ -276,41 +367,36 @@ impl Core {
             t.win32_input = relay.win32_input;
             self.save(st);
         }
-        let recovered = recovered.map_or([None, None], |(at, paints)| {
-            paints.map(|paint| {
-                paint.map(|paint| {
-                    let mut paint = paint_state(st, id, paint);
-                    paint.extend_from_slice(&out[at..]);
-                    paint
-                })
-            })
+        let (at, recovered) = recovered.map_or((0, Paints::default()), |(at, screens)| {
+            let mut form = 0..;
+            (at, screens.map(|screen| form.next().zip(screen).map(|(form, screen)| with_state(st, id, form, screen))))
         });
         let mut behind = Vec::new();
         for (index, v) in st.viewers.get_mut(&id).into_iter().flatten().enumerate().filter(|_| !scrolling) {
-            let bytes = if v.recovering {
-                let Some(paint) = &recovered[v.paint_slot()] else { continue };
+            let (paint, bytes) = if v.recovering {
+                let Some(paint) = &recovered[v.form()] else { continue };
                 v.recovering = false;
-                paint
+                (Some(paint), &out[at..])
             } else {
-                &out
+                (None, &out[..])
             };
             v.conn.with(|ob| {
+                if let Some(paint) = paint {
+                    paint.queue(ob, v.channel);
+                }
                 if !ob.data(v.channel, bytes) {
                     behind.push(index);
                 }
             });
         }
         if !behind.is_empty() {
-            let paints = recovery_paints(st, id, behind.iter().map(|&index| &st.viewers[&id][index]));
-            let recovering = st.screens[&id].continuation().is_none();
+            let (paints, recovering) = paints(st, id, behind.iter().map(|&index| &st.viewers[&id][index]));
             let t = &st.reg.terminals[&id];
             let viewers = st.viewers.get_mut(&id).expect("viewers with queued output");
             for index in behind {
                 let v = &mut viewers[index];
                 v.recovering = recovering;
-                v.conn.with(|ob| {
-                    v.recover_paint(ob, t.cols, t.rows, paints[v.paint_slot()].as_deref().unwrap());
-                });
+                v.conn.with(|ob| v.recover(ob, (t.cols, t.rows), paints[v.form()].as_ref()));
             }
         }
         if full_screen && let Some(t) = st.reg.terminals.get_mut(&id) {
@@ -460,11 +546,28 @@ impl Core {
         v.display.bg = display.bg.or(v.display.bg.take());
         v.display.cursor = display.cursor.or(v.display.cursor.take());
         v.display.cell = display.cell.or(v.display.cell);
+        v.display.palette = display.palette.or(v.display.palette.take());
+        v.display.appearance = display.appearance.or(v.display.appearance);
+        let showed_images = v.display.graphics == Some(true);
+        v.display.graphics = display.graphics.or(v.display.graphics);
+        let shows_images_now = !showed_images && v.display.graphics == Some(true);
         if let Some(size) = size.filter(|s| s.cols > 0 && s.rows > 0) {
             v.size = (size.cols, size.rows);
         }
-        if v.leads {
+        let leads = v.leads;
+        if leads {
             self.apply_size(&mut st, id, index);
+        } else if display.graphics.is_some() {
+            self.answer_display_change(&mut st, id, false);
+        }
+        // It has seen none of the images so far.
+        if shows_images_now {
+            let v = &st.viewers[&id][index];
+            let (paints, recovering) = paints(&st, id, std::iter::once(v));
+            let size = (st.reg.terminals[&id].cols, st.reg.terminals[&id].rows);
+            let v = &mut st.viewers.get_mut(&id).expect("this viewer")[index];
+            v.recovering = recovering;
+            v.conn.with(|out| v.recover(out, size, paints[v.form()].as_ref()));
         }
     }
 
@@ -517,6 +620,7 @@ impl Core {
         let resized = screen.size() != (cols, rows);
         let old_cell = screen.cell_size();
         viewers[leader].display.apply(screen);
+        let cell = viewers[leader].display.cell;
         let cell_changed = old_cell != screen.cell_size();
         if resized {
             screen.resize(cols, rows);
@@ -535,12 +639,22 @@ impl Core {
         if valid_size {
             rec.sized = true;
         }
+        let cell = cell.or(rec.cell);
+        let pixels_changed = cell != rec.cell && !crate::platform::CONPTY;
+        rec.cell = cell;
+        if pixels_changed {
+            self.save_soon();
+        }
+        if resized || pixels_changed {
+            let grid = st.reg.terminals[&id].grid(cols, rows);
+            if let Some(link) = st.link(id) {
+                link.send(&proto::json_frame(proto::RESIZE, id, &grid));
+            }
+        }
         if resized {
+            let rec = st.reg.terminals.get_mut(&id).expect("live terminal");
             rec.cols = cols;
             rec.rows = rows;
-            if let Some(link) = st.link(id) {
-                link.send(&proto::json_frame(proto::RESIZE, id, &proto::Size { cols, rows }));
-            }
             if !first_size {
                 self.save_soon();
             }
@@ -552,17 +666,35 @@ impl Core {
         self.answer_display_change(st, id, report_geometry);
     }
 
+    /// The program ended: nothing later brings a snapshot that still waits for
+    /// the end of an unfinished sequence.
+    pub(crate) fn queue_last_paints(&self, st: &mut State, id: u32) {
+        if let Some(screen) = st.screens.get_mut(&id).filter(|s| s.continuation().is_none()) {
+            screen.write(b"\x18");
+        }
+        let waits = |v: &Viewer| v.snapshot && v.recovering;
+        let (paints, _) = paints(st, id, st.viewers.get(&id).into_iter().flatten().filter(|v| waits(v)));
+        for v in st.viewers.get_mut(&id).into_iter().flatten().filter(|v| waits(v)) {
+            v.recovering = false;
+            if let Some(paint) = &paints[v.form()] {
+                v.conn.with(|out| paint.queue(out, v.channel));
+            }
+        }
+    }
+
     fn answer_display_change(&self, st: &mut State, id: u32, report_geometry: bool) {
-        let answering = answering(st.viewers.get(&id));
+        let attached = attached(st.viewers.get(&id));
+        let viewer_answers = shows_images(st.viewers.get(&id));
         let State { screens, relays, gates, .. } = st;
         let Some(screen) = screens.get_mut(&id) else { return };
         let relay = relays.entry(id).or_default();
         let gate = gates.entry(id).or_default();
-        // When the last viewer leaves, release the replies that were already waiting together.
-        let mut now = if answering { Vec::new() } else { gate.viewer(&relay.end_wait(), false) };
+        relay.viewer_answers = viewer_answers;
+        // When the last viewer that shows images leaves, release the replies that were already waiting together.
+        let mut now = if viewer_answers { Vec::new() } else { gate.viewer(&relay.end_wait(), false) };
         // Display changes can notify an idle program, even without a resize or output.
         // In order behind a viewer's image answer; only output begins a wait.
-        let (mut replies, _) = relay.take_replies(screen, answering, false);
+        let (mut replies, _) = relay.take_replies(screen, attached, false);
         if report_geometry && screen.dec_mode(2048) {
             relay.geometry_owed = false;
             let (cols, rows) = screen.size();
@@ -595,34 +727,55 @@ fn ordered_replies(gate: &mut crate::input::Gate, replies: &[u8]) -> Vec<u8> {
     now
 }
 
-/// Whether a viewer could answer an image: observers' replies never reach the program.
-fn answering(viewers: Option<&Vec<Viewer>>) -> bool {
+/// Whether a viewer could answer the program: observers' replies never reach it.
+fn attached(viewers: Option<&Vec<Viewer>>) -> bool {
     viewers.is_some_and(|vs| vs.iter().any(|v| !v.observe))
 }
 
-pub(crate) fn recovery_paints<'a>(st: &State, id: u32, viewers: impl Iterator<Item = &'a Viewer>) -> RecoveryPaints {
-    let mut paints = [None, None];
-    for viewer in viewers {
-        paints[viewer.paint_slot()].get_or_insert_with(|| first_paint(st, id, 0, viewer.size_control));
+fn shows_images(viewers: Option<&Vec<Viewer>>) -> bool {
+    viewers.is_some_and(|vs| vs.iter().any(|v| !v.observe && v.display.graphics == Some(true)))
+}
+
+/// The paints these viewers need, without history except in a snapshot; and
+/// whether they must skip the rest of a sequence too long to replay.
+fn paints<'a>(st: &State, id: u32, viewers: impl Iterator<Item = &'a Viewer>) -> (Paints, bool) {
+    let mut paints = Paints::default();
+    for form in viewers.map(Viewer::form) {
+        if paints[form].is_none() {
+            paints[form] = paint(st, id, 0, form);
+        }
     }
-    paints
+    (paints, st.screens.get(&id).is_some_and(|s| s.continuation().is_none()))
+}
+
+/// The screen with its state, then the start of a sequence that live bytes finish.
+fn paint(st: &State, id: u32, history: usize, form: usize) -> Option<Paint> {
+    #[cfg(test)]
+    tests::PAINTS.with(|n| n.set(n.get() + 1));
+    let screen = &st.screens[&id];
+    let mut paint = with_state(st, id, form, bare_screen(screen, form, history)?);
+    paint.bytes.extend(match st.relays.get(&id) {
+        Some(relay) => relay.continuation(screen),
+        None => screen.continuation().unwrap_or_default(),
+    });
+    Some(paint)
+}
+
+fn with_state(st: &State, id: u32, form: usize, Bare { screen, images }: Bare) -> Paint {
+    if form % IMAGES != SNAPSHOT {
+        return Paint { snapshot: Vec::new(), bytes: paint_state(st, id, screen) };
+    }
+    let mut snapshot = (screen.len() as u32).to_le_bytes().to_vec();
+    snapshot.extend(screen);
+    let mut bytes = paint_state(st, id, Vec::new());
+    bytes.extend(images);
+    Paint { snapshot, bytes }
 }
 
 /// The screen, then the latest 7501 report of every record and whether the
 /// program wants win32 key events (both pass through to viewers, so a new one
 /// must see them too; a viewer repainted after falling behind gets the mode
 /// either way).
-fn first_paint(st: &State, id: u32, history: usize, size_control: bool) -> Vec<u8> {
-    #[cfg(test)]
-    tests::PAINTS.with(|n| n.set(n.get() + 1));
-    let screen = &st.screens[&id];
-    let mut paint = paint_state(st, id, screen.paint_with_reflow(history, size_control));
-    if let Some(continuation) = screen.continuation() {
-        paint.extend(continuation);
-    }
-    paint
-}
-
 fn paint_state(st: &State, id: u32, screen: Vec<u8>) -> Vec<u8> {
     // A backlog may have ended in any parser state, not at an escape boundary.
     let mut paint = vec![0x18];

@@ -295,6 +295,7 @@ async fn hello(core: Ctx<'_>, p: HelloParams) -> Result<HelloResult, RpcError> {
         framed: p.framed,
         methods: METHOD_NAMES.iter().map(|m| m.to_string()).collect(),
         features: FEATURES.iter().map(|m| m.to_string()).collect(),
+        codec: ghostty_vt::snapshot_codec().into(),
         login_session: core.login_session,
         keeps_running_after_logout,
         logout_linger_user,
@@ -499,17 +500,26 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
     };
     let id = resolve(core, &p.terminal)?;
     let size_control = !p.observe || p.size_control;
+    let snapshot =
+        p.paint == PaintFormat::Snapshot && p.codec.as_deref().is_some_and(|c| c == ghostty_vt::snapshot_codec());
     let req = crate::viewers::AttachRequest {
         caller: p.caller.as_deref().and_then(crate::terminals::parse_id),
         observe: p.observe,
         size_control,
+        snapshot,
         history: p.history,
         size: (p.cols, p.rows),
         display: p.display,
         resumed: p.resumed,
     };
     let channel = core.attach(conn, id, req)?;
-    Ok(AttachResult { channel, terminal: Public(record(core, id)?), size_control, automatic_input: true })
+    Ok(AttachResult {
+        channel,
+        terminal: Public(record(core, id)?),
+        size_control,
+        automatic_input: true,
+        paint: if snapshot { PaintFormat::Snapshot } else { PaintFormat::Ansi },
+    })
 }
 
 async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendResult, RpcError> {

@@ -64,6 +64,7 @@ most 16 MiB.
 | 5 | FACTS | viewer → core: JSON display facts (`Display` in the schema) |
 | 6 | AUTOMATIC_INPUT | viewer → core: terminal-generated reply bytes, not human activity |
 | 7 | SIZE_CONTROL | core → viewer: u16 LE cols, u16 LE rows, u8 flags (bit 0 means this viewer leads) |
+| 8 | SNAPSHOT | core → viewer: the next piece of a terminal snapshot; all pieces joined are its u32 LE length and its bytes |
 
 Channel 0 carries JSON-RPC both ways. Calls on it run side by side.
 
@@ -78,13 +79,114 @@ keys: a viewer that honors 9001 sends key events in that format itself.
 The viewer sends keys as DATA on the same channel, and RESIZE,
 FOCUS and FACTS as it changes. An active attach, typing, a resize or gaining
 focus claims control of the grid and display facts. Detaching leaves the
-applied grid and display facts in place. If the leader leaves, control stays
+applied grid and display facts in place. `display.cell` also gives the terminal
+its size in pixels: programs read cell size × grid from `TIOCGWINSZ`, and get
+`SIGWINCH` when only the cell size changes. It is 0 until a viewer or
+`terminal.run` gives a cell size. Windows has no such size. If the leader leaves, control stays
 vacant until another viewer claims it. Observers never type or resize.
 Automatic query answers (including mode 2048 reports, kitty graphics and XTGETTCAP
 replies) use AUTOMATIC_INPUT, not DATA. These replies do not take size/display ownership
 or reset the human quiet period. They follow the same input serialization as DATA.
 Tag replies at their source, never by inspecting their bytes; arbitrary splits are valid.
 Relays preserve the tag.
+
+### Display facts
+
+`display` in attach, and FACTS later, say what the viewer's own terminal looks
+like. Core answers the program's queries with the facts of the leading viewer.
+Send only what changed: a field left out keeps its value.
+
+| field | value | answers |
+|---|---|---|
+| `fg`, `bg`, `cursor` | `#rrggbb` | OSC 10, 11 and 12 |
+| `palette` | an object of index `"0"` to `"255"` → `#rrggbb` | OSC 4 |
+| `appearance` | `"light"` or `"dark"` | `CSI ? 996 n` |
+| `cell` | `[width, height]` in pixels | `CSI 14 t`, `CSI 16 t`, `TIOCGWINSZ` |
+| `graphics` | `true`: the viewer shows kitty images | who answers graphics commands |
+
+A `palette` replaces the one before it. Indexes it leaves out, and a leader
+without a palette, get core's defaults. Without `appearance`, the background
+decides. A leader that gives no `fg`, `bg`, `cursor` or `cell` keeps what the
+one before gave. When any color or the appearance changes, a program that set
+mode 2031 gets `CSI ? 997 ; 1 n` (dark) or `CSI ? 997 ; 2 n` (light).
+
+### Images
+
+Kitty graphics commands pass through to every viewer. The program gets one
+answer to each:
+
+- A viewer that said `graphics: true` answers. Send its answers as
+  AUTOMATIC_INPUT. The first one counts, and later ones are dropped.
+- With no such viewer attached, core's own terminal answers, before it answers
+  the `CSI c` that programs send behind the query. So a program that starts
+  with nobody attached learns that images work. Answers of other viewers are
+  dropped.
+
+An image given as a file or as shared memory (`t=f`, `t=t`, `t=s`) is on the
+program's machine, not the viewer's. No viewer gets such a command, on any
+machine, and core answers `EINVAL: unsupported medium`. Programs that ask first
+then send the data itself. `apc attach` asks the terminal it runs in whether it
+shows images.
+
+Core keeps the images that are on the screen or in its history, and sends them
+with each paint to viewers that said `graphics: true`. They are ordinary kitty
+commands with `q=2`, so nothing answers them: each image is sent once (`a=t`,
+decoded pixels), then placed (`a=p`) with its placement ID, size, crop, offset
+and z-index, or as a Unicode placeholder. A viewer that says `graphics: true`
+later in FACTS gets a new paint with them. They use credit and don't count as
+falling behind.
+
+- Core keeps 64 MiB of decoded pixels per terminal. Images without a placement
+  go first, then the oldest.
+- An image goes when the program deletes it, or when its row leaves the history.
+  A planned restart keeps the images.
+- With `paint: "ansi"`, images above the `history` lines aren't sent. That paint
+  begins by deleting the images on the viewer's screen (`a=d`).
+- An image in the history is placed relative to an invisible one-pixel image at
+  the top left of the screen (`P=`, `Q=`, `H=`, `V=`), as nothing else can place
+  it there. When a program deletes all images on the screen, that viewer loses
+  those in its history too.
+- An image gets its ID, not its number (`I=`). An animation is its current frame.
+
+### Snapshot paints
+
+A client with its own `libghostty-vt` can get the whole terminal instead of
+escape sequences: text with all its history, link targets, modes, both screens
+and the keyboard stack. Attach with `paint: "snapshot"` and `codec`, the
+snapshots the client can decode.
+
+`codec` is Ghostty's snapshot version, `-`, and the full Ghostty commit the
+client was built from. `hello` publishes core's as `codec`. The two must be
+equal, because the version alone promises nothing between commits. For
+`box/t7`, the core on `box` compares. The attach reply says what the viewer
+gets: `paint: "snapshot"`, or `paint: "ansi"` for escape sequences. A different
+or missing `codec` never makes attach fail.
+
+The snapshot comes in SNAPSHOT frames, at most 16 KiB each:
+
+1. Join their payloads. The first four bytes are the length (u32 LE) of the
+   snapshot that follows them. They can be split between frames.
+2. When that many bytes are there, decode them into a new terminal that
+   replaces the old one. One frame never holds parts of two snapshots.
+3. If another kind of frame arrives on the channel before the end, the
+   snapshot was cut short. Drop what came of it. This happens when the line to
+   another machine is lost.
+
+DATA follows: win32-input-mode, the status reports, the start of a sequence the
+program has not finished, then the live bytes from exactly that point. The
+snapshot itself never ends inside a sequence. With `size_control`, the size
+notice comes before the snapshot.
+
+SNAPSHOT bytes use credit like DATA: send CREDIT for the whole payload. A
+snapshot does not count as falling behind, whatever its size. `history` is
+ignored. The colors in it are the ones core answers queries with, so set your
+own defaults after decoding. Images follow as DATA (see [Images](#images)).
+
+A viewer that fell behind or was reconnected gets a new snapshot. If the
+terminal is inside a sequence too long to replay (over 64 KiB, like an image),
+the snapshot waits for the end of that sequence. After a reconnect to a machine
+whose core changed, the paint can be escape sequences instead; those come as
+DATA.
 
 ### Ordered size control
 
@@ -121,7 +223,9 @@ the same geometry. Viewers suppress their locally generated mode 2048 replies.
 
 A stream starts with 256 KiB of credit. The viewer sends
 CREDIT for the bytes it has written out. A viewer that falls more than
-4 MiB behind gets a fresh repaint instead of the backlog. A stalled stream
+4 MiB behind gets a fresh repaint instead of the backlog. Only live bytes count:
+a paint arrives whole whatever its size, and one partly sent is finished before
+the repaint. The scrollback setting bounds its size. A stalled stream
 never blocks channel 0 or other streams.
 
 A viewer detaches by sending CLOSE. The core discards queued output and

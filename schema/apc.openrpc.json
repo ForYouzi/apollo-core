@@ -1,6 +1,13 @@
 {
   "components": {
     "schemas": {
+      "Appearance": {
+        "enum": [
+          "light",
+          "dark"
+        ],
+        "type": "string"
+      },
       "AttachResult": {
         "properties": {
           "automatic_input": {
@@ -12,6 +19,10 @@
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
+          },
+          "paint": {
+            "$ref": "#/components/schemas/PaintFormat",
+            "description": "The paint it gets: `ansi` when `codec` isn't the one of the terminal's core."
           },
           "size_control": {
             "description": "SIZE_CONTROL (kind 7) announces the grid, in order with DATA.",
@@ -25,7 +36,8 @@
           "channel",
           "terminal",
           "automatic_input",
-          "size_control"
+          "size_control",
+          "paint"
         ],
         "type": "object"
       },
@@ -68,6 +80,17 @@
       "Display": {
         "description": "What a viewer's own terminal looks like, reported by the client.",
         "properties": {
+          "appearance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Appearance"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the theme is light or dark. Without it, the background decides."
+          },
           "bg": {
             "description": "Default background as `#rrggbb`.",
             "type": [
@@ -100,6 +123,23 @@
             "description": "Default foreground as `#rrggbb`.",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "graphics": {
+            "description": "It shows kitty images, and so answers the program about them. While no\nviewer does, core answers.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "palette": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Palette colors by index, `\"0\"` to `\"255\"`, as `#rrggbb`. Replaces the\npalette given before; indexes not in it are core's own.",
+            "type": [
+              "object",
               "null"
             ]
           }
@@ -385,6 +425,10 @@
       },
       "HelloResult": {
         "properties": {
+          "codec": {
+            "description": "The terminal snapshots this core sends: Ghostty's snapshot version, `-`,\nthe Ghostty commit. See `codec` in `terminal.attach`.",
+            "type": "string"
+          },
           "core": {
             "$ref": "#/components/schemas/CoreInfo"
           },
@@ -450,7 +494,8 @@
           "core",
           "framed",
           "methods",
-          "features"
+          "features",
+          "codec"
         ],
         "type": "object"
       },
@@ -1243,6 +1288,21 @@
           "joined"
         ],
         "type": "object"
+      },
+      "PaintFormat": {
+        "description": "How a viewer is sent the whole screen: when it attaches, when it fell too far behind, and when it is back.",
+        "oneOf": [
+          {
+            "const": "ansi",
+            "description": "Escape sequences: the screen, and `history` lines above it at the start.",
+            "type": "string"
+          },
+          {
+            "const": "snapshot",
+            "description": "SNAPSHOT frames (kind 8): Ghostty's binary snapshot with the whole history.",
+            "type": "string"
+          }
+        ]
       },
       "PendingInviteSummary": {
         "properties": {
@@ -4093,6 +4153,19 @@
           }
         },
         {
+          "description": "The snapshots this viewer decodes, written like `codec` in `hello`. Any other than core's gets `ansi`.",
+          "name": "codec",
+          "required": false,
+          "schema": {
+            "default": null,
+            "description": "The snapshots this viewer decodes, written like `codec` in `hello`. Any other than core's gets `ansi`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
           "description": "The viewer's size in cells.",
           "name": "cols",
           "required": true,
@@ -4120,12 +4193,12 @@
           }
         },
         {
-          "description": "Scrollback lines to show first (main screen only).",
+          "description": "Scrollback lines to show first (main screen only). A snapshot has them all.",
           "name": "history",
           "required": false,
           "schema": {
             "default": 0,
-            "description": "Scrollback lines to show first (main screen only).",
+            "description": "Scrollback lines to show first (main screen only). A snapshot has them all.",
             "format": "uint",
             "minimum": 0,
             "type": "integer"
@@ -4139,6 +4212,16 @@
             "default": false,
             "description": "Watch only: never type or resize.",
             "type": "boolean"
+          }
+        },
+        {
+          "description": "The paint wanted. `snapshot` also needs `codec`.",
+          "name": "paint",
+          "required": false,
+          "schema": {
+            "$ref": "#/components/schemas/PaintFormat",
+            "default": "ansi",
+            "description": "The paint wanted. `snapshot` also needs `codec`."
           }
         },
         {

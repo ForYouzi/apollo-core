@@ -134,10 +134,12 @@ impl Core {
             t.submit = None;
             t.stop = None;
             t.paste_gap_ms = None;
-            let spawn = proto::Spawn { argv, env, cwd, cols: t.cols, rows: t.rows };
+            let proto::Size { cols, rows, xpixel, ypixel } = t.grid(t.cols, t.rows);
+            let spawn = proto::Spawn { argv, env, cwd, cols, rows, xpixel, ypixel };
             let identity = t.identity.clone();
+            let cell = t.cell;
             if !restore_screen {
-                let _ = std::fs::remove_file(self.snapshot_path(id));
+                self.forget_saved_screen(id);
             }
             let history = self.history_bytes(&st, id);
             // A retry after a failed spawn keeps the screen the first try built.
@@ -155,6 +157,9 @@ impl Core {
                 screen
             });
             screen.set_xtversion(&identity);
+            if let Some(cell) = cell {
+                screen.set_cell_size(cell.into());
+            }
             st.screens.insert(id, screen);
             if !resuming {
                 st.afar_notes.remove(&id);

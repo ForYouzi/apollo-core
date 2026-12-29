@@ -4,10 +4,22 @@ use std::ffi::c_void;
 use std::ptr;
 
 mod clear;
+mod images;
 mod styled;
+pub use images::{Image, Placement};
 
 /// The version from the vendored Ghostty manifest.
 pub const VERSION: &str = env!("GHOSTTY_VERSION");
+
+/// What can decode this build's snapshots: their format version, and the
+/// Ghostty commit, as the version alone promises nothing between commits.
+pub fn snapshot_codec() -> &'static str {
+    static CODEC: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CODEC.get_or_init(|| {
+        let blank = Terminal::new(1, 1, 0).snapshot().expect("a blank terminal has a snapshot");
+        format!("{}-{}", u16::from_le_bytes([blank[8], blank[9]]), env!("GHOSTTY_COMMIT"))
+    })
+}
 
 mod ffi {
     use std::ffi::c_void;
@@ -52,12 +64,16 @@ mod ffi {
     pub const OPT_COLOR_FOREGROUND: i32 = 11;
     pub const OPT_COLOR_BACKGROUND: i32 = 12;
     pub const OPT_COLOR_CURSOR: i32 = 13;
+    pub const OPT_COLOR_PALETTE: i32 = 14;
+    pub const OPT_KITTY_IMAGE_STORAGE_LIMIT: i32 = 15;
     pub const OPT_SCROLLBACK_MAX_BYTES: i32 = 27;
     pub const OPT_CONTINUATION_MAX_BYTES: i32 = 31;
     pub const OPT_MODE_DEFAULT: i32 = 33;
     pub const DATA_COLS: i32 = 1;
     pub const DATA_ROWS: i32 = 2;
+    pub const DATA_CURSOR_X: i32 = 3;
     pub const DATA_CURSOR_Y: i32 = 4;
+    pub const DATA_CURSOR_PENDING_WRAP: i32 = 5;
     pub const DATA_ACTIVE_SCREEN: i32 = 6;
     pub const DATA_SCROLLBAR: i32 = 9;
     pub const DATA_TITLE: i32 = 12;
@@ -65,6 +81,7 @@ mod ffi {
     pub const DATA_COLOR_FOREGROUND_DEFAULT: i32 = 22;
     pub const DATA_COLOR_BACKGROUND_DEFAULT: i32 = 23;
     pub const DATA_COLOR_CURSOR_DEFAULT: i32 = 24;
+    pub const DATA_COLOR_PALETTE_DEFAULT: i32 = 25;
     pub const DATA_MODE: i32 = 37;
     pub const DATA_VT_GROUND: i32 = 38;
     pub const ROW_WRAP: i32 = 1;
@@ -428,10 +445,12 @@ impl Terminal {
         let term = Terminal { raw, hooks };
         let ud: *const Hooks = &*term.hooks;
         let continuation = CONTINUATION_MAX_BYTES;
+        let image_bytes = images::LIMIT;
         unsafe {
             let set = |opt, value: *const c_void| ffi::ghostty_terminal_set(raw, opt, value);
             set(ffi::OPT_SCROLLBACK_MAX_BYTES, (&raw const scrollback_bytes).cast());
             set(ffi::OPT_CONTINUATION_MAX_BYTES, (&raw const continuation).cast());
+            set(ffi::OPT_KITTY_IMAGE_STORAGE_LIMIT, (&raw const image_bytes).cast());
             // On from the start, as in Ghostty and the app: VS16 makes ✍️ two cells wide.
             let cluster = ffi::ModeConfig { mode: 2027, value: true };
             set(ffi::OPT_MODE_DEFAULT, (&raw const cluster).cast());
@@ -445,12 +464,14 @@ impl Terminal {
             set(ffi::OPT_TITLE_CHANGED, on_title_changed as *const c_void);
         }
         let mut term = term;
-        term.set_display(Some(DEFAULT_FG), Some(DEFAULT_BG), Some(DEFAULT_FG), None);
+        term.set_display(Some(DEFAULT_FG), Some(DEFAULT_BG), Some(DEFAULT_FG), &[], None);
+        term.set_pixels();
         term
     }
 
     pub fn write(&mut self, bytes: &[u8]) {
         unsafe { ffi::ghostty_terminal_vt_write(self.raw, bytes.as_ptr(), bytes.len()) }
+        self.trim_images();
     }
 
     /// Bytes that reconstruct the unfinished parser state; unavailable past the tracking limit.
@@ -464,6 +485,7 @@ impl Terminal {
         let rc = unsafe {
             ffi::ghostty_terminal_vt_write_until_ground(self.raw, bytes.as_ptr(), bytes.len(), &mut consumed)
         };
+        self.trim_images();
         (rc == ffi::SUCCESS).then_some(consumed)
     }
 
@@ -589,10 +611,45 @@ impl Terminal {
         self.hooks.xtversion = version.to_string();
     }
 
-    /// Display facts from a viewer: default colors and cell size in pixels.
-    /// `None` keeps what was known before. Changed colors queue a mode 2031 report
-    /// for subscribers, even within the same light/dark scheme (they may re-query).
-    pub fn set_display(&mut self, fg: Option<Rgb>, bg: Option<Rgb>, cursor: Option<Rgb>, cell: Option<(u32, u32)>) {
+    /// A viewer's cell size in pixels.
+    pub fn set_cell_size(&mut self, cell: (u32, u32)) {
+        if std::mem::replace(&mut self.hooks.cell, cell) != cell {
+            self.set_pixels();
+        }
+    }
+
+    /// Images cover, and move the cursor by, as many cells as their pixels need.
+    fn set_pixels(&mut self) {
+        let (cols, rows) = self.size();
+        let keep = self.pending_responses();
+        self.resize(cols, rows);
+        self.drop_responses_after(keep); // the grid is as it was
+    }
+
+    fn color(&self, data: i32) -> Option<Rgb> {
+        let mut rgb: Rgb = [0; 3];
+        let rc = unsafe { ffi::ghostty_terminal_get(self.raw, data, rgb.as_mut_ptr().cast()) };
+        (rc == ffi::SUCCESS).then_some(rgb)
+    }
+
+    fn default_palette(&self) -> [Rgb; 256] {
+        let mut palette = [[0; 3]; 256];
+        unsafe { ffi::ghostty_terminal_get(self.raw, ffi::DATA_COLOR_PALETTE_DEFAULT, palette.as_mut_ptr().cast()) };
+        palette
+    }
+
+    /// Default colors from a viewer; `None` keeps the one known before. Colors
+    /// not in `palette` are Ghostty's, and without `dark` the background decides.
+    /// Changed colors queue a mode 2031 report for subscribers, even within the
+    /// same light/dark scheme (they may re-query).
+    pub fn set_display(
+        &mut self,
+        fg: Option<Rgb>,
+        bg: Option<Rgb>,
+        cursor: Option<Rgb>,
+        palette: &[(u8, Rgb)],
+        dark: Option<bool>,
+    ) {
         let mut changed = false;
         for (opt, data, rgb) in [
             (ffi::OPT_COLOR_FOREGROUND, ffi::DATA_COLOR_FOREGROUND_DEFAULT, fg),
@@ -600,18 +657,25 @@ impl Terminal {
             (ffi::OPT_COLOR_CURSOR, ffi::DATA_COLOR_CURSOR_DEFAULT, cursor),
         ] {
             if let Some(c) = rgb {
-                let mut old: Rgb = [0; 3];
-                let rc = unsafe { ffi::ghostty_terminal_get(self.raw, data, old.as_mut_ptr().cast()) };
-                changed |= rc != ffi::SUCCESS || old != c;
+                changed |= self.color(data) != Some(c);
                 unsafe { ffi::ghostty_terminal_set(self.raw, opt, c.as_ptr().cast()) };
             }
         }
-        if let Some([r, g, b]) = bg {
-            self.hooks.dark = (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000 < 128;
+        let old = self.default_palette();
+        unsafe { ffi::ghostty_terminal_set(self.raw, ffi::OPT_COLOR_PALETTE, ptr::null()) };
+        if !palette.is_empty() {
+            let mut colors = self.default_palette();
+            for &(index, rgb) in palette {
+                colors[usize::from(index)] = rgb;
+            }
+            unsafe { ffi::ghostty_terminal_set(self.raw, ffi::OPT_COLOR_PALETTE, colors.as_ptr().cast()) };
         }
-        if let Some(cell) = cell {
-            self.hooks.cell = cell;
-        }
+        changed |= self.default_palette() != old;
+        let dark = dark.unwrap_or_else(|| {
+            let [r, g, b] = self.color(ffi::DATA_COLOR_BACKGROUND_DEFAULT).unwrap_or(DEFAULT_BG).map(u32::from);
+            (r * 299 + g * 587 + b * 114) / 1000 < 128
+        });
+        changed |= std::mem::replace(&mut self.hooks.dark, dark) != dark;
         if changed && self.dec_mode(2031) {
             let mut buf = [0u8; 16];
             let mut len = 0;
@@ -640,6 +704,17 @@ impl Terminal {
             ffi::ghostty_terminal_get(self.raw, ffi::DATA_ROWS, (&raw mut rows).cast());
         }
         (cols, rows)
+    }
+
+    /// The cursor's column and row from 0, and whether the next character wraps first.
+    pub fn cursor(&self) -> (u16, u16, bool) {
+        let (mut x, mut y, mut wraps) = (0u16, 0u16, false);
+        unsafe {
+            ffi::ghostty_terminal_get(self.raw, ffi::DATA_CURSOR_X, (&raw mut x).cast());
+            ffi::ghostty_terminal_get(self.raw, ffi::DATA_CURSOR_Y, (&raw mut y).cast());
+            ffi::ghostty_terminal_get(self.raw, ffi::DATA_CURSOR_PENDING_WRAP, (&raw mut wraps).cast());
+        }
+        (x, y, wraps)
     }
 
     pub fn alt_screen(&self) -> bool {
@@ -767,6 +842,12 @@ impl Terminal {
 
     /// Preserve soft wraps for a viewer that paints at the source grid.
     pub fn paint_with_reflow(&self, history: usize, reflow: bool) -> Vec<u8> {
+        self.paint_over(history, reflow, [&[], &[]])
+    }
+
+    /// `below` goes under the text of the primary and of the alternate screen,
+    /// once the history has scrolled up. It must leave the cursor in the top left cell.
+    pub fn paint_over(&self, history: usize, reflow: bool, below: [&[u8]; 2]) -> Vec<u8> {
         let (cols, rows) = self.size();
         let last = (cols.saturating_sub(1), rows.saturating_sub(1) as u32);
         // A soft reset leaves mouse, focus, paste, sync and key modes alone: turn
@@ -787,7 +868,7 @@ impl Terminal {
             && let Some(mut primary) = Self::restore(&snapshot, usize::MAX)
         {
             primary.write(b"\x18\x1b[?1049l");
-            out = primary.paint_with_reflow(history, reflow);
+            out = primary.paint_over(history, reflow, below);
         }
         let available = self.history_rows();
         if available > 0 && !self.alt_screen() {
@@ -823,7 +904,7 @@ impl Terminal {
                         out.extend_from_slice(&b"\n".repeat(rows.saturating_sub(1) as usize));
                         out.extend(b"\x1b[H");
                     } else {
-                        out.extend_from_slice(&b"\n".repeat(rows as usize + 1));
+                        out.extend_from_slice(&b"\n".repeat(rows as usize));
                         out.extend(b"\x1b[H\x1b[2J");
                     }
                 }
@@ -836,6 +917,7 @@ impl Terminal {
                 out.extend(b"\x1b[?7h");
             }
         }
+        out.extend(below[usize::from(self.alt_screen())]);
         if let Some(sel) = self.select(ffi::POINT_ACTIVE, (0, 0), last) {
             let screen = self.format_with(ffi::FORMAT_VT, Some(&sel), true, reflow);
             // Alternate-screen aliases can disagree with the active screen. Replay
@@ -882,6 +964,16 @@ impl Terminal {
         alloc_call(|out, len| unsafe { ffi::ghostty_snapshot_encode_alloc(self.raw, ptr::null(), out, len) })
     }
 
+    /// The snapshot as if the parser were between two sequences, for a viewer
+    /// that gets other bytes before `continuation`.
+    pub fn snapshot_at_ground(&self) -> Option<Vec<u8>> {
+        let mut bytes = self.snapshot()?;
+        let unfinished = continuation_record(&bytes)?;
+        let blank = Terminal::new(1, 1, 0).snapshot()?;
+        bytes.splice(unfinished, blank[continuation_record(&blank)?].iter().copied());
+        Some(bytes)
+    }
+
     /// Restores a snapshot; `None` if it doesn't decode (e.g. another Ghostty version).
     pub fn restore(bytes: &[u8], scrollback_bytes: usize) -> Option<Terminal> {
         let mut d = ptr::null_mut();
@@ -911,6 +1003,21 @@ fn row_flag(grid: &ffi::GridRef, flag: i32) -> bool {
         ffi::ghostty_grid_ref_row(grid, &mut row) == ffi::SUCCESS
             && ffi::ghostty_row_get(row, flag, (&raw mut set).cast()) == ffi::SUCCESS
             && set
+    }
+}
+
+/// Where a snapshot holds the unfinished sequence. After a ten-byte envelope,
+/// records are `[tag u16][length u32][checksum u32][payload]`, each on its own.
+fn continuation_record(snapshot: &[u8]) -> Option<std::ops::Range<usize>> {
+    const CONTINUATION: [u8; 2] = 7u16.to_le_bytes();
+    let mut at = 10;
+    loop {
+        let header = snapshot.get(at..at + 10)?;
+        let end = at + 10 + u32::from_le_bytes(header[2..6].try_into().unwrap()) as usize;
+        if header[..2] == CONTINUATION {
+            return Some(at..end);
+        }
+        at = end;
     }
 }
 

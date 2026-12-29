@@ -75,6 +75,11 @@ pub struct Viewer {
     pub raw: Vec<u8>,
     pub closed: Option<Value>,
     pub leads: Option<bool>,
+    /// What `terminal.attach` answered.
+    pub attached: Value,
+    /// The snapshot arriving now, and how many arrived whole.
+    pub snapshot: Vec<u8>,
+    pub snapshots: usize,
     /// Send credit back as bytes arrive (a well-behaved viewer).
     pub credit: bool,
 }
@@ -87,22 +92,50 @@ impl Viewer {
         let reply = conn.call("terminal.attach", params);
         let channel = reply["result"]["channel"].as_u64().unwrap_or_else(|| panic!("{reply}")) as u32;
         let screen = ghostty_vt::Terminal::new(cols, rows, 1 << 20);
-        Viewer { conn, channel, screen, received: 0, raw: Vec::new(), closed: None, leads: None, credit: true }
+        Viewer {
+            conn,
+            channel,
+            screen,
+            received: 0,
+            raw: Vec::new(),
+            closed: None,
+            leads: None,
+            attached: reply["result"].clone(),
+            snapshot: Vec::new(),
+            snapshots: 0,
+            credit: true,
+        }
     }
 
     fn take(&mut self, (channel, kind, payload): Frame) {
         if channel != self.channel {
             return;
         }
+        if matches!(kind, wire::DATA | wire::SNAPSHOT) {
+            self.received += payload.len();
+            if self.credit {
+                self.conn.send(self.channel, wire::CREDIT, &(payload.len() as u32).to_le_bytes());
+            }
+        }
+        if kind != wire::SNAPSHOT {
+            self.snapshot.clear();
+        }
         match kind {
             wire::DATA => {
                 self.screen.write(&payload);
-                self.received += payload.len();
                 if self.raw.len() < 1 << 20 {
                     self.raw.extend_from_slice(&payload);
                 }
-                if self.credit {
-                    self.conn.send(self.channel, wire::CREDIT, &(payload.len() as u32).to_le_bytes());
+            }
+            wire::SNAPSHOT => {
+                self.snapshot.extend_from_slice(&payload);
+                if let Some((length, bytes)) = self.snapshot.split_first_chunk::<4>()
+                    && bytes.len() >= u32::from_le_bytes(*length) as usize
+                {
+                    assert_eq!(bytes.len(), u32::from_le_bytes(*length) as usize, "a frame holds one snapshot only");
+                    self.screen = ghostty_vt::Terminal::restore(bytes, usize::MAX).expect("a snapshot that restores");
+                    self.snapshots += 1;
+                    self.snapshot.clear();
                 }
             }
             wire::SIZE_CONTROL if let [c0, c1, r0, r1, flags] = payload.as_slice() => {
@@ -121,7 +154,14 @@ impl Viewer {
             self.take(frame);
         }
         while !done(self) {
-            assert!(start.elapsed() < Duration::from_secs(10), "viewer timed out waiting for {what}:\n{}", self.text());
+            if start.elapsed() >= Duration::from_secs(10) {
+                let text = self.text();
+                let last: Vec<_> = text.lines().rev().take(200).collect();
+                panic!(
+                    "viewer timed out waiting for {what}:\n{}",
+                    last.into_iter().rev().collect::<Vec<_>>().join("\n")
+                );
+            }
             if let Some(frame) = self.conn.read(Duration::from_millis(50)) {
                 self.take(frame);
             }

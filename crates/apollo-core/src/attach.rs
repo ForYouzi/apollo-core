@@ -13,8 +13,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Ask the outer terminal for its colors and cell size; DA1 marks the end.
-const ASK_DISPLAY: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]12;?\x1b\\\x1b[16t\x1b[c";
+/// Ask the outer terminal for its colors and cell size, and whether it shows
+/// kitty images (by an id no program is likely to use, as its answers come the
+/// same way); DA1 marks the end.
+const ASK_DISPLAY: &[u8] = b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]12;?\x1b\\\x1b[16t\
+\x1b_Gi=1095779121,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c";
 /// Undo what the program may have changed in the outer terminal, checked
 /// against Ghostty's mode list: synchronized output first (it freezes the
 /// screen), kitty key flags on both screens (each screen keeps its own), then
@@ -117,8 +120,9 @@ fn take_replies(input: &[u8], facts: &mut Display) -> (Vec<u8>, bool) {
         let tail = &input[i..];
         let osc = [b"\x1b]10;", b"\x1b]11;", b"\x1b]12;"].iter().position(|p| tail.starts_with(*p));
         if let Some(which) = osc {
-            let end = tail.windows(2).position(|w| w == b"\x1b\\").map(|p| (p, p + 2));
-            let end = end.or_else(|| tail.iter().position(|b| *b == 0x07).map(|p| (p, p + 1)));
+            let st = tail.windows(2).position(|w| w == b"\x1b\\").map(|p| (p, p + 2));
+            let bel = tail.iter().position(|b| *b == 0x07).map(|p| (p, p + 1));
+            let end = st.into_iter().chain(bel).min();
             if let Some((body_end, len)) = end {
                 let color = parse_rgb(&tail[5..body_end]);
                 match which {
@@ -129,6 +133,13 @@ fn take_replies(input: &[u8], facts: &mut Display) -> (Vec<u8>, bool) {
                 i += len;
                 continue;
             }
+        }
+        if let Some(body) = tail.strip_prefix(b"\x1b_Gi=1095779121;")
+            && let Some(end) = body.windows(2).position(|w| w == b"\x1b\\")
+        {
+            facts.graphics = Some(&body[..end] == b"OK");
+            i += tail.len() - body.len() + end + 2;
+            continue;
         }
         if let Some(body) = tail.strip_prefix(b"\x1b[6;")
             && let Some(t) = body.iter().position(|b| *b == b't')
@@ -446,9 +457,11 @@ mod tests {
     #[test]
     fn display_replies_are_taken_out_of_typed_input() {
         let mut facts = Display::default();
-        let input = b"a\x1b]11;rgb:ffff/8080/0000\x1b\\b\x1b]10;rgb:11/22/33\x07\x1b[6;18;9t\x1b[?62;22cc";
+        let input = b"a\x1b]11;rgb:ffff/8080/0000\x1b\\b\x1b]10;rgb:11/22/33\x07\x1b[6;18;9t\
+\x1b_Gi=1095779121;OK\x1b\\\x1b_Gi=31;OK\x1b\\\x1b[?62;22cc";
         let (rest, done) = take_replies(input, &mut facts);
-        assert_eq!(rest, b"abc");
+        assert_eq!(rest, b"ab\x1b_Gi=31;OK\x1b\\c", "the answer to a program is not ours");
+        assert_eq!(facts.graphics, Some(true));
         assert!(done);
         assert_eq!(facts.bg.as_deref(), Some("#ff8000"));
         assert_eq!(facts.fg.as_deref(), Some("#112233"));

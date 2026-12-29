@@ -605,6 +605,11 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
                     });
                 }
             }
+            (there, wire::SNAPSHOT) => {
+                if let Some(Stream { sink: (conn, here), .. }) = lock(&line.streams).get(&there) {
+                    conn.with(|out| out.paint(*here, wire::SNAPSHOT, &payload));
+                }
+            }
             (there, wire::SIZE_CONTROL) if payload.len() == 5 => {
                 if let Some(stream) = lock(&line.streams).get_mut(&there) {
                     stream.remote_cols = Some(u16::from_le_bytes([payload[0], payload[1]]));

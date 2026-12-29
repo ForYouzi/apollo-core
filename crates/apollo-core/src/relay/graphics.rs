@@ -6,7 +6,7 @@ mod tests {
     #[test]
     fn non_kitty_apcs_do_not_affect_answer_correlation() {
         let mut answers = Answers::default();
-        answers.expect(key(b"\x1b_Gi=31;OK\x1b\\").unwrap(), Query::new(1));
+        answers.expect(key(b"\x1b_Gi=31;OK\x1b\\").unwrap(), Query::new(1, false));
         assert!(answers.feed(b"\x1b_;OK\x1b\\").is_empty());
         assert!(answers.feed(b"\x1b_;ERROR:bad\x1b\\").is_empty());
         assert_eq!(answers.feed(b"\x1b_Gi=31;OK\x1b\\"), [(12, 1)]);
@@ -19,11 +19,11 @@ mod tests {
         assert!(!expects_answer(b"\x1b_Gi=31,q=2\x1b\\"));
         assert!(!expects_answer(b"\x1b_Gi=31,U=1,a=q\x1b\\"));
         let mut answers = Answers::default();
-        answers.expect(key(b"\x1b_GI=3,a=q;AAAA\x1b\\").unwrap(), Query::new(1));
+        answers.expect(key(b"\x1b_GI=3,a=q;AAAA\x1b\\").unwrap(), Query::new(1, false));
         assert_eq!(answers.feed(b"\x1b_Gi=42,I=3;OK\x1b\\"), [(16, 1)]);
         let key = key(b"\x1b_Gi=31;OK\x1b\\").unwrap();
         for query in 1..10_000 {
-            answers.expect(key.clone(), Query::new(query));
+            answers.expect(key.clone(), Query::new(query, false));
         }
         assert!(answers.saturated);
         assert!(answers.pending.is_empty());
@@ -147,6 +147,15 @@ pub(super) fn expects_answer(sequence: &[u8]) -> bool {
     !fields.contains(&b"q=2".as_slice()) && !feature
 }
 
+/// Whether an upload's data is a path or a shared memory object. Yes too when
+/// its header is too long to tell.
+pub(super) fn names_a_file(sequence: &[u8]) -> bool {
+    header(sequence).is_some_and(|header| {
+        header.len() + 3 > super::MAX_STRING
+            || header.split(|b| *b == b',').any(|f| f.starts_with(b"t=") && f != b"t=d")
+    })
+}
+
 pub(super) struct Query {
     number: u64,
     // A slow viewer keeps this decision until it consumes its own expectation.
@@ -154,8 +163,8 @@ pub(super) struct Query {
 }
 
 impl Query {
-    pub(super) fn new(number: u64) -> Arc<Self> {
-        Arc::new(Self { number, replied: AtomicBool::new(false) })
+    pub(super) fn new(number: u64, replied: bool) -> Arc<Self> {
+        Arc::new(Self { number, replied: replied.into() })
     }
 }
 

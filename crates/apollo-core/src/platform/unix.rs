@@ -855,17 +855,17 @@ impl Write for PtyIo {
 
 pub type Process = Child;
 
-/// Starts `argv` on a new terminal of `cols`x`rows`.
+/// Starts `argv` on a new terminal of `cols`x`rows`, and what that is in pixels.
 pub fn spawn_pty(
     argv: &[String],
     env: &std::collections::BTreeMap<String, String>,
     cwd: &str,
-    cols: u16,
-    rows: u16,
+    (cols, rows): (u16, u16),
+    pixels: (u16, u16),
 ) -> io::Result<(Pty, Process)> {
     let program = argv.first().ok_or_else(|| io::Error::other("empty argv"))?;
     let (mut master, mut slave) = (0, 0);
-    let mut size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
+    let mut size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: pixels.0, ws_ypixel: pixels.1 };
     if unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &raw mut size) } != 0
     {
         return Err(io::Error::last_os_error());
@@ -913,8 +913,8 @@ impl Pty {
         self.reader()
     }
 
-    pub fn resize(&self, cols: u16, rows: u16) {
-        let size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
+    pub fn resize(&self, cols: u16, rows: u16, (x, y): (u16, u16)) {
+        let size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: x, ws_ypixel: y };
         unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ as _, &size) };
     }
 

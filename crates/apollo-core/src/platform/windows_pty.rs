@@ -236,8 +236,8 @@ pub fn spawn_pty(
     argv: &[String],
     env: &BTreeMap<String, String>,
     cwd: &str,
-    cols: u16,
-    rows: u16,
+    (cols, rows): (u16, u16),
+    _pixels: (u16, u16),
 ) -> io::Result<(Pty, Process)> {
     let mut cmd = command_line(argv, env)?;
     let mut block = env_block(env);
@@ -344,7 +344,7 @@ impl Pty {
         self.input.try_clone()
     }
 
-    pub fn resize(&self, cols: u16, rows: u16) {
+    pub fn resize(&self, cols: u16, rows: u16, _pixels: (u16, u16)) {
         if let Some(hpc) = *self.console.0.lock().unwrap_or_else(|p| p.into_inner())
             && let Ok(api) = conpty()
         {

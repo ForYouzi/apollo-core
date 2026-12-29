@@ -4,8 +4,12 @@ mod common;
 use apollo_core::wire;
 use common::framed::Viewer;
 use common::*;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::time::Duration;
+
+fn shows_images() -> Value {
+    json!({"display": {"graphics": true}})
+}
 
 #[test]
 fn automatic_replies_do_not_take_the_size() {
@@ -19,9 +23,9 @@ fn automatic_replies_do_not_take_the_size() {
         s.root.display()
     );
     let t = run(&s, &["sh", "-c", &program]);
-    let mut idle = Viewer::attach(&s, &t, 80, 24, json!({}));
+    let mut idle = Viewer::attach(&s, &t, 80, 24, shows_images());
     idle.shows("ready");
-    let mut leader = Viewer::attach(&s, &t, 100, 30, json!({}));
+    let mut leader = Viewer::attach(&s, &t, 100, 30, shows_images());
     leader.shows("ready");
     for round in 0..3 {
         idle.raw.clear();
@@ -87,7 +91,7 @@ fn image_answers_arrive_before_the_replies_after_them() {
     s.env.push(("APC_IMAGE_ANSWER_MS".into(), "60000".into()));
     let log = s.root.join("input");
     let t = image_probe(&s, &log, 2);
-    let mut viewer = Viewer::attach(&s, &t, 80, 24, json!({}));
+    let mut viewer = Viewer::attach(&s, &t, 80, 24, shows_images());
     viewer.shows("ready");
     // The app answers as automatic input, `apc attach` as typing.
     for (round, kind) in [wire::AUTOMATIC_INPUT, wire::DATA].into_iter().enumerate() {
@@ -110,8 +114,8 @@ fn two_viewers_reply_once_per_image_query_even_when_one_is_late_or_detaches() {
     s.env.push(("APC_IMAGE_ANSWER_MS".into(), "60000".into()));
     let log = s.root.join("input");
     let t = image_probe(&s, &log, 3);
-    let mut first = Viewer::attach(&s, &t, 80, 24, json!({}));
-    let mut second = Viewer::attach(&s, &t, 80, 24, json!({}));
+    let mut first = Viewer::attach(&s, &t, 80, 24, shows_images());
+    let mut second = Viewer::attach(&s, &t, 80, 24, shows_images());
     first.shows("ready");
     second.shows("ready");
     let send = |v: &mut Viewer, bytes: &[u8]| v.conn.send(v.channel, wire::AUTOMATIC_INPUT, bytes);
@@ -168,7 +172,7 @@ fn detaching_the_last_answering_viewer_releases_waiting_image_replies() {
     let t = image_probe(&s, &log, 2);
     let mut observer = Viewer::attach(&s, &t, 40, 15, json!({"observe": true}));
     for (round, close) in [true, false].into_iter().enumerate() {
-        let mut viewer = Viewer::attach(&s, &t, 80, 24, json!({}));
+        let mut viewer = Viewer::attach(&s, &t, 80, 24, shows_images());
         viewer.shows("ready");
         touch(&s, &format!("probe{round}"));
         viewer.until("query", |v| v.raw.windows(6).any(|w| w == b"AAAA\x1b\\"));
@@ -185,11 +189,11 @@ fn detaching_the_last_answering_viewer_releases_waiting_image_replies() {
 }
 
 #[test]
-fn a_viewer_that_shows_no_images_delays_replies_only_briefly() {
+fn a_viewer_that_never_answers_delays_replies_only_briefly() {
     let s = Session::new();
     let log = s.root.join("input");
     let t = image_probe(&s, &log, 1);
-    let mut viewer = Viewer::attach(&s, &t, 80, 24, json!({}));
+    let mut viewer = Viewer::attach(&s, &t, 80, 24, shows_images());
     viewer.shows("ready");
     touch(&s, "probe0");
     viewer.until("query", |v| v.raw.windows(6).any(|w| w == b"AAAA\x1b\\"));
