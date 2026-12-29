@@ -34,6 +34,9 @@ just docs-check
 
 测试使用各自的独立会话。切勿将其指向正在运行的 core。
 
+`tests/sshd.rs` 会以你的身份启动真正的 `sshd`，并使用自己的密钥和目录。无法启动时，它会说明原因并跳过。设置 `APC_TEST_NEEDS_SSHD=1`（Linux 的 CI 就是如此）时则会失败。
+OpenSSH 10.1 及更新版本会把转发的代理放进你自己的 `~/.ssh/agent`，因此那里会跳过转发相关的测试。要运行它们，请将较旧的 OpenSSH 放在 `PATH` 最前面。
+
 `just install` 会安装当前工作副本并重启你的 core。终端会保持运行。如果它需要启动新的 core，新 core 只会获取你的登录环境变量，而不会继承构建 shell 中的其他变量。
 
 特定操作系统的代码留在 `platform/` 中，隐藏在各平台共享的接口之后。

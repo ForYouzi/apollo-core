@@ -34,6 +34,9 @@ just docs-check
 
 Tests use sessions of their own. Don't point them at a running core.
 
+`tests/sshd.rs` starts a real `sshd` as you, with keys and folders of its own. Where it can't, it says so and skips. With `APC_TEST_NEEDS_SSHD=1`, as in CI on Linux, it fails instead.
+OpenSSH 10.1 and newer put a forwarded agent into your own `~/.ssh/agent`, so its tests of forwarding are skipped there. To run them, put an older OpenSSH first in `PATH`.
+
 `just install` installs this checkout and restarts your core. Terminals keep running. A core it has to start gets only your login's variables, never the rest of the build shell's.
 
 Code for one OS stays in `platform/`, behind the interface all of them share.
