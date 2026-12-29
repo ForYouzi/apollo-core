@@ -85,6 +85,7 @@ mod ffi {
     pub const DATA_COLOR_PALETTE_DEFAULT: i32 = 25;
     pub const DATA_MODE: i32 = 37;
     pub const DATA_VT_GROUND: i32 = 38;
+    pub const DATA_MEMORY_USAGE: i32 = 42;
     pub const ROW_WRAP: i32 = 1;
     pub const ROW_WRAP_CONTINUATION: i32 = 2;
     pub const ROW_HYPERLINK: i32 = 5;
@@ -173,6 +174,27 @@ mod ffi {
         pub total: u64,
         pub offset: u64,
         pub len: u64,
+    }
+
+    /// Of one screen.
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct ScreenMemory {
+        pub pages: u64,
+        pub virtual_bytes: u64,
+        pub resident_bytes: u64,
+        pub compressed_pages: u64,
+        pub compressed_bytes: u64,
+        pub image_bytes: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct MemoryUsage {
+        pub size: usize,
+        pub compression_supported: bool,
+        pub primary: ScreenMemory,
+        pub alternate: ScreenMemory,
     }
 
     #[repr(C)]
@@ -354,6 +376,23 @@ pub struct Progress {
     pub percent: Option<u8>,
     /// What it sent after `9;` (`4;1;40`): the first 32 plain characters. Empty: a full reset took it away.
     pub raw: String,
+}
+
+/// One row of the screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    /// Padded to the screen width.
+    pub text: String,
+    /// The bytes of `text` before the padding.
+    pub len: usize,
+    /// It goes on with the line of the row above: the terminal wrapped it.
+    pub wrapped: bool,
+}
+
+impl From<String> for Row {
+    fn from(text: String) -> Row {
+        Row { len: text.len(), text, wrapped: false }
+    }
 }
 
 /// What the terminal answers on the program's behalf, set by the core.
@@ -638,14 +677,22 @@ impl Terminal {
 
     /// The visible screen as rows, each padded to the screen width.
     pub fn screen_rows(&self) -> Vec<String> {
+        self.rows().into_iter().map(|row| row.text).collect()
+    }
+
+    /// The visible screen.
+    pub fn rows(&self) -> Vec<Row> {
         let (cols, rows) = self.size();
         let last = (cols.saturating_sub(1), rows.saturating_sub(1) as u32);
         let Some(sel) = self.select(ffi::POINT_ACTIVE, (0, 0), last) else { return Vec::new() };
         let text = String::from_utf8_lossy(&self.format_with(ffi::FORMAT_PLAIN, Some(&sel), false, false)).into_owned();
-        let mut out: Vec<String> =
-            text.split('\n').take(rows as usize).map(|r| format!("{r:<w$}", w = cols as usize)).collect();
-        out.resize(rows as usize, " ".repeat(cols as usize));
-        out
+        let mut text = text.split('\n');
+        let row = |y| {
+            let cells = text.next().unwrap_or_default();
+            let wrapped = self.continues_wrap(ffi::POINT_ACTIVE, y);
+            Row { text: format!("{cells:<w$}", w = cols as usize), len: cells.len(), wrapped }
+        };
+        (0..u32::from(rows)).map(row).collect()
     }
 
     /// Bytes of replies waiting in `take_responses`.
@@ -765,6 +812,13 @@ impl Terminal {
         (cols, rows)
     }
 
+    /// Bytes both screens and the history take, without images: what a snapshot has to go through.
+    pub fn memory(&self) -> u64 {
+        let mut usage = ffi::MemoryUsage { size: size_of::<ffi::MemoryUsage>(), ..Default::default() };
+        unsafe { ffi::ghostty_terminal_get(self.raw, ffi::DATA_MEMORY_USAGE, (&raw mut usage).cast()) };
+        usage.primary.virtual_bytes + usage.alternate.virtual_bytes
+    }
+
     /// The cursor's column and row from 0, and whether the next character wraps first.
     pub fn cursor(&self) -> (u16, u16, bool) {
         let (mut x, mut y, mut wraps) = (0u16, 0u16, false);
@@ -812,6 +866,12 @@ impl Terminal {
     /// The active screen and its scrollback as plain text, soft wraps joined.
     pub fn plain_text(&self) -> String {
         String::from_utf8_lossy(&self.format(ffi::FORMAT_PLAIN, None, false)).into_owned()
+    }
+
+    /// The same, each row as it is on the screen, without the space at its end.
+    pub fn plain_rows(&self) -> String {
+        let text = self.format_with(ffi::FORMAT_PLAIN, None, false, false);
+        String::from_utf8_lossy(&text).split('\n').map(str::trim_end).collect::<Vec<_>>().join("\n")
     }
 
     fn grid_ref(&self, tag: i32, x: u16, y: u32) -> Option<ffi::GridRef> {

@@ -11,10 +11,12 @@ apc ls                             # see live terminals
 apc attach web                     # take over; Ctrl+\ detaches
 apc read web --lines 100            # read without attaching
 apc read web --ansi                 # the same with colors and links
+apc read web --rows                 # wrapped lines as rows, as on the screen
 apc clear web                      # empty its screen and history
 ```
 
 Closing your viewer does not end the program.
+`apc read --lines` scrolls a full-screen program to read its history, then puts it back. `--scroll never` leaves it alone. `--scroll idle` scrolls only one that reports it is idle or done.
 `apc clear` keeps the line with the cursor, so a half-typed command stays. It leaves full-screen programs alone.
 Attach again and you see the screen as it is now: text, colors and images. Apps that take a [snapshot](API#snapshot-paints) get links and the whole history too.
 Images are kept per terminal, up to 64 MiB. They show in terminals that can draw them, like kitty and Ghostty. `apc attach` asks yours.
@@ -31,8 +33,13 @@ To show a lost kept program's last saved screen above the new shell, set
 to false. Changes apply at the next recovery. A divider marks where the old
 program ended; on Windows its screen is in history. `apc read` includes that
 old output, so scripts reading it can match text from the lost program. Each saved screen
-is consumed or discarded once, even with the setting off. A power cut that
-saves nothing starts blank.
+is consumed or discarded once, even with the setting off.
+
+With the setting on, core also saves the screen and history of each live kept
+terminal that printed something, about once a minute. So a power cut costs you
+about the last minute. Images are left out, and a terminal that takes over 110 MB
+of memory isn't saved while it runs. A saved screen never counts again after
+`apc clear`, after `apc keep --off`, when the program ends, and once core sees the setting off.
 
 ## See what runs in a terminal
 

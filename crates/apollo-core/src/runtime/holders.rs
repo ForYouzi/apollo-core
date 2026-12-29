@@ -19,7 +19,7 @@ impl Core {
         // 8 hex: unique enough among one session's holders, and socket paths are short (macOS: 104 bytes).
         let socket =
             format!("{}{}.sock", self.holder_prefix(), &crate::platform::random_hex()[..crate::paths::HOLDER_ID]);
-        crate::client::spawn_detached(&self.paths, &["hold", "--socket", &socket], "holder.log")?;
+        crate::client::spawn_detached(&self.paths, &["hold", "--socket", &socket], crate::logs::HOLDER)?;
         let stream = crate::client::wait_for_socket(socket.as_ref(), "holder").map_err(io::Error::other)?;
         self.take_over(stream, true, socket.as_ref(), None)?
             .ok_or_else(|| io::Error::other("holder socket is a core endpoint"))
@@ -175,8 +175,15 @@ impl Core {
                 }
             }
         });
-        let link =
-            Link { writer, pid: welcome.pid, instance: welcome.instance.clone(), current, bye, bye_rx: Some(bye_rx) };
+        let link = Link {
+            writer,
+            pid: welcome.pid,
+            instance: welcome.instance.clone(),
+            current,
+            follows_log: welcome.follows_log,
+            bye,
+            bye_rx: Some(bye_rx),
+        };
         if !current {
             // Another build/login or already draining: retain its programs, take no new work.
             link.send(&proto::frame(proto::DRAIN, 0, &[]));
@@ -248,6 +255,7 @@ impl Core {
             }
             let history = self.history_bytes(st, id);
             let saved = if handover {
+                self.forget_live_screen(st, id); // older
                 self.take_saved_screen(id, history)
             } else {
                 self.forget_saved_screen(id);

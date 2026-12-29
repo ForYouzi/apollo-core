@@ -21,7 +21,9 @@ Terminals
   get <t>                     show one terminal
   ps <t>                      its processes as a tree; a filled dot is in front
   attach [t]                  put this terminal on it (ctrl+\ detaches)
-  read <t>                    print its screen and history (--ansi: with colors and links)
+  read <t>                    print its screen and history (--ansi: with colors and links,
+                              --rows: wrapped lines as rows,
+                              --scroll never: without scrolling it for history)
   clear <t>                   empty both, except the line with the cursor
   kill <t>                    end its program
   rm <t>                      remove a finished terminal
@@ -575,13 +577,36 @@ Print a terminal's screen and history
 Usage: apc read [OPTIONS] [TERMINAL]
 
 Arguments:
-  [TERMINAL]  The terminal: `t7`, a name, or `machine/t7`
+  [TERMINAL]
+          The terminal: `t7`, a name, or `machine/t7`
 
 Options:
-      --json           JSON output even in a terminal
-      --lines <LINES>  Lines of history above the screen [default: 0]
-      --ansi           With colors, styles and links
-  -h, --help           Print help
+      --json
+          JSON output even in a terminal
+
+      --lines <LINES>
+          Lines of history above the screen
+          
+          [default: 0]
+
+      --rows
+          The rows as they are on the screen, and `lines` counts them. Else a line the terminal wrapped is one line
+
+      --scroll <SCROLL>
+          When a full-screen program is scrolled for its history with the mouse wheel
+
+          Possible values:
+          - auto:  Unless it reports working, blocked or error
+          - never: Never: only what is on the screen and in core's history
+          - idle:  Only while it reports idle or done
+          
+          [default: auto]
+
+      --ansi
+          With colors, styles and links
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## apc report

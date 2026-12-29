@@ -327,7 +327,8 @@ alternate screen, or in origin mode (`CSI ?6h`), nothing changes and the answer 
 `{"cleared": false}`. Rows of the line that are in the scrollback already go with it. Core never cuts
 a sequence of the program in two: if one stays unfinished for a second, the
 call fails with `unavailable`. After a crash of core, the screen is rebuilt from the
-program's last output, so cleared text can come back. A planned restart keeps it cleared.
+program's last output, so cleared text can come back. A planned restart keeps it cleared,
+and so does a power loss.
 
 `terminal.read` with `"format": "ansi"` returns the same lines with styles (SGR) and
 links (OSC 8), and no other sequences. Every line ends its own styles and links, so you
@@ -363,6 +364,23 @@ the home folder of the machine that is asked. In `~name` nothing is replaced.
   gone. Four of these calls run at once. A stuck one keeps its place until the
   system lets go of it, and others wait for a place within their 10 seconds.
 - `on` takes a machine that this core added, not one behind it (`box/vps`).
+
+A line the terminal wrapped is one line, and `lines` counts such lines. With `rows: true`
+you get the rows as they are on the screen, and `lines` counts rows. Most full-screen programs
+wrap their text themselves. Core can't tell which of their rows belong together, so it never joins them.
+
+`scroll` says when core may turn the mouse wheel in a full-screen program to read its history:
+
+| `scroll` | Core scrolls |
+| --- | --- |
+| `auto` | unless the program reports `working`, `blocked` or `error` (the default) |
+| `never` | never: you get the screen, with `complete: false` |
+| `idle` | only while it reports `idle` or `done` |
+
+With `idle`, core stops when the state changes and puts the view back. You get the screen, with
+`complete: false` and the new state in `why`. For a program that reports no state, `why` is `no_status`.
+A core that knows `rows` and `scroll` has the feature `read_modes` in `hello`. For a terminal on a
+machine with an older one, the call fails with `needs_update`.
 
 ## Files in pieces
 

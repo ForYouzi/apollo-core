@@ -95,6 +95,9 @@ pub struct Welcome {
     pub draining: bool,
     /// How the previous core left: "none", "handover" or "crash".
     pub previous: String,
+    /// It opens its log again after the core moved it aside.
+    #[serde(default)]
+    pub follows_log: bool,
     pub terminals: Vec<HeldTerminal>,
 }
 

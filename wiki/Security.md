@@ -126,6 +126,8 @@ Keep Unix socket paths short; the OS limits their length.
 
 State includes terminal records, saved screens and history, machine connections, peer records, and API documents.
 Core and holder logs also live there. Treat the whole directory as private: terminal output and saved screens may contain secrets.
+A log over 8 MB is moved to `core.log.1` or `holder.log.1`, in place of the older one, and a new log begins. Core checks this when it starts and every five minutes. No line is lost in between.
+A holder of v0.0.1 can't move to a new log. While one runs, `holder.log` stays as it is and can grow.
 State is not encrypted by core. Removing state is destructive, not a way to stop running programs safely.
 
 ## Updates and signing

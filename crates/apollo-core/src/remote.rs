@@ -64,6 +64,8 @@ pub struct Line {
     /// then its channel, and a line of events not yet whole.
     mirror: Mutex<(u64, Option<u32>, Vec<u8>)>,
     network_peer: Option<crate::network::Peer>,
+    /// The core there knows `rows` and `scroll` of `terminal.read`; an older one would ignore them.
+    read_modes: AtomicBool,
     closed: AtomicBool,
     /// Puts in pieces take turns on it.
     bulk: put::Lane,
@@ -76,6 +78,7 @@ impl Line {
         Arc::new(Line {
             network_peer,
             frames,
+            read_modes: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             pending: Mutex::default(),
             streams: Mutex::default(),
@@ -109,6 +112,12 @@ impl Line {
         let _ = self.frames.send(wire::encode(0, wire::DATA, message.to_string().as_bytes()));
     }
 
+    /// What the core there can do, by its hello.
+    fn learn(&self, hello: &Value) {
+        let known = hello["features"].as_array().is_some_and(|all| all.iter().any(|f| f == "read_modes"));
+        self.read_modes.store(known, Ordering::Relaxed);
+    }
+
     /// A call bounded by its deadline and the line's health.
     pub async fn call(
         &self,
@@ -117,6 +126,14 @@ impl Line {
         params: Value,
         deadline: Duration,
     ) -> Result<Value, RpcError> {
+        let modes = params["rows"] == true || params["scroll"].as_str().is_some_and(|scroll| scroll != "auto");
+        if method == "terminal.read" && modes && !self.read_modes.load(Ordering::Relaxed) {
+            return Err(RpcError::new(
+                "needs_update",
+                format!("{machine}'s apc is older: it can't read rows, nor leave a program unscrolled"),
+                "update apc there, or read without `rows` and `scroll`",
+            ));
+        }
         self.call_into(machine, method, params, None, deadline).await
     }
 
@@ -483,6 +500,7 @@ async fn refresh_status(core: &Arc<Core>, m: &Machine, line: &Arc<Line>, interva
 async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     let (frames, mut out) = mpsc::unbounded_channel::<Vec<u8>>();
     let line = Line::new(frames, d.network.clone());
+    line.learn(&d.hello);
     {
         let mut st = core.lock();
         st.lines.insert(m.id.clone(), LineState::Connected(line.clone()));

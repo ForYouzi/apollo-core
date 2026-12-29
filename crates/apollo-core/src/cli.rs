@@ -576,6 +576,8 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                 human.push_str(&format!(
                     "\n[apc] only its screen: it is {state}; history is not scrolled in this state"
                 ));
+            } else if r["why"] == "no_status" {
+                human.push_str("\n[apc] only its screen: it reports no status, so nobody knows whether it is idle");
             } else if r["why"] == "gap" {
                 human.push_str(
                     "\n[apc] incomplete: it scrolled past blank rows (like a picture); rows there may be missing",

@@ -24,6 +24,7 @@ pub const FEATURES: &[&str] = &[
     "size_control",
     "restart_environment",
     "put_chunks",
+    "read_modes",
     crate::network::FEATURE,
     crate::stream::FEATURE,
 ];
@@ -151,7 +152,7 @@ methods! { Ctx<'_>;
         errors ["not_found", "machine_unknown", "invalid_params", "unavailable", "denied"];
     "terminal.read" => terminal_read, ReadParams => ReadResult,
         "The screen plus `lines` of history as text, or with styles and links (`format`), live or finished.",
-        errors ["not_found", "machine_unknown", "invalid_params", "denied"];
+        errors ["not_found", "machine_unknown", "invalid_params", "needs_update", "denied"];
     "terminal.processes" => terminal_processes, TerminalParams => ProcessesResult,
         "Every process of a live terminal, by pid: its session (Windows: its job) and what left it but was started in it. Read when asked.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "denied"];
@@ -473,6 +474,9 @@ async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError>
         t.keep = p.keep;
         let lost = (!p.keep && t.holder.is_none()).then(|| t.reason.clone().unwrap_or_else(|| "holder_lost".into()));
         core.emit(&mut st, "keep", id, json!({"keep": p.keep}));
+        if !p.keep {
+            core.forget_live_screen(&mut st, id);
+        }
         if let Some(reason) = lost {
             core.record_finish(&mut st, id, proto::Exit { code: None, signal: None }, &reason);
             core.changed.notify_waiters();

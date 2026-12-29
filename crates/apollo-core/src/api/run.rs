@@ -60,6 +60,8 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
                         caller: None,
                         lines: if full_screen { 0 } else { FINISHED_LINES },
                         format: ReadFormat::Text,
+                        rows: false,
+                        scroll: ReadScroll::Auto,
                         ansi: false,
                     };
                     let text = tail(terminal_read(core, read).await.map(|r| r.text).unwrap_or_default(), id);

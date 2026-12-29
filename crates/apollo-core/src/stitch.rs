@@ -1,10 +1,13 @@
 //! Reading a full-screen app's history by scrolling it: glue each page onto
-//! what was already read. Rows are screen rows, each exactly as wide as the screen.
+//! what was already read. Rows are screen rows, each exactly as wide as the screen;
+//! only the text that comes out joins those the terminal wrapped.
 
 use crate::runtime::Core;
+use crate::terminals::Terminal;
+use ghostty_vt::Row;
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Of the rows two screens could share, how many must match to be "the same screen".
@@ -33,11 +36,11 @@ const THUMBS: [char; 2] = ['┃', '█'];
 /// (3+ rows ending in track and thumb glyphs) left out, since it moves while
 /// the text doesn't. Its rows needn't touch: an overlay or a picture's first
 /// row may cover it. The rows themselves are never changed.
-fn identities(rows: &[String]) -> Vec<String> {
+fn identities(rows: &[Row]) -> Vec<String> {
     let bar = has_scrollbar(rows);
     rows.iter()
         .map(|row| {
-            let mut text = row.clone();
+            let mut text = row.text.clone();
             if bar && bar_glyph(row).is_some() {
                 text.pop();
             }
@@ -47,19 +50,19 @@ fn identities(rows: &[String]) -> Vec<String> {
 }
 
 /// The scrollbar glyph a row ends in, if any.
-fn bar_glyph(row: &str) -> Option<char> {
-    row.chars().last().filter(|&c| c == TRACK || THUMBS.contains(&c))
+fn bar_glyph(row: &Row) -> Option<char> {
+    row.text.chars().last().filter(|&c| c == TRACK || THUMBS.contains(&c))
 }
 
-fn has_scrollbar(rows: &[String]) -> bool {
-    let glyphs: Vec<char> = rows.iter().filter_map(|r| bar_glyph(r)).collect();
+fn has_scrollbar(rows: &[Row]) -> bool {
+    let glyphs: Vec<char> = rows.iter().filter_map(bar_glyph).collect();
     glyphs.len() >= 3 && glyphs.contains(&TRACK) && glyphs.iter().any(|c| THUMBS.contains(c))
 }
 
 /// A scrollbar whose thumb is not at the top: there is more above.
 /// Track above the thumb, looking up from it: rows without a glyph (an
 /// overlay, a picture) are skipped, and a box corner ends the scrollbar.
-fn scrolled_down(rows: &[String]) -> bool {
+fn scrolled_down(rows: &[Row]) -> bool {
     let Some(thumb) = rows.iter().position(|r| bar_glyph(r).is_some_and(|c| THUMBS.contains(&c))) else {
         return false;
     };
@@ -67,7 +70,7 @@ fn scrolled_down(rows: &[String]) -> bool {
         && rows[..thumb]
             .iter()
             .rev()
-            .map(|r| r.chars().last())
+            .map(|r| r.text.chars().last())
             .take_while(|c| !matches!(c, Some('┐' | '┘' | '┤' | '╮' | '╯')))
             .any(|c| c == Some(TRACK))
 }
@@ -78,7 +81,7 @@ fn mostly_blank(ids: &[String]) -> bool {
 
 /// Whether two screens show the same thing, give or take a small changing
 /// region (a timer, a spinner).
-pub fn similar(a: &[String], b: &[String]) -> bool {
+pub fn similar(a: &[Row], b: &[Row]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -87,7 +90,7 @@ pub fn similar(a: &[String], b: &[String]) -> bool {
     if mostly_blank(&ids_a)
         && has_scrollbar(a)
         && has_scrollbar(b)
-        && !a.iter().map(|r| bar_glyph(r)).eq(b.iter().map(|r| bar_glyph(r)))
+        && !a.iter().map(bar_glyph).eq(b.iter().map(bar_glyph))
     {
         return false;
     }
@@ -139,7 +142,7 @@ fn alignment(previous: &[String], next: &[String]) -> Option<(usize, usize)> {
 /// Glues `next` (one scroll up from `previous`) onto `history`, which starts
 /// with `previous`. Overlapping rows are refreshed too: a pinned header may
 /// have hidden transcript rows on the previous page.
-pub fn merge_up(history: &mut Vec<String>, previous: &[String], next: &[String]) -> Merge {
+pub fn merge_up(history: &mut Vec<Row>, previous: &[Row], next: &[Row]) -> Merge {
     if previous.len() != next.len() {
         return Merge::Unaligned;
     }
@@ -155,12 +158,14 @@ pub fn merge_up(history: &mut Vec<String>, previous: &[String], next: &[String])
         return if similar(previous, next) { Merge::Unchanged } else { Merge::Unaligned };
     };
     let history_ids = identities(&history[..history.len().min(previous.len())]);
-    let raw = previous[anchor].trim_end();
+    let raw = previous[anchor].text.trim_end();
     let Some(at) = history_ids.iter().position(|id| *id == prev_ids[anchor] || id == raw) else {
         return Merge::Unaligned;
     };
     let boundary = anchor + shift;
     history.splice(0..at, next[..boundary].iter().cloned());
+    // The first row of a picture can't show that it goes on with one above: `next` has that one too.
+    history[boundary].wrapped |= next[boundary].wrapped;
     Merge::Advanced(boundary - at)
 }
 
@@ -170,7 +175,7 @@ pub fn merge_up(history: &mut Vec<String>, previous: &[String], next: &[String])
 /// whose height is unknown. A few other rows (a timer, a status) may redraw
 /// meanwhile, and a page that lost its text must be mostly blank: a pinned row
 /// vanishing at the top is not a picture. `None`: not that.
-fn bridge(history: &mut Vec<String>, prev_ids: &[String], next_ids: &[String], next: &[String]) -> Option<Merge> {
+fn bridge(history: &mut Vec<Row>, prev_ids: &[String], next_ids: &[String], next: &[Row]) -> Option<Merge> {
     let (mut left, mut came, mut redrawn) = (Vec::new(), Vec::new(), Vec::new());
     for (i, (p, n)) in prev_ids.iter().zip(next_ids).enumerate() {
         match (p.is_empty(), n.is_empty()) {
@@ -192,7 +197,9 @@ fn bridge(history: &mut Vec<String>, prev_ids: &[String], next_ids: &[String], n
         (Some(&first), Some(&last)) => {
             let (from, to) = (header.unwrap_or(first), last + 1);
             let below = history.len() - first;
-            let stretch = " ".repeat(next[from].chars().count());
+            let stretch = Row::from(" ".repeat(next[from].text.chars().count()));
+            // Nobody knows what was in between: no line goes on across it.
+            history[first].wrapped = false;
             history.splice(from..first, next[from..to].iter().cloned().chain([stretch]));
             Some(Merge::Gap(Some(below)))
         }
@@ -218,12 +225,33 @@ fn limit() -> Duration {
 /// A stitched read's text, whether it is complete, and if not, why.
 pub type Answer = (String, bool, Option<&'static str>);
 
+/// What a read asks for.
+#[derive(Clone, Copy)]
+pub struct Want {
+    /// Lines of history above the screen, or rows if `rows`.
+    pub lines: usize,
+    /// Rows as they are on the screen; else those the terminal wrapped are one line.
+    pub rows: bool,
+    /// Scroll only while the program says it is idle or done.
+    pub idle: bool,
+}
+
+/// Where what `want` asks for begins, if all of it is there. The screen's first
+/// line can begin above the screen, and the first row known go on from one above it.
+fn start(rows: &[Row], screen: usize, want: Want) -> Option<usize> {
+    let first = rows.len().checked_sub(screen)?;
+    if want.rows {
+        return first.checked_sub(want.lines);
+    }
+    (1..=first).rev().filter(|&at| !rows[at].wrapped).nth(want.lines)
+}
+
 /// What a stitched read captured: the rows (history, then the screen), how
 /// many of them are the screen, whether it reached the top, how many rows at
 /// the bottom are exact (all, unless it crossed a blank stretch), and why it
 /// stopped short.
 pub struct Capture {
-    rows: Vec<String>,
+    rows: Vec<Row>,
     screen: usize,
     top: bool,
     exact: usize,
@@ -231,22 +259,41 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// Covers `lines` of history: it reached the top, or holds that many.
-    fn covers(&self, lines: usize) -> bool {
-        self.top || self.rows.len().saturating_sub(self.screen) >= lines
+    /// It reached the top, or holds as much history as asked for.
+    fn covers(&self, want: Want) -> bool {
+        self.top || start(&self.rows, self.screen, want).is_some()
     }
 
-    /// The screen plus up to `lines` of history.
-    fn answer(&self, lines: usize) -> Answer {
-        let keep = (lines + self.screen).min(self.rows.len());
-        let text = text(&self.rows[self.rows.len() - keep..]);
-        if !self.covers(lines) {
+    /// The screen and the history asked for.
+    fn answer(&self, want: Want) -> Answer {
+        let from = start(&self.rows, self.screen, want).unwrap_or(0);
+        let text = text(&self.rows[from..], want.rows);
+        if !self.covers(want) {
             (text, false, self.stopped)
-        } else if keep > self.exact {
+        } else if self.rows.len() - from > self.exact {
             (text, false, Some("gap"))
         } else {
             (text, true, None)
         }
+    }
+}
+
+/// What ends the scrolling early.
+#[derive(Default)]
+struct Stop {
+    /// The caller went away.
+    cancelled: AtomicBool,
+    /// Only an idle program may be scrolled.
+    idle: bool,
+    /// Why it was no longer idle.
+    why: Mutex<Option<String>>,
+}
+
+/// Why a program that must be idle isn't.
+fn not_idle(t: &Terminal) -> Option<String> {
+    match crate::status::state(t) {
+        Some("idle" | "done") => None,
+        state => Some(state.unwrap_or("no_status").into()),
     }
 }
 
@@ -287,11 +334,11 @@ impl Drop for StitchGuard {
     }
 }
 
-struct CancelOnDrop(Arc<AtomicBool>);
+struct CancelOnDrop(Arc<Stop>);
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.0.cancelled.store(true, Ordering::Relaxed);
     }
 }
 
@@ -304,25 +351,29 @@ fn cache_capture(st: &mut crate::runtime::State, id: u32, seq: u64, capture: Cap
 impl Core {
     /// Reads a full-screen app's history by scrolling it with the mouse wheel,
     /// then scrolls it back. Only for an app on the alternate screen that takes
-    /// the wheel and isn't working, blocked or in error. `None`: read the plain
-    /// screen instead, marked incomplete (any doubt ends up here).
-    pub async fn stitch(self: &Arc<Self>, id: u32, lines: usize) -> Option<Answer> {
+    /// the wheel and isn't working, blocked or in error. `Err`: read the plain
+    /// screen instead, marked incomplete (any doubt ends up here), and why if
+    /// it isn't idle but had to be.
+    pub async fn stitch(self: &Arc<Self>, id: u32, want: Want) -> Result<Answer, Option<String>> {
         // Nothing printed since a read that covers this one: answer from memory.
-        let ready = |st: &crate::runtime::State| -> Result<Option<Answer>, ()> {
-            let t = st.reg.terminals.get(&id).filter(|t| t.is_live()).ok_or(())?;
-            let screen = st.screens.get(&id).ok_or(())?;
+        let ready = |st: &crate::runtime::State| -> Result<Option<Answer>, Option<String>> {
+            let t = st.reg.terminals.get(&id).filter(|t| t.is_live()).ok_or(None)?;
+            if let Some(why) = not_idle(t).filter(|_| want.idle) {
+                return Err(Some(why));
+            }
+            let screen = st.screens.get(&id).ok_or(None)?;
             let busy = crate::status::state(t).is_some_and(|w| matches!(w, "working" | "blocked" | "error"));
             if !screen.alt_screen() || busy || screen.wheel(true).is_empty() {
-                return Err(());
+                return Err(None);
             }
             Ok(st
                 .stitched
                 .get(&id)
-                .filter(|(seq, capture)| st.output_seq.get(&id) == Some(seq) && capture.covers(lines))
-                .map(|(_, capture)| capture.answer(lines)))
+                .filter(|(seq, capture)| st.output_seq.get(&id) == Some(seq) && capture.covers(want))
+                .map(|(_, capture)| capture.answer(want)))
         };
-        if let Some(answer) = ready(&self.lock()).ok()? {
-            return Some(answer);
+        if let Some(answer) = ready(&self.lock())? {
+            return Ok(answer);
         }
         // The input queue: no send, keys or note in between. A person's keys wait.
         let queue = self.lock().queues.entry(id).or_default().clone();
@@ -330,8 +381,8 @@ impl Core {
         let guard = {
             // Whatever went in while we queued (a send) may have changed that.
             let mut st = self.lock();
-            if let Some(answer) = ready(&st).ok()? {
-                return Some(answer);
+            if let Some(answer) = ready(&st)? {
+                return Ok(answer);
             }
             st.gates.entry(id).or_default().set_busy(true);
             st.stitching.insert(id);
@@ -339,15 +390,16 @@ impl Core {
         };
         // Once scrolling starts, run it under local ownership so cancelling the caller
         // still restores the viewport before releasing queued typing and repainting.
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let cancel_guard = CancelOnDrop(Arc::clone(&cancelled));
+        let stop = Arc::new(Stop { idle: want.idle, ..Default::default() });
+        let cancel_guard = CancelOnDrop(Arc::clone(&stop));
+        let stopped = Arc::clone(&stop);
         let core = Arc::clone(self);
         let handle = tokio::spawn(async move {
             let _turn = turn;
-            let result = core.scroll_and_read(id, lines, &cancelled).await;
+            let result = core.scroll_and_read(id, want, &stop).await;
             let (held, seq) = guard.finish();
             let capture = result?;
-            let answer = capture.answer(lines);
+            let answer = capture.answer(want);
             if held.is_empty() {
                 cache_capture(&mut core.lock(), id, seq, capture);
             }
@@ -355,20 +407,20 @@ impl Core {
         });
         let answer = handle.await.ok().flatten();
         drop(cancel_guard);
-        answer
+        answer.ok_or_else(|| stopped.why.lock().unwrap_or_else(|p| p.into_inner()).take())
     }
 
-    async fn scroll_and_read(&self, id: u32, lines: usize, cancelled: &AtomicBool) -> Option<Capture> {
+    async fn scroll_and_read(&self, id: u32, want: Want, stop: &Stop) -> Option<Capture> {
         let deadline = Instant::now() + limit();
         let mut pace = STEP;
-        let initial = self.settled(id, deadline, cancelled).await?;
+        let initial = self.settled(id, deadline, stop).await?;
         // Already scrolled up by someone? Then we can't know where "back" is.
         // One notch: a view that close to the bottom still moves all of it,
         // so one notch up puts it back exactly. Judge the last frame of the
         // step: a notch may redraw via in-between frames ("loading...").
         self.wheel(id, false, 1);
         let started = Instant::now();
-        let mut stoppable = Some(cancelled);
+        let mut stoppable = Some(stop);
         let mut probe_deadline = deadline;
         let probe = loop {
             match self.next_page(id, started, &mut pace, probe_deadline, stoppable).await {
@@ -388,21 +440,19 @@ impl Core {
             return None;
         }
         stoppable?; // An interrupted probe only restores the view.
-        let want = lines + initial.len();
         let (mut history, mut previous) = (initial.clone(), initial.clone());
         let (mut ups, mut top, mut valid, mut still) = (0, false, true, false);
         let (mut exact, mut stopped) = (usize::MAX, None);
         // Steps taken inside a blank stretch, where pages look alike: only the
         // app redrawing after each scroll shows it still moves.
         let mut blank: Option<usize> = None;
-        'scroll: while history.len() < want {
+        'scroll: while start(&history, initial.len(), want).is_none() {
             let before = self.lock().output_seq.get(&id).copied();
             self.wheel(id, true, NOTCHES);
             ups += NOTCHES;
             let started = Instant::now();
             loop {
-                let Some((next, step_over)) = self.next_page(id, started, &mut pace, deadline, Some(cancelled)).await
-                else {
+                let Some((next, step_over)) = self.next_page(id, started, &mut pace, deadline, Some(stop)).await else {
                     valid = false;
                     break 'scroll;
                 };
@@ -492,18 +542,25 @@ impl Core {
         }
     }
 
-    fn rows(&self, id: u32) -> Option<Vec<String>> {
-        self.lock().screens.get(&id).map(|s| s.screen_rows())
+    fn rows(&self, id: u32) -> Option<Vec<Row>> {
+        self.lock().screens.get(&id).map(|s| s.rows())
     }
 
-    /// A person pressed a key (or the caller cancelled): stop scrolling (any held key
-    /// goes in after we put the view back).
-    fn interrupted(&self, id: u32, cancelled: &AtomicBool) -> bool {
-        cancelled.load(Ordering::Relaxed) || self.lock().gates.get(&id).is_some_and(|g| g.has_held())
+    /// A person pressed a key (or the caller cancelled, or the program got to work):
+    /// stop scrolling (any held key goes in after we put the view back).
+    fn interrupted(&self, id: u32, stop: &Stop) -> bool {
+        let st = self.lock();
+        if stop.idle
+            && let Some(why) = st.reg.terminals.get(&id).and_then(not_idle)
+        {
+            *stop.why.lock().unwrap_or_else(|p| p.into_inner()) = Some(why);
+            return true;
+        }
+        stop.cancelled.load(Ordering::Relaxed) || st.gates.get(&id).is_some_and(|g| g.has_held())
     }
 
     /// The screen once output has gone quiet.
-    async fn settled(&self, id: u32, deadline: Instant, cancelled: &AtomicBool) -> Option<Vec<String>> {
+    async fn settled(&self, id: u32, deadline: Instant, stop: &Stop) -> Option<Vec<Row>> {
         loop {
             let quiet = {
                 let st = self.lock();
@@ -513,7 +570,7 @@ impl Core {
             if quiet {
                 return self.rows(id);
             }
-            if Instant::now() >= deadline || self.interrupted(id, cancelled) {
+            if Instant::now() >= deadline || self.interrupted(id, stop) {
                 return None;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -530,8 +587,8 @@ impl Core {
         started: Instant,
         pace: &mut Duration,
         deadline: Instant,
-        stoppable: Option<&AtomicBool>,
-    ) -> Option<(Vec<String>, bool)> {
+        stoppable: Option<&Stop>,
+    ) -> Option<(Vec<Row>, bool)> {
         let seen = self.lock().output_seq.get(&id).copied();
         let mut measured = false;
         loop {
@@ -558,7 +615,7 @@ impl Core {
 
     /// The screen once a whole `MAX_PACE` passed with nothing printed: every
     /// queued wheel step has been drawn.
-    async fn quiet_page(&self, id: u32, deadline: Instant) -> Option<Vec<String>> {
+    async fn quiet_page(&self, id: u32, deadline: Instant) -> Option<Vec<Row>> {
         loop {
             let mut quiet = MAX_PACE;
             if let (rows, true) = self.next_page(id, Instant::now(), &mut quiet, deadline, None).await? {
@@ -569,7 +626,7 @@ impl Core {
 
     /// Scrolls down until the screen matches where it started. A slow app gets
     /// as long as its `steps` queued wheel steps take at its pace.
-    async fn put_back(&self, id: u32, initial: &[String], pace: &mut Duration, steps: usize) -> bool {
+    async fn put_back(&self, id: u32, initial: &[Row], pace: &mut Duration, steps: usize) -> bool {
         let deadline = Instant::now() + RESTORE_MAX.max(*pace * steps as u32 + MAX_PACE);
         loop {
             let Some((rows, over)) = self.next_page(id, Instant::now(), pace, deadline, None).await else {
@@ -591,10 +648,19 @@ impl Core {
     }
 }
 
-/// Rows as text: trailing space trimmed, trailing blank rows dropped.
-pub fn text(rows: &[String]) -> String {
-    let mut lines: Vec<&str> = rows.iter().map(|r| r.trim_end()).collect();
-    while lines.last().is_some_and(|l| l.is_empty()) {
+/// Rows as text, those the terminal wrapped joined unless `rows`: trailing
+/// space trimmed, trailing blank lines dropped.
+pub fn text(all: &[Row], rows: bool) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for row in all {
+        let cells = &row.text[..row.len];
+        match lines.last_mut() {
+            Some(line) if row.wrapped && !rows => line.push_str(cells),
+            _ => lines.push(cells.into()),
+        }
+    }
+    lines.iter_mut().for_each(|line| line.truncate(line.trim_end().len()));
+    while lines.last().is_some_and(|line| line.is_empty()) {
         lines.pop();
     }
     lines.join("\n")
@@ -607,11 +673,11 @@ mod tests {
 
     const W: usize = 20;
 
-    fn page(lines: &[&str]) -> Vec<String> {
-        lines.iter().map(|l| format!("{l:<W$}")).collect()
+    fn page(lines: &[&str]) -> Vec<Row> {
+        lines.iter().map(|l| format!("{l:<W$}").into()).collect()
     }
 
-    fn ids(rows: &[String]) -> Vec<String> {
+    fn ids(rows: &[Row]) -> Vec<String> {
         identities(rows)
     }
 
@@ -658,9 +724,9 @@ mod tests {
 
     #[test]
     fn repeated_continuation_rows_survive_scrolling() {
-        let rows: Vec<String> = (1..=18)
+        let rows: Vec<Row> = (1..=18)
             .flat_map(|n| [format!("line {n:03} begins"), "same continuation".into(), "same ending".into()])
-            .map(|l| format!("{l:<W$}"))
+            .map(|l| format!("{l:<W$}").into())
             .collect();
         for shift in [3, 15] {
             for offset in 0..3 {
@@ -680,23 +746,23 @@ mod tests {
 
     /// Ten transcript rows with an optional scrollbar in the last column (thumb
     /// on rows 3..6), then a prompt and a status row.
-    fn transcript(first: usize, scrollbar: bool) -> Vec<String> {
-        let mut rows: Vec<String> = (0..10)
+    fn transcript(first: usize, scrollbar: bool) -> Vec<Row> {
+        let mut rows: Vec<Row> = (0..10)
             .map(|i| {
                 let edge = match (scrollbar, (3..6).contains(&i)) {
                     (false, _) => ' ',
                     (true, true) => '┃',
                     (true, false) => TRACK,
                 };
-                format!("{:<19}{edge}", format!("line {}", first + i))
+                format!("{:<19}{edge}", format!("line {}", first + i)).into()
             })
             .collect();
         rows.extend(page(&["prompt", "status"]));
         rows
     }
 
-    fn set_edge(row: &mut String, at: usize, c: char) {
-        *row = row.chars().enumerate().map(|(i, x)| if i == at { c } else { x }).collect();
+    fn set_edge(row: &mut Row, at: usize, c: char) {
+        row.text = row.text.chars().enumerate().map(|(i, x)| if i == at { c } else { x }).collect();
     }
 
     #[test]
@@ -713,7 +779,7 @@ mod tests {
         // The thumb moves on the next page: still aligned.
         let mut older = transcript(4, true);
         for row in &mut older[..10] {
-            let swapped = if row.ends_with(TRACK) { '█' } else { TRACK };
+            let swapped = if row.text.ends_with(TRACK) { '█' } else { TRACK };
             set_edge(row, 19, swapped);
         }
         assert_eq!(merge_up(&mut history, &scrolled, &older), Merge::Advanced(3));
@@ -728,9 +794,9 @@ mod tests {
     }
 
     /// Blank rows with a scrollbar whose 3-row thumb starts at `thumb`, then a status row.
-    fn blank_with_thumb(thumb: usize) -> Vec<String> {
-        let mut rows: Vec<String> = (0..8)
-            .map(|i| format!("{:<19}{}", "", if (thumb..thumb + 3).contains(&i) { '┃' } else { TRACK }))
+    fn blank_with_thumb(thumb: usize) -> Vec<Row> {
+        let mut rows: Vec<Row> = (0..8)
+            .map(|i| format!("{:<19}{}", "", if (thumb..thumb + 3).contains(&i) { '┃' } else { TRACK }).into())
             .collect();
         rows.extend(page(&["status"]));
         rows
@@ -738,9 +804,9 @@ mod tests {
 
     #[test]
     fn a_boxed_header_is_not_scrollbar_track_but_track_above_the_thumb_is() {
-        let boxed: Vec<String> = [("┌──", '┐'), ("│ Header", '│'), ("└──", '┘')]
+        let boxed: Vec<Row> = [("┌──", '┐'), ("│ Header", '│'), ("└──", '┘')]
             .into_iter()
-            .map(|(text, edge)| format!("{text:<19}{edge}"))
+            .map(|(text, edge)| format!("{text:<19}{edge}").into())
             .chain(blank_with_thumb(0))
             .collect();
         assert!(!scrolled_down(&boxed));
@@ -759,10 +825,10 @@ mod tests {
         let mut scrolled = transcript(7, true);
         let mut older = transcript(4, true);
         for row in &mut scrolled[..3] {
-            *row = format!("{:<19}{TRACK}", "repeated");
+            *row = format!("{:<19}{TRACK}", "repeated").into();
         }
         for row in &mut older[3..6] {
-            *row = format!("{:<19}┃", "repeated");
+            *row = format!("{:<19}┃", "repeated").into();
         }
         let mut history = initial.clone();
         assert_eq!(merge_up(&mut history, &initial, &scrolled), Merge::Advanced(3));
@@ -790,7 +856,7 @@ mod tests {
         assert!(!similar(&real_edge, &transcript(10, true)));
 
         // A box border is not a scrollbar: no thumb.
-        let boxed = vec!["one   │".to_string(), "two   │".into(), "three │".into(), "four  │".into()];
+        let boxed = ["one   │", "two   │", "three │", "four  │"].map(|row| Row::from(row.to_string()));
         assert_eq!(ids(&boxed), ["one   │", "two   │", "three │", "four  │"]);
     }
 
@@ -827,7 +893,7 @@ mod tests {
         all.extend((0..10).map(|_| String::new()));
         all.extend((7..=12).map(|n| format!("line {n}")));
         let view = |top: usize| {
-            let mut rows: Vec<String> = all[top..top + 8].iter().map(|l| format!("{l:<W$}")).collect();
+            let mut rows: Vec<Row> = all[top..top + 8].iter().map(|l| format!("{l:<W$}").into()).collect();
             rows.extend(page(&["prompt", "status"]));
             rows
         };
@@ -859,6 +925,47 @@ mod tests {
         assert!(matches!(merge_up(&mut history, &previous, &next), Merge::Gap(Some(_))));
         let text: Vec<String> = ids(&history).into_iter().filter(|l| !l.is_empty()).collect();
         assert_eq!(text, ["line 1", "line 2", "status", "line 9"]);
+    }
+
+    /// `page`, where the rows with a `>` go on with the one above.
+    fn wrapping(lines: &[&str]) -> Vec<Row> {
+        let row = |l: &&str| {
+            let cells = l.trim_start_matches('>');
+            Row { text: format!("{cells:<W$}"), len: cells.len(), wrapped: l.starts_with('>') }
+        };
+        lines.iter().map(row).collect()
+    }
+
+    #[test]
+    fn a_row_that_starts_a_picture_goes_on_with_the_row_the_next_one_shows_above_it() {
+        // Drawn from its first row on, a picture can't say that it begins inside a line.
+        let previous = wrapping(&["end of long", "line 4", "status"]);
+        let next = wrapping(&["line 3", "a real space ", ">end of long", "line 4"]);
+        let previous = [previous, page(&["more"])].concat();
+        let mut history = previous.clone();
+        assert_eq!(merge_up(&mut history, &previous, &next), Merge::Advanced(2));
+        assert_eq!(text(&history, false), "line 3\na real space end of long\nline 4\nstatus\nmore");
+        assert_eq!(text(&history, true), "line 3\na real space\nend of long\nline 4\nstatus\nmore");
+    }
+
+    #[test]
+    fn no_line_goes_on_across_a_gap() {
+        let previous = wrapping(&["", ">", ">", ">", "", "status"]);
+        let next = wrapping(&["line 1", "line 2", "", "", "", "status"]);
+        let mut history = [previous.clone(), page(&["line 9"])].concat();
+        history[2] = wrapping(&[">below"]).remove(0);
+        assert!(matches!(merge_up(&mut history, &previous, &next), Merge::Gap(Some(_))));
+        let rows: Vec<bool> = history.iter().map(|row| row.wrapped).collect();
+        assert_eq!(text(&history, false).lines().nth(1), Some("line 2"));
+        assert!(!rows[..4].contains(&true), "{history:?}");
+    }
+
+    #[test]
+    fn a_line_counts_only_when_all_of_it_is_known() {
+        let rows = wrapping(&["maybe a rest", "line 1", ">more", "line 2", "screen"]);
+        let from = |lines, rows_only| start(&rows, 1, Want { lines, rows: rows_only, idle: false });
+        assert_eq!([from(1, false), from(2, false), from(3, false)], [Some(3), Some(1), None]);
+        assert_eq!([from(1, true), from(4, true), from(5, true)], [Some(3), Some(0), None]);
     }
 
     #[test]
@@ -917,20 +1024,10 @@ mod tests {
         let mut st = core.lock();
         st.output_seq.insert(1, 5);
         // Output advanced to 5 after capture took seq 4: must not cache stale text.
-        cache_capture(
-            &mut st,
-            1,
-            4,
-            Capture { rows: vec!["old".into()], screen: 1, top: true, exact: 1, stopped: None },
-        );
+        cache_capture(&mut st, 1, 4, Capture { rows: page(&["old"]), screen: 1, top: true, exact: 1, stopped: None });
         assert!(!st.stitched.contains_key(&1));
         // Matching seq 5 caches cleanly.
-        cache_capture(
-            &mut st,
-            1,
-            5,
-            Capture { rows: vec!["cur".into()], screen: 1, top: true, exact: 1, stopped: None },
-        );
+        cache_capture(&mut st, 1, 5, Capture { rows: page(&["cur"]), screen: 1, top: true, exact: 1, stopped: None });
         assert_eq!(st.stitched.get(&1).map(|(seq, _)| *seq), Some(5));
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);

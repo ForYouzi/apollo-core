@@ -172,7 +172,7 @@ pub(crate) fn spawn_core(
     // Only ever an argument, from one elevated process to the next: normal programs can write to
     // the state directory, so a file there must not turn it on.
     let args: &[&str] = if unelevated_clients { &["serve", "--allow-unelevated-clients"] } else { &["serve"] };
-    spawn_with_environment(paths, args, "core.log", explicit)
+    spawn_with_environment(paths, args, crate::logs::CORE, explicit)
         .map_err(|e| unavailable(format!("cannot start core: {e}")))?;
     wait_for_socket(&paths.socket, "core").map_err(unavailable)
 }
