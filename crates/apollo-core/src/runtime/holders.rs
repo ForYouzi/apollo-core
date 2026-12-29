@@ -1,6 +1,10 @@
 use super::*;
 use std::io::{BufRead, BufReader};
 
+fn nobody_listens(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound)
+}
+
 impl Core {
     /// A holder of our build for new terminals, started if there is none.
     pub async fn ensure_holder(self: &Arc<Self>) -> io::Result<()> {
@@ -50,12 +54,7 @@ impl Core {
             };
             match connected {
                 Ok(stream) => adopted.extend(self.take_over(stream, false, &socket, None)?.unwrap_or_default()),
-                Err(err)
-                    if matches!(
-                        err.kind(),
-                        io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound | io::ErrorKind::InvalidData
-                    ) =>
-                {
+                Err(err) if nobody_listens(&err) || err.kind() == io::ErrorKind::InvalidData => {
                     platform::remove_endpoint(&socket); // holder is gone or stale port reused
                 }
                 Err(err) => {
@@ -407,11 +406,13 @@ impl Core {
             // writing to us only lets go when our end is gone, not just shut down.
             drop(link);
             drop(reader);
-            if let Ok(stream) = platform::connect(&socket) {
-                return self.relink(stream, &instance, &socket, pid, &cause);
-            }
+            let error = match platform::connect(&socket) {
+                Ok(stream) => return self.relink(stream, &instance, &socket, pid, &cause),
+                Err(error) => error,
+            };
             st = self.lock();
-            st.unknown_holder = true; // it may only have been too busy
+            // One that nobody listens for is gone; any other may only have been too busy.
+            st.unknown_holder |= !nobody_listens(&error);
         }
         // The holder is gone (drained, or died), and with it every program it ran.
         let theirs: Vec<u32> = st
