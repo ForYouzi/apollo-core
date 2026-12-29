@@ -546,6 +546,12 @@ fn images_are_kept_where_they_were_placed_until_they_or_their_rows_go() {
     assert_eq!(kept(&short, false), [(7, vec![Some((0, -96))])]);
     short.write(&b"\r\n".repeat(50_000));
     assert_eq!(kept(&short, false), []);
+    // For good: only one that was never placed, or taken off by the program, waits for a place.
+    short.write(format!("\x1b_Ga=T,f=100,i=8,p=1,q=2;{PNG}\x1b\\\x1b_Ga=t,f=100,i=9,q=2;{PNG}\x1b\\").as_bytes());
+    let all = |t: &Terminal| t.kept_images(false).iter().map(|(i, kept)| (i.id, kept.len())).collect::<Vec<_>>();
+    assert_eq!(all(&short), [(8, 1), (9, 0)]);
+    short.write(b"\x1b_Ga=d,d=i,i=8,q=2\x1b\\");
+    assert_eq!(all(&short), [(8, 0), (9, 0)]);
 }
 
 #[test]

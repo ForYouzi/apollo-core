@@ -147,28 +147,30 @@ one answer to each, in the order of its commands:
   nothing to say to the ones before. Core answers those at once, unless another
   viewer still can.
 - What a viewer answers after core did is dropped. So is what a viewer that comes
-  back (`resumed: true`) answers to a question from before.
+  back (`resumed: true`) answers to a question from before, whole or the rest.
 - Typing between the parts of an answer goes to the program at once, and never
   into the answer.
 
 Core can't know which features a viewer has. So it leaves a feature probe
 (`a=q` with `U=` or `e=`) to the viewers that show images. The reply to a
 `CSI c` behind it waits up to 100 ms for their answer. Without one, the program
-gets only that reply, and a later answer is dropped. The reply doesn't wait for
-a probe when the same read has a query before it, and the answer to that query
-comes alone. With no such viewer, core answers the probe for itself.
+gets only that reply, and a later answer is dropped. With no such viewer, the
+program gets that reply at once.
 
-An answer has no mark of its question, only the ID. When several questions have
-the same ID, the next answer is for the oldest one that core didn't answer. Of
-two answers that arrive together, the first can be for one that core did answer.
-Use another ID for each question to be sure.
+An answer has no mark of its question, only the ID and the placement ID. It is
+for a question with just these, or else for one with the same image. A question
+that came after the first byte of the answer can't be the one. When several are
+left, the answer is for the oldest one that core didn't answer. Of two answers
+that arrive together, the first can be for one that core did answer. Use another
+ID for each question to be sure. An answer of more than 4 KB passes as it is.
 
 An image given as a file or as shared memory (`t=f`, `t=t`, `t=s`) is on the
 program's machine, not the viewer's. No viewer gets such a command, on any
 machine, and core answers `EINVAL: unsupported medium`. Programs that ask first
 then send the data itself. `apc attach` asks the terminal it runs in whether it
 shows images. It sends what that terminal answers as AUTOMATIC_INPUT, and only
-keys and pastes as DATA.
+keys and pastes as DATA. An answer that stops for more than a second in the
+middle can't be told from keys any more.
 
 Core keeps the images that are on the screen or in its history, and sends them
 with each paint to viewers that said `graphics: true`. They are ordinary kitty
@@ -187,8 +189,11 @@ paint at the place where the upload ends, then all output behind it.
   is lost. The program has to send it again.
 - The images of an alternate screen that is hidden now come too, as `CSI ? 47 h`
   shows it again.
-- With `paint: "ansi"`, images above the `history` lines aren't sent. That paint
-  begins by deleting the images on the viewer's screen (`a=d`).
+- An image without a placement is only sent, not placed, so that the program can
+  still place it. A planned restart keeps it too.
+- With `paint: "ansi"`, images above the `history` lines aren't sent, unless a
+  visible one is placed relative to them. That paint begins by deleting the
+  images on the viewer's screen (`a=d`).
 - An image in the history is placed relative to an invisible one-pixel image at
   the top left of the screen (`P=`, `Q=`, `H=`, `V=`), as nothing else can place
   it there. When a program deletes all images on the screen, that viewer loses
