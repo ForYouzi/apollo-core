@@ -113,10 +113,15 @@ jobs:
       - if: matrix.os == 'windows'
         shell: pwsh
         run: scripts/fetch-conpty.ps1 -Dest target/${{ matrix.target }}/debug
+      # tests/sshd.rs logs in to a real sshd: APC_TEST_NEEDS_SSHD below makes it fail without one.
+      - if: matrix.os == 'linux'
+        run: '[ -x /usr/sbin/sshd ] || { sudo apt-get update && sudo apt-get install -y openssh-server; }'
       # cli_docs runs the built binary's help: generated reference freshness
       # and wiki command/flag checks, with file:line failures.
       - name: Tests (including human docs)
         shell: bash
+        env:
+          APC_TEST_NEEDS_SSHD: ${{ matrix.os == 'linux' && '1' || '0' }}
         run: |
           # Full-screen scrolling tests are disabled on macOS CI because runner timing is unreliable.
           only=()

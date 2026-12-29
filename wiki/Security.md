@@ -100,6 +100,7 @@ Core accepts only a socket of its own account, with no other user's folder on th
 Programs reach it through a link beside core's socket, `<session>.sock.ssh-agent`.
 Core uses no agent when others can enter that folder.
 A login from the same machine brings no agent, since the two could then lead to each other.
+A core that an SSH login started doesn't forward that login's agent to other machines by itself: it ends with that login.
 It asks an agent only whether it answers, and closes that connection at once. It never sends it a request.
 See [machines](Machines#use-your-ssh-keys-there).
 
