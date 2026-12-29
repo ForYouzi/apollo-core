@@ -44,6 +44,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 pub(crate) const TARGET: &str = "net:";
 pub(crate) const FEATURE: &str = "network";
 
+/// How long a peer may take to answer a hello.
+const HELLO: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(5) };
 const REMOVED_MSG: &str = "network membership removed";
 
 #[derive(Default)]
@@ -56,6 +58,8 @@ struct EnrollmentState {
     invites_owner: Option<([u8; 32], EndpointId)>,
     invites: Arc<Mutex<BTreeMap<String, sync::PendingInvite>>>,
     saves: Arc<tokio::sync::Mutex<()>>,
+    /// What runs the network, and loads it again.
+    task: Option<tokio::task::AbortHandle>,
 }
 
 impl Enrollment {
@@ -307,6 +311,23 @@ pub struct NetworkRelaysResult {
 }
 
 // --- Core integration helpers ------------------------------------------------
+
+/// A core that stops says so to its peers. Else they hold on to lines that lead nowhere until
+/// those time out, also one they opened while it stopped. What it runs here ends first: nobody
+/// here has to hear of it as a change.
+pub(crate) async fn stop(core: &Core) {
+    let Some(network) = core.network() else { return };
+    if let Some(task) = core.network_enrollment.0.lock().unwrap_or_else(|p| p.into_inner()).task.take() {
+        task.abort();
+    }
+    {
+        let mut st = core.lock();
+        let devices: Vec<_> = st.machines.iter().filter(|m| is_network_machine(m)).map(|m| m.id.clone()).collect();
+        devices.iter().filter_map(|id| st.line_tasks.remove(id)).for_each(|line| line.abort());
+    }
+    // Most answer within a round trip; the next core must not wait for one that doesn't.
+    let _ = tokio::time::timeout(Duration::from_millis(500), network.endpoint.close()).await;
+}
 
 pub(super) fn peer_key(target: &str) -> Option<EndpointId> {
     target.strip_prefix(TARGET)?.parse().ok()
@@ -730,7 +751,7 @@ impl Network {
 
             Ok((tx, output, reply["result"].clone()))
         };
-        match tokio::time::timeout(Duration::from_secs(5), result).await {
+        match tokio::time::timeout(HELLO, result).await {
             Ok(Ok((tx, output, hello))) => {
                 peer.session = stream_session(&hello);
                 Ok(Dialed {
@@ -746,7 +767,11 @@ impl Network {
                 peer.finish();
                 match failure {
                     Ok(Err(e)) => Err(e),
-                    _ => Err(unavailable("no hello within 5 s".into())),
+                    _ => {
+                        // It leads nowhere, whatever it says of itself: the next try opens another.
+                        peer.conn.close(0u32.into(), b"");
+                        Err(unavailable(format!("no hello within {} s", HELLO.as_secs())))
+                    }
                 }
             }
         }

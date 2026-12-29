@@ -105,9 +105,8 @@ pub(crate) fn reload(core: &Arc<Core>) -> io::Result<()> {
     };
     let (tx, mut changes) = tokio::sync::watch::channel(());
     enrollment.sender = Some(tx);
-    drop(enrollment);
     let core = core.clone();
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         let mut next = Some(local);
         let mut backoff = Duration::from_secs(1);
         loop {
@@ -148,6 +147,7 @@ pub(crate) fn reload(core: &Arc<Core>) -> io::Result<()> {
             }
         }
     });
+    enrollment.task = Some(task.abort_handle());
     Ok(())
 }
 

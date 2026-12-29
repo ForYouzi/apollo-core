@@ -677,11 +677,10 @@ async fn client_only_network_member_connects_and_keeps_line_after_stream_attempt
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-#[tokio::test]
-async fn a_saved_pause_outlives_an_older_write_and_holds_nobody_up() {
+/// A core here in a network with `member`, saved.
+async fn network_with(member: EndpointId) -> (Arc<Core>, Arc<Network>) {
     let key = SecretKey::generate();
-    let member = SecretKey::generate().public();
-    let relay = RelayEndpoint { url: "https://relay.example".into(), qad_port: None, ca_sha256: Some("aa".repeat(32)) };
+    let relay = RelayEndpoint { url: "https://127.0.0.1:1".into(), qad_port: None, ca_sha256: Some("aa".repeat(32)) };
     let genesis = Op::Genesis {
         version: 1,
         created_at: 1_700_000_000,
@@ -691,10 +690,12 @@ async fn a_saved_pause_outlives_an_older_write_and_holds_nobody_up() {
         salt: [9; 32],
     };
     let genesis = ChainEntry::sign_genesis(&genesis, &key).unwrap();
-    let state = NetworkState::from_genesis(&genesis).unwrap();
-    let mode = NetworkMode::SelfHosted { mirror_url: "https://relay.example".into(), ca_sha256: Some("aa".repeat(32)) };
+    let mut state = NetworkState::from_genesis(&genesis).unwrap();
+    let policy = chain::Policy { inbound: Scope::Everyone, outbound: Scope::Everyone, expires_at: None };
+    state.members.insert(member, chain::Member { key: member, core_id: None, admin: false, policy });
+    let mode = NetworkMode::SelfHosted { mirror_url: "https://127.0.0.1:1".into(), ca_sha256: Some("aa".repeat(32)) };
     let local = LocalNetwork::new(key.to_bytes(), state.network_id, mode, vec![genesis]);
-    let tmp = crate::test_tmp().join(format!("apc-pause-saved-{}", crate::platform::random_hex()));
+    let tmp = crate::test_tmp().join(format!("apc-network-with-{}", crate::platform::random_hex()));
     let paths = crate::paths::Paths {
         socket: tmp.join("s.sock"),
         holder_socket: tmp.join("h.sock"),
@@ -729,6 +730,57 @@ async fn a_saved_pause_outlives_an_older_write_and_holds_nobody_up() {
         instance: [9; 32],
     });
     *core.network.lock().unwrap() = Some(network.clone());
+    (core, network)
+}
+
+#[tokio::test]
+async fn a_line_nobody_answers_is_not_used_again_and_a_core_that_stops_says_so() {
+    let peer = loopback_endpoint(SHARED_CORE_ALPN).await;
+    let (core, network) = network_with(peer.id()).await;
+    network.lock_view().hints.insert(peer.id(), vec![peer.bound_sockets()[0]]);
+    let target = format!("net:{}", peer.id());
+    let m =
+        serde_json::json!({"name": "box", "target": target, "id": target, "host": "", "version": "", "session": null});
+    let m: crate::machines::Machine = serde_json::from_value(m).unwrap();
+    // It takes every connection and then says nothing, like a core that went away.
+    let (opened, mut lines) = tokio::sync::mpsc::unbounded_channel();
+    let accepting = peer.clone();
+    let silent = tokio::spawn(async move {
+        while let Some(incoming) = accepting.accept().await {
+            let Ok(conn) = incoming.await else { continue }; // the one for sync
+            let (mut tx, mut rx) = conn.accept_bi().await.unwrap();
+            rx.read_exact(&mut [0; 32]).await.unwrap();
+            tx.write_all(&[1; 32]).await.unwrap();
+            opened.send((conn, tx)).unwrap();
+        }
+    });
+    for _ in 0..2 {
+        let refused = network.dial(&core, &m, serde_json::json!({}), false).await.err().unwrap();
+        assert!(refused.message.contains("no hello"), "{}", refused.message);
+        let (conn, _tx) = lines.try_recv().expect("each try has a line of its own");
+        tokio::time::timeout(Duration::from_secs(2), conn.closed()).await.expect("and gives it up");
+    }
+
+    let _waits = tokio::spawn({
+        let (core, network) = (core.clone(), network.clone());
+        async move { network.dial(&core, &m, serde_json::json!({}), false).await.is_ok() }
+    });
+    let (conn, _tx) = lines.recv().await.unwrap();
+    crate::network::stop(&core).await;
+    let told = tokio::time::timeout(Duration::from_millis(200), conn.closed()).await.expect("told at once");
+    assert!(matches!(told, iroh::endpoint::ConnectionError::ApplicationClosed(_)), "{told}");
+    silent.abort();
+    peer.close().await;
+    let tmp = core.paths.state.parent().unwrap().to_owned();
+    *core.network.lock().unwrap() = None;
+    drop((network, core));
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[tokio::test]
+async fn a_saved_pause_outlives_an_older_write_and_holds_nobody_up() {
+    let member = SecretKey::generate().public();
+    let (core, network) = network_with(member).await;
     let disk = || super::super::store::load_network(&core.paths).unwrap().unwrap().paused;
     let task = |paused: bool| {
         let (network, core) = (network.clone(), core.clone());
@@ -765,6 +817,7 @@ async fn a_saved_pause_outlives_an_older_write_and_holds_nobody_up() {
         assert!(network.lock_view().local.paused.contains(&member), "{calls:?}");
     }
     network.endpoint.close().await;
+    let tmp = core.paths.state.parent().unwrap().to_owned();
     *core.network.lock().unwrap() = None;
     drop((network, core));
     let _ = std::fs::remove_dir_all(tmp);
