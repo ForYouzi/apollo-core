@@ -83,7 +83,7 @@ draft_wait = 60 # seconds a draft holds sends and notes; 0 keeps only the quiet 
 
 ## 日志
 
-core 写入 `core.log`，它的 holder 写入 `holder.log`，两者都在[状态目录](Security-zh-CN#状态与端点)中。每条记录占一行：UTC 时间、级别、写入者及其进程 ID，以及发生的事情。
+core 写入 `core.log`，它的 holder 写入 `holder.log`，两者都在[状态目录](Security-zh-CN#状态与端点)中。每条记录占一行：UTC 时间、级别、写入者及其进程 ID，以及发生的事情。`core.log` 中由 `apc` 写入的行来自当时正在启动 core 的命令。
 
 ```text
 2026-12-29T17:30:12.123Z info  core[4242]: started, apollo-core 0.0.2, session default
@@ -107,13 +107,15 @@ log = "info" # error, info or debug
 | `info` | core 的运行过程：启动、停止、重启、holder、恢复的保留终端、机器和网络。这是默认级别 |
 | `debug` | 有助于查找故障的内容，例如每次重新尝试连接某台机器，以及每个终端何时启动、结束或丢失 |
 
-修改从下一行起生效，无需重启。其他任何词都会记录一行 `error`，并按 `info` 处理。
+修改在几秒内生效，无需重启。其他任何词都会记录一行 `error`，并按 `info` 处理。
 `APC_LOG=debug apc server start` 只设置由它启动的这一个 core 的级别，优先于配置。它的 holder 和下一个 core 仍按配置执行。
 
 反复失败的事情只在开始失败时记录一行，之后的每次尝试都是 `debug`。当机器或网络恢复，或终端又能保存时，会再记录一行。
+无法启动的 core 只说明一次原因，不会每次尝试都重复。
 记录中的换行符和控制字符会被转义。
 
 日志绝不包含程序的输出或你输入的内容、程序的参数和环境变量、文档、剪贴板文本、通知、密钥，以及邀请码和登录码。标签中只包含为终端命名的那三个。
+ssh、服务器或损坏的文件给出的信息可能引用这些内容。因此日志只记录错误的种类、退出码或 HTTP 状态，或者所在的行和列。`apc machine ls` 会显示 ssh 的完整信息。
 日志会包含终端地址和名称、机器名、路径和程序名。
 v0.0.1 的 holder 写入的行没有时间和级别。
 

@@ -5,7 +5,7 @@ use super::net::{self, NET_SYNC_ALPN, RelayConfigSpec, SHARED_CORE_ALPN, error};
 use super::store::{self, CachedTicket, LocalNetwork, NetworkMode, Ports};
 use super::sync::CHAIN_PAGE_LIMIT;
 use super::{Network, SyncState, View, mirror_client_for, random_bytes, relay_endpoints_for, removed_error};
-use crate::logs::{self, Level, debug, error, failing, info, unquoted};
+use crate::logs::{self, Level, debug, error, failing, info};
 use crate::paths::Paths;
 use crate::runtime::Core;
 use iroh::{EndpointId, SecretKey, Watcher};
@@ -135,7 +135,7 @@ pub(crate) fn reload(core: &Arc<Core>) -> io::Result<()> {
             next = match store::load_network(&core.paths) {
                 Ok(local) => local,
                 Err(err) => {
-                    error!("the network is off: {}", unquoted(err));
+                    error!("the network is off: {}", super::known(&err));
                     None
                 }
             };
@@ -162,7 +162,7 @@ async fn wait_after_error(
             if super::was_removed(&err) {
                 info!("an admin removed this machine from the network");
             } else {
-                error!("the network is off: {}", unquoted(err));
+                error!("the network is off: {}", super::known(&err));
             }
             *backoff = Duration::from_secs(1);
             changes.changed().await.is_ok()
@@ -182,7 +182,7 @@ async fn wait_after_error(
             failing(
                 "network start",
                 Level::Error,
-                format_args!("the network can't start, trying again: {}", unquoted(err)),
+                format_args!("the network can't start, trying again: {}", super::known(&err)),
             );
             tokio::select! {
                 result = changes.changed() => {
@@ -340,16 +340,18 @@ async fn run(
                     match store::save_matching_network(&core.paths, &candidate) {
                         Ok(false) => return Ok(RunOutcome::Reload),
                         Ok(true) => local = candidate,
-                        Err(err) => failing("network file", Level::Error, format_args!("{NOT_SAVED}: {err}")),
+                        Err(err) => {
+                            failing("network file", Level::Error, format_args!("{NOT_SAVED}: {}", super::known(&err)))
+                        }
                     }
                 }
-                Err(ClientError::NotLiveMember(msg) | ClientError::Cut(msg)) => {
-                    relay_refused(&msg);
+                Err(err @ (ClientError::NotLiveMember(_) | ClientError::Cut(_))) => {
+                    relay_refused(&err.known());
                     mark_relay_cut(&mut local);
                     let _ = store::save_matching_network(&core.paths, &local);
                 }
                 Err(err) => {
-                    no_relay(&err);
+                    no_relay(&err.known());
                 }
             }
         }
@@ -378,7 +380,7 @@ async fn run(
     if saved_ports != next_ports
         && let Err(err) = store::save_ports(&core.paths, &next_ports)
     {
-        failing("network file", Level::Error, format_args!("{NOT_SAVED}: {err}"));
+        failing("network file", Level::Error, format_args!("{NOT_SAVED}: {}", super::known(&err)));
     }
 
     let ticket_deadline = match &local.mode {
@@ -455,7 +457,7 @@ async fn run(
         _ = net::watch_network(&network.endpoint) => unreachable!(),
         _ = net_watch_trigger => unreachable!(),
         _ = accept_loop(network.clone(), core.clone(), MAX_INCOMING_HANDSHAKES) => {
-            Err(RunError::Transient(error("network endpoint stopped accepting")))
+            Err(RunError::Transient(io::Error::other(logs::Known("its endpoint stopped accepting".into()))))
         }
     };
 
@@ -573,6 +575,7 @@ async fn accept_loop(network: Arc<Network>, core: Arc<Core>, max_handshakes: usi
                 handshakes.spawn(async move {
                     let result = tokio::time::timeout(INCOMING_HANDSHAKE_TIMEOUT, incoming).await.ok()?;
                     let conn = result.inspect_err(net::log_incoming_kx_mismatch).ok()?;
+                    net::incoming_keys_exchanged(conn.remote_id());
                     if conn.alpn() == SHARED_CORE_ALPN {
                         network.share(&core, &conn, false).await.unwrap_or(false).then_some(Admitted::Shared(conn))
                     } else if conn.alpn() == NET_SYNC_ALPN {
@@ -824,7 +827,7 @@ async fn pull_mirror_pages(network: &Network, client: &HttpClient, core: &Arc<Co
         }
         Ok(false) => Ok(true),
         Err(err) => {
-            no_sync(&err);
+            no_sync(&super::known(&err));
             set_sync_state(network, SyncState::Offline);
             Ok(false)
         }
@@ -843,7 +846,7 @@ async fn poll_mirror_once(
         let client = match network.mirror_client(&view) {
             Ok(c) => c,
             Err(err) => {
-                no_sync(&err);
+                no_sync(&super::known(&err));
                 set_sync_state(network, SyncState::Offline);
                 return Ok(PollOutcome::Continue { retry_after: None });
             }
@@ -855,19 +858,19 @@ async fn poll_mirror_once(
         NetworkMode::Hosted { .. } => {
             let head = match client.hosted_head(&net_hex, last_etag.as_deref()).await {
                 Ok(head) => head,
-                Err(ClientError::NotLiveMember(msg) | ClientError::Cut(msg)) => {
-                    no_sync(&msg);
+                Err(err @ (ClientError::NotLiveMember(_) | ClientError::Cut(_))) => {
+                    no_sync(&err.known());
                     mirror_refused(network, core);
                     return Ok(PollOutcome::Continue { retry_after: None });
                 }
-                Err(ClientError::RateLimited { retry_after, message }) => {
-                    debug!("the network's server wants fewer questions: {}", unquoted(message));
+                Err(ClientError::RateLimited { retry_after, .. }) => {
+                    debug!("the network's server wants fewer questions");
                     return Ok(PollOutcome::Continue {
                         retry_after: Some(rate_limit_wait(retry_after, Duration::from_secs(1))),
                     });
                 }
                 Err(err) => {
-                    no_sync(&err);
+                    no_sync(&err.known());
                     set_sync_state(network, SyncState::Offline);
                     return Ok(PollOutcome::Continue { retry_after: None });
                 }
@@ -886,16 +889,16 @@ async fn poll_mirror_once(
                         match fetch_full_chain(&client, &network.secret_key, network.network_id).await {
                             Ok(entries) => {
                                 if let Err(err) = network.apply_committed_entries(core, entries).await {
-                                    no_sync(&err);
+                                    no_sync(&super::known(&err));
                                 }
                             }
                             Err(err @ (ClientError::NotLiveMember(_) | ClientError::Cut(_))) => {
-                                no_sync(&err);
+                                no_sync(&err.known());
                                 mirror_refused(network, core);
                                 return Ok(PollOutcome::Continue { retry_after: None });
                             }
                             Err(err) => {
-                                no_sync(&err);
+                                no_sync(&err.known());
                                 set_sync_state(network, SyncState::Offline);
                                 return Ok(PollOutcome::Continue { retry_after: None });
                             }
@@ -990,18 +993,18 @@ async fn refresh_until_reload<F: Future<Output = Result<Option<u64>, RunError>>>
     }
 }
 
-fn no_sync(why: &dyn std::fmt::Display) {
-    let text = format_args!("changes to the network don't arrive, its server doesn't answer: {}", unquoted(why));
+fn no_sync(why: &str) {
+    let text = format_args!("changes to the network don't arrive, its server doesn't answer: {}", why);
     failing("network sync", Level::Info, text);
 }
 
-fn no_relay(why: &dyn std::fmt::Display) {
-    let text = format_args!("the network has no new ticket for its relay, direct connections go on: {}", unquoted(why));
+fn no_relay(why: &str) {
+    let text = format_args!("the network has no new ticket for its relay, direct connections go on: {}", why);
     failing("relay", Level::Info, text);
 }
 
 fn relay_refused(why: &str) {
-    let text = format_args!("the network's relay refuses this machine, direct connections go on: {}", unquoted(why));
+    let text = format_args!("the network's relay refuses this machine, direct connections go on: {}", why);
     failing("relay refused", Level::Error, text);
 }
 
@@ -1048,7 +1051,7 @@ fn save_relay_state(network: &Network, core: &Core, candidate: LocalNetwork) -> 
         }
         Ok(false) => false,
         Err(err) => {
-            failing("network file", Level::Error, format_args!("{NOT_SAVED}: {err}"));
+            failing("network file", Level::Error, format_args!("{NOT_SAVED}: {}", super::known(&err)));
             false
         }
     }
@@ -1101,7 +1104,7 @@ async fn ticket_refresh_cycle(
         let client = match HttpClient::cloud(&cloud_url) {
             Ok(c) => c,
             Err(err) => {
-                no_relay(&err);
+                no_relay(&err.known());
                 retry_delay = Some(err_backoff);
                 err_backoff = (err_backoff * 2).min(Duration::from_secs(300));
                 continue;
@@ -1141,20 +1144,20 @@ async fn ticket_refresh_cycle(
                 retry_delay = Some(err_backoff);
                 err_backoff = (err_backoff * 2).min(Duration::from_secs(300));
             }
-            Err(ClientError::NotLiveMember(msg) | ClientError::Cut(msg)) => {
-                relay_refused(&msg);
+            Err(err @ (ClientError::NotLiveMember(_) | ClientError::Cut(_))) => {
+                relay_refused(&err.known());
                 if park_relays(network, core) && relays_active {
                     return Ok(None);
                 }
                 retry_delay = Some(err_backoff);
                 err_backoff = (err_backoff * 2).min(Duration::from_secs(300));
             }
-            Err(ClientError::RateLimited { retry_after, message }) => {
-                debug!("the cloud server wants fewer questions: {}", unquoted(message));
+            Err(ClientError::RateLimited { retry_after, .. }) => {
+                debug!("the cloud server wants fewer questions");
                 retry_delay = Some(rate_limit_wait(retry_after, Duration::from_secs(TICKET_MIN_WAIT_SECS)));
             }
             Err(err) => {
-                no_relay(&err);
+                no_relay(&err.known());
                 retry_delay = Some(err_backoff);
                 err_backoff = (err_backoff * 2).min(Duration::from_secs(300));
             }

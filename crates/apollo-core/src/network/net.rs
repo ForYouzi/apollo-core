@@ -1,6 +1,6 @@
 use super::chain::{RelayEndpoint, hex_decode_32};
 use iroh::endpoint::{BindError, BindOpts, ConnectError, ConnectingError, Connection, QuicTransportConfig, presets};
-use iroh::{Endpoint, RelayMap, RelayMode, SecretKey, Watcher};
+use iroh::{Endpoint, EndpointId, RelayMap, RelayMode, SecretKey, Watcher};
 use rustls::client::WebPkiServerVerifier;
 use rustls::crypto::{CryptoProvider, aws_lc_rs};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -54,7 +54,7 @@ fn incoming_kx_mismatch(err: &ConnectingError) -> bool {
 
 pub(crate) fn log_incoming_kx_mismatch(err: &ConnectingError) {
     if incoming_kx_mismatch(err) {
-        log_kx_mismatch();
+        log_kx_mismatch(None);
     }
 }
 
@@ -71,9 +71,25 @@ pub(crate) fn tls_kx_mismatch(err: &(dyn std::error::Error + 'static)) -> bool {
     )
 }
 
-pub(crate) fn log_kx_mismatch() {
-    let text = format_args!("a device of the network can't connect, {KX_UPDATE}");
-    crate::logs::failing("key exchange", crate::logs::Level::Error, text);
+fn key_exchange(peer: Option<EndpointId>) -> String {
+    format!("key exchange {}", peer.map_or("incoming".into(), |peer| peer.to_string()))
+}
+
+/// Who calls says who it is only after the keys are exchanged: all of those are one.
+pub(crate) fn log_kx_mismatch(peer: Option<EndpointId>) {
+    let who = peer.map_or("a device that calls".into(), |peer| format!("device {}", peer.fmt_short()));
+    let text = format_args!("no connection with {who}: {KX_UPDATE}");
+    crate::logs::failing(&key_exchange(peer), crate::logs::Level::Error, text);
+}
+
+/// A connection with this device works: a later fault is news again.
+pub(crate) fn keys_exchanged(peer: EndpointId) {
+    crate::logs::ended(&key_exchange(Some(peer)));
+}
+
+pub(crate) fn incoming_keys_exchanged(peer: EndpointId) {
+    keys_exchanged(peer);
+    crate::logs::ended(&key_exchange(None));
 }
 
 pub(crate) fn resolve_ipv6_alias(host: &str) -> Option<Ipv6Addr> {
@@ -560,6 +576,18 @@ pub(crate) fn log_paths(conn: Connection, peer: iroh::EndpointId) {
 mod tests {
     use super::*;
     use iroh::EndpointAddr;
+
+    #[test]
+    fn a_failed_key_exchange_is_news_for_each_device_and_again_after_one_that_worked() {
+        let peer = || SecretKey::generate().public();
+        let (one, other) = (peer(), peer());
+        log_kx_mismatch(Some(one));
+        assert!(!crate::logs::began(&key_exchange(Some(one))), "said");
+        assert!(crate::logs::began(&key_exchange(Some(other))), "not said of this one");
+        keys_exchanged(one);
+        assert!(crate::logs::began(&key_exchange(Some(one))));
+        [one, other].into_iter().for_each(keys_exchanged);
+    }
 
     #[tokio::test]
     async fn a_classic_only_peer_cannot_connect_in_either_direction() {

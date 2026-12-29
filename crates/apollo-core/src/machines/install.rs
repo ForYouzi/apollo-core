@@ -592,19 +592,16 @@ fn install_payload(bin: &Path, scratch: &Path) -> Result<(Vec<u8>, bool), RpcErr
     let path = if bundled {
         let root = bin.parent().unwrap().parent().unwrap().parent().unwrap();
         let archive = scratch.join("core-bundle.tar");
-        let status = Command::new("tar")
+        let packed = Command::new("tar")
             .arg("-cf")
             .arg(&archive)
             .arg("-C")
             .arg(root.parent().unwrap())
             .arg("Apollo Core.app")
             .env("COPYFILE_DISABLE", "1")
-            .stderr(Stdio::null()) // core's is its log
-            .status()
-            .map_err(|e| RpcError::internal(e.to_string()))?;
-        if !status.success() {
-            return Err(RpcError::internal("cannot pack the core bundle"));
-        }
+            .output();
+        crate::releases::succeeded("tar", packed)
+            .map_err(|why| RpcError::internal(format!("cannot pack the core bundle: {why}")))?;
         archive
     } else {
         bin.to_path_buf()

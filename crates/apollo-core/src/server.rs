@@ -91,6 +91,7 @@ pub fn serve() -> io::Result<()> {
     // The winning serve is still single-threaded, including when launched by an old holder.
     let _ = platform::login_session();
     unsafe { crate::restart::restore(&paths) };
+    crate::logs::follow_setting();
     let log = crate::logs::Log::new(&paths.state, crate::logs::CORE);
     log.limit();
     let info = load_identity(&paths.state, platform::machine_id())?;
@@ -103,8 +104,7 @@ pub fn serve() -> io::Result<()> {
     let mut starts = None;
     let stopped = tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
         let mut listener = AsyncListener::serve(bound)?;
-        let session = core.paths.state.file_name().unwrap_or_default().to_string_lossy();
-        info!("started, apollo-core {}, session {session}", env!("CARGO_PKG_VERSION"));
+        crate::logs::started(&core.paths);
         platform::start_logout_linger();
         crate::restart::discard(&core.paths);
         let kept = core.clone();
@@ -120,7 +120,7 @@ pub fn serve() -> io::Result<()> {
         }
         crate::remote::start_all(&core);
         if let Err(err) = crate::network::reload(&core) {
-            error!("the network is off: {}", crate::logs::unquoted(err));
+            error!("the network is off: {}", crate::network::known(&err));
         }
         tokio::spawn(core.clone().watch_foreground());
         let agents = core.clone();

@@ -185,6 +185,9 @@ fn hosted_relay_status_reports_cut_and_recovers_when_a_ticket_is_issued() {
     });
     assert!(started.elapsed() >= std::time::Duration::from_secs(29), "reload bypassed Cut backoff");
     wait_until("relay ticket renewed", || session.json(&["network", "status"])["relay_state"] == "ok");
+    let log = std::fs::read_to_string(session.root.join("state/apollo-core/test/core.log")).unwrap();
+    assert!(log.contains("the network's relay refuses this machine, direct connections go on: HTTP 403"), "{log}");
+    assert!(log.contains("the network has a ticket for its relay again") && !log.contains("account owner"), "{log}");
 }
 
 #[test]

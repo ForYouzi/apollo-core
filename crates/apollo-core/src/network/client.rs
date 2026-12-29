@@ -37,9 +37,31 @@ pub(crate) enum ClientError {
     Conflict(String),
     PlanLimit(String),
     NotFound(String),
-    RateLimited { retry_after: Option<u64>, message: String },
+    RateLimited {
+        retry_after: Option<u64>,
+        message: String,
+    },
     Status(u16, String),
+    /// What didn't work, and after a colon what the system, a library or a server says to it.
     Transport(String),
+}
+
+impl ClientError {
+    /// For the log: what a server writes can be anything.
+    pub fn known(&self) -> String {
+        let status = match self {
+            Self::Unauthorized(_) => 401,
+            Self::NotLiveMember(_) => return "HTTP 403, this machine is no live member".into(),
+            Self::Cut(_) | Self::PlanLimit(_) => 403,
+            Self::NotFound(_) => 404,
+            Self::Conflict(_) => 409,
+            Self::RateLimited { .. } => 429,
+            Self::Status(code, _) => *code,
+            // Ours up to the colon.
+            Self::Transport(why) => return why.split(": ").next().unwrap_or_default().into(),
+        };
+        format!("HTTP {status}")
+    }
 }
 
 impl fmt::Display for ClientError {
@@ -347,7 +369,7 @@ impl HttpClient {
 
     async fn dispatch(&self, req: Request<Full<Bytes>>, max_body: usize) -> Result<RawResponse, ClientError> {
         let proxy = super::proxy::for_target(self.base.https, &self.base.connect_host, self.base.port)
-            .map_err(|e| ClientError::Transport(e.to_string()))?;
+            .map_err(|e| ClientError::Transport(format!("proxy: {e}")))?;
         let io = if let Some(proxy) = proxy {
             super::proxy::connect_tunnel(&proxy, &self.base.connect_host, self.base.port)
                 .await
@@ -956,6 +978,26 @@ mod tests {
             parse_error_response(429, b"slow down", Some(45)),
             ClientError::RateLimited { retry_after: Some(45), message: "slow down".into() }
         );
+    }
+
+    #[test]
+    fn the_log_gets_nothing_a_server_wrote() {
+        for (status, known) in [
+            (401, "HTTP 401"),
+            (403, "HTTP 403"),
+            (404, "HTTP 404"),
+            (409, "HTTP 409"),
+            (429, "HTTP 429"),
+            (502, "HTTP 502"),
+        ] {
+            assert_eq!(parse_error_response(status, b"SECRET", None).known(), known);
+        }
+        let ticket = decode_json::<u32>(br#""SECRET""#).unwrap_err();
+        assert!(ticket.to_string().contains("SECRET"));
+        assert_eq!(ticket.known(), "invalid JSON response");
+        assert_eq!(super::super::known(&ticket.into()), "invalid JSON response");
+        let newer = super::super::chain::parse_op(r#"{"type":"SECRET"}"#).unwrap_err();
+        assert_eq!(super::super::known(&newer), "this needs a newer apollo-core, run apc update");
     }
 
     #[test]

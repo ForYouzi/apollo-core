@@ -359,6 +359,26 @@ pub(crate) fn identity_available(core: &Core, identity: &crate::api::CoreInfo) -
         && !crate::remote::ssh_peer_claims(&st, &identity.id)
 }
 
+/// What the log can have of an error here: a server and other devices write some of them.
+pub(crate) fn known(err: &io::Error) -> String {
+    let text = err.to_string();
+    if text.contains(chain::VERSION_MISMATCH) {
+        return chain::VERSION_MISMATCH.into();
+    }
+    match err.get_ref().and_then(|inner| inner.downcast_ref::<client::ClientError>()) {
+        Some(err) => err.known(),
+        None => crate::logs::known(err),
+    }
+}
+
+/// Of a call to a device that failed: ours, or nothing but that it did.
+pub(crate) fn known_dial_failure(err: &RpcError) -> &'static str {
+    let ours = [net::KX_UPDATE, REMOVED_MSG, chain::VERSION_MISMATCH, "no answer within 10 s", "no hello within"];
+    ours.into_iter()
+        .find(|ours| err.message.contains(ours))
+        .unwrap_or("its connection failed, apc machine ls shows why")
+}
+
 pub(crate) fn removed_error() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, REMOVED_MSG)
 }
@@ -703,9 +723,12 @@ impl Network {
             .connect_with_fallback(key, allow_fallback, Duration::from_secs(10), |addr| self.connect_peer(core, addr))
             .await;
         let conn = match connect_res {
-            Ok(Ok(conn)) => conn,
+            Ok(Ok(conn)) => {
+                net::keys_exchanged(key);
+                conn
+            }
             Ok(Err(e)) if net::dial_kx_mismatch(&e) => {
-                net::log_kx_mismatch();
+                net::log_kx_mismatch(Some(key));
                 return Err(unavailable(net::KX_UPDATE.into()));
             }
             Ok(Err(e)) if e.kind() == io::ErrorKind::PermissionDenied => {

@@ -408,12 +408,20 @@ fn a_paused_network_device_stays_a_member_and_keeps_its_own_line_here() {
     assert_eq!(exec_stdout(&a, "worker", &["echo", "back"]).trim(), "back");
 
     b.json(&["network", "leave"]);
+    let good = std::fs::read(&saved).unwrap();
+    std::fs::write(&saved, r#"{"version": "SECRET-key"}"#).unwrap();
+    a.apc(&["machine", "access", "worker", "--outbound", "nobody"]);
+    std::fs::write(&saved, good).unwrap();
     let log = |s: &Session| std::fs::read_to_string(s.root.join("state/apollo-core/test/core.log")).unwrap();
     let count = |s: &Session, text: &str| log(s).lines().filter(|line| line.ends_with(text)).count();
     assert_eq!(count(&a, "]: the network is on"), 2, "once for each core: {}", log(&a));
     wait_until("it left", || count(&b, "]: left the network") == 1);
+    let errors: Vec<_> = log(&a).lines().filter(|line| line.contains(" error ")).map(String::from).collect();
+    let not_saved = "network.json isn't valid: line 1, column 24";
+    assert!(errors.len() == 1 && errors[0].ends_with(not_saved), "{errors:#?}");
+    assert!(!log(&b).contains(" error "), "{}", log(&b));
     for log in [log(&a), log(&b)] {
-        assert!(!log.contains(" error ") && log.contains(" debug "), "{log}");
+        assert!(!log.contains("SECRET") && log.contains(" debug "), "{log}");
         assert!(!log.contains(invite["token"].as_str().unwrap()) && !log.contains(claim.as_str()), "{log}");
     }
 }

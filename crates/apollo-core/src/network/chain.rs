@@ -33,8 +33,8 @@ const MAX_SAFE_INT: u64 = 9_007_199_254_740_991;
 const KNOWN_OP_TYPES: &[&str] =
     &["genesis", "add_member", "revoke_member", "set_admin", "set_policy", "set_expiry", "set_relays"];
 
-fn invalid_data(msg: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, msg.into())
+fn invalid_data(msg: impl Into<std::borrow::Cow<'static, str>>) -> io::Error {
+    crate::logs::said_by_us(io::ErrorKind::InvalidData, msg.into())
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]

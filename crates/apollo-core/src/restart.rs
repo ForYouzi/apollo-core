@@ -73,7 +73,9 @@ pub(crate) fn prepare_start(paths: &Paths, environment: BTreeMap<String, String>
 }
 
 fn save(paths: &Paths, mut vars: Vec<(OsString, OsString)>, fresh: bool) -> io::Result<()> {
-    vars.retain(|(key, _)| !crate::platform::resume_env(key) && key != crate::logs::VAR);
+    vars.retain(|(key, _)| {
+        !crate::platform::resume_env(key) && !crate::platform::environment_key_eq(key, crate::logs::VAR)
+    });
     let env = Environment {
         machine_id: crate::platform::machine_id(),
         boot_id: crate::platform::boot_id()?,

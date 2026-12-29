@@ -223,7 +223,7 @@ pub fn read(r: &mut impl Read) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
 }
 
 pub fn parse<T: serde::de::DeserializeOwned>(payload: &[u8]) -> io::Result<T> {
-    serde_json::from_slice(payload).map_err(io::Error::other)
+    serde_json::from_slice(payload).map_err(|e| crate::logs::invalid("a frame", &e))
 }
 
 #[cfg(test)]

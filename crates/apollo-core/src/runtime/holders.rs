@@ -580,7 +580,9 @@ impl Core {
                 let public = serde_json::to_value(crate::terminals::Public(created.clone())).unwrap_or_default();
                 self.emit(st, if restarted { "restarted" } else { "created" }, id, public);
                 let named = crate::logs::terminal(&created);
-                if restarted && created.restart_delay_ms <= crate::terminals::KEEP_RETRY_MS {
+                // One lost again and again is said to be back once, as is one that could not start.
+                let failed = crate::logs::ended(&start_of(id));
+                if restarted && (failed || created.restart_delay_ms <= crate::terminals::KEEP_RETRY_MS) {
                     info!("{named} is back: its program was started again");
                 } else if restarted {
                     debug!("{named} is back once more: its programs don't last");
@@ -589,7 +591,6 @@ impl Core {
                     let program = created.argv.first().map(std::path::Path::new).and_then(|p| p.file_name());
                     debug!("{named} started: {}", program.unwrap_or_default().to_string_lossy());
                 }
-                crate::logs::ended(&start_of(id));
                 self.save(st);
                 Ok(created)
             }

@@ -391,15 +391,8 @@ async fn supervise(core: Arc<Core>, mut id: String) {
         if m.is_network() {
             net_target = Some(m.target.clone());
         }
-        let down = |st: &mut State, why: String| {
-            let what = match why.as_str() {
-                "needs_login" => "it needs a login typed by a person".into(),
-                "needs_update" => "its apc is of another protocol generation".into(),
-                // The command that reaches it, and what that says, can hold anything.
-                _ if m.via => "its command doesn't reach a core".into(),
-                why => crate::logs::unquoted(why.replace(&format!("cannot reach {}: ", m.target), "")),
-            };
-            let text = format_args!("machine {} is out of reach: {what}", m.name);
+        let down = |st: &mut State, why: String, known: &str| {
+            let text = format_args!("machine {} is out of reach: {known}", m.name);
             crate::logs::failing(&line_of(&m.id), crate::logs::Level::Info, text);
             let since_ms = match st.lines.get(&id) {
                 Some(
@@ -432,15 +425,21 @@ async fn supervise(core: Arc<Core>, mut id: String) {
             attempt == 0 || (backoff >= NETWORK_RECONNECT_MAX && attempt.is_multiple_of(NETWORK_FALLBACK_INTERVAL));
         let dialed = if m.is_network() {
             match &network_before_dial {
-                Some(network) => network.dial(&core, &m, hello, allow_fallback).await,
-                None => Err(RpcError::new("unavailable", "network is unavailable", "see core.log")),
+                Some(network) => network.dial(&core, &m, hello, allow_fallback).await.map_err(|error| {
+                    crate::machines::Unreached { known: crate::network::known_dial_failure(&error).into(), error }
+                }),
+                None => {
+                    let error = RpcError::new("unavailable", "network is unavailable", "see core.log");
+                    Err(crate::machines::Unreached { known: "the network is off".into(), error })
+                }
             }
         } else {
             crate::machines::dial(&core.paths, m.reach(), m.session.as_deref(), hello).await
         };
         match dialed {
             Ok(d) if !m.is_network() && d.hello["core"]["id"] != m.id.as_str() => {
-                down(&mut core.lock(), format!("a different core answers there ({})", d.hello["core"]["id"]));
+                let why = format!("a different core answers there ({})", d.hello["core"]["id"]);
+                down(&mut core.lock(), why, "another core answers there");
             }
             Ok(d) => {
                 if crate::logs::ended(&line_of(&id)) | std::mem::take(&mut first) {
@@ -478,8 +477,8 @@ async fn supervise(core: Arc<Core>, mut id: String) {
                 core.changed.notify_waiters();
                 continue;
             }
-            Err(e) if e.kind == "needs_login" => {
-                down(&mut core.lock(), "needs_login".into());
+            Err(e) if e.error.kind == "needs_login" => {
+                down(&mut core.lock(), "needs_login".into(), &e.known);
                 // Slow enough that a failing key doesn't get the person banned (fail2ban, CrowdSec),
                 // but an ssh-agent unlocked later still reconnects on its own.
                 login_backoff = Duration::from_secs(match login_backoff.as_secs() {
@@ -490,8 +489,8 @@ async fn supervise(core: Arc<Core>, mut id: String) {
                 tokio::time::sleep(login_backoff).await;
                 continue;
             }
-            Err(e) if e.kind == "incompatible" => down(&mut core.lock(), "needs_update".into()),
-            Err(e) => down(&mut core.lock(), e.message),
+            Err(e) if e.error.kind == "incompatible" => down(&mut core.lock(), "needs_update".into(), &e.known),
+            Err(e) => down(&mut core.lock(), e.error.message, &e.known),
         }
         let network = m.is_network().then(|| core.network()).flatten();
         tokio::select! {

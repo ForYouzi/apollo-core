@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 use std::time::{Duration, SystemTime};
 
@@ -65,11 +65,17 @@ const LEVELS: &str = "use error, info or debug; it counts as info";
 
 struct Own {
     who: &'static str,
+    log: PathBuf,
     config: PathBuf,
-    level: Option<Level>,
+    /// Fixed by `APC_LOG`.
+    fixed: bool,
 }
 
 static OWN: OnceLock<Own> = OnceLock::new();
+/// The level of this process, as last read. A line only looks here: it can be written under a lock.
+static WANTED: AtomicU8 = AtomicU8::new(Level::Info as u8);
+/// Whether this process got as far as doing its work.
+static STARTED: AtomicBool = AtomicBool::new(false);
 
 /// Core or holder, if this process is one. Its arguments tell before `start`.
 fn who() -> Option<&'static str> {
@@ -89,50 +95,110 @@ pub(crate) fn is_ours() -> bool {
 pub(crate) fn start(who: &'static str, paths: &crate::paths::Paths) {
     let asked = std::env::var(VAR).ok().filter(|name| !name.is_empty());
     unsafe { std::env::remove_var(VAR) };
-    let level = asked.as_deref().map(|name| Level::named(name).unwrap_or(Level::Info));
-    let _ = OWN.set(Own { who, config: paths.config.clone(), level });
-    if let Some(name) = asked.filter(|name| Level::named(name).is_none()) {
-        error!("{VAR} = {name:?}: {LEVELS}");
-    }
+    let log = paths.state.join(if who == "core" { CORE } else { HOLDER });
+    let own = OWN.get_or_init(|| Own { who, log, config: paths.config.clone(), fixed: asked.is_some() });
     std::panic::set_hook(Box::new(|panic| {
         let at = panic.location().map(|at| format!(" at {}:{}", at.file(), at.line())).unwrap_or_default();
-        let why = panic.payload_as_str().unwrap_or("no text");
-        // The two everybody knows have quotes of their own, before the value.
-        let why = why.replace("`Result::unwrap()` on an `Err` value", "unwrap on an error");
-        error!("panic{at}: {}", unquoted(why.replace("`Option::unwrap()` on a `None` value", "unwrap on nothing")));
+        // Only a text that is written in the source: any other can hold what was read or typed.
+        match panic.payload().downcast_ref::<&'static str>() {
+            Some(text) => error!("panic{at}: {text}"),
+            None => error!("panic{at}"),
+        }
     }));
-}
-
-/// An error up to a line break or a quote: parsers quote what they read, and that may be secret.
-pub(crate) fn unquoted(error: impl fmt::Display) -> String {
-    let text = error.to_string();
-    let safe = text.split(['\n', '\r', '"', '\'', '`']).next().unwrap_or_default();
-    safe.trim_end_matches([' ', ':', '(']).to_string()
-}
-
-/// The setting, read again for each line, so a change counts at once.
-fn wanted() -> Level {
-    let Some(own) = OWN.get() else {
-        return std::env::var(VAR).ok().and_then(|name| Level::named(&name)).unwrap_or(Level::Info);
-    };
-    if let Some(level) = own.level {
-        return level;
+    match asked {
+        Some(name) => {
+            WANTED.store(Level::named(&name).unwrap_or(Level::Info) as u8, Ordering::Relaxed);
+            if Level::named(&name).is_none() {
+                error!("{VAR} = {name:?}: {LEVELS}");
+            }
+        }
+        None => read_setting(own),
     }
-    let config = crate::config::load(&own.config);
+}
+
+/// The first line of a process that does its work.
+pub(crate) fn started(paths: &crate::paths::Paths) {
+    let session = paths.state.file_name().unwrap_or_default().to_string_lossy();
+    info!("started, apollo-core {}, session {session}", env!("CARGO_PKG_VERSION"));
+    STARTED.store(true, Ordering::Relaxed);
+}
+
+/// A changed setting counts within seconds. For a process that may have threads.
+pub(crate) fn follow_setting() {
+    let Some(own) = OWN.get().filter(|own| !own.fixed) else { return };
+    std::thread::spawn(move || {
+        let stamp = || std::fs::metadata(&own.config).ok().map(|file| (file.modified().ok(), file.len()));
+        // The first look reads it again: it may have changed since `start`.
+        let (mut seen, mut read) = (stamp(), None);
+        loop {
+            std::thread::sleep(every().min(Duration::from_secs(2)));
+            let now = stamp();
+            // Somebody may still be writing it.
+            if now == seen && read != Some(now) {
+                read_setting(own);
+                read = Some(now);
+            }
+            seen = now;
+        }
+    });
+}
+
+fn read_setting(own: &Own) {
+    let config = crate::config::read(&own.config);
     // Holders read it too: only core says what is wrong with it.
     let core = own.who == "core";
     let config = if core { crate::config::or_defaults(config) } else { config.unwrap_or_default() };
-    let Some(name) = config.log else {
-        ended("log setting");
-        return Level::Info;
-    };
-    let level = Level::named(&name);
-    if level.is_some() {
-        ended("log setting");
-    } else if core && began("log setting") {
-        error!("log = {name:?} in {}: {LEVELS}", own.config.display());
+    let level = config.log.as_deref().map(|name| (name, Level::named(name)));
+    match level {
+        Some((name, None)) if core && began("log setting") => {
+            error!("log = {name:?} in {}: {LEVELS}", own.config.display());
+        }
+        Some((_, None)) => {}
+        _ => drop(ended("log setting")),
     }
-    level.unwrap_or(Level::Info)
+    WANTED.store(level.and_then(|(_, level)| level).unwrap_or(Level::Info) as u8, Ordering::Relaxed);
+}
+
+fn shown(level: Level) -> bool {
+    if OWN.get().is_some() {
+        return level as u8 <= WANTED.load(Ordering::Relaxed);
+    }
+    level <= std::env::var(VAR).ok().and_then(|name| Level::named(&name)).unwrap_or(Level::Info)
+}
+
+/// An error in words of ours, which quote nothing that was read: a log can have them.
+#[derive(Debug)]
+pub(crate) struct Known(pub String);
+
+impl fmt::Display for Known {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Known {}
+
+/// An error of ours. A text written in the source is known; one put together can quote anything.
+pub(crate) fn said_by_us(kind: io::ErrorKind, text: std::borrow::Cow<'static, str>) -> io::Error {
+    match text {
+        std::borrow::Cow::Borrowed(text) => io::Error::new(kind, Known(text.into())),
+        std::borrow::Cow::Owned(text) => io::Error::new(kind, text),
+    }
+}
+
+/// Where a parser stopped. It would say what it found there too, which can be anything.
+pub(crate) fn invalid(what: impl fmt::Display, e: &serde_json::Error) -> io::Error {
+    let (line, column) = (e.line(), e.column());
+    io::Error::new(io::ErrorKind::InvalidData, Known(format!("{what} isn't valid: line {line}, column {column}")))
+}
+
+/// What a log can have of an error that may come from anywhere: the words of the system, or ours,
+/// else its kind.
+pub(crate) fn known(e: &io::Error) -> String {
+    match e.get_ref().map(|inner| inner.downcast_ref::<Known>()) {
+        None | Some(Some(_)) => e.to_string(),
+        Some(None) => e.kind().to_string(),
+    }
 }
 
 /// One line, with everything escaped that could make it two.
@@ -161,10 +227,17 @@ fn one_line(text: &str) -> String {
 
 /// What the macros call.
 pub(crate) fn write(level: Level, text: fmt::Arguments) {
-    if level != Level::Error && level > wanted() {
+    if !shown(level) {
         return;
     }
     let text = text.to_string();
+    // One that can't start is started again and again, each time a new process.
+    if level == Level::Error
+        && !STARTED.load(Ordering::Relaxed)
+        && OWN.get().is_some_and(|own| platform::stderr_is(&own.log) && said(&own.log, &text))
+    {
+        return;
+    }
     let line = match who() {
         Some(who) => line(time::OffsetDateTime::now_utc(), level, who, &text),
         None => format!("apc: {}\n", one_line(&text)),
@@ -174,9 +247,29 @@ pub(crate) fn write(level: Level, text: fmt::Arguments) {
 
 /// An error in the log of the core that this process starts, which has none yet.
 pub(crate) fn error_of_new_core(state: &Path, text: fmt::Arguments) {
-    let line = line(time::OffsetDateTime::now_utc(), Level::Error, "core", &text.to_string());
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(state.join(CORE));
+    let (log, text) = (state.join(CORE), text.to_string());
+    if said(&log, &text) {
+        return;
+    }
+    let line = line(time::OffsetDateTime::now_utc(), Level::Error, who().unwrap_or("apc"), &text);
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(log);
     let _ = log.and_then(|mut log| log.write_all(line.as_bytes()));
+}
+
+/// Whether the log has this error already, from a process that tried to start since the last that did.
+fn said(log: &Path, text: &str) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let end = std::fs::File::open(log).and_then(|mut log| {
+        let from = log.metadata()?.len().saturating_sub(16 << 10);
+        log.seek(SeekFrom::Start(from))?;
+        let mut end = Vec::new();
+        log.read_to_end(&mut end).map(|_| String::from_utf8_lossy(&end).into_owned())
+    });
+    let text = one_line(text);
+    let texts = end.unwrap_or_default();
+    let texts = texts.lines().rev().filter_map(|line| Some((line.get(25..30)?, line.split_once("]: ")?.1)));
+    let mut since = texts.take_while(|(_, said)| !said.starts_with("started, "));
+    since.any(|(level, said)| level == "error" && said == text)
 }
 
 /// What goes on at the moment: things that fail and are tried again, a network that is joined.
@@ -328,21 +421,33 @@ mod tests {
         }
         let paths = crate::paths::Paths::from_env().unwrap();
         start("holder", &paths);
-        for text in ["no\nway", "it is inside `SECRET` of it"] {
+        for text in ["SECRET\nway", "SECRET without a quote"] {
             let _ = std::thread::spawn(move || panic!("{text}")).join();
         }
+        let _ = std::thread::spawn(|| panic!("words of the source")).join();
     }
 
     #[test]
-    fn a_panic_is_one_error_line_that_quotes_nothing() {
+    fn a_panic_is_one_error_line_with_no_text_but_the_sources_own() {
         let tests = std::env::current_exe().unwrap();
         let mut child = std::process::Command::new(tests);
         child.args(["--exact", "logs::tests::panics", "--nocapture"]).env("APC_TEST_PANIC", "1");
         let said = String::from_utf8(child.output().unwrap().stderr).unwrap();
         let lines: Vec<_> = said.lines().filter(|line| !line.is_empty()).collect();
-        assert_eq!(lines.len(), 2, "{said}");
+        assert_eq!(lines.len(), 3, "{said}");
         assert!(lines.iter().all(|line| line.contains(" error holder[") && line.contains("logs.rs:")), "{said}");
-        assert!(lines[0].ends_with(": no") && lines[1].ends_with(": it is inside"), "{said}");
+        assert!(!said.contains("SECRET") && lines[2].ends_with(": words of the source"), "{said}");
+    }
+
+    #[test]
+    fn of_an_error_from_elsewhere_only_its_kind_is_known() {
+        let secret = serde_json::from_str::<u32>(r#""SECRET""#).unwrap_err();
+        assert_eq!(known(&invalid("a.json", &secret)), "a.json isn't valid: line 1, column 8");
+        assert_eq!(known(&secret.into()), "invalid data");
+        assert_eq!(known(&io::Error::other("SECRET")), "other error");
+        let ours = |text: std::borrow::Cow<'static, str>| known(&said_by_us(io::ErrorKind::InvalidData, text));
+        assert_eq!([ours("fixed".into()), ours(String::from("SECRET").into())], ["fixed", "invalid data"]);
+        assert!(known(&io::Error::from_raw_os_error(2)).contains("os error 2"));
     }
 
     #[test]

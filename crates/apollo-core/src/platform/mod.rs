@@ -580,7 +580,8 @@ pub async fn program_env() -> std::collections::BTreeMap<String, String> {
     }
     #[cfg(target_os = "macos")]
     env.remove("XPC_FLAGS");
-    env.retain(|k, _| !SSH_LOGIN.contains(&k.as_str()));
+    // Windows may have it from the registry: it is of one core or holder, never of a program.
+    env.retain(|k, _| !SSH_LOGIN.contains(&k.as_str()) && !environment_key_eq(k.as_ref(), crate::logs::VAR));
     drop_unreachable_displays(&mut env);
     env
 }

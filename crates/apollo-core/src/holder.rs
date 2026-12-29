@@ -96,8 +96,8 @@ pub fn run(socket: std::path::PathBuf) -> io::Result<()> {
     crate::logs::Log::new(&paths.state, crate::logs::HOLDER).follow();
     // A taken path means another holder lives there; a stale file is removed by the core.
     let listener = platform::listen(&socket)?;
-    let session = paths.state.file_name().unwrap_or_default().to_string_lossy();
-    info!("started, apollo-core {}, session {session}", env!("CARGO_PKG_VERSION"));
+    crate::logs::follow_setting();
+    crate::logs::started(&paths);
     let grace = std::env::var("APC_HOLDER_GRACE_MS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -137,8 +137,7 @@ pub fn run(socket: std::path::PathBuf) -> io::Result<()> {
         let holder = holder.clone();
         std::thread::spawn(move || {
             if let Err(e) = holder.serve(stream) {
-                // Its text can quote the frame that could not be read.
-                debug!("the connection of a core broke: {}", e.kind());
+                debug!("the connection of a core broke: {e}");
             }
         });
     }

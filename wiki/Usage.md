@@ -115,7 +115,7 @@ that parent's limit and cause its reverse send to time out.
 
 ## Logs
 
-Core writes `core.log` and its holders write `holder.log`, both in [the state folder](Security#state-and-endpoints). Each entry is one line: the time in UTC, the level, who wrote it with its process ID, and what happened.
+Core writes `core.log` and its holders write `holder.log`, both in [the state folder](Security#state-and-endpoints). Each entry is one line: the time in UTC, the level, who wrote it with its process ID, and what happened. A line of `apc` in `core.log` is from the command that was starting core.
 
 ```text
 2026-12-29T17:30:12.123Z info  core[4242]: started, apollo-core 0.0.2, session default
@@ -139,13 +139,15 @@ log = "info" # error, info or debug
 | `info` | The life of core: starts, stops, restarts, holders, kept terminals that came back, machines, the network. This is the default |
 | `debug` | What helps to find a fault, such as each new try to reach a machine, and when each terminal starts, ends or is lost |
 
-A change counts from the next line on, without a restart. Any other word is one `error` line and counts as `info`.
+A change counts within a few seconds, without a restart. Any other word is one `error` line and counts as `info`.
 `APC_LOG=debug apc server start` sets the level of the one core it starts, whatever the config says. Its holders and the next core follow the config again.
 
 What fails again and again is one line when it begins. Each further try is `debug`. When a machine or the network is back, or terminals can be saved again, one more line says so.
+A core that can't start says why once, not at each try.
 Line breaks and control characters in an entry are escaped.
 
 The logs never hold what a program prints or what you type, the arguments and variables of programs, documents, clipboard text, notes, keys, or invite and login codes. Of the labels they hold only the three that name a terminal.
+What ssh, a server or a broken file says can quote such things. So the logs hold only what kind of error it was, an exit code or HTTP status, or the line and column. `apc machine ls` shows all of what ssh said.
 They do hold terminal addresses and names, machine names, paths, and the names of programs.
 A holder of v0.0.1 writes its lines without a time and a level.
 

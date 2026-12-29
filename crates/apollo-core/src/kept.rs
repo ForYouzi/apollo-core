@@ -120,12 +120,13 @@ impl Core {
             return;
         }
         logs::ended("kept: holder");
-        let (shell, restore_screen) = match crate::config::load(&self.paths.config)
-            .and_then(|settings| settings.shell().map(|shell| (shell, settings.restore_screen.unwrap_or(false))))
-        {
+        let settings = crate::config::read(&self.paths.config).map_err(|wrong| wrong.known);
+        let (shell, restore_screen) = match settings.and_then(|settings| {
+            let shell = settings.shell().map_err(|_| "shell names no program".to_string())?;
+            Ok((shell, settings.restore_screen.unwrap_or(false)))
+        }) {
             Ok(settings) => settings,
-            Err(e) => {
-                let why = crate::config::in_short(&e);
+            Err(why) => {
                 let text = format_args!("kept terminals wait: {}; the config is wrong: {why}", waiting());
                 failing("kept: shell", Level::Error, text);
                 return;

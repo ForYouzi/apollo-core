@@ -239,11 +239,10 @@ impl Paths {
 /// A state file, or the empty default only when it doesn't exist yet: an
 /// unreadable or broken one is an error, never silently replaced.
 pub fn read_state<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
-    let at = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| io::Error::other(at(&e))),
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| crate::logs::invalid(path.display(), &e)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
-        Err(e) => Err(io::Error::new(e.kind(), at(&e))),
+        Err(e) => Err(io::Error::new(e.kind(), crate::logs::Known(format!("{}: {e}", path.display())))),
     }
 }
 

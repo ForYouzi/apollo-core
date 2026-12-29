@@ -87,6 +87,18 @@ fn sha256(file: &Path) -> Option<String> {
     String::from_utf8_lossy(&out.stdout).split_whitespace().next().map(String::from)
 }
 
+/// Whether it did its work, or what it said: for the caller, since core's own stderr is its log.
+pub(crate) fn succeeded(program: &str, done: std::io::Result<std::process::Output>) -> Result<(), String> {
+    match done {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => {
+            let said = String::from_utf8_lossy(&out.stderr);
+            Err(format!("{program} ended with {}: {}", out.status, said.trim()))
+        }
+        Err(e) => Err(format!("cannot run {program}: {e}")),
+    }
+}
+
 /// Downloads `m`'s build for `target` (`linux-x86_64`) into `scratch`,
 /// checks it against the list, unpacks it: the path of the program in it, which
 /// before v0.0.2 is only called `apc`. Windows builds are a zip (the exe and
@@ -95,8 +107,10 @@ pub fn download(m: &Manifest, target: &str, scratch: &Path, bundle: bool) -> Res
     let tar = fetch(m, target, scratch)?;
     let mut unpack = Command::new(tar_program());
     crate::platform::no_window(&mut unpack);
-    let ok =
-        unpack.arg("-xf").arg(&tar).arg("-C").arg(scratch).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    let done = unpack.arg("-xf").arg(&tar).arg("-C").arg(scratch).output();
+    succeeded("tar", done).map_err(|why| {
+        RpcError::new("refused", format!("cannot unpack v{}'s download for {target}: {why}", m.version), "")
+    })?;
     // macOS archives hold the signed bundle, and a bare executable for installs that take no bundle.
     let suffix = if target.starts_with("windows") { ".exe" } else { "" };
     let in_dir = |dir: &str| {
@@ -105,7 +119,7 @@ pub fn download(m: &Manifest, target: &str, scratch: &Path, bundle: bool) -> Res
         files.into_iter().find(|file| file.is_file())
     };
     let bundled = (bundle && target.starts_with("macos-")).then(|| in_dir("Apollo Core.app/Contents/MacOS")).flatten();
-    let Some(bin) = bundled.or_else(|| in_dir("")).filter(|_| ok) else {
+    let Some(bin) = bundled.or_else(|| in_dir("")) else {
         return Err(RpcError::new(
             "refused",
             format!("v{}'s download for {target} holds no apollo-core", m.version),

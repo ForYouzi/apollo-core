@@ -60,7 +60,7 @@ fn entry(line: &str) -> (&str, &str, &str) {
         let (who, pid) = who.split_once('[')?;
         let good = shape == "0000-00-00T00:00:00.000Z "
             && ["error ", "info  ", "debug "].contains(&level)
-            && ["core", "holder"].contains(&who)
+            && ["core", "holder", "apc"].contains(&who)
             && pid.parse::<u32>().is_ok()
             && !text.is_empty()
             && !text.contains(char::is_control);
@@ -349,30 +349,77 @@ fn terminals_that_cannot_be_saved_are_one_error_and_one_line_when_they_can_again
 }
 
 #[test]
-fn the_level_is_read_for_each_line_and_a_wrong_one_is_said_once() {
-    let s = Session::new();
+fn a_changed_level_counts_without_a_restart_and_a_wrong_one_is_said_once() {
+    let s = quick();
     config(&s, "log = \"error\"\n");
     let t = run(&s, &["sleep", "100"]);
     let socket = holder_socket(&s);
     let both = |level: &str| [said(&s, "core.log", level), said(&s, "holder.log", level)].map(|texts| texts.len());
-    let ask = |n| {
+    let ask = || {
+        let before = both("debug");
         refused_agent(&s);
-        probe(&socket, n);
+        probe(&socket, 1);
+        let after = both("debug");
+        [after[0] > before[0], after[1] > before[1]]
     };
-    ask(1);
+    ask();
     assert_eq!([both("error"), both("info"), both("debug")], [[0, 0]; 3]);
     config(&s, "log = \"debug\"\n");
-    ask(2);
-    assert!(both("debug").iter().all(|lines| *lines > 0));
-    let debug = both("debug");
+    wait_until("both say more", || ask() == [true, true]);
     config(&s, "log = \"loud\"\n");
-    ask(3);
-    ask(4);
-    assert_eq!([both("debug"), both("error")], [debug, [1, 0]]);
+    wait_until("both say less", || ask() == [false, false]);
+    for _ in 0..3 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(ask(), [false, false]);
+    }
+    assert_eq!(both("error"), [1, 0]);
     assert!(said(&s, "core.log", "error")[0].contains("\"loud\""));
     s.json(&["kill", &t]);
     s.json(&["server", "stop"]);
-    assert_eq!(both("info"), [1, 1], "as with \"info\"");
+    wait_until("the last line of both, as with \"info\"", || both("info") == [1, 1]);
+}
+
+#[test]
+fn a_core_that_fails_at_each_start_says_why_once() {
+    let s = Session::new();
+    s.json(&["server", "start"]);
+    s.json(&["server", "stop"]);
+    let terminals = state(&s).join("terminals.json");
+    let good = std::fs::read(&terminals).unwrap();
+    std::fs::write(&terminals, "{").unwrap();
+    let why = |text: &str| said(&s, "core.log", "error").iter().filter(|error| error.contains(text)).count();
+    let start = || {
+        let log = std::fs::File::options().append(true).open(state(&s).join("core.log")).unwrap();
+        let direct = [("SSH_CONNECTION", "test"), ("APC_LAUNCHD_DIRECT", &std::process::id().to_string())];
+        assert!(!s.cmd().envs(direct).arg("serve").stderr(log).status().unwrap().success());
+    };
+    (0..3).for_each(|_| start());
+    assert_eq!(why("terminals.json"), 1);
+    std::fs::write(&terminals, &good).unwrap();
+    s.json(&["server", "start"]);
+    s.json(&["server", "stop"]);
+    std::fs::write(&terminals, "{").unwrap();
+    start();
+    std::fs::write(&terminals, &good).unwrap();
+    assert_eq!(why("terminals.json"), 2, "it worked meanwhile");
+}
+
+#[test]
+fn a_kept_terminal_that_could_not_come_back_says_so_once_and_once_that_it_did() {
+    let s = Session::new();
+    config(&s, "log = \"debug\"\n");
+    let t = run(&s, &["sleep", "100"]);
+    s.json(&["keep", &t]);
+    config(&s, "log = \"debug\"\nshell = [\"/nonexistent/shell\"]\n");
+    let holder = s.json(&["server", "status"])["holder"]["pid"].as_i64().unwrap();
+    unsafe { libc::kill(holder as i32, libc::SIGKILL) };
+    let count = |level: &str, start: &str| {
+        said(&s, "core.log", level).iter().filter(|text| text.starts_with(&format!("{start}{t} "))).count()
+    };
+    wait_until("two tries", || count("debug", "cannot bring ") > 0);
+    config(&s, "log = \"debug\"\n");
+    wait_until("it is back", || get(&s, &t)["pid"].is_u64());
+    assert_eq!([count("error", "cannot bring "), count("info", "")], [1, 1]);
 }
 
 #[test]
@@ -390,16 +437,31 @@ fn apc_log_wins_for_one_process() {
 
 #[test]
 fn secrets_are_in_no_log_at_any_level() {
-    let there = Session::new();
-    let mut s = Session::new();
+    let (there, other) = (Session::new(), Session::new());
+    let mut s = quick();
     s.env.push(("APC_RECONNECT_MS".into(), "50".into()));
     config(&s, "log = \"debug\"\n");
-    let (_, ssh) = fake_ssh(&s, &[("rohan", &there)]);
+    let (_, ssh) = fake_ssh(&s, &[("rohan", &there), ("moria", &other)]);
+    // One that says something of its own, as a wrapper or a remote shell can.
+    let leak = format!(
+        "#!/bin/sh\n[ -e {}/down ] && {{ echo 'bash: SECRET-ssh' >&2; exit 7; }}\nexec {ssh} \"$@\"\n",
+        s.root.display()
+    );
+    s.env.push(("APC_SSH".into(), executable(&s, &leak)));
     let via = format!("env TOKEN=SECRET-via {ssh} rohan");
     s.json(&["machine", "add", "--via", &via, "--name", "box"]);
+    s.json(&["machine", "add", "moria"]);
     touch(&s, "down");
     there.apc(&["server", "restart"]);
-    wait_until("out of reach", || machine_state(&s) == "unreachable");
+    other.apc(&["server", "restart"]);
+    wait_until("out of reach", || {
+        let said = said(&s, "core.log", "info");
+        ["box", "moria"].iter().all(|name| said.iter().any(|text| text.contains(&format!("{name} is out of reach: "))))
+    });
+    let moria = "machine moria is out of reach: ssh ended with 7; apc machine ls shows what it said";
+    assert!(said(&s, "core.log", "info").iter().any(|text| text == moria));
+    let shown = s.json(&["machine", "ls"]).to_string();
+    assert!(shown.contains("SECRET-ssh"), "a person sees it: {shown}");
 
     let t = run(&s, &["--label", "note=SECRET-label", "sh", "-c", "echo SECRET-printed; cat", "SECRET-argument"]);
     s.json(&["keep", &t]);
@@ -422,12 +484,15 @@ fn secrets_are_in_no_log_at_any_level() {
     wait_until("the kept one waits for a right config", || {
         said(&s, "core.log", "error").iter().any(|text| text.contains("kept terminals"))
     });
+    let wrong = said(&s, "core.log", "error").into_iter().find(|text| text.starts_with("the config is wrong"));
+    assert!(wrong.as_ref().is_some_and(|text| text.ends_with("config.toml, line 2, column 9")), "{wrong:?}");
     assert!(said(&s, "core.log", "error").iter().any(|text| text.contains("documents")));
     config(&s, "log = \"debug\"\n");
     s.json(&["server", "stop"]);
     std::fs::write(state(&s).join("network.json"), r#"{"version": "SECRET-key"}"#).unwrap();
     s.json(&["server", "start"]);
-    assert!(said(&s, "core.log", "error").iter().any(|text| text.starts_with("the network is off: ")));
+    assert!(said(&s, "core.log", "error").iter().any(|text| text.starts_with("the network is off: ")
+        && text.ends_with("network.json isn't valid: line 1, column 24")));
     s.json(&["server", "stop"]);
     let terminals = state(&s).join("terminals.json");
     let good = std::fs::read(&terminals).unwrap();
@@ -467,14 +532,22 @@ fn core_and_holder_write_to_stderr_only_through_the_log() {
             continue;
         }
         let text = std::fs::read_to_string(file).unwrap();
-        let code = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
-        for (n, line) in code.lines().enumerate() {
-            // Which file stderr is, not writing to it.
-            let asks = [".as_fd()", ".as_handle()", ".lock()"].iter().any(|what| line.contains(what));
-            let writes = line.contains("stderr()") && !asks;
-            if writes || ["eprint", "dbg!(", "\"core.log\"", "\"holder.log\""].iter().any(|what| line.contains(what)) {
+        let mut in_tests = false;
+        for (n, line) in text.lines().enumerate() {
+            in_tests |= line == "mod tests {";
+            // Which file stderr is, and another file in its place: not writing to it.
+            let asks = [
+                "io::stderr().as_fd().try_clone_to_owned()",
+                "io::stderr().as_handle().try_clone_to_owned()",
+                "let _whole_lines = io::stderr().lock();",
+                "libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO)",
+            ];
+            let found = ["eprint", "dbg!(", "stderr()", "STDERR_FILENO", "\"core.log\"", "\"holder.log\""];
+            if !in_tests && found.iter().any(|what| line.contains(what)) && !asks.iter().any(|what| line.contains(what))
+            {
                 wrong.push(format!("{name}:{}: {}", n + 1, line.trim()));
             }
+            in_tests &= line != "}";
         }
     }
     assert!(wrong.is_empty(), "use the macros of logs.rs:\n{}", wrong.join("\n"));

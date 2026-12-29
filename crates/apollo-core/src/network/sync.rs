@@ -35,8 +35,8 @@ const PUSH_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_BACKGROUND_PUSHES: usize = 32;
 const MAX_SYNC_CONNS_PER_PEER: usize = 4;
 
-pub(super) fn bad_data(msg: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, msg.into())
+pub(super) fn bad_data(msg: impl Into<std::borrow::Cow<'static, str>>) -> io::Error {
+    logs::said_by_us(io::ErrorKind::InvalidData, msg.into())
 }
 
 pub(super) fn denied(msg: impl Into<String>) -> io::Error {
@@ -636,7 +636,9 @@ impl Network {
         let Some(result) = outcome else { return Ok(false) };
         match self.persist_view(core).await {
             Ok(_) => drop(logs::ended("network file")),
-            Err(err) => logs::failing("network file", logs::Level::Error, format_args!("{NOT_SAVED}: {err}")),
+            Err(err) => {
+                logs::failing("network file", logs::Level::Error, format_args!("{NOT_SAVED}: {}", super::known(&err)))
+            }
         }
         result
     }
@@ -838,6 +840,7 @@ impl Network {
                     .await;
                 match dial {
                     Ok(Ok(conn)) => {
+                        net::keys_exchanged(peer_key);
                         let mut view = self.lock_view();
                         if !view.can_sync_peer(me, peer_key) {
                             conn.close(2u32.into(), b"network access denied");
@@ -848,7 +851,7 @@ impl Network {
                     }
                     Ok(Err(err)) => {
                         if net::dial_kx_mismatch(&err) {
-                            net::log_kx_mismatch();
+                            net::log_kx_mismatch(Some(peer_key));
                             self.set_sync(SyncState::KxMismatch);
                         }
                         return;

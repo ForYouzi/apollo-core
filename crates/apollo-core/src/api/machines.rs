@@ -169,8 +169,9 @@ async fn update(updating: Arc<Updating>, m: Machine) -> Result<MachineUpdateResu
             _ => e,
         })?;
     let old = updating.old.lock().unwrap().take();
+    let ours = env!("CARGO_PKG_VERSION");
     let not_back = match crate::remote::redialed(&updating.core, &m.id, old.as_ref()).await {
-        Ok(Some(answers)) if answers == env!("CARGO_PKG_VERSION") => None,
+        Ok(Some(answers)) if answers == ours => None,
         Ok(Some(answers)) => Some(format!("the one that answers is {answers}")),
         Ok(None) => Some("the one that answers doesn't say its version".into()),
         Err(why) => Some(why),
@@ -179,7 +180,7 @@ async fn update(updating: Arc<Updating>, m: Machine) -> Result<MachineUpdateResu
         let message = format!("{} has {version} now, but its core didn't come back: {why}", m.name);
         return Err(RpcError::new("unavailable", message, "apc machine ls shows its line"));
     }
-    crate::logs::info!("machine {} updated to {version}", m.name);
+    crate::logs::info!("machine {} updated, its core is {ours} now", m.name);
     Ok(MachineUpdateResult { machine: m.name, version })
 }
 

@@ -93,38 +93,53 @@ fn invalid(message: String) -> RpcError {
     RpcError::new("config", message, "fix ~/.config/apollo-core/config.toml")
 }
 
+/// Why a config can't be used: for whoever asks, and without quoting it, for the log.
+pub(crate) struct Wrong {
+    message: String,
+    pub known: String,
+}
+
 pub fn load(path: &Path) -> Result<Config, RpcError> {
+    read(path).map_err(|wrong| invalid(wrong.message))
+}
+
+pub(crate) fn read(path: &Path) -> Result<Config, Wrong> {
+    let at = path.display();
     match std::fs::read_to_string(path) {
-        Ok(text) => toml::from_str(&text).map_err(|e| invalid(format!("{}: {e}", path.display()))),
+        Ok(text) => toml::from_str(&text).map_err(|e| {
+            let before = e.span().and_then(|span| text.get(..span.start)).unwrap_or_default();
+            let (line, column) =
+                (before.split('\n').count(), before.chars().rev().take_while(|c| *c != '\n').count() + 1);
+            // Its text can hold a program's arguments.
+            Wrong { message: format!("{at}: {e}"), known: format!("{at}, line {line}, column {column}") }
+        }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
-        Err(e) => Err(invalid(format!("{}: {e}", path.display()))),
+        Err(e) => {
+            let message = format!("{at}: {e}");
+            Err(Wrong { known: message.clone(), message })
+        }
     }
 }
 
 /// Core must keep running even while the config is being fixed.
 pub fn delivery(path: &Path) -> Config {
-    or_defaults(load(path))
+    or_defaults(read(path))
 }
 
-/// Says once in the log that the config is wrong, and where. Its text can hold a program's arguments.
-pub(crate) fn or_defaults(config: Result<Config, RpcError>) -> Config {
+/// Says once in the log that the config is wrong, and where.
+pub(crate) fn or_defaults(config: Result<Config, Wrong>) -> Config {
     match config {
         Ok(config) => {
             crate::logs::ended("config");
             config
         }
-        Err(e) => {
+        Err(wrong) => {
             if crate::logs::began("config") {
-                crate::logs::error!("the config is wrong, defaults count until it is fixed: {}", in_short(&e));
+                crate::logs::error!("the config is wrong, defaults count until it is fixed: {}", wrong.known);
             }
             Config::default()
         }
     }
-}
-
-/// The first line of what the parser says: file, line and column, without the text there.
-pub(crate) fn in_short(e: &RpcError) -> String {
-    crate::logs::unquoted(&e.message)
 }
 
 /// A detach chord: the control byte it sends, and its key code for the

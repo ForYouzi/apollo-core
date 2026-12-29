@@ -283,7 +283,7 @@ fn print(out: &Out, json: bool) {
 
 fn fail(err: &RpcError, json: bool) -> i32 {
     if crate::logs::is_ours() && err.kind != "usage" {
-        crate::logs::error!("ended: {}", crate::logs::unquoted(&err.message));
+        crate::logs::error!("ended: {}", err.message);
     } else if err.kind == "cancelled" && err.message.is_empty() {
         // Esc in the picker: nothing to report.
     } else if json {

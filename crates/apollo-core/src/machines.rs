@@ -305,6 +305,42 @@ const OPTIONS: [&str; 4] = ["BatchMode=yes", "ConnectTimeout=10", "ServerAliveIn
 /// What the pipe's line says when there is no apc there.
 const NOT_HERE: &str = "apollo-core is not installed here";
 
+/// Why a machine wasn't reached: whole, for whoever asks, and in words of ours alone, for the log.
+/// ssh, a wrapper and the shell there can say anything.
+pub struct Unreached {
+    pub error: RpcError,
+    pub known: String,
+}
+
+impl From<RpcError> for Unreached {
+    fn from(error: RpcError) -> Unreached {
+        let known = match error.kind.as_str() {
+            "needs_login" => "it needs a login typed by a person",
+            "incompatible" => "its apc is of another protocol generation",
+            "apc_missing" => "apc is not installed there",
+            _ => "apc machine ls shows why",
+        };
+        Unreached { known: known.into(), error }
+    }
+}
+
+/// What ssh is known to say.
+fn known_failure(said: &str) -> Option<&'static str> {
+    const FAILURES: [(&str, &str); 10] = [
+        ("Connection refused", "it refuses the connection"),
+        ("No route to host", "there is no route to it"),
+        ("Network is unreachable", "there is no route to it"),
+        ("timed out", "it doesn't answer in time"),
+        ("Could not resolve hostname", "its name is unknown"),
+        ("REMOTE HOST IDENTIFICATION HAS CHANGED", "its host key changed"),
+        ("Host key verification failed", "its host key isn't known"),
+        ("Permission denied", "it refuses the login"),
+        ("Connection closed by", "it closed the connection"),
+        ("Connection reset by", "it closed the connection"),
+    ];
+    FAILURES.iter().find(|(pattern, _)| said.contains(pattern)).map(|(_, known)| *known)
+}
+
 fn unreachable(to: Reach, why: &str) -> RpcError {
     let target = to.target;
     let hint = match to.via {
@@ -353,7 +389,7 @@ pub(crate) type Reader = Box<dyn tokio::io::AsyncRead + Send + Unpin>;
 
 /// Dials, says hello and hangs up: the other core's hello, or why not.
 pub async fn hello(paths: &crate::paths::Paths, to: Reach<'_>, session: Option<&str>) -> Result<Value, RpcError> {
-    Ok(dial(paths, to, session, json!({})).await?.hello)
+    Ok(dial(paths, to, session, json!({})).await.map_err(|e| e.error)?.hello)
 }
 
 /// Dials and says hello, with `hello` added to its params (`framed`, who we are).
@@ -362,7 +398,7 @@ pub async fn dial(
     to: Reach<'_>,
     session: Option<&str>,
     hello: Value,
-) -> Result<Dialed, RpcError> {
+) -> Result<Dialed, Unreached> {
     let mut probe_windows = false;
     match dial_once(paths, to, session, hello.clone(), is_windows(to.target), &mut probe_windows).await {
         Err(e) if probe_windows => match dial_once(paths, to, session, hello, true, &mut probe_windows).await {
@@ -380,10 +416,13 @@ async fn dial_once(
     hello: Value,
     windows: bool,
     probe_windows: &mut bool,
-) -> Result<Dialed, RpcError> {
+) -> Result<Dialed, Unreached> {
     let target = to.target;
-    let mut child =
-        pipe(paths, to, session, windows)?.spawn().map_err(|e| unreachable(to, &format!("cannot run it: {e}")))?;
+    let not_reached = |why: &str, known: String| Unreached { error: unreachable(to, why), known };
+    let ssh = if to.via { "its command" } else { "ssh" };
+    let mut child = pipe(paths, to, session, windows)?
+        .spawn()
+        .map_err(|e| not_reached(&format!("cannot run it: {e}"), format!("{ssh} can't be started: {e}")))?;
     let (mut stdin, stdout, mut stderr) =
         (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
     let mut params = json!({"generation": crate::api::GENERATION});
@@ -407,7 +446,7 @@ async fn dial_once(
     };
     let reply = tokio::time::timeout(Duration::from_secs(20), reply).await;
     let reply = match reply {
-        Err(_) => return Err(unreachable(to, "no answer within 20 s")),
+        Err(_) => return Err(not_reached("no answer within 20 s", "no answer within 20 s".into())),
         Ok(Some(reply)) => reply,
         Ok(None) => {
             // Bounded: something it started may hold stderr open, and a dial
@@ -431,17 +470,21 @@ async fn dial_once(
             }
             // Some connection wrappers collapse all remote failures to exit code 1.
             if status == Some(127) || err.contains(NOT_HERE) {
-                return Err(RpcError::new(
-                    "apc_missing",
-                    format!("apc is not installed on {target}"),
-                    format!("in a terminal, `{}` offers to copy this apc there", to.add()),
-                ));
+                let hint = format!("in a terminal, `{}` offers to copy this apc there", to.add());
+                return Err(RpcError::new("apc_missing", format!("apc is not installed on {target}"), hint).into());
             }
             if wants_login(&err) {
-                return Err(needs_login(to));
+                return Err(needs_login(to).into());
             }
             let why = err.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("the connection closed");
-            return Err(unreachable(to, why.trim()));
+            let known = known_failure(&err).filter(|_| !to.via).map_or_else(
+                || {
+                    let how = status.map_or("was ended".into(), |code| format!("ended with {code}"));
+                    format!("{ssh} {how}; apc machine ls shows what it said")
+                },
+                String::from,
+            );
+            return Err(not_reached(why.trim(), known));
         }
     };
     if windows && !is_windows(target) {
@@ -452,8 +495,9 @@ async fn dial_once(
             "incompatible",
             format!("apc on {target} speaks another protocol generation"),
             format!("in a terminal, `{}` offers to update it", to.add()),
-        )),
-        Some(e) => Err(RpcError::from_json(e)),
+        )
+        .into()),
+        Some(e) => Err(RpcError::from_json(e).into()),
         None => Ok(Dialed {
             child: Some(child),
             stdin: Box::new(stdin),
