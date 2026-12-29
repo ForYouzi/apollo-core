@@ -749,8 +749,9 @@ pub struct ReadResult {
     /// "stitched_text": stitched for `ansi`, but as plain text; scrolled pages keep no styles.
     pub how: String,
     /// Why it is incomplete. Only the screen: "working", "blocked" or "error"
-    /// (a full-screen app is not scrolled in these states), or "no_status" (it
-    /// reports none, and `scroll` is `idle`). Stitched: "gap" (it
+    /// (a full-screen app is not scrolled in these states), "no_status" (it
+    /// reports none, and `scroll` is `idle`) or "changed" (it was idle again
+    /// after a change). Stitched: "gap" (it
     /// scrolled past blank rows taller than the screen, like a picture; text on
     /// both sides is there, rows in between may be missing) or "unaligned" (it
     /// lost its place; what it read before that is there).

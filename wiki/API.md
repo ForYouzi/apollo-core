@@ -327,9 +327,9 @@ Every viewer gets a repaint that also empties its own scrollback (`CSI 3J`). On 
 alternate screen, or in origin mode (`CSI ?6h`), nothing changes and the answer is
 `{"cleared": false}`. Rows of the line that are in the scrollback already go with it. Core never cuts
 a sequence of the program in two: if one stays unfinished for a second, the
-call fails with `unavailable`. After a crash of core, the screen is rebuilt from the
-program's last output, so cleared text can come back. A planned restart keeps it cleared,
-and so does a power loss.
+call fails with `unavailable`. Cleared text doesn't come back: not
+after a planned restart, a power loss, or a crash of core. After a crash the screen is rebuilt from
+what the program printed since the clear, so the line with the cursor is missing until the program draws it again.
 
 `terminal.read` with `"format": "ansi"` returns the same lines with styles (SGR) and
 links (OSC 8), and no other sequences. Every line ends its own styles and links, so you
@@ -383,7 +383,8 @@ wrap their text themselves. Core can't tell which of their rows belong together,
 | `idle` | only while it reports `idle` or `done` |
 
 With `idle`, core stops when the state changes and puts the view back. You get the screen, with
-`complete: false` and the new state in `why`. For a program that reports no state, `why` is `no_status`.
+`complete: false` and the new state in `why`. It is `changed` if the program was idle again by then,
+and `no_status` if it reports no state.
 A core that knows `rows` and `scroll` has the feature `read_modes` in `hello`. For a terminal on a
 machine with an older one, the call fails with `needs_update`.
 

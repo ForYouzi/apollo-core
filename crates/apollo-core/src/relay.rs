@@ -51,6 +51,8 @@ pub struct Relay {
     pub win32_input: bool,
     /// Mode 2048 was enabled with no viewer to report the grid.
     pub(crate) geometry_owed: bool,
+    /// How far the output of this program had come, in bytes since it started.
+    pub(crate) received: u64,
     owed: owed::Owed,
     graphics: graphics::Parser,
     query: u64,

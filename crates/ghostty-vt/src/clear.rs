@@ -57,6 +57,14 @@ impl Terminal {
         true
     }
 
+    /// No text, history or image of the main screen stays, whatever the program was in the middle
+    /// of; its modes and title do. The cursor goes to the top left.
+    pub fn wipe(&mut self) {
+        // Scrolled out rather than erased: programs can protect text from being erased.
+        let out = format!("\x18\x1b[?1049l\x1b[?6l\x1b[?69l\x1b[0m\x1b[r\x1b[{}S\x1b[3J\x1b[H", self.size().1);
+        self.write(out.as_bytes());
+    }
+
     /// The bytes that bring the cursor back to where it is, with its colors and a wrap
     /// that waits for the next character. For the margins and the origin mode set now.
     pub fn cursor_state(&self) -> String {
