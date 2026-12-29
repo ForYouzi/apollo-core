@@ -627,3 +627,15 @@ fn memory_grows_with_the_history_of_the_primary_screen_even_under_a_full_screen_
     t.write(b"\x1b[?1049h");
     assert!(t.memory() >= full);
 }
+
+#[test]
+fn a_row_says_whether_the_terminal_wrapped_it_and_where_its_padding_begins() {
+    let mut t = Terminal::new(6, 5, 0);
+    // A real space at the edge; a wide character that doesn't fit; a line of its own.
+    t.write("ab cd ef\r\nxxxxx修y\r\nend".as_bytes());
+    let rows: Vec<_> = t.rows().into_iter().map(|r| (r.text[..r.len].to_string(), r.wrapped)).collect();
+    let want = [("ab cd ", false), ("ef", true), ("xxxxx", false), ("修y", true), ("end", false)];
+    assert_eq!(rows, want.map(|(text, wrapped)| (text.to_string(), wrapped)));
+    assert!(t.rows().iter().all(|row| row.text.chars().count() == 6));
+    assert_eq!(t.plain_rows(), "ab cd\nef\nxxxxx\n修y\nend");
+}

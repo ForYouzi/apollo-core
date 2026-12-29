@@ -11,8 +11,11 @@ apc ls                             # see live terminals
 apc attach web                     # take over; Ctrl+\ detaches
 apc read web --lines 100            # read without attaching
 apc read web --ansi                 # the same with colors and links
+apc read web --rows                 # wrapped lines as rows, as on the screen
 apc clear web                      # empty its screen and history
 ```
+
+`apc read --lines` 会滚动全屏程序来读取历史，然后恢复原位。`--scroll never` 不会滚动它。`--scroll idle` 只滚动报告自己为 idle 或 done 的程序。
 
 `apc clear` 会保留光标所在的行，因此输入到一半的命令不会丢失。它不会改动全屏程序。
 

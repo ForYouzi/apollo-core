@@ -24,6 +24,7 @@ pub const FEATURES: &[&str] = &[
     "size_control",
     "restart_environment",
     "put_chunks",
+    "read_modes",
     crate::network::FEATURE,
     crate::stream::FEATURE,
 ];
@@ -149,7 +150,7 @@ methods! { Ctx<'_>;
         errors ["not_found", "machine_unknown", "invalid_params", "unavailable", "denied"];
     "terminal.read" => terminal_read, ReadParams => ReadResult,
         "The screen plus `lines` of history as text, or with styles and links (`format`), live or finished.",
-        errors ["not_found", "machine_unknown", "invalid_params", "denied"];
+        errors ["not_found", "machine_unknown", "invalid_params", "needs_update", "denied"];
     "terminal.processes" => terminal_processes, TerminalParams => ProcessesResult,
         "Every process of a live terminal, by pid: its session (Windows: its job) and what left it but was started in it. Read when asked.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "denied"];

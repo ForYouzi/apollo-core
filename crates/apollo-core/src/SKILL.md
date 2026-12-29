@@ -93,7 +93,8 @@ program that has the name of a template.
 `apc read <t>` shows its screen. `blocked` means a person is needed: read the
 question and ask your user; don't answer permission prompts yourself.
 `apc keys <t> ...` presses keys, `apc interrupt <t>` stops its current turn.
-`apc read <t> --ansi` keeps colors and links. `apc clear <t>` empties its screen
+`apc read <t> --ansi` keeps colors and links; `--rows` keeps wrapped lines as
+the rows on the screen. `apc clear <t>` empties its screen
 and history, except the line with the cursor.
 `apc get <t>` shows one terminal's state, `apc ps <t>` every process in it
 (what a wrapper started, what is suspended), `apc attach <t>` lets a person take

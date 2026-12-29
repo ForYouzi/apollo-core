@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::input::Step;
+use crate::stitch::Want;
 
 /// Raw bytes one write may carry.
 const MAX_WRITE: usize = 1 << 20;
@@ -85,25 +86,25 @@ pub(super) async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadRe
     let full_screen = core.lock().screens.get(&id).is_some_and(|s| s.alt_screen());
     if full_screen && p.lines > 0 {
         let lines = p.lines.min(FINISHED_LINES);
-        let result = match core.stitch(id, lines).await {
-            Some((text, complete, why)) => {
+        let want = Want { lines, rows: p.rows, idle: p.scroll == ReadScroll::Idle };
+        let stitched = if p.scroll == ReadScroll::Never { Err(None) } else { core.stitch(id, want).await };
+        let result = match stitched {
+            Ok((text, complete, why)) => {
                 let how = if ansi { "stitched_text" } else { "stitched" };
                 ReadResult { text, complete, how: how.into(), why: why.map(Into::into) }
             }
-            None => {
+            Err(why) => {
                 let st = core.lock();
                 let look = |s: &ghostty_vt::Terminal| {
-                    let text = crate::stitch::text(&s.screen_rows());
-                    if ansi { s.styled_text(0..text.split('\n').count(), false) } else { text }
+                    let text = crate::stitch::text(&s.rows(), p.rows);
+                    if ansi { s.styled_text(0..text.split('\n').count(), !p.rows) } else { text }
                 };
                 let text = st.screens.get(&id).map(look).unwrap_or_default();
-                let why = st
-                    .reg
-                    .terminals
-                    .get(&id)
-                    .and_then(crate::status::state)
-                    .filter(|w| matches!(*w, "working" | "blocked" | "error"))
-                    .map(String::from);
+                let busy = || {
+                    let state = st.reg.terminals.get(&id).and_then(crate::status::state);
+                    state.filter(|w| matches!(*w, "working" | "blocked" | "error")).map(String::from)
+                };
+                let why = why.or_else(busy);
                 ReadResult { text, complete: false, how: "screen".into(), why }
             }
         };
@@ -117,17 +118,19 @@ pub(super) async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadRe
         let rows = t.rows as usize;
         let exact = t.screen == "exact";
         let read = core.with_screen(&st, id, |screen| {
-            let text = screen.plain_text();
+            let joined = screen.plain_text();
+            let printed = joined.trim_end_matches('\n').lines().count();
+            let text = if p.rows { screen.plain_rows() } else { joined };
             let all: Vec<&str> = text.trim_end_matches('\n').lines().collect();
             let start = all.len().saturating_sub(rows + lines);
-            let text = if ansi { screen.styled_text(start..all.len(), true) } else { all[start..].join("\n") };
-            (text, all.len())
+            let text = if ansi { screen.styled_text(start..all.len(), !p.rows) } else { all[start..].join("\n") };
+            (text, all.len(), printed)
         });
         let mut complete = exact && read.is_some();
-        let (text, all) = read.unwrap_or_default();
+        let (text, all, lines_kept) = read.unwrap_or_default();
         // Asked for more than is kept, and more was printed than is kept: some is gone.
         let kept = all.saturating_sub(rows).min(lines);
-        if p.lines > kept && t.printed > (kept + rows) as u64 {
+        if p.lines > kept && t.printed > lines_kept.max(rows) as u64 {
             complete = false;
         }
         if p.lines > 0 && !t.is_live() && t.full_screen {

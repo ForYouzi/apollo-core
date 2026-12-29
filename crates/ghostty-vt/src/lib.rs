@@ -358,6 +358,23 @@ pub struct StatusReport {
     pub message: String,
 }
 
+/// One row of the screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    /// Padded to the screen width.
+    pub text: String,
+    /// The bytes of `text` before the padding.
+    pub len: usize,
+    /// It goes on with the line of the row above: the terminal wrapped it.
+    pub wrapped: bool,
+}
+
+impl From<String> for Row {
+    fn from(text: String) -> Row {
+        Row { len: text.len(), text, wrapped: false }
+    }
+}
+
 /// What the terminal answers on the program's behalf, set by the core.
 struct Hooks {
     responses: Vec<u8>,
@@ -618,14 +635,22 @@ impl Terminal {
 
     /// The visible screen as rows, each padded to the screen width.
     pub fn screen_rows(&self) -> Vec<String> {
+        self.rows().into_iter().map(|row| row.text).collect()
+    }
+
+    /// The visible screen.
+    pub fn rows(&self) -> Vec<Row> {
         let (cols, rows) = self.size();
         let last = (cols.saturating_sub(1), rows.saturating_sub(1) as u32);
         let Some(sel) = self.select(ffi::POINT_ACTIVE, (0, 0), last) else { return Vec::new() };
         let text = String::from_utf8_lossy(&self.format_with(ffi::FORMAT_PLAIN, Some(&sel), false, false)).into_owned();
-        let mut out: Vec<String> =
-            text.split('\n').take(rows as usize).map(|r| format!("{r:<w$}", w = cols as usize)).collect();
-        out.resize(rows as usize, " ".repeat(cols as usize));
-        out
+        let mut text = text.split('\n');
+        let row = |y| {
+            let cells = text.next().unwrap_or_default();
+            let wrapped = self.continues_wrap(ffi::POINT_ACTIVE, y);
+            Row { text: format!("{cells:<w$}", w = cols as usize), len: cells.len(), wrapped }
+        };
+        (0..u32::from(rows)).map(row).collect()
     }
 
     /// Bytes of replies waiting in `take_responses`.
@@ -799,6 +824,12 @@ impl Terminal {
     /// The active screen and its scrollback as plain text, soft wraps joined.
     pub fn plain_text(&self) -> String {
         String::from_utf8_lossy(&self.format(ffi::FORMAT_PLAIN, None, false)).into_owned()
+    }
+
+    /// The same, each row as it is on the screen, without the space at its end.
+    pub fn plain_rows(&self) -> String {
+        let text = self.format_with(ffi::FORMAT_PLAIN, None, false, false);
+        String::from_utf8_lossy(&text).split('\n').map(str::trim_end).collect::<Vec<_>>().join("\n")
     }
 
     fn grid_ref(&self, tag: i32, x: u16, y: u32) -> Option<ffi::GridRef> {

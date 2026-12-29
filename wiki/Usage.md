@@ -11,10 +11,12 @@ apc ls                             # see live terminals
 apc attach web                     # take over; Ctrl+\ detaches
 apc read web --lines 100            # read without attaching
 apc read web --ansi                 # the same with colors and links
+apc read web --rows                 # wrapped lines as rows, as on the screen
 apc clear web                      # empty its screen and history
 ```
 
 Closing your viewer does not end the program.
+`apc read --lines` scrolls a full-screen program to read its history, then puts it back. `--scroll never` leaves it alone. `--scroll idle` scrolls only one that reports it is idle or done.
 `apc clear` keeps the line with the cursor, so a half-typed command stays. It leaves full-screen programs alone.
 Attach again and you see the screen as it is now: text, colors and images. Apps that take a [snapshot](API#snapshot-paints) get links and the whole history too.
 Images are kept per terminal, up to 64 MiB. They show in terminals that can draw them, like kitty and Ghostty. `apc attach` asks yours.

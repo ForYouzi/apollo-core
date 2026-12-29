@@ -142,6 +142,18 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 `terminal.read` 带上 `"format": "ansi"` 时，返回相同的行，并带有样式（SGR）和链接（OSC 8），不含其他序列。每一行都会结束自己的样式和链接，因此可以单独截取一行。行尾带颜色的空白会保留。全屏程序的历史是通过滚动读取的，无法保留样式：此时 `how` 为 `stitched_text`，文本为纯文本。
 
+被终端折行的一行仍算一行，`lines` 也按这样的行计数。传入 `rows: true` 时，返回屏幕上实际的各行，`lines` 按屏幕行计数。大多数全屏程序会自行折行。core 无法判断它们的哪些屏幕行属于同一行，因此绝不会合并。
+
+`scroll` 决定 core 何时可以在全屏程序中转动鼠标滚轮来读取历史：
+
+| `scroll` | core 何时滚动 |
+| --- | --- |
+| `auto` | 程序未报告 `working`、`blocked` 或 `error` 时（默认） |
+| `never` | 从不滚动：返回屏幕内容，并带有 `complete: false` |
+| `idle` | 仅在程序报告 `idle` 或 `done` 期间 |
+
+使用 `idle` 时，一旦状态改变，core 就会停止滚动并恢复原来的视图。此时返回屏幕内容，带有 `complete: false`，`why` 为新的状态。如果程序没有报告状态，`why` 为 `no_status`。支持 `rows` 和 `scroll` 的 core 会在 `hello` 中列出特性 `read_modes`。如果终端所在机器的 core 较旧，调用会以 `needs_update` 失败。
+
 ## 分段发送文件
 
 `terminal.put` 接受最大 16 MiB 的文件，以 base64 编码。在帧模式下，一条消息最多 16 MiB，因此约能容纳 12 MiB 的文件。更长的消息会得到 `invalid_params` 回复（如果 id 位于参数之前，则回复到该 id），连接继续可用。这样的文件请在帧模式下分段发送：

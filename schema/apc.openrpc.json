@@ -1512,7 +1512,7 @@
             "type": "string"
           },
           "why": {
-            "description": "Why it is incomplete. Only the screen: \"working\", \"blocked\" or \"error\"\n(a full-screen app is not scrolled in these states). Stitched: \"gap\" (it\nscrolled past blank rows taller than the screen, like a picture; text on\nboth sides is there, rows in between may be missing) or \"unaligned\" (it\nlost its place; what it read before that is there).",
+            "description": "Why it is incomplete. Only the screen: \"working\", \"blocked\" or \"error\"\n(a full-screen app is not scrolled in these states), or \"no_status\" (it\nreports none, and `scroll` is `idle`). Stitched: \"gap\" (it\nscrolled past blank rows taller than the screen, like a picture; text on\nboth sides is there, rows in between may be missing) or \"unaligned\" (it\nlost its place; what it read before that is there).",
             "type": [
               "string",
               "null"
@@ -1525,6 +1525,25 @@
           "how"
         ],
         "type": "object"
+      },
+      "ReadScroll": {
+        "oneOf": [
+          {
+            "const": "auto",
+            "description": "Unless it reports working, blocked or error.",
+            "type": "string"
+          },
+          {
+            "const": "never",
+            "description": "Never: only what is on the screen and in core's history.",
+            "type": "string"
+          },
+          {
+            "const": "idle",
+            "description": "Only while it reports idle or done.",
+            "type": "string"
+          }
+        ]
       },
       "RelayEndpointView": {
         "properties": {
@@ -2499,7 +2518,7 @@
       "name": "Apache-2.0"
     },
     "title": "apollo-core",
-    "version": "0.0.1"
+    "version": "0.0.2"
   },
   "methods": [
     {
@@ -3891,6 +3910,13 @@
         {
           "code": -32000,
           "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        },
+        {
+          "code": -32000,
+          "data": {
             "kind": "denied"
           },
           "message": "denied"
@@ -3929,6 +3955,26 @@
             "format": "uint",
             "minimum": 0,
             "type": "integer"
+          }
+        },
+        {
+          "description": "The rows as they are on the screen, and `lines` counts them. Else a line the terminal wrapped is one line.",
+          "name": "rows",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "The rows as they are on the screen, and `lines` counts them. Else a line the terminal wrapped is one line.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "When a full-screen program is scrolled for its history with the mouse wheel.",
+          "name": "scroll",
+          "required": false,
+          "schema": {
+            "$ref": "#/components/schemas/ReadScroll",
+            "default": "auto",
+            "description": "When a full-screen program is scrolled for its history with the mouse wheel."
           }
         },
         {
