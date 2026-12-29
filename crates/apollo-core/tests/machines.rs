@@ -453,9 +453,16 @@ fn a_box_without_apc_gets_this_one_when_you_say_yes() {
     std::fs::rename(&bare.bin, &ours).unwrap();
     std::fs::write(&bare.bin, "#!/bin/sh\necho apc 9.9.9\n").unwrap();
     std::fs::set_permissions(&bare.bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let (_, refused) = s.err(&["--json", "machine", "update", "bare"]);
-    assert!(refused["error"]["message"].as_str().unwrap().contains("another program"), "{refused}");
+    let refusal = || s.err(&["--json", "machine", "update", "bare"]).1["error"]["message"].as_str().unwrap().to_owned();
+    assert!(refusal().contains("another program"), "{}", refusal());
     assert!(std::fs::read_to_string(&bare.bin).unwrap().ends_with("echo apc 9.9.9\n"));
+    // So does a newer one of ours, and a link to a place that isn't there now.
+    std::fs::write(&bare.bin, "#!/bin/sh\necho apollo-core 99.0.0\n").unwrap();
+    assert!(refusal().contains("99.0.0, newer"), "{}", refusal());
+    std::fs::remove_file(&bare.bin).unwrap();
+    std::os::unix::fs::symlink("/nowhere/apc", &bare.bin).unwrap();
+    assert!(refusal().contains("another program"), "{}", refusal());
+    assert!(bare.bin.is_symlink());
     std::fs::rename(ours, &bare.bin).unwrap();
 }
 
@@ -536,18 +543,4 @@ fn adding_says_what_went_wrong_and_saves_nothing() {
     assert_eq!(kind(&["rename", "nope", "x"]), "machine_unknown");
     assert_eq!(kind(&["rm", "nope"]), "machine_unknown");
     assert_eq!(s.json(&["machine", "ls"])["machines"].as_array().unwrap().len(), 1);
-}
-
-#[test]
-fn a_machine_with_a_newer_apc_is_not_set_back() {
-    let mut s = Session::new();
-    s.env.push(("APC_SSH".into(), "/usr/bin/false".into()));
-    let state = s.root.join("state/apollo-core/test");
-    std::fs::create_dir_all(&state).unwrap();
-    let newer =
-        json!([{"name": "box", "target": "box", "session": null, "id": "x", "host": "box", "version": "99.0.0"}]);
-    std::fs::write(state.join("machines.json"), newer.to_string()).unwrap();
-    let (_, e) = s.err(&["--json", "machine", "update", "box"]);
-    assert_eq!(e["error"]["kind"], "refused", "{e}");
-    assert!(e["error"]["message"].as_str().unwrap().contains("99.0.0"), "{e}");
 }

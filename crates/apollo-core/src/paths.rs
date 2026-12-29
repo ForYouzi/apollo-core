@@ -191,6 +191,13 @@ fn session(raw: Option<String>) -> Result<String, RpcError> {
             "use letters, digits, - _ .",
         ));
     }
+    if name.contains(".sock.") {
+        return Err(RpcError::new(
+            "usage",
+            format!("APC_SESSION {name:?} would name its socket like one of another session"),
+            "leave out .sock",
+        ));
+    }
     Ok(name.into())
 }
 

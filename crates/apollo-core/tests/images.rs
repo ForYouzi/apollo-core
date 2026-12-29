@@ -304,6 +304,22 @@ fn the_newest_images_are_kept_up_to_the_limit_and_come_by_credit() {
 }
 
 #[test]
+fn a_theme_given_at_the_start_is_still_there_after_a_restart() {
+    let s = Session::new();
+    let input = s.root.join("input");
+    let ask =
+        format!("stty raw -echo; (printf '\\033[?996n'; w again; printf '\\033[?996n') & cat > {}", input.display());
+    let params = json!({"argv": ["sh", "-c", script(&s, &ask)], "display": {"bg": "#000000", "appearance": "light"}});
+    s.json(&["server", "start"]);
+    s.connect().call(1, "terminal.run", params);
+    let read = || std::fs::read_to_string(&input).unwrap_or_default();
+    gets(&read, "\x1b[?997;2n");
+    s.json(&["server", "restart"]);
+    touch(&s, "again");
+    gets(&read, "\x1b[?997;2n\x1b[?997;2n");
+}
+
+#[test]
 fn a_planned_restart_keeps_the_images() {
     let s = Session::new();
     let body = format!(

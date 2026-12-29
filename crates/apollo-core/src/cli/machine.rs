@@ -178,14 +178,6 @@ pub(super) fn machine(
             if m["network"] == true {
                 return Err(RpcError::new("denied", "update this machine from a terminal there", "apc update"));
             }
-            let (ours, theirs) = (env!("CARGO_PKG_VERSION"), s(&m["version"]));
-            if older(&format!("apollo-core {ours}"), &format!("apollo-core {theirs}")) {
-                return Err(RpcError::new(
-                    "refused",
-                    format!("{} has {theirs}, newer than {ours} here", p.machine),
-                    "run apc update here first",
-                ));
-            }
             let version = crate::machines::install(paths, reach_of(&m), m["session"].as_str())?;
             let human = format!("{} now runs {version}; its terminals kept running", p.machine);
             Out { json: json!({"machine": p.machine, "version": version}), human }

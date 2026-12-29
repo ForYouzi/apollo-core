@@ -928,9 +928,13 @@ fn a_run_or_wait_there_rides_out_a_dropped_line() {
         cmd.args(["run", "--on", "rohan", "--timeout", "30", "sh", "-c", &body]);
         std::thread::spawn(move || cmd.output().unwrap())
     };
-    wait_until("started there", || rohan.json(&["ls"])["terminals"].as_array().is_some_and(|t| !t.is_empty()));
-    drop_line();
-    touch(&s, "go");
+    // It ends early only if it failed: then its own words are shown below.
+    let there = || rohan.json(&["ls"])["terminals"].as_array().is_some_and(|t| !t.is_empty());
+    wait_until("started there", || waited.is_finished() || there());
+    if !waited.is_finished() {
+        drop_line();
+        touch(&s, "go");
+    }
     let out = waited.join().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("finished-fine"), "{text} / {}", String::from_utf8_lossy(&out.stderr));

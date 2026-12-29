@@ -37,6 +37,10 @@ impl Terminal {
         if self.dec_mode(69) {
             out.push_str("\x1b[s");
         }
+        // Erasing text leaves images: those on the rows below go one row at a time.
+        for row in last + 2..=rows {
+            out.push_str(&format!("\x1b_Ga=d,d=Y,y={row},q=2\x1b\\"));
+        }
         if last + 1 < rows {
             out.push_str(&format!("\x1b[{};1H\x1b[J", last + 2));
         }

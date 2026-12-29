@@ -419,6 +419,16 @@ fn clear_keeps_the_cursors_whole_line_and_everything_that_is_not_text() {
     t.write(b"\x1b[");
     assert!(!t.at_ground());
 
+    // Images on the rows that go, go too.
+    let mut t = Terminal::new(10, 5, 1 << 20);
+    t.write(
+        format!("\x1b_Ga=T,f=100,i=7,q=2;{PNG}\x1b\\\x1b[4;1H\x1b_Ga=T,f=100,i=8,q=2;{PNG}\x1b\\\x1b[2;1Hfoo")
+            .as_bytes(),
+    );
+    assert_eq!(kept(&t, false).len(), 2);
+    assert!(t.clear());
+    assert_eq!((t.plain_text().as_str(), kept(&t, false)), ("foo", vec![]));
+
     let mut t = screen("\x1b[?6h\x1b[2;4H");
     let before = t.snapshot();
     assert!(!t.clear(), "in origin mode the line can't leave the margins");

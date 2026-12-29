@@ -3,9 +3,9 @@
 #   powershell -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex"
 #
 # Into %LOCALAPPDATA%\Programs\apollo-core (apc.exe, Microsoft's
-# ConPTY beside it), added to your PATH, with apc.exe linked to it if no
-# program of that name exists. One that is already there is swapped the planned way (apc
-# update --from): running terminals keep running. No admin needed.
+# ConPTY beside it), added to your PATH. One that is already there is swapped
+# the planned way (apc update --from): running terminals keep running. Another
+# program of that name is left alone. No admin needed.
 # APC_VERSION=0.0.1 picks a version; APC_RELEASES_URL points at another server
 # (tests, mirrors); APC_INSTALL_DIR installs elsewhere.
 #

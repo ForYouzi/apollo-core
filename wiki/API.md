@@ -152,7 +152,8 @@ paint when the upload ends.
   it there. When a program deletes all images on the screen, that viewer loses
   those in its history too.
 - An image gets its ID, not its number (`I=`). An animation is its current frame.
-  An image placed relative to another one gets the position it has now.
+  An image placed relative to another one gets the position it has now, and keeps it
+  after a planned restart too.
 
 ### Snapshot paints
 

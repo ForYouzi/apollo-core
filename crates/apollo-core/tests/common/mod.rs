@@ -23,6 +23,26 @@ pub fn test_tmp() -> PathBuf {
     std::env::var_os("APC_TEST_TMPDIR").map_or_else(|| "/var/tmp".into(), Into::into)
 }
 
+/// Like `Command::output`, through files. macOS makes a pipe before it marks it to be closed in
+/// other programs: one that another test starts right then keeps it open, and `output` would
+/// wait for that program's end too.
+pub fn output(cmd: &mut Command) -> std::io::Result<Output> {
+    use std::io::{Read, Seek};
+    let file = || {
+        let path = test_tmp().join(format!("apc-test-output-{}", apollo_core::platform::random_hex()));
+        let file = std::fs::File::options().read(true).write(true).create_new(true).open(&path)?;
+        std::fs::remove_file(path).map(|()| file)
+    };
+    let (mut out, mut err) = (file()?, file()?);
+    let status = cmd.stdin(Stdio::null()).stdout(out.try_clone()?).stderr(err.try_clone()?).status()?;
+    let read = |file: &mut std::fs::File| -> std::io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        file.rewind()?;
+        file.read_to_end(&mut bytes).map(|_| bytes)
+    };
+    Ok(Output { status, stdout: read(&mut out)?, stderr: read(&mut err)? })
+}
+
 /// Host PATH without any directory under the real user HOME that holds `apc`,
 /// so isolated test sessions never discover the host's installed binary.
 fn isolated_path() -> std::ffi::OsString {
@@ -112,7 +132,7 @@ impl Session {
     fn try_apc(&self, args: &[&str]) -> std::io::Result<Output> {
         let mut tries = 0;
         loop {
-            match self.cmd().args(args).stdin(Stdio::null()).output() {
+            match output(self.cmd().args(args)) {
                 Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && tries < 50 => {
                     tries += 1;
                     std::thread::sleep(Duration::from_millis(10));

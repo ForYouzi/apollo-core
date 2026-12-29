@@ -142,7 +142,7 @@ fn update_from_a_file_swaps_apc_and_keeps_everything_running() {
     });
 
     let older = s.root.join("older");
-    std::fs::write(&older, "#!/bin/sh\necho 'apc 0.0.0'\n").unwrap();
+    std::fs::write(&older, "#!/bin/sh\necho 'apollo-core 0.0.0'\n").unwrap();
     std::fs::set_permissions(&older, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let (_, e) = s.err(&["--json", "update", "--from", older.to_str().unwrap()]);
     assert_eq!(e["error"]["kind"], "refused", "never older by accident: {e}");

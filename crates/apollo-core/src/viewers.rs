@@ -527,6 +527,8 @@ impl Core {
         if viewer.observe || bytes.is_empty() {
             return;
         }
+        // Typing must not overtake what came before it.
+        let held = if automatic { Vec::new() } else { std::mem::take(&mut viewer.unfinished_report) };
         let (bytes, answered) = if automatic {
             // The core reports the grid: a follower's local one can differ from it.
             let bytes = crate::relay::without_split_resize_reports(&mut viewer.unfinished_report, bytes);
@@ -535,7 +537,7 @@ impl Core {
             }
             viewer.answers.input(&bytes, true)
         } else {
-            let input = viewer.answers.input(bytes, false);
+            let input = viewer.answers.input(&[held.as_slice(), bytes].concat(), false);
             self.apply_size(&mut st, id, index);
             input
         };

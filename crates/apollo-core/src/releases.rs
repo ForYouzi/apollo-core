@@ -140,6 +140,12 @@ impl Drop for Scratch {
     }
 }
 
+/// `0.1.9` is older than `0.2.0`; anything that is no version is not older.
+pub(crate) fn older(a: &str, b: &str) -> bool {
+    let parts = |v: &str| -> Option<Vec<u64>> { v.trim().split(['.', '-']).take(3).map(|p| p.parse().ok()).collect() };
+    matches!((parts(a), parts(b)), (Some(a), Some(b)) if a < b)
+}
+
 /// This machine as release targets name it: `linux-x86_64`, `macos-aarch64`.
 pub fn this_target() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)

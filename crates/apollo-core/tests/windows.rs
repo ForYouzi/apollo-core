@@ -310,6 +310,35 @@ fn update_swaps_the_whole_release_while_its_terminals_run() {
 }
 
 #[test]
+fn the_installer_leaves_another_program_called_apc_alone() {
+    let s = Session::new();
+    let release = release(&s.root.join("release"), "new");
+    let zip = s.root.join("apc.zip");
+    let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\tar.exe");
+    let packed = Command::new(&tar).args(["-a", "-cf"]).arg(&zip).arg("-C").arg(release.parent().unwrap());
+    assert!(packed.args(["apc.exe", "conpty"]).status().unwrap().success());
+    // It answers `--version` with something else, and exits with 0.
+    let dir = s.root.join("theirs");
+    std::fs::create_dir(&dir).unwrap();
+    let other = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\hostname.exe");
+    std::fs::copy(&other, dir.join("apc.exe")).unwrap();
+    // The installer removes itself and the zip when done: a copy.
+    let script = s.root.join("install.ps1");
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../../distribution/install.ps1"), &script).unwrap();
+    let out = cmd_at(Path::new("powershell.exe"), &s.name, &s.root)
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script)
+        .arg(&zip)
+        .env("APC_INSTALL_DIR", &dir)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("another"), "{out:?}");
+    assert_eq!(std::fs::read(dir.join("apc.exe")).unwrap(), std::fs::read(other).unwrap());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing added");
+}
+
+#[test]
 fn an_update_that_cannot_finish_puts_everything_back() {
     let s = Session::new();
     let exe = installed(&s);

@@ -211,9 +211,10 @@ async fn start<'a>(
         let id = st.reg.create(new, now_ms())?;
         let mut screen = ghostty_vt::Terminal::new(cols, rows, settings.history_bytes(p.history_mb));
         screen.set_xtversion(&identity);
-        if let Some(display) = &p.display {
+        let dark = p.display.as_ref().map(|display| {
             display.apply(&mut screen);
-        }
+            screen.dark()
+        });
         st.screens.insert(id, screen);
         let resume = crate::resume::Resume::new(&core.paths.state);
         let (env, scope) = terminal_env(core, id, &cwd, env, resume.as_ref());
@@ -224,6 +225,7 @@ async fn start<'a>(
         terminal.unset_env = p.unset_env;
         terminal.history_mb = p.history_mb;
         terminal.holder = Some(instance);
+        terminal.dark = dark;
         terminal.cell = p.display.and_then(|d| d.cell);
         let proto::Size { xpixel, ypixel, .. } = terminal.grid(cols, rows);
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -304,7 +306,13 @@ pub(crate) fn inherit_identity(core: &Core, params: &mut serde_json::Value) {
     if params.is_object() && params["env"].is_null() {
         params["env"] = json!({});
     }
-    let mut unset: Vec<String> = serde_json::from_value(params["unset_env"].clone()).unwrap_or_default();
+    let mut unset: Vec<String> = match &params["unset_env"] {
+        serde_json::Value::Null => Vec::new(),
+        given => match serde_json::from_value(given.clone()) {
+            Ok(names) => names,
+            Err(_) => return, // refused where the run is read
+        },
+    };
     let Some(id) = params["caller"].as_str().and_then(crate::terminals::parse_id) else { return };
     let Some(env) = params["env"].as_object_mut() else { return };
     let st = core.lock();
@@ -319,7 +327,9 @@ pub(crate) fn inherit_identity(core: &Core, params: &mut serde_json::Value) {
             caller.restart_env.iter().filter_map(|(key, value)| Some(((*is(key)?).into(), value.clone().into())));
         env.extend(given);
         // What it was started without, its helpers don't get either.
-        unset.extend(caller.unset_env.iter().filter(|key| is(key).is_some() && !env.contains_key(*key)).cloned());
+        // By its usual spelling: another system may tell upper from lower case.
+        let without = caller.unset_env.iter().filter_map(|key| is(key)).filter(|key| !env.contains_key(**key));
+        unset.extend(without.map(|key| key.to_string()));
     }
     drop(st);
     if !unset.is_empty() {

@@ -204,3 +204,16 @@ fn busy_guard_clears_busy_on_drop() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_answer_held_for_a_program_that_is_gone_is_dropped_and_typing_is_not() {
+    let mut gate = Gate::default();
+    gate.set_busy(true);
+    gate.image_answer(b"answer", false, None);
+    gate.forget_answers();
+    assert!(gate.set_busy(false).is_empty());
+    gate.set_busy(true);
+    gate.viewer(b"typed", true);
+    gate.forget_answers();
+    assert_eq!(gate.set_busy(false), b"typed");
+}

@@ -362,6 +362,9 @@ fn an_unset_terminal_type_does_not_come_back_from_the_starter_or_the_defaults() 
             let t = start(unset);
             wait_until(expected, || text(&s, &t).contains(&format!("vars={expected}")));
         }
+        // A wrong value is refused, whatever the starter lacks.
+        let wrong = serde_json::json!({"argv": ["true"], "caller": app, "unset_env": "TMUX"});
+        assert_eq!(s.connect().call(1, "terminal.run", wrong)["error"]["data"]["kind"], "invalid_params");
         // Nor for the helpers of a terminal that was started without one.
         let without = ["--unset", "COLORTERM", "--unset", "TERM_PROGRAM"];
         let bare = as_parent(&s, &app, &[&["run", "--bg"], &without[..], &["sleep", "100"]].concat());

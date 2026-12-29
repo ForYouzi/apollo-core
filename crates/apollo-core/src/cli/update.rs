@@ -22,10 +22,8 @@ pub(super) fn release_version(s: &str) -> Result<String, String> {
 
 /// `apollo-core 0.1.9` is older than `apollo-core 0.2.0`; anything unparsed is not older.
 pub(super) fn older(a: &str, b: &str) -> bool {
-    let parts = |v: &str| -> Option<Vec<u64>> {
-        v.strip_prefix("apollo-core ")?.split(['.', '-']).take(3).map(|p| p.parse().ok()).collect()
-    };
-    matches!((parts(a), parts(b)), (Some(a), Some(b)) if a < b)
+    let version = |says: &str| says.strip_prefix("apollo-core ").map(String::from);
+    version(a).zip(version(b)).is_some_and(|(a, b)| crate::releases::older(&a, &b))
 }
 
 /// The installed binary can be current while a core started before it was

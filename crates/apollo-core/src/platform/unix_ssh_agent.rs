@@ -76,7 +76,7 @@ impl SshAgents {
         let used = self.link.read_link().ok();
         let used_ended = registered.iter().any(|(of, agent)| *of == conn && Some(agent) == used.as_ref());
         registered.retain(|(of, _)| *of != conn);
-        if used_ended {
+        if used_ended && self.private() {
             self.select(&registered);
         }
     }
@@ -103,8 +103,7 @@ impl SshAgents {
 
     /// Whether only this user can put something where the link is.
     fn private(&self) -> bool {
-        let folder = self.link.parent().and_then(|folder| folder.metadata().ok());
-        folder.is_some_and(|folder| folder.uid() == unsafe { libc::geteuid() } && folder.mode() & 0o077 == 0)
+        self.link.parent().is_some_and(|folder| only_mine(folder, unsafe { libc::geteuid() }))
     }
 
     fn linked(&self) -> bool {
@@ -136,6 +135,23 @@ impl SshAgents {
         // Core's own can be this very link, when it was started from one of its terminals.
         led && is_socket(&self.link)
     }
+}
+
+/// Whether `folder` is `uid`'s alone, and nobody else can put another in its place.
+fn only_mine(folder: &Path, uid: u32) -> bool {
+    let kept = |path: &Path| {
+        let trusted = |file: std::fs::Metadata| [uid, 0].contains(&file.uid());
+        // A link is as good as its owner; in a sticky folder others can't rename what isn't theirs.
+        path.symlink_metadata().is_ok_and(trusted)
+            && path.metadata().is_ok_and(|to| {
+                // Whom a person's own folder lets in by its group is that person's choice.
+                let others = if to.uid() == uid { 0o002 } else { 0o022 };
+                let mode = to.mode();
+                trusted(to) && (mode & others == 0 || mode & 0o1000 != 0)
+            })
+    };
+    folder.symlink_metadata().is_ok_and(|f| f.is_dir() && f.uid() == uid && f.mode() & 0o077 == 0)
+        && folder.ancestors().skip(1).filter(|path| !path.as_os_str().is_empty()).all(kept)
 }
 
 fn is_socket(path: &Path) -> bool {
@@ -193,6 +209,27 @@ mod tests {
         assert!(accept(&inside, uid + 1).unwrap_err().contains(refused));
         std::fs::remove_dir_all(folder).unwrap();
         std::fs::remove_file(beside).unwrap();
+    }
+
+    #[test]
+    fn a_folder_is_private_only_when_nobody_can_swap_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let uid = unsafe { libc::geteuid() };
+        let root = crate::test_tmp().join(format!("apc-agent-{}", crate::platform::random_hex()));
+        let (shared, own) = (root.join("shared"), root.join("shared/own"));
+        std::fs::create_dir_all(&own).unwrap();
+        let mode = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(&own, 0o700);
+        for (of_shared, private) in [(0o755, true), (0o1777, true), (0o777, false)] {
+            mode(&shared, of_shared);
+            assert_eq!(only_mine(&own, uid), private, "{of_shared:o}");
+        }
+        mode(&shared, 0o1777);
+        symlink(&own, shared.join("link")).unwrap();
+        assert!(!only_mine(&shared.join("link"), uid), "a link can come to lead elsewhere");
+        mode(&own, 0o750);
+        assert!(!only_mine(&own, uid));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

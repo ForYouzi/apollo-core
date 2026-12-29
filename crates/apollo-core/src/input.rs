@@ -307,6 +307,13 @@ impl Gate {
         self.held_image_answer
     }
 
+    /// The program that asked is gone: what is held for it must not reach the next one.
+    pub(crate) fn forget_answers(&mut self) {
+        if std::mem::take(&mut self.held_image_answer) && !self.held_human {
+            self.held.clear();
+        }
+    }
+
     pub(crate) fn image_answer(&mut self, bytes: &[u8], human: bool, viewer: Option<(&Arc<Conn>, u32)>) -> Vec<u8> {
         self.held_image_answer |= self.busy && !bytes.is_empty();
         self.viewer_from(bytes, human, viewer)
