@@ -18,7 +18,7 @@ impl Core {
         }
         // 8 hex: unique enough among one session's holders, and socket paths are short (macOS: 104 bytes).
         let socket =
-            format!("{}{}.sock", self.holder_prefix(), &crate::platform::random_hex()[..crate::paths::HOLDER_ID]);
+            format!("{}{}.sock", self.paths.holder_prefix(), &crate::platform::random_hex()[..crate::paths::HOLDER_ID]);
         crate::client::spawn_detached(&self.paths, &["hold", "--socket", &socket], crate::logs::HOLDER)?;
         let stream = crate::client::wait_for_socket(socket.as_ref(), "holder").map_err(io::Error::other)?;
         self.take_over(stream, true, socket.as_ref(), None)?
@@ -26,16 +26,10 @@ impl Core {
             .map(drop)
     }
 
-    /// Holder sockets are `<session>.sock.h.<id>.sock`.
-    pub(super) fn holder_prefix(&self) -> String {
-        let base = self.paths.holder_socket.display().to_string();
-        format!("{}.", base.strip_suffix(".sock").unwrap_or(&base))
-    }
-
     /// At startup: adopt from every holder still running. Live records no holder
     /// runs any more ended with it (a reboot, a killed holder).
     pub(super) fn attach_all(self: &Arc<Self>) -> io::Result<()> {
-        let prefix = self.holder_prefix();
+        let prefix = self.paths.holder_prefix();
         let sockets = platform::holder_endpoints(&prefix)?;
         let mut adopted = HashSet::new();
         for socket in sockets {

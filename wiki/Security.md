@@ -60,14 +60,24 @@ Setting `APC_SESSION` selects a separate core, terminals, and state directory. A
 APC_SESSION=scratch apc ls
 ```
 
-`apc server ls` lists every session of your account: whether its core runs, its socket, and how many terminals are live.
+`apc server ls` lists every session of your account: its state, its socket, and how many terminals are live.
 It starts no core and creates nothing. It works over SSH too:
 
 ```sh
 ssh box apc server ls --json
 ```
 
-A core that does not answer within a second counts as stopped.
+- `running`: its core answers.
+- `stopped`: nobody listens on its socket, and no core has its lock.
+- `unknown`: that can't be told, and `why` says what is in the way: you have no access to it, nothing answered within a second, or a core is just starting or stopping.
+
+`apc server rm <session>` deletes a stopped session: its state folder and what is left of its sockets.
+That includes its documents, its saved screens, the machines it added, and its credentials for an Apollo Network, but not its membership there. It can't be undone.
+
+- It first takes the locks a core needs to start, so none can start meanwhile.
+- It refuses a session that is running, starting or `unknown`, and one whose programs still run although its core is gone.
+- It refuses the default session, and a session with kept terminals that wait to come back, unless you add `--force`. That option helps with nothing else.
+- A socket that another session uses too stays.
 
 Sessions are useful for tests and separate sets of work.
 They are not security boundaries: another process under the same account can select the same session.

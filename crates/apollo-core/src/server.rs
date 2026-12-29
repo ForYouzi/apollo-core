@@ -60,11 +60,12 @@ pub fn serve() -> io::Result<()> {
     platform::raise_nofile_limit();
     let paths = Paths::from_env().map_err(|e| io::Error::other(e.message))?;
     paths.create_dirs()?;
-    let mut lock =
-        std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(paths.state.join("core.lock"))?;
+    let path = paths.state.join("core.lock");
+    let mut lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path)?;
     // Someone else holds the lock: they serve (or are handing over to whoever
-    // starts the next core). Waiting here would start an unwanted core after a stop.
-    if !platform::try_lock(&lock) {
+    // starts the next core), or delete this session. Waiting here would start
+    // an unwanted core after a stop.
+    if !crate::paths::lock(&lock, &path) {
         return Ok(());
     }
     // A core of another state on this socket (another HOME or XDG_STATE_HOME):

@@ -66,9 +66,10 @@ More
   events                      follow changes live: status, suspended, progress and more
                               (--topic 'tui.*': what clients send, --machines: machines too)
   emit <topic> [json]         send a topic to clients of this core that follow it
-  server start|stop|status|restart|ls
+  server start|stop|status|restart|ls|rm
                               stop parks kept terminals; next start resumes them or opens shells
                               ls: every session and whether its core runs
+                              rm <session>: delete a stopped one and all it saved
                               start --allow-unelevated-clients: Windows, gives every
                               program of this account the rights of an elevated core
   update [--version X|--from <file>]   latest release, at least X, or a build
@@ -795,6 +796,7 @@ Commands:
   stop     
   status   
   ls       List every session of this user and whether its core runs. Starts none
+  rm       Delete a stopped session: its documents, saved screens, machines and network credentials
   restart  Restart the core with its existing environment. Running programs stay alive
   help     Print this message or the help of the given subcommand(s)
 
@@ -827,6 +829,30 @@ Usage: apc server restart [OPTIONS]
 Options:
       --fresh
           Take this shell's environment for new terminals; run from a terminal outside Apollo
+
+      --json
+          JSON output even in a terminal
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## apc server rm
+
+```text
+Delete a stopped session: its documents, saved screens, machines and network credentials.
+
+Refused while its core or its programs run, while a core starts, and when that can't be told.
+
+Usage: apc server rm [OPTIONS] <SESSION>
+
+Arguments:
+  <SESSION>
+          
+
+Options:
+      --force
+          Also the default session, and one whose kept terminals wait to come back
 
       --json
           JSON output even in a terminal
