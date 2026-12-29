@@ -6,7 +6,7 @@ use std::ptr;
 mod clear;
 mod images;
 mod styled;
-pub use images::{Image, Placement};
+pub use images::{Image, Kept, Parent, Placement, PlacementKey};
 
 /// The version from the vendored Ghostty manifest.
 pub const VERSION: &str = env!("GHOSTTY_VERSION");
@@ -824,7 +824,8 @@ impl Terminal {
         self.grid_ref(tag, 0, y).is_some_and(|grid| row_flag(&grid, ffi::ROW_WRAP_CONTINUATION))
     }
 
-    fn history_rows(&self) -> u32 {
+    /// Rows of the active screen's scrollback.
+    pub fn history_rows(&self) -> u32 {
         let mut bar = ffi::Scrollbar::default();
         unsafe { ffi::ghostty_terminal_get(self.raw, ffi::DATA_SCROLLBAR, (&raw mut bar).cast()) };
         bar.total.saturating_sub(self.size().1 as u64) as u32

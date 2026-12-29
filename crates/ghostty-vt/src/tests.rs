@@ -629,6 +629,49 @@ fn saved_images_come_back_where_they_were_without_a_trace_in_the_stream() {
 }
 
 #[test]
+fn an_image_placed_relative_to_another_one_still_is_when_it_comes_back() {
+    for alternate in [false, true] {
+        let mut t = Terminal::new(20, 9, 1 << 20);
+        if alternate {
+            t.write(b"\x1b[?47h");
+        }
+        // One hangs on the first, one on that one; neither has an id. One hangs on placeholder text.
+        for command in [
+            "a=T,i=1,p=3",
+            "a=t,i=2",
+            "a=p,i=2,P=1,Q=3,H=2,V=1",
+            "a=T,i=4,P=2,H=1,V=1",
+            "a=T,U=1,i=5,p=2,c=2,r=1",
+            "a=T,i=6,p=1,P=5,Q=2",
+            "a=T,i=7,p=1",
+        ] {
+            t.write(format!("\x1b[2;2H\x1b_G{command},f=100,q=2;{PNG}\x1b\\").as_bytes());
+        }
+        let mut back = Terminal::restore(&t.snapshot().unwrap(), 1 << 20).unwrap();
+        assert!(back.restore_images(&t.saved_images()));
+        // Again, as what came back must be kept by the next restart too.
+        let mut again = Terminal::restore(&back.snapshot().unwrap(), 1 << 20).unwrap();
+        assert!(again.restore_images(&back.saved_images()));
+        let steps = [
+            ("nothing", String::new(), 5),
+            ("the first one moves", "\x1b[5;6H\x1b_Ga=p,i=1,p=3,q=2\x1b\\".into(), 5),
+            ("something on the one at the placeholder", "\x1b_Ga=p,i=7,p=2,P=6,Q=1\x1b\\".into(), 5),
+            ("the first one goes", "\x1b_Ga=d,d=i,i=1,q=2\x1b\\".into(), 2),
+        ];
+        for (what, step, count) in steps {
+            t.write(step.as_bytes());
+            let (images, replies) = (kept(&t, alternate), t.take_responses());
+            assert_eq!(images.len(), count, "{what}: {images:?}");
+            for t in [&mut back, &mut again] {
+                t.write(step.as_bytes());
+                assert_eq!(kept(t, alternate), images, "{what}");
+                assert_eq!(String::from_utf8_lossy(&t.take_responses()), String::from_utf8_lossy(&replies), "{what}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_restored_terminal_keeps_its_colors_and_tells_nobody() {
     let mut t = Terminal::new(20, 5, 0);
     t.set_display(Some([1, 2, 3]), Some([9; 3]), Some([4, 5, 6]), &[(1, [7, 8, 9])], Some(false));

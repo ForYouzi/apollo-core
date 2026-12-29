@@ -209,7 +209,7 @@ fn busy_guard_clears_busy_on_drop() {
 fn replies_held_for_a_program_that_is_gone_are_dropped_and_typing_is_not() {
     let mut gate = Gate::default();
     gate.set_busy(true);
-    gate.image_answer(b"answer", false, None);
+    gate.image_answer(b"answer");
     gate.viewer(b"typed ", true);
     gate.viewer(b"\x1b[?62;22c", false);
     gate.viewer(b"on", true);

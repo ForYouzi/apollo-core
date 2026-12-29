@@ -96,7 +96,7 @@ fn image_answers_arrive_before_the_replies_after_them() {
     let t = image_probe(&s, &log, 2);
     let mut viewer = Viewer::attach(&s, &t, 80, 24, shows_images());
     viewer.shows("ready");
-    // The app answers as automatic input, `apc attach` as typing.
+    // The app answers as automatic input, `apc attach` of v0.0.1 as typing.
     for (round, kind) in [wire::AUTOMATIC_INPUT, wire::DATA].into_iter().enumerate() {
         touch(&s, &format!("probe{round}"));
         viewer.until("query", |v| v.raw.windows(6).filter(|w| *w == b"AAAA\x1b\\").count() == round + 1);
