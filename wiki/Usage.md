@@ -113,6 +113,16 @@ Reverse sends allow at least the default 60-second draft hold.
 A parent configured above 60 seconds can still outwait a child configured below
 that parent's limit and cause its reverse send to time out.
 
+## Other settings
+
+In the same config.toml, with their defaults:
+
+```toml
+detach_key = 'ctrl+\' # detaches apc attach: ctrl and one key
+headless = "200x120" # columns x rows of a terminal started without a size
+machine_timeout = 30 # seconds another machine gets to answer before its line is dialed again
+```
+
 ## Logs
 
 Core writes `core.log` and its holders write `holder.log`, both in [the state folder](Security#state-and-endpoints). Each entry is one line: the time in UTC, the level, who wrote it with its process ID, and what happened.

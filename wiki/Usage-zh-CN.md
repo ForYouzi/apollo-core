@@ -81,6 +81,16 @@ draft_wait = 60 # seconds a draft holds sends and notes; 0 keeps only the quiet 
 
 两项设置均在下一次投递时生效，无需重启 core。数值必须是可表示为时间段的有限秒数（负值表示 0）。如果配置无效，投递会使用默认值，并在 `core.log` 中记录一次配置错误。反向发送至少允许默认的 60 秒草稿等待。如果父终端配置的时长超过 60 秒，仍可能比配置低于该父终端上限的子终端等待更久，从而导致子终端的反向发送超时。
 
+## 其他设置
+
+在同一个 config.toml 中设置，以下为默认值：
+
+```toml
+detach_key = 'ctrl+\' # detaches apc attach: ctrl and one key
+headless = "200x120" # columns x rows of a terminal started without a size
+machine_timeout = 30 # seconds another machine gets to answer before its line is dialed again
+```
+
 ## 日志
 
 core 写入 `core.log`，它的 holder 写入 `holder.log`，两者都在[状态目录](Security-zh-CN#状态与端点)中。每条记录占一行：UTC 时间、级别、写入者及其进程 ID，以及发生的事情。
