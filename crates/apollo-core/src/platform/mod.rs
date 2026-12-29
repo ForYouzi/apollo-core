@@ -11,6 +11,10 @@ pub(crate) const CONPTY: bool = cfg!(windows);
 /// Windows core and holder endpoints can alias in the shared pipe namespace.
 pub(crate) const HOLDER_CAN_ALIAS_CORE: bool = cfg!(windows);
 
+/// Windows calls a folder a program may not enter "not a directory" when it starts one there.
+/// Elsewhere only a path through a file is.
+pub(crate) const NO_ENTRY_IS_NO_DIRECTORY: bool = cfg!(windows);
+
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]

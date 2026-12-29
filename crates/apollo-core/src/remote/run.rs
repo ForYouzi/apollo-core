@@ -77,7 +77,7 @@ fn not_started(e: &RpcError) -> bool {
     match e.kind.as_str() {
         "invalid_params" | "invalid_template" | "config" | "name_taken" | "not_found" | "machine_unknown"
         | "unknown_method" => true,
-        "spawn_failed" => e.message != "the holder did not answer",
+        "spawn_failed" => !e.more.contains_key("terminal") && e.message != "the holder did not answer",
         "unavailable" => {
             e.message == "the core is stopping"
                 || e.message.starts_with("no holder:")
@@ -95,7 +95,7 @@ pub(super) async fn forward_once(core: &Core, m: &Machine, method: &str, params:
     if let Some(grant) = grant {
         grant.answered(&result);
     }
-    let reply = result.map_err(|e| match e.kind.as_str() {
+    let reply = result.map_err(|e| localize_error(core, &m.name, &[], e)).map_err(|e| match e.kind.as_str() {
         "unknown_method" => RpcError::new(
             "needs_update",
             format!("{}'s apc is older and has no {method}", m.name),

@@ -405,7 +405,7 @@ impl Core {
         }
         if current {
             for (_, tx) in st.pending.drain() {
-                let _ = tx.send(Err("the holder exited".into()));
+                let _ = tx.send(Err(proto::SpawnFailed::unknown("the holder exited")));
             }
         }
         self.save(&st);
@@ -466,10 +466,11 @@ impl Core {
             match kind {
                 proto::OUTPUT => self.output(&mut st, id, &payload),
                 proto::SPAWNED | proto::SPAWN_FAILED => {
+                    let unread = |e: io::Error| proto::SpawnFailed::unknown(e.to_string());
                     let result = if kind == proto::SPAWNED {
-                        proto::parse::<proto::Spawned>(&payload).map(|s| s.pid).map_err(|e| e.to_string())
+                        proto::parse::<proto::Spawned>(&payload).map(|s| s.pid).map_err(unread)
                     } else {
-                        Err(proto::parse::<proto::SpawnFailed>(&payload).map_or_else(|e| e.to_string(), |f| f.error))
+                        Err(proto::parse(&payload).unwrap_or_else(unread))
                     };
                     self.spawn_result(&mut st, instance, id, result);
                 }
@@ -497,7 +498,7 @@ impl Core {
         Ok(false)
     }
 
-    fn spawn_result(&self, st: &mut State, instance: &str, id: u32, result: Result<u32, String>) {
+    fn spawn_result(&self, st: &mut State, instance: &str, id: u32, result: Result<u32, proto::SpawnFailed>) {
         // Recorded here, on the thread that also handles exits, so `created`
         // always comes before `finished`.
         let waiting = st.pending.get(&id).is_some_and(|tx| !tx.is_closed());
@@ -524,7 +525,7 @@ impl Core {
                     link.send(&proto::json_frame(proto::SIGNAL, id, &proto::Signal { signal: signal::KILL }));
                     link.send(&proto::frame(proto::RELEASE, id, &[]));
                 }
-                Err("removed while starting".into())
+                Err(proto::SpawnFailed::unknown("removed while starting"))
             }
             (Err(e), Some(t)) if t.is_live() && (t.reason.is_some() || !waiting) => {
                 self.spawn_failed(st, id);

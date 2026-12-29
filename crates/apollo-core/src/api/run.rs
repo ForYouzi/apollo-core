@@ -28,7 +28,7 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
             p.env.insert(pager.into(), "cat".into());
         }
     }
-    let (mut started, removal) = start(core, p, template).await?;
+    let (mut started, removal) = start(core, p, template, from_afar(core)).await?;
     if started.parent.as_ref().is_some_and(|p| p.contains('/')) && from_afar(core) {
         started.parent = caller.clone();
     }
@@ -146,6 +146,7 @@ async fn start<'a>(
     core: &'a Arc<Core>,
     p: RunParams,
     template: Option<crate::templates::Template>,
+    dialed_in: bool,
 ) -> Result<(Terminal, Option<RemoveAfterRun<'a>>), RpcError> {
     not_stopping(&core.lock())?;
     core.ensure_holder().await.map_err(|e| {
@@ -161,9 +162,9 @@ async fn start<'a>(
         Some(_) => return Err(RpcError::invalid_params("size.cols and size.rows must be at least 1")),
         None => settings.headless()?,
     };
-    // A caller on another machine has no folder here: home, then.
+    // Whoever asks from another machine has no folder here: home, then.
     let from_afar = p.caller.as_deref().is_some_and(|c| c.contains('/'));
-    let cwd = crate::exec::folder(p.cwd.as_deref(), from_afar);
+    let cwd = crate::exec::folder(p.cwd.as_deref(), dialed_in || from_afar);
     let env = child_env(core.program_env().await, &p.unset_env, p.env.clone());
     let identity = terminal_identity(&env);
     // Set once, at start: an explicit parent, else the calling terminal.
@@ -261,11 +262,14 @@ async fn start<'a>(
                 st.screens.remove(&id);
                 core.remove(&mut st, id);
             }
-            let error = match other {
-                Ok(Ok(Err(e))) => e,
-                _ => "the holder did not answer".into(),
+            let failed = match other {
+                Ok(Ok(Err(failed))) => failed,
+                _ => proto::SpawnFailed::unknown("the holder did not answer"),
             };
-            Err(RpcError::new("spawn_failed", error, "check the program name and cwd"))
+            let error = RpcError::new("spawn_failed", failed.error, "check the program name and cwd")
+                .with("cause", failed.cause);
+            // Its program may run, or start later. One that isn't kept is ended if it does.
+            Err(if keep { error.with("terminal", crate::terminals::address(id)) } else { error })
         }
     }
 }

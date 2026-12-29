@@ -4,6 +4,7 @@
 //! until swept, so a core that crashed mid-exec sweeps it at its next start.
 
 use crate::api::{ExecParams, ExecResult};
+use crate::holder_proto::Cause;
 use crate::rpc::RpcError;
 use crate::runtime::Core;
 use std::collections::BTreeMap;
@@ -120,7 +121,8 @@ pub fn sweep_leftovers(state: &Path) {
 /// else from the core's folder; that start when none is given.
 /// Use HOME, not the core's cwd: the underlying home directory may have been replaced.
 pub fn folder(cwd: Option<&str>, from_afar: bool) -> String {
-    let start = match (from_afar, std::env::var("HOME")) {
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")); // Windows has only that
+    let start = match (from_afar, home) {
         (true, Ok(home)) => home,
         _ => std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_else(|_| "/".into()),
     };
@@ -343,7 +345,8 @@ async fn spawn(
         Err(e) => {
             let _ = std::fs::remove_file(&file);
             let what = if std::path::Path::new(&cwd).is_dir() { argv[0].clone() } else { format!("folder {cwd}") };
-            return Err(RpcError::new("spawn_failed", format!("cannot start {what}: {e}"), ""));
+            let cause = Cause::of(&e, &cwd);
+            return Err(RpcError::new("spawn_failed", format!("cannot start {what}: {e}"), "").with("cause", cause));
         }
     };
     // Never run uncontained.
@@ -353,7 +356,8 @@ async fn spawn(
             let _ = child.start_kill();
             let _ = child.wait().await;
             let _ = std::fs::remove_file(&file);
-            return Err(RpcError::new("spawn_failed", format!("cannot contain {}: {e}", argv[0]), ""));
+            let error = RpcError::new("spawn_failed", format!("cannot contain {}: {e}", argv[0]), "");
+            return Err(error.with("cause", Cause::Unknown));
         }
     };
 

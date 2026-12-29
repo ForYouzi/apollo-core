@@ -24,6 +24,13 @@ fn discoverable_errors_use_their_wire_codes() {
             "{method}"
         );
     }
+    for (method, terminal) in [("terminal.run", true), ("machine.exec", false), ("stream.open", false)] {
+        let method = doc["methods"].as_array().unwrap().iter().find(|m| m["name"] == method).unwrap();
+        let data =
+            &method["errors"].as_array().unwrap().iter().find(|e| e["message"] == "spawn_failed").unwrap()["data"];
+        assert_eq!(data["cause"], "no_program, no_folder, denied or unknown", "{data}");
+        assert_eq!(data["terminal"].is_string(), terminal, "{data}");
+    }
 }
 
 #[test]

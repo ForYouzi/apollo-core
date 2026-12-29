@@ -43,6 +43,24 @@ Errors are JSON-RPC errors with a stable kind and a hint:
 {"code":-32000,"message":"no terminal t9","data":{"kind":"not_found","hint":"..."}}
 ```
 
+`spawn_failed` also says why, in `data.cause`. Core finds it from the system's
+error and a look at the folder. It is there for a terminal, for `machine.exec`
+and for `stream.open`, here and on another machine:
+
+| `cause` | when |
+|---|---|
+| `no_program` | the program isn't there, or the interpreter it names isn't |
+| `no_folder` | the folder to start in isn't there, or is a file |
+| `denied` | the program can't be run, or the folder can't be entered |
+| `unknown` | anything else |
+
+A core of v0.0.1 sends no `cause`: take that as `unknown`.
+
+When a holder doesn't answer in time, core can't know whether the program runs.
+A terminal with `keep` then stays, and `data.terminal` is its address as you use
+it (`box/t7`): look at it with `terminal.get`, or kill it. Without `keep`,
+nothing stays: core ends the program if it still starts.
+
 `hello` with `{"framed": true}` switches the connection to **framed mode**
 after its reply. Use framed mode for `terminal.attach` and the four upload
 methods `terminal.put_begin`, `terminal.put_chunk`, `terminal.put_finish` and
@@ -246,6 +264,9 @@ When the program ends, the core sends CLOSE with
 terminal record: exited, killed, server_stop, ...).
 
 ## Run options
+
+Without `cwd`, a program starts in core's folder. With `on`, it starts in the
+home folder of that machine, and a relative `cwd` begins there.
 
 `terminal.run` takes these besides the program. They also work with `on`.
 

@@ -29,6 +29,19 @@ API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API�
 {"code":-32000,"message":"no terminal t9","data":{"kind":"not_found","hint":"..."}}
 ```
 
+`spawn_failed` 还会在 `data.cause` 中说明原因。core 根据系统错误以及对目录的检查得出原因。无论是终端、`machine.exec` 还是 `stream.open`，在本机或另一台机器上都会给出：
+
+| `cause` | 何时出现 |
+|---|---|
+| `no_program` | 程序不存在，或它指定的解释器不存在 |
+| `no_folder` | 启动目录不存在，或者是一个文件 |
+| `denied` | 不允许运行该程序，或不允许进入该目录 |
+| `unknown` | 其他任何情况 |
+
+v0.0.1 的 core 不发送 `cause`：请视为 `unknown`。
+
+如果 holder 没有及时应答，core 无法知道程序是否在运行。带 `keep` 的终端此时会保留，`data.terminal` 是你可以直接使用的地址（`box/t7`）：可以用 `terminal.get` 查看它，或终止它。没有 `keep` 时什么都不会保留：如果程序之后仍然启动，core 会结束它。
+
 `hello` 传入 `{"framed": true}` 会在其回复后将连接切换为**帧模式**。请对 `terminal.attach` 以及四个上传方法 `terminal.put_begin`、`terminal.put_chunk`、`terminal.put_finish` 和 `terminal.put_abort` 使用帧模式。`stream.check` 和 `stream.open` 需要一个只发送过 `hello` 的本地普通连接。其他方法在两种模式下均可使用。
 
 ## 帧模式
@@ -123,6 +136,8 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 查看端通过发送 CLOSE 分离。core 会丢弃排队中的输出并回复一个空的 CLOSE，在中继流上同样如此。程序结束时，core 会发送 CLOSE，载荷为 `{"reason":"exited","exit_code":0,"signal":null}`（`reason` 同终端记录中的取值：exited、killed、server_stop 等）。
 
 ## 运行选项
+
+不给出 `cwd` 时，程序在 core 的目录中启动。使用 `on` 时，程序在那台机器的主目录中启动，相对的 `cwd` 也从那里开始。
 
 除程序外，`terminal.run` 还接受以下参数。它们与 `on` 一起使用时同样有效。
 

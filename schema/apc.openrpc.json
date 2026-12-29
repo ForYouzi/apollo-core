@@ -2499,7 +2499,7 @@
       "name": "Apache-2.0"
     },
     "title": "apollo-core",
-    "version": "0.0.1"
+    "version": "0.0.2"
   },
   "methods": [
     {
@@ -3132,7 +3132,9 @@
         {
           "code": -32000,
           "data": {
-            "kind": "spawn_failed"
+            "cause": "no_program, no_folder, denied or unknown",
+            "kind": "spawn_failed",
+            "terminal": "its address, only if it may have started"
           },
           "message": "spawn_failed"
         },
@@ -5585,6 +5587,7 @@
         {
           "code": -32000,
           "data": {
+            "cause": "no_program, no_folder, denied or unknown",
             "kind": "spawn_failed"
           },
           "message": "spawn_failed"
@@ -5688,6 +5691,7 @@
         {
           "code": -32000,
           "data": {
+            "cause": "no_program, no_folder, denied or unknown",
             "kind": "spawn_failed"
           },
           "message": "spawn_failed"

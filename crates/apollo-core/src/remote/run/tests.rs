@@ -23,6 +23,7 @@ async fn provisional_grants_survive_only_successful_or_ambiguous_launches() {
         (Some(failed()), None, true), // The forwarding future was cancelled.
         (Some(failed()), Some(Err(RpcError::new("unavailable", "lost the line", ""))), true),
         (Some(failed()), Some(Err(RpcError::new("spawn_failed", "the holder did not answer", ""))), true),
+        (Some(failed()), Some(Err(RpcError::new("spawn_failed", "any words", "").with("terminal", "t2"))), true),
         (Some(failed()), Some(Err(RpcError::new("internal", "cannot save terminals", ""))), true),
     ] {
         let parent = core

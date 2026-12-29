@@ -564,8 +564,10 @@ pub async fn forward_to(core: &Core, to: &To, method: &str, params: Value) -> Re
                 Duration::ZERO
             };
             let deadline = deadline_for(core, method, &params) + draft;
-            let reply = line.call(name, method, params, deadline).await?;
-            Ok(if method.starts_with("doc.") { reply } else { localize(core, name, &[calls_me.as_str()], reply) })
+            let aliases = [calls_me.as_str()];
+            let reply = line.call(name, method, params, deadline).await;
+            let reply = reply.map_err(|e| localize_error(core, name, &aliases, e))?;
+            Ok(if method.starts_with("doc.") { reply } else { localize(core, name, &aliases, reply) })
         }
     }
 }
@@ -574,6 +576,14 @@ pub async fn forward_to(core: &Core, to: &To, method: &str, params: Value) -> Re
 /// (by our id, our name, or an `alias` it calls us) are bare again.
 pub fn localize(core: &Core, name: &str, aliases: &[&str], v: Value) -> Value {
     localize_in(core, &core.lock(), name, aliases, v)
+}
+
+/// An error from there, with the addresses in its data as `localize` gives them.
+pub(super) fn localize_error(core: &Core, name: &str, aliases: &[&str], mut e: RpcError) -> RpcError {
+    if let Value::Object(more) = localize(core, name, aliases, std::mem::take(&mut e.more).into()) {
+        e.more = more;
+    }
+    e
 }
 
 pub(super) fn map_addresses(v: &mut Value, map: &dyn Fn(&str) -> String) {

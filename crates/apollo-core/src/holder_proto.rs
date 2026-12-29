@@ -133,6 +133,53 @@ pub struct Spawned {
 #[derive(Serialize, Deserialize)]
 pub struct SpawnFailed {
     pub error: String,
+    /// A holder of v0.0.1 sends none.
+    #[serde(default)]
+    pub cause: Cause,
+}
+
+impl SpawnFailed {
+    pub fn unknown(error: impl Into<String>) -> SpawnFailed {
+        SpawnFailed { error: error.into(), cause: Cause::Unknown }
+    }
+}
+
+/// Why a program could not start.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Cause {
+    /// The program isn't there, or its interpreter isn't.
+    NoProgram,
+    /// The folder to start in isn't there, or is no folder.
+    NoFolder,
+    /// The program can't be run, or the folder can't be entered.
+    Denied,
+    #[default]
+    Unknown,
+}
+
+impl Cause {
+    /// From the system's error for a start in `folder`, and a look at that folder.
+    pub fn of(e: &io::Error, folder: &str) -> Cause {
+        use io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
+        match std::fs::metadata(folder) {
+            Ok(folder) if !folder.is_dir() => return Cause::NoFolder,
+            Err(e) if matches!(e.kind(), NotFound | NotADirectory) => return Cause::NoFolder,
+            _ => {}
+        }
+        match e.kind() {
+            PermissionDenied => Cause::Denied,
+            NotADirectory if crate::platform::NO_ENTRY_IS_NO_DIRECTORY => Cause::Denied,
+            NotFound | NotADirectory => Cause::NoProgram,
+            _ => Cause::Unknown,
+        }
+    }
+}
+
+impl From<Cause> for serde_json::Value {
+    fn from(cause: Cause) -> Self {
+        serde_json::json!(cause)
+    }
 }
 
 pub fn frame(kind: u8, id: u32, payload: &[u8]) -> Vec<u8> {
@@ -168,4 +215,17 @@ pub fn read(r: &mut impl Read) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
 
 pub fn parse<T: serde::de::DeserializeOwned>(payload: &[u8]) -> io::Result<T> {
     serde_json::from_slice(payload).map_err(io::Error::other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_start_from_a_holder_of_v0_0_1_has_an_unknown_cause() {
+        let old: SpawnFailed = parse(br#"{"error":"cannot start"}"#).unwrap();
+        assert_eq!((old.error.as_str(), old.cause), ("cannot start", Cause::Unknown));
+        let now = SpawnFailed { error: "x".into(), cause: Cause::NoProgram };
+        assert_eq!(serde_json::to_string(&now).unwrap(), r#"{"error":"x","cause":"no_program"}"#);
+    }
 }
