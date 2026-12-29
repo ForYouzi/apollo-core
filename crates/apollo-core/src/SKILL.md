@@ -99,7 +99,10 @@ program that has the name of a template.
 question and ask your user; don't answer permission prompts yourself.
 `apc keys <t> ...` presses keys, `apc interrupt <t>` stops its current turn.
 `apc read <t> --ansi` keeps colors and links; `--rows` keeps wrapped lines as
-the rows on the screen. `apc clear <t>` empties its screen
+the rows on the screen.
+To read an agent's history, core scrolls it: `--scroll never` leaves it alone.
+`--scroll idle` scrolls it only while it reports idle or done.
+`apc clear <t>` empties its screen
 and history, except the line with the cursor.
 `apc get <t>` shows one terminal's state: with `suspended: true` a person stopped
 the agent with Ctrl+Z, so its status stands still and `apc send` is refused until that

@@ -199,7 +199,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 | `never` | 从不滚动：返回屏幕内容，并带有 `complete: false` |
 | `idle` | 仅在程序报告 `idle` 或 `done` 期间 |
 
-使用 `idle` 时，一旦状态改变，core 就会停止滚动并恢复原来的视图。此时返回屏幕内容，带有 `complete: false`，`why` 为新的状态。如果程序没有报告状态，`why` 为 `no_status`。支持 `rows` 和 `scroll` 的 core 会在 `hello` 中列出特性 `read_modes`。如果终端所在机器的 core 较旧，调用会以 `needs_update` 失败。
+使用 `idle` 时，一旦状态改变，core 就会停止滚动并恢复原来的视图。此时返回屏幕内容，带有 `complete: false`，`why` 为新的状态。如果程序此时已恢复空闲，`why` 为 `changed`；如果程序没有报告状态，则为 `no_status`。支持 `rows` 和 `scroll` 的 core 会在 `hello` 中列出特性 `read_modes`。如果终端所在机器的 core 较旧，调用会以 `needs_update` 失败。
 
 ## 分段发送文件
 

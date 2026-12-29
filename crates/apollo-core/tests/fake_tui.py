@@ -20,6 +20,8 @@ screen, scrolled by the mouse wheel, with a status row at the bottom.
   --still-status   a status row that never changes
   --text PATH      the transcript from a file, long lines wrapped by the terminal
   --busy-after N   report status working after N wheel-ups
+  --blip           ... and idle again right after it
+  --work-on-probe N  at the first wheel-down, report working and add N lines
 """
 import os, re, socket, sys, termios, time, tty, select, unicodedata
 
@@ -129,6 +131,11 @@ try:
                     ups += button == 64
                     if ups == value("--busy-after", 0) and button == 64:
                         out("\x1b]7501;state=working\x1b\\")
+                        if flag("--blip"):
+                            out("\x1b]7501;state=idle\x1b\\")
+                    if button == 65 and wheels == 1 and flag("--work-on-probe"):
+                        out("\x1b]7501;state=working\x1b\\")
+                        lines += [f"work {n:03}" for n in range(1, value("--work-on-probe", 0) + 1)]
                     if not flag("--fixed"):
                         offset = min(max(0, offset + step), max(0, len(lines) - view))
                     time.sleep(slow)

@@ -386,7 +386,8 @@ wrap their text themselves. Core can't tell which of their rows belong together,
 | `idle` | only while it reports `idle` or `done` |
 
 With `idle`, core stops when the state changes and puts the view back. You get the screen, with
-`complete: false` and the new state in `why`. For a program that reports no state, `why` is `no_status`.
+`complete: false` and the new state in `why`. It is `changed` if the program was idle again by then,
+and `no_status` if it reports no state.
 A core that knows `rows` and `scroll` has the feature `read_modes` in `hello`. For a terminal on a
 machine with an older one, the call fails with `needs_update`.
 

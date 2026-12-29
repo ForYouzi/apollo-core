@@ -144,9 +144,9 @@ pub(super) async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadRe
         });
         let mut complete = exact && read.is_some();
         let (text, all, lines_kept) = read.unwrap_or_default();
-        // Asked for more than is kept, and more was printed than is kept: some is gone.
+        // Asked for more than this gives, and there was more: it is over the limit, or gone.
         let kept = all.saturating_sub(rows).min(lines);
-        if p.lines > kept && t.printed > lines_kept.max(rows) as u64 {
+        if p.lines > kept && (all > kept + rows || t.printed > lines_kept.max(rows) as u64) {
             complete = false;
         }
         if p.lines > 0 && !t.is_live() && t.full_screen {

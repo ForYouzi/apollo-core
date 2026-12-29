@@ -14,8 +14,9 @@ Terminals
   ps <t>                      its processes as a tree; a filled dot is in front
   attach [t]                  put this terminal on it (ctrl+\ detaches)
   read <t>                    print its screen and history (--ansi: with colors and links,
-                              --rows: wrapped lines as rows,
-                              --scroll never: without scrolling it for history)
+                              --rows: wrapped lines as rows)
+                              --scroll never: turn no wheel for a full-screen program's history
+                              --scroll idle: only while it reports idle or done
   clear <t>                   empty both, except the line with the cursor
   kill <t>                    end its program
   rm <t>                      remove a finished terminal

@@ -2,7 +2,7 @@
 
 use crate::api::{
     AttachParams, Emit, ExecParams, InterruptParams, KeysParams, LabelParams, ListParams, PutParams, ReadFormat,
-    ReadParams, ReportParams, RunParams, SendParams, SubscribeParams, TerminalParams, WaitParams,
+    ReadParams, ReadScroll, ReportParams, RunParams, SendParams, SubscribeParams, TerminalParams, WaitParams,
 };
 use crate::client;
 use crate::paths::Paths;
@@ -568,6 +568,16 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             if p.ansi {
                 p.format = ReadFormat::Ansi;
             }
+            // An older core would ignore these, and scroll all the same.
+            if (p.rows || p.scroll != ReadScroll::Auto)
+                && !call("hello", json!({}))?["features"].as_array().is_some_and(|f| f.contains(&json!("read_modes")))
+            {
+                return Err(RpcError::new(
+                    "needs_update",
+                    "the core that runs here is older: it can't read rows, nor leave a program unscrolled",
+                    "apc server restart (programs keep running), or read without --rows and --scroll",
+                ));
+            }
             let r = call("terminal.read", to(&p))?;
             let mut human = r["text"].as_str().unwrap_or_default().to_string();
             if r["why"] == "working" {
@@ -578,6 +588,8 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                 ));
             } else if r["why"] == "no_status" {
                 human.push_str("\n[apc] only its screen: it reports no status, so nobody knows whether it is idle");
+            } else if r["why"] == "changed" {
+                human.push_str("\n[apc] only its screen: it did something while its history was read; read again");
             } else if r["why"] == "gap" {
                 human.push_str(
                     "\n[apc] incomplete: it scrolled past blank rows (like a picture); rows there may be missing",
