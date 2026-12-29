@@ -358,6 +358,7 @@ a sequence of the program in two: if one stays unfinished for a second, the
 call fails with `unavailable`. Cleared text doesn't come back: not
 after a planned restart, a power loss, or a crash of core. After a crash the screen is rebuilt from
 what the program printed since the clear, so the line with the cursor is missing until the program draws it again.
+On Windows, and where the file system can't be told to write folders at once, a power loss right after the clear can still bring the text back.
 
 `terminal.read` with `"format": "ansi"` returns the same lines with styles (SGR) and
 links (OSC 8), and no other sequences. Every line ends its own styles and links, so you

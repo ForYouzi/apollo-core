@@ -49,6 +49,7 @@ pub(crate) struct Losing {
     mark: Mark,
     grid: (u16, u16),
     history: usize,
+    kept: bool,
 }
 
 impl Core {
@@ -63,7 +64,7 @@ impl Core {
     }
 
     pub async fn save_live_screens(self: Arc<Self>) {
-        self.sweep_live_screens();
+        self.off_thread(|core| core.sweep_live_screens()).await;
         let mut tick = tokio::time::interval(every());
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         tick.tick().await; // the first comes at once
@@ -83,22 +84,42 @@ impl Core {
             let kept = st.reg.terminals.values().filter(|t| t.is_live() && t.keep).map(|t| t.id());
             kept.filter(|id| all || !st.live_screens.contains_key(id)).collect()
         };
-        let stale = std::mem::take(&mut self.lock().stale_screens);
-        stale.into_iter().for_each(|id| drop(std::fs::remove_file(self.live_screen_path(id))));
+        self.off_thread(|core| {
+            let stale = std::mem::take(&mut core.lock().stale_screens);
+            stale.into_iter().for_each(|id| drop(std::fs::remove_file(core.live_screen_path(id))));
+        })
+        .await;
+        let mut off = false;
         for id in kept {
-            let core = self.clone();
-            let save = move || match core.restores_screens() {
+            let save = move |core: &Core| match core.restores_screens() {
                 Some(true) => core.save_live_screen(id),
                 Some(false) => Err(()),
                 None => Ok(None),
             };
-            match tokio::task::spawn_blocking(save).await {
-                Ok(Ok(Some(held))) => tokio::time::sleep(held * PAUSE).await,
-                Ok(Err(())) => break,
+            match self.off_thread(save).await {
+                Some(Ok(Some(held))) => tokio::time::sleep(held * PAUSE).await,
+                Some(Err(())) => {
+                    off = true;
+                    break;
+                }
                 _ => {}
             }
         }
-        if self.restores_screens() == Some(false) {
+        self.off_thread(move |core| core.end_live_screens_round(off)).await;
+    }
+
+    /// Disk work, away from the thread that serves everybody.
+    async fn off_thread<T: Send + 'static>(
+        self: &Arc<Self>,
+        work: impl FnOnce(&Core) -> T + Send + 'static,
+    ) -> Option<T> {
+        let core = self.clone();
+        tokio::task::spawn_blocking(move || work(&core)).await.ok()
+    }
+
+    /// The setting was seen `off` during this round, or is off now: nothing saved before counts any more.
+    fn end_live_screens_round(&self, off: bool) {
+        if off || self.restores_screens() == Some(false) {
             let kept = self.lock().reg.terminals.values().filter(|t| t.is_live() && t.keep).map(|t| t.id()).collect();
             self.discard_live_screens(kept);
         }
@@ -208,19 +229,18 @@ impl Core {
         let of = |&id: &u32| {
             let t = &st.reg.terminals[&id];
             let size = t.grid(t.cols, t.rows);
-            Losing { id, mark: mark(t), grid: (size.cols, size.rows), history: self.history_bytes(st, id) }
+            let (grid, history) = ((size.cols, size.rows), self.history_bytes(st, id));
+            Losing { id, mark: mark(t), grid, history, kept: t.screen_kept }
         };
         ids.iter().filter(|id| !st.screens.contains_key(id)).map(of).collect()
     }
 
-    /// The last that is known of its screen: the newer of what the loss or a planned
-    /// restart saved and what was saved while it ran, or the other if that can't be read.
+    /// The last that is known of its screen: what the loss or a planned restart saved, if that is
+    /// still to be read, else what was saved while it ran; or the other if that can't be read.
     pub(crate) fn lost_screen(&self, losing: &Losing) -> Lost {
-        let &Losing { id, mark, grid: (cols, rows), history } = losing;
-        let (saved, live) = (self.snapshot_path(id), self.live_screen_path(id));
-        let written = |path: &Path| std::fs::metadata(path).and_then(|file| file.modified()).ok();
-        let mut files = [(saved, 0), (live, size_of::<Mark>())];
-        if written(&files[1].0) > written(&files[0].0) {
+        let &Losing { id, mark, grid: (cols, rows), history, kept } = losing;
+        let mut files = [(self.snapshot_path(id), 0), (self.live_screen_path(id), size_of::<Mark>())];
+        if !kept {
             files.reverse();
         }
         for (path, skip) in files {
@@ -286,10 +306,6 @@ mod tests {
         assert!(core.live_screen_path(id).exists());
     }
 
-    fn planned_restart(core: &Core, id: u32) {
-        core.save_screen(id, &core.lock().screens[&id]);
-    }
-
     /// What its new shell would show above itself.
     fn lost(core: &Core, id: u32) -> Option<String> {
         let losing = {
@@ -302,11 +318,6 @@ mod tests {
         core.lost_screen(&losing).screen.map(|screen| screen.plain_text())
     }
 
-    fn age(path: &Path, seconds: u64) {
-        let file = std::fs::File::options().write(true).open(path).unwrap();
-        file.set_modified(SystemTime::now() - Duration::from_secs(seconds)).unwrap();
-    }
-
     fn files(core: &Core) -> usize {
         std::fs::read_dir(core.paths.state.join("screens")).unwrap().count()
     }
@@ -315,21 +326,35 @@ mod tests {
     fn the_newest_saved_screen_is_shown_or_the_other_if_it_cannot_be_read() {
         let (core, root) = restoring_core();
         let id = kept(&core, "first");
-        save(&core, id);
+        // Still being written when the last screen is saved: later on the disk, and older.
+        let late = core.capture(id).unwrap();
         prints(&core, id, " second");
-        planned_restart(&core, id);
-        age(&core.live_screen_path(id), 60);
+        core.save_screen(id, &mut core.lock());
+        core.store_live_screen(id, late).unwrap();
         assert_eq!(lost(&core, id).as_deref(), Some("first second"));
-        // A save after it, while the older file is still there.
+        // The next core read that file, but couldn't remove it, and saved its own.
+        core.lock().reg.terminals.get_mut(&id).unwrap().screen_kept = false;
         prints(&core, id, " third");
         save(&core, id);
-        age(&core.snapshot_path(id), 60);
         assert_eq!(lost(&core, id).as_deref(), Some("first second third"));
         // It stays until the next save: another power loss before that finds it again.
         assert_eq!(lost(&core, id).as_deref(), Some("first second third"));
         std::fs::write(core.snapshot_path(id), "of another version").unwrap();
-        age(&core.live_screen_path(id), 60);
+        core.lock().reg.terminals.get_mut(&id).unwrap().screen_kept = true;
         assert_eq!(lost(&core, id).as_deref(), Some("first second third"));
+        end(core, root);
+    }
+
+    #[test]
+    fn a_write_that_a_loss_overtook_does_not_win_over_the_final_screen() {
+        let (core, root) = restoring_core();
+        let id = kept(&core, "first");
+        let late = core.capture(id).unwrap();
+        prints(&core, id, " and last");
+        let screen = core.lock().screens[&id].plain_text();
+        core.record_finish(&mut core.lock(), id, Exit { code: None, signal: None }, "holder_lost");
+        core.store_live_screen(id, late).unwrap();
+        assert_eq!(lost(&core, id), Some(screen));
         end(core, root);
     }
 
@@ -370,8 +395,11 @@ mod tests {
         set_restore(&core, false);
         assert!(core.store_live_screen(ids[0], late).is_err());
         assert_eq!(lost(&core, ids[0]).as_deref(), Some("one"), "nothing newer was published");
-        core.live_screens_round(true).await;
+        // Seen off once is enough, also when it is on again by the end of the round.
+        set_restore(&core, true);
+        core.end_live_screens_round(true);
         assert_eq!(files(&core), 0);
+        set_restore(&core, false);
         assert!(ids.iter().all(|id| core.lock().reg.terminals[id].screen_epoch == 1));
         core.live_screens_round(true).await;
         assert!(ids.iter().all(|id| core.lock().reg.terminals[id].screen_epoch == 1), "once is enough");
