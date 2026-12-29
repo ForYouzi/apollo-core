@@ -158,6 +158,7 @@ pub(super) async fn events_subscribe(core: Ctx<'_>, p: SubscribeParams) -> Resul
         topics: p.topics,
         machines: p.machines,
         effects: p.effects,
+        effects_of: None,
         here_only,
     };
     if filter.machines {
@@ -180,6 +181,10 @@ pub(super) async fn events_subscribe(core: Ctx<'_>, p: SubscribeParams) -> Resul
     };
     let (seq, terminals, docs, machines) = {
         let mut st = core.lock();
+        // It ended before this call ran: nothing would ever take the subscription away.
+        if core.conn.is_some_and(|conn| conn.gone.load(std::sync::atomic::Ordering::SeqCst)) {
+            return Err(RpcError::new("unavailable", "the connection has ended", ""));
+        }
         let (terminals, docs) = (core.matching(&st, &filter), core.named_docs(&st, &filter));
         let machines = filter.machines.then(|| crate::remote::records(&st));
         core.subscribe(&mut st, filter, sink);

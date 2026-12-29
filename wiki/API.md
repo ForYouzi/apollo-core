@@ -550,7 +550,8 @@ terminal notices them, and two viewers notice them twice. With `effects: true`,
 | `{kind: "clipboard", too_big: true}` | the same with more than that |
 
 - One effect is one event with one `seq`, the same for every subscriber. It is in its place among
-  the terminal's other events: a bell printed after a status comes after that `status`.
+  the terminal's other events: it comes after what the program printed before it. Of output that core reads
+  at once, `title` and `progress` come after every `status`, and so does an effect printed after one of them.
 - Clients decide which of them acts. Core shows nothing and has no clipboard of its own.
 - Effects are only live. They are never in a snapshot, never sent again after `missed`, and never
   told for output that core reads again after a planned restart or a crash.
@@ -558,7 +559,8 @@ terminal notices them, and two viewers notice them twice. With `effects: true`,
 - `effects` adds to what you hear and narrows nothing. The filters for terminals apply to it;
   naming only documents or topics does not turn it off.
 - Effects of [other machines](Machines) come too. A machine sends them only while a client here asks,
-  and an older core sends none.
+  for the terminals it named, if it named any. An older core sends none. The limit counts for them too,
+  and core drops what is no effect of these kinds and sizes.
 - What viewers get stays the same: the raw stream still has all of it.
 - Not told: progress (OSC 9;4), Kitty notifications (OSC 99), which Ghostty's terminal library
   doesn't report, a question for the clipboard, a write to the X selection, and one that empties

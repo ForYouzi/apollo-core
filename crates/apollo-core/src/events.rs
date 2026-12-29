@@ -42,6 +42,8 @@ pub struct Filter {
     pub machines: bool,
     /// Effects of the terminals selected, or of all. It adds to the rest and narrows nothing.
     pub effects: bool,
+    /// Another core wants only the effects of these.
+    pub effects_of: Option<Vec<String>>,
     /// A core that dialed in: only what is here. What it hears from us it
     /// passes on, so two machines that added each other would echo forever.
     pub here_only: bool,
@@ -61,6 +63,11 @@ impl Filter {
         self.terminal.as_ref().is_none_or(|a| record["address"] == a.as_str())
             && self.children_of.as_ref().is_none_or(|p| record["parent"] == p.as_str())
             && self.labels.iter().all(|(k, v)| record["labels"][k] == v.as_str())
+    }
+
+    pub(crate) fn wants_effects(&self, record: &Value) -> bool {
+        let named = |of: &Vec<String>| of.iter().any(|address| record["address"] == address.as_str());
+        self.effects && self.matches(record) && self.effects_of.as_ref().is_none_or(named)
     }
 
     /// No terminal selection at all: this subscriber asked for everything.
@@ -299,7 +306,7 @@ impl Core {
                 }
                 Target::Machine => (sub.filter.machines && !sub.filter.here_only, false, None),
                 Target::Topic(name) => (named(&sub.filter.topics, name) && !sub.filter.here_only, false, None),
-                Target::Effect(record) => (sub.filter.effects && sub.filter.matches(record), false, None),
+                Target::Effect(record) => (sub.filter.wants_effects(record), false, None),
             };
             if !now && !before {
                 return true;

@@ -15,13 +15,17 @@ fn subscribe(s: &Session, params: Value) -> Conn {
     conn
 }
 
-/// The events of a terminal up to the notification that says `end`.
 fn until_end(events: &mut Conn) -> Vec<Value> {
+    until(events, "end")
+}
+
+/// The events of a terminal up to the notification that says `end`.
+fn until(events: &mut Conn, end: &str) -> Vec<Value> {
     let mut heard = Vec::new();
     loop {
         let event = next_event(events, |m| m["method"] == "event" && m["params"]["type"] != "foreground");
         heard.push(event["params"].clone());
-        if heard[heard.len() - 1]["data"]["body"] == "end" {
+        if heard[heard.len() - 1]["data"]["body"] == end {
             return heard;
         }
     }
@@ -119,16 +123,16 @@ fn effects_are_never_told_again_after_a_restart_a_crash_or_a_gap() {
 
     s.json(&["server", "restart"]);
     let mut events = subscribe(&s, json!({"effects": true}));
-    say(&s, "end");
-    assert_eq!(effects(&until_end(&mut events)), new("end"), "after a planned restart");
+    say(&s, "restarted");
+    assert_eq!(effects(&until(&mut events, "restarted")), new("restarted"), "after a planned restart");
 
     let core = s.json(&["server", "status"])["pid"].as_i64().unwrap();
     unsafe { libc::kill(core as i32, libc::SIGKILL) };
     wait_until("it is dead", || !pid_alive(core));
     s.json(&["server", "start"]); // it reads again what the holder kept
     let mut events = subscribe(&s, json!({"effects": true}));
-    say(&s, "end");
-    assert_eq!(effects(&until_end(&mut events)), new("end"), "after a crash");
+    say(&s, "recovered");
+    assert_eq!(effects(&until(&mut events, "recovered")), new("recovered"), "after a crash");
 
     // It reads nothing until its queue is full, with an effect in it.
     let mut slow = subscribe(&s, json!({"effects": true, "topics": ["n"]}));

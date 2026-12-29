@@ -753,9 +753,10 @@ fn bells_notifications_and_clipboard_writes_reach_us_in_order_with_status_and_ti
         let effects = t.take_effects();
         t.take_status_reports();
         t.take_title_changed();
+        t.take_progress();
         (effects, String::from_utf8(t.take_responses()).unwrap())
     };
-    let at_start = |what| PlacedEffect { what, after_reports: 0, after_title: false };
+    let at_start = |what| PlacedEffect { what, after_reports: 0, last: false };
     let notify = |title: &str, body: &str| at_start(Effect::Notify { title: title.into(), body: body.into() });
     let place = |list: Vec<PlacedEffect>| (list, String::new());
     assert_eq!(said("a\x07b"), place(vec![at_start(Effect::Bell)]));
@@ -776,8 +777,13 @@ fn bells_notifications_and_clipboard_writes_reach_us_in_order_with_status_and_ti
     assert!(none.is_empty() && reply.contains("ENOSYS"), "{reply:?}");
 
     let (placed, _) = said("\x07\x1b]7501;state=working\x07\x1b]7501;state=done\x07\x07\x1b]2;done\x07\x07");
-    let places: Vec<_> = placed.iter().map(|e| (e.after_reports, e.after_title)).collect();
+    let places: Vec<_> = placed.iter().map(|e| (e.after_reports, e.last)).collect();
     assert_eq!(places, [(0, false), (2, false), (2, true)]);
+    assert_eq!(said("\x1b]9;4;1;40\x07\x07").0.len(), 1);
+    let (placed, _) = said("\x07\x1b]9;4;1;40\x07\x07");
+    assert_eq!(placed.iter().map(|e| e.last).collect::<Vec<_>>(), [false, true], "after the progress");
+    let long = said(&format!("\x1b]9;{}\x07", "x".repeat(10_000))).0;
+    assert!(!format!("{long:?}").contains(&"x".repeat(4096)), "no notification is long");
     assert_eq!(said(&"\x07".repeat(1000)).0.len(), MAX_EFFECTS, "no more than anyone is told");
 }
 
