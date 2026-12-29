@@ -380,6 +380,9 @@ impl Core {
         }
         if !reports.is_empty() {
             self.report_status(st, id, &reports, None);
+            if crate::foreground::unsure(&st.reg.terminals[&id]) && st.looks.insert(id) {
+                let _ = self.jobs.send(crate::notes::Job::Look(id));
+            }
         }
         if let Some(progress) = progress {
             self.set_progress(st, id, crate::progress::Progress::sent(progress));

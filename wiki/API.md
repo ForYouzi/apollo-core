@@ -609,8 +609,13 @@ resume command, and the terminal's record has `suspended: true`. That ends:
 A suspended program's status is a memory: the shell reads what is typed now. So, until the program runs again:
 
 - `terminal.send` and `terminal.interrupt` answer `refused` and type nothing. Core looks again
-  right before it types. `force` sends anyway, to the shell.
-- Notes about its children wait. They come when it runs again.
+  right before it types.
+- When it is suspended, or ends, between a text and its Enter, Enter is not pressed: `refused` says so.
+  The text can stand unsent in its input or at the shell's prompt.
+- What a person does in the very instant that core types can't be excluded.
+- `force` sends anyway, to the shell: without a tag, with `status: null` and `started: false`, and it counts
+  as no message to the agent.
+- Notes about its children wait. They come when it runs again, also after a planned restart of core.
 - A wait for its turn goes on.
 - `terminal.keys`, `terminal.write` and what a person types in a viewer go to the shell.
 
@@ -658,8 +663,7 @@ in the taskbar. The terminal's `progress` is what it sent last: `{state, percent
 - `percent` is there for `normal`, `error` and `paused` when the program sent a number from 0 to 100.
 - `raw` is what it sent after `9;`, like `4;1;40` or `4;1;-1`: at most 32 plain characters.
 - `progress` is null when the program sent nothing or reset the terminal, when it ended, and when
-  the shell is in front again, also with the program suspended. Windows doesn't tell when the shell
-  is in front, so there it stays until one of the others.
+  the shell or another program is in front, also with the program suspended.
 - It is not the status, and core draws no conclusion from it. The `progress` in a status
   report is separate.
 - The record is always current. Events come at most five times a second for each terminal, and

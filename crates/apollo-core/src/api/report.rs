@@ -50,11 +50,19 @@ pub(super) async fn terminal_report(core: Ctx<'_>, p: ReportParams) -> Result<Re
     })?;
     let source = crate::status::Source { name: p.source, seq: p.seq, weak: p.weak };
     let id = resolve(core, &p.terminal)?;
-    let applied = {
-        let mut st = core.lock();
-        let t = st.reg.terminals.get(&id).expect("resolved");
+    let known = |st: &crate::runtime::State| {
+        let t = st.reg.terminals.get(&id).ok_or_else(|| RpcError::new("not_found", "terminal removed", ""))?;
         live(t)?;
         t.check_program()?;
+        Ok::<_, RpcError>(crate::foreground::unsure(t))
+    };
+    let unsure = known(&core.lock())?;
+    if unsure {
+        core.look_in_front(id).await;
+    }
+    let applied = {
+        let mut st = core.lock();
+        known(&st)?;
         core.report_status(&mut st, id, &[report], Some(&source))
     };
     let result = record(core, id).map(|t| ReportResult { applied, terminal: Public(t) });

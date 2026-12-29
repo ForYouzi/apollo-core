@@ -322,8 +322,11 @@ shell 回到前台时，其中的程序已经结束，状态随之消失。但�
 
 挂起的程序的状态只是一份记忆：此时读取输入的是 shell。因此，在该程序重新运行之前：
 
-- `terminal.send` 和 `terminal.interrupt` 返回 `refused`，不输入任何内容。core 会在输入前再确认一次。`force` 仍会发送，由 shell 接收。
-- 关于其子终端的通知会等待，在它重新运行时送达。
+- `terminal.send` 和 `terminal.interrupt` 返回 `refused`，不输入任何内容。core 会在输入前再确认一次。
+- 如果它在文本与其 Enter 之间被挂起或结束，则不会按下 Enter：`refused` 会说明这一点。文本可能未发送地留在它的输入框或 shell 提示符处。
+- 无法排除用户恰好在 core 输入的同一瞬间所做的操作。
+- `force` 仍会发送，由 shell 接收：不带标签，返回 `status: null` 和 `started: false`，并且不算作发给智能体的消息。
+- 关于其子终端的通知会等待，在它重新运行时送达，计划内的 core 重启之后也是如此。
 - 对其回合的等待会继续。
 - `terminal.keys`、`terminal.write` 以及用户在查看端中输入的内容会交给 shell。
 
@@ -354,7 +357,7 @@ shell 回到前台时，其中的程序已经结束，状态随之消失。但�
 - `state` 为 `normal`、`error`、`indeterminate`、`paused`，或在程序撤回进度（`OSC 9;4;0`）时为 `none`。
 - 对于 `normal`、`error` 和 `paused`，程序发送了 0 到 100 的数字时才有 `percent`。
 - `raw` 是它在 `9;` 之后发送的内容，例如 `4;1;40` 或 `4;1;-1`：最多 32 个普通字符。
-- 以下情况 `progress` 为 null：程序什么都没发送或重置了终端；程序已结束；shell 回到前台，包括程序被挂起时。Windows 不会告知 shell 是否在前台，因此在那里进度会保留到出现其他情况为止。
+- 以下情况 `progress` 为 null：程序什么都没发送或重置了终端；程序已结束；shell 或另一个程序位于前台，包括程序被挂起时。
 - 它不是状态，core 也不会由此得出任何结论。状态报告中的 `progress` 与它无关。
 - 记录始终是最新的。每个终端每秒最多发送五次事件，最后的值一定会发送，除非程序先结束。表示 null 的事件带有 `state: "none"` 和空的 `raw`。
 - 计划内的 core 重启会保留它。崩溃之后，以该终端的 holder 所保留的输出为准，否则为 null。

@@ -228,6 +228,7 @@ impl Core {
                 continue;
             }
             adopted.push(id);
+            st.foreground.remove(&id); // asked over a link that is gone
             if let Some(saved) = st.reg.drafts.remove(&id)
                 && handover
             {
@@ -285,6 +286,9 @@ impl Core {
             relay.resume(&st.screens[&id]);
             st.relays.insert(id, relay);
             rec.pid = Some(h.pid);
+            // v0.0.1 saved only what `foreground` told.
+            let front = rec.foreground.as_ref().map(|f| f.pid).filter(|pid| *pid as u32 != h.pid);
+            rec.front = rec.front.or(front);
             rec.cols = h.cols;
             rec.rows = h.rows;
             rec.screen = if exact { "exact" } else { "inexact" }.into();
@@ -300,8 +304,11 @@ impl Core {
                     (t.status.clone(), t.records.clone(), t.reported, t.status_by.clone())
                 };
                 let heard = facts(rec);
-                for r in &reports {
-                    crate::status::apply(rec, r);
+                // A suspended agent has said nothing since: what is new is of its shell or others.
+                if !crate::foreground::still_suspended(rec) {
+                    for r in &reports {
+                        crate::status::apply(rec, r);
+                    }
                 }
                 let now = rec.status.as_ref().map(|s| s.state.clone());
                 rec.turn = turn + (was.as_deref() == Some("working") && now.as_deref() != Some("working")) as u64;
@@ -483,9 +490,7 @@ impl Core {
                 }
                 proto::FOREGROUND_IS => {
                     let front = proto::parse(&payload).unwrap_or(proto::Foreground::UNKNOWN);
-                    for tx in st.foreground.remove(&id).unwrap_or_default() {
-                        let _ = tx.send(front.clone());
-                    }
+                    st.foreground_is(id, front);
                 }
                 proto::BYE => {
                     // It said goodbye: it takes no more work from us.

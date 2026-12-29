@@ -12,7 +12,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
 use windows_sys::Win32::System::Threading::*;
 
 /// Windows suspends no jobs.
-pub fn stopped_in_job(_root: u32, _group: i32) -> Vec<(u32, Option<u64>)> {
+pub(crate) fn job_members(_root: u32, _group: i32) -> Vec<super::JobMember> {
     Vec::new()
 }
 

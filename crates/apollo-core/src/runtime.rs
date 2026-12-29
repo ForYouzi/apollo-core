@@ -10,7 +10,7 @@ use crate::relay::Relay;
 use crate::terminals::Registry;
 use crate::viewers::Viewer;
 use ghostty_vt::Terminal as Screen;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
@@ -72,7 +72,10 @@ pub struct State {
     pub gates: HashMap<u32, crate::input::Gate>,
     pub queues: HashMap<u32, Arc<tokio::sync::Mutex<()>>>,
     pub sends: HashMap<u32, Arc<tokio::sync::Mutex<()>>>,
-    pub foreground: HashMap<u32, Vec<oneshot::Sender<proto::Foreground>>>,
+    /// Who asked a holder what is in front, in the order it answers, also those that gave up.
+    pub foreground: HashMap<u32, VecDeque<oneshot::Sender<proto::Foreground>>>,
+    /// Terminals with a `Job::Look` under way.
+    pub looks: HashSet<u32>,
     /// Waits matching output: they get every byte viewers get.
     pub output_watch: HashMap<u32, Vec<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>,
     /// The turn of each caller's last send to a terminal, until a bare wait reports it.
@@ -149,6 +152,13 @@ impl State {
     pub fn link(&self, id: u32) -> Option<&Link> {
         let instance = self.reg.terminals.get(&id)?.holder.as_deref()?;
         self.holders.iter().find(|l| l.instance == instance)
+    }
+
+    /// The holder's next answer about terminal `id`: for the oldest request.
+    pub(crate) fn foreground_is(&mut self, id: u32, front: proto::Foreground) {
+        if let Some(asked) = self.foreground.get_mut(&id).and_then(VecDeque::pop_front) {
+            let _ = asked.send(front);
+        }
     }
 
     /// The holder new terminals go to.
@@ -435,6 +445,7 @@ impl Core {
         }
         st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
         st.progress_told.remove(&id); // nothing of it is due any more
+        st.foreground.remove(&id); // the holder forgets it, and what it was asked
         let finished_ms = st.reg.terminals.get(&id).and_then(|t| t.finished_ms);
         let end = serde_json::json!({"reason": reason, "exit_code": exit.code, "signal": exit.signal, "finished_ms": finished_ms});
         let pending = st.reg.terminals[&id].is_live();
