@@ -25,6 +25,22 @@ pub enum DocumentsState {
     Unreadable,
 }
 
+impl DocumentsState {
+    /// What is wrong, for the log: not why, since that can quote a document.
+    pub(crate) fn trouble(self) -> Option<&'static str> {
+        Some(match self {
+            DocumentsState::Ok => return None,
+            DocumentsState::Recovered => {
+                "the documents are as before their last change: their file was broken or gone, see apc server status"
+            }
+            DocumentsState::Lost => "the documents are lost: their file is broken, see apc server status",
+            DocumentsState::Unreadable => {
+                "the documents can't be read, and none are saved until they can be, see apc server status"
+            }
+        })
+    }
+}
+
 /// The state of the documents, and why it isn't `ok`.
 #[derive(Clone, Default)]
 pub struct Documents {
@@ -108,8 +124,11 @@ pub fn save(state: &Path, docs: &Docs) -> io::Result<()> {
         _ => std::fs::copy(&file, &old).map(drop), // a file system without links
     });
     match kept.and_then(|()| std::fs::rename(&old, &backup)) {
-        Err(e) if e.kind() != ErrorKind::NotFound => eprintln!("core: cannot keep a backup of the documents: {e}"),
-        _ => {}
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            let text = format_args!("cannot keep a backup of the documents: {e}");
+            crate::logs::failing("documents", crate::logs::Level::Error, text);
+        }
+        _ => drop(crate::logs::ended("documents")),
     }
     write_atomic(&file, &serde_json::to_vec(docs).expect("documents serialize"))
 }

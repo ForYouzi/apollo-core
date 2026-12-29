@@ -230,7 +230,7 @@ fn a_shared_state_directory_disables_resume_without_changing_its_mode() {
         assert!(f.reg_record(&t)["resume"].is_null());
     }
     let log = fs::read_to_string(state.join("core.log")).unwrap();
-    assert_eq!(log.matches("OSC 7577 resume disabled").count(), 1, "{log}");
+    assert_eq!(log.matches("not resumed (OSC 7577)").count(), 1, "{log}");
 }
 
 #[test]
@@ -612,7 +612,7 @@ fn a_command_set_by_api_waits_out_a_shell_that_cannot_start() {
     fs::write(&config, "shell = ['/nonexistent/bash']\n").unwrap();
     let holder = s.json(&["server", "status"])["holder"]["pid"].as_i64().unwrap();
     assert_eq!(unsafe { libc::kill(holder as i32, libc::SIGKILL) }, 0);
-    let log = f.state().join("holder.log");
+    let log = f.state().join("core.log");
     wait_until("a failed try", || {
         f.reg_record(&t)["restart_delay_ms"] == 3000
             || fs::read_to_string(&log).is_ok_and(|l| l.contains("nonexistent"))

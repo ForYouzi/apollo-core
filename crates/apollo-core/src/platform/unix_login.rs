@@ -124,9 +124,9 @@ pub(super) fn environment(exe: &OsStr, state: &Path, implicit: bool, remote: boo
             super::restored_environment(vars, seed, false)
         }
         Err(error) => {
-            if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(state.join("core.log")) {
-                let _ = writeln!(log, "core: login environment from {:?} unavailable: {error}", Path::new(&shell));
-            }
+            let shell = Path::new(&shell).display();
+            let text = format_args!("started without the environment of a login, {shell} didn't give it: {error}");
+            crate::logs::error_of_new_core(state, text);
             if !implicit {
                 return None;
             }

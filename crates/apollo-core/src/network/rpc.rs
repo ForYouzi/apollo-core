@@ -568,7 +568,7 @@ impl Network {
         let mut sync_err = None;
         if let Some((new_client, seeded_rev)) = migration_client {
             let all_entries = self.lock_view().local.entries.clone();
-            if let Err(first_err) = replay_entries_to_mirror(
+            if replay_entries_to_mirror(
                 &new_client,
                 &self.secret_key,
                 self.network_id,
@@ -577,6 +577,7 @@ impl Network {
                 seeded_rev,
             )
             .await
+            .is_err()
             {
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                 if let Err(err) = replay_entries_to_mirror(
@@ -589,10 +590,6 @@ impl Network {
                 )
                 .await
                 {
-                    eprintln!(
-                        "core: warning: failed to append committed SetRelays entry to new mirror: {} (retry: {})",
-                        first_err.message, err.message
-                    );
                     sync_err = Some(err);
                 }
             }

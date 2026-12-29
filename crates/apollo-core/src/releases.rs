@@ -8,7 +8,7 @@ use crate::rpc::RpcError;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 const HOME: &str = "https://github.com/ForYouzi/apollo-core/releases";
 
@@ -49,7 +49,7 @@ fn curl(url: &str, to: &Path) -> Result<(), RpcError> {
         .args(["--speed-limit", "1000", "--speed-time", "30", "--max-time", "1800", "-o"])
         .arg(to)
         .arg(url)
-        .stderr(std::process::Stdio::null())
+        .stderr(Stdio::null())
         .status();
     match ok {
         Ok(s) if s.success() => Ok(()),
@@ -96,7 +96,8 @@ pub fn download(m: &Manifest, target: &str, scratch: &Path, bundle: bool) -> Res
     let exe = if target.starts_with("windows") { "apc.exe" } else { "apc" };
     let mut unpack = Command::new(tar_program());
     crate::platform::no_window(&mut unpack);
-    let ok = unpack.arg("-xf").arg(&tar).arg("-C").arg(scratch).status().is_ok_and(|s| s.success());
+    let ok =
+        unpack.arg("-xf").arg(&tar).arg("-C").arg(scratch).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
     // macOS archives hold the signed bundle, and a bare executable for installs that take no bundle.
     let bundled = scratch.join("Apollo Core.app/Contents/MacOS/apc");
     let bin = if bundle && target.starts_with("macos-") && bundled.is_file() { bundled } else { scratch.join(exe) };

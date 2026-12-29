@@ -116,7 +116,7 @@ pub fn try_save(state: &Path, machines: &[Machine]) -> io::Result<()> {
 
 pub fn save(state: &Path, machines: &[Machine]) {
     if let Err(e) = try_save(state, machines) {
-        let _ = writeln!(io::stderr(), "core: cannot save machines: {e}");
+        crate::logs::error!("cannot save the machines: {e}");
     }
 }
 

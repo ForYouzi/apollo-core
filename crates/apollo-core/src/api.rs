@@ -9,7 +9,6 @@ use crate::terminals::{NewTerminal, Public, Terminal};
 use crate::wait::{WaitResult, WaitSpec};
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -384,9 +383,7 @@ async fn server_stop(core: Ctx<'_>, _: Empty) -> Result<StopResult, RpcError> {
         return Err(RpcError::new("unavailable", "the core is restarting", "run it again once it has restarted"));
     }
     crate::restart::discard(&core.paths);
-    if let Err(e) = core.shutdown().await {
-        let _ = writeln!(std::io::stderr(), "core: shutdown registry flush failed: {}", e.message);
-    }
+    let _ = core.shutdown().await; // what it can't save is saved, or said, when core ends
     Ok(StopResult { stopped: true })
 }
 

@@ -42,6 +42,8 @@ fn a_power_loss_leaves_the_screen_saved_last_above_the_new_shell() {
 #[test]
 fn a_full_log_moves_aside_and_both_processes_go_on_in_the_new_one() {
     let s = Session::new();
+    std::fs::create_dir_all(s.root.join("config/apollo-core")).unwrap();
+    std::fs::write(s.root.join("config/apollo-core/config.toml"), "log = \"debug\"\n").unwrap();
     start(&s, "APC_LOGS_MS", "50");
     s.bg(&["ping", "-t", "127.0.0.1"]);
     let logs = ["core.log", "holder.log"].map(|name| state(&s).join(name));
@@ -60,6 +62,6 @@ fn a_full_log_moves_aside_and_both_processes_go_on_in_the_new_one() {
         });
     }
     Command::new("taskkill").args(["/F", "/PID", &holder(&s)]).output().unwrap();
-    wait_until("the core writes to its new log", || read(&logs[0]).contains("core: holder pid="));
+    wait_until("the core writes to its new log", || read(&logs[0]).contains(" lost with 1 live terminal"));
     assert!(logs.iter().all(|log| !read(&older(log)).contains("first")));
 }

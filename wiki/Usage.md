@@ -93,8 +93,8 @@ quoting. It must contain a nonempty executable. Changes apply to the next new
 shell or `keep` recovery, including recovery after a restart; no restart is
 needed. Running terminals, explicit programs, and quoted command lines keep
 their behavior. A bad setting reports a config error; a shell that cannot start
-reports `spawn_failed`. Recovery stays pending and retries, with errors in
-`core.log` (config) or `holder.log` (spawn); it never silently falls back to another shell.
+reports `spawn_failed`. Recovery stays pending and retries, with the error once in
+`core.log`; it never silently falls back to another shell.
 
 ## Draft wait
 
@@ -112,6 +112,38 @@ delivery uses defaults and logs the config error once in `core.log`.
 Reverse sends allow at least the default 60-second draft hold.
 A parent configured above 60 seconds can still outwait a child configured below
 that parent's limit and cause its reverse send to time out.
+
+## Logs
+
+Core writes `core.log` and its holders write `holder.log`, both in [the state folder](Security#state-and-endpoints). Each entry is one line: the time in UTC, the level, who wrote it with its process ID, and what happened.
+
+```text
+2026-12-29T17:30:12.123Z info  core[4242]: started, apollo-core 0.0.2, session default
+2026-12-29T17:31:40.007Z error core[4242]: cannot save terminals: No space left on device
+2026-12-29T17:31:41.950Z debug holder[4250]: core connected
+```
+
+Choose how much is logged in the same config.toml:
+
+```toml
+log = "info" # error, info or debug
+```
+
+| Level | What it adds |
+| --- | --- |
+| `error` | Something did not work, and you lost something or may have to act |
+| `info` | The life of core: starts, stops, restarts, holders, kept terminals that came back, machines, the network. This is the default |
+| `debug` | What helps to find a fault, such as each new try to reach a machine |
+
+A change counts from the next line on, without a restart. Any other word is one `error` line and counts as `info`.
+`APC_LOG=debug apc server start` sets the level of the one core it starts, whatever the config says. Its holders and the next core follow the config again.
+
+What fails again and again is one line when it begins. Each further try is `debug`. When a machine or the network is back, or terminals can be saved again, one more line says so.
+Line breaks and control characters in an entry are escaped.
+
+The logs never hold what a program prints or what you type, the arguments and variables of programs, documents, labels, clipboard text, notes, keys, or invite and login codes.
+They do hold terminal addresses, machine names, paths, and the names of programs.
+A holder of v0.0.1 writes its lines without a time and a level.
 
 ## Agents run agents
 

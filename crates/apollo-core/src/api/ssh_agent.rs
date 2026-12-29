@@ -26,7 +26,7 @@ pub(super) async fn ssh_agent_register(core: Ctx<'_>, p: SshAgentParams) -> Resu
     };
     let used = core.ssh_agents.register(conn, &p.path).inspect_err(|e| {
         // `apc connect` doesn't ask for an answer.
-        let _ = writeln!(std::io::stderr(), "core: SSH agent refused: {}", e.message);
+        crate::logs::debug!("SSH agent refused: {}", e.message);
     })?;
     if core.conn.is_some_and(|conn| conn.gone.load(std::sync::atomic::Ordering::SeqCst)) {
         core.ssh_agents.ended(conn); // it ended while this ran

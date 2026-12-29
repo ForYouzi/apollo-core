@@ -27,7 +27,7 @@ pub fn holder_startup() {
         exec(cmd)
     })();
     if let Err(error) = result {
-        eprintln!("apc: cannot disclaim holder responsibility: {error}");
+        crate::logs::error!("cannot disclaim holder responsibility: {error}");
         std::process::exit(1);
     }
 }
@@ -44,9 +44,9 @@ fn exec_or_inherit(mut cmd: Command, disclaim: Option<Disclaim>) -> io::Result<(
     match disclaim {
         Some(disclaim) => {
             let error = exec_with(&cmd, disclaim).unwrap_err();
-            eprintln!("apc: responsibility disclaimer failed ({error}); using inherited responsibility");
+            crate::logs::debug!("responsibility disclaimer failed, using inherited responsibility: {error}");
         }
-        None => eprintln!("apc: responsibility disclaimer unavailable; using inherited responsibility"),
+        None => crate::logs::debug!("responsibility disclaimer unavailable, using inherited responsibility"),
     }
     Err(cmd.exec())
 }

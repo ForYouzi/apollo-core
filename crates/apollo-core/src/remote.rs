@@ -9,7 +9,6 @@ use crate::runtime::{Core, State, now_ms};
 use crate::wire::{self, Conn};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -340,8 +339,14 @@ pub fn keep_up(core: &Arc<Core>, id: String) {
     }
 }
 
+/// Its line, to the log.
+fn line_of(id: &str) -> String {
+    format!("line {id}")
+}
+
 /// Ends the line to a machine for good: it was paused or removed. Viewers hear `why`.
 pub fn forget(core: &Core, st: &mut State, id: &str, why: &[u8]) {
+    crate::logs::ended(&line_of(id));
     st.mirror_bytes.remove(id);
     for (address, record) in st.mirrors.remove(id).unwrap_or_default() {
         core.deliver(st, "removed", &address, json!({}), &record, Some(&record));
@@ -368,6 +373,7 @@ async fn supervise(core: Arc<Core>, mut id: String) {
     let mut login_backoff = Duration::ZERO;
     let mut attempt = 0u32;
     let mut net_target: Option<String> = None;
+    let mut first = true;
     loop {
         let Some(mut m) = core
             .lock()
@@ -383,6 +389,15 @@ async fn supervise(core: Arc<Core>, mut id: String) {
             net_target = Some(m.target.clone());
         }
         let down = |st: &mut State, why: String| {
+            let what = match why.as_str() {
+                "needs_login" => "it needs a login typed by a person".into(),
+                "needs_update" => "its apc is of another protocol generation".into(),
+                // The command that reaches it, and what that says, can hold anything.
+                _ if m.via => "its command doesn't reach a core".into(),
+                why => crate::logs::unquoted(why.replace(&format!("cannot reach {}: ", m.target), "")),
+            };
+            let text = format_args!("machine {} is out of reach: {what}", m.name);
+            crate::logs::failing(&line_of(&m.id), crate::logs::Level::Info, text);
             let since_ms = match st.lines.get(&id) {
                 Some(
                     LineState::Unreachable { since_ms, .. }
@@ -425,6 +440,9 @@ async fn supervise(core: Arc<Core>, mut id: String) {
                 down(&mut core.lock(), format!("a different core answers there ({})", d.hello["core"]["id"]));
             }
             Ok(d) => {
+                if crate::logs::ended(&line_of(&id)) | std::mem::take(&mut first) {
+                    crate::logs::info!("machine {} connected", m.name);
+                }
                 // `network.dial` already verified the peer's QUIC-authenticated EndpointId and migrated `m.id`.
                 if m.is_network()
                     && let Some(real_id) = d.hello["core"]["id"].as_str()
@@ -449,6 +467,7 @@ async fn supervise(core: Arc<Core>, mut id: String) {
                     }
                 }
                 hold(&core, &m, d).await;
+                crate::logs::debug!("the line to machine {} ended: dialing again", m.name);
                 attempt = 0;
                 // Dial again at once: most drops are a restart there. Calls meanwhile
                 // wait for that dial instead of failing; only a failed one is "down".
@@ -563,7 +582,7 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
             () = line.retired.notified() => break,
             () = &mut closed => break,
             () = heard.silent_for(silence), if !network => {
-                let _ = writeln!(io::stderr(), "core: {} sent nothing for {} s: line given up", m.name, silence.as_secs());
+                crate::logs::debug!("machine {} sent nothing for {} s", m.name, silence.as_secs());
                 break;
             }
         };

@@ -277,7 +277,9 @@ fn print(out: &Out, json: bool) {
 }
 
 fn fail(err: &RpcError, json: bool) -> i32 {
-    if err.kind == "cancelled" && err.message.is_empty() {
+    if crate::logs::is_ours() && err.kind != "usage" {
+        crate::logs::error!("ended: {}", crate::logs::unquoted(&err.message));
+    } else if err.kind == "cancelled" && err.message.is_empty() {
         // Esc in the picker: nothing to report.
     } else if json {
         let mut body = json!({"error": err.to_json()["data"]});

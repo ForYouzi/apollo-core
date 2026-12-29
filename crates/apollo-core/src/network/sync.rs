@@ -6,8 +6,10 @@ pub use super::invites::PendingInviteSummary;
 pub(crate) use super::invites::{InviteRequest, PendingInvite};
 use super::net::{self, NET_SYNC_ALPN};
 use super::store;
+use super::supervisor::NOT_SAVED;
 use super::{Network, SyncState, View};
 use crate::api::CoreInfo;
+use crate::logs;
 use crate::runtime::Core;
 use iroh::endpoint::{Connection, WeakConnectionHandle};
 use iroh::{EndpointAddr, EndpointId, Signature};
@@ -603,6 +605,11 @@ impl Network {
                 }
                 ApplyOutcome::Equivocated { proof, union_revoked } => {
                     view.local.seen_removed.extend(union_revoked);
+                    if view.local.equivocation.is_none() {
+                        logs::error!(
+                            "the network is frozen: one of its admins signed two changes that exclude each other"
+                        );
+                    }
                     view.local.equivocation.get_or_insert(proof);
                     self.set_sync(SyncState::Equivocated);
                     self.reconcile(core, view);
@@ -627,8 +634,9 @@ impl Network {
             }
         };
         let Some(result) = outcome else { return Ok(false) };
-        if let Err(err) = self.persist_view(core).await {
-            eprintln!("core: failed to persist network chain update: {err}");
+        match self.persist_view(core).await {
+            Ok(_) => drop(logs::ended("network file")),
+            Err(err) => logs::failing("network file", logs::Level::Error, format_args!("{NOT_SAVED}: {err}")),
         }
         result
     }
