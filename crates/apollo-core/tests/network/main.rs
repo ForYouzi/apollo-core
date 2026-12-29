@@ -331,6 +331,10 @@ fn a_paused_network_device_stays_a_member_and_keeps_its_own_line_here() {
     let (a, b) = (Session::new(), Session::new());
     let (url, ca, claim) = (&relay.url, &relay.ca_sha256, &relay.claim_token);
     a.json(&["network", "new", "--relay", url, "--ca-sha256", ca, "--claim", claim, "--name", "admin"]);
+    // The core that starts now loads the network in the background.
+    a.json(&["server", "status"]);
+    let connected = || a.json(&["network", "status"])["sync_state"] == "connected";
+    wait_until("the network is there", connected);
     let invite = a.json(&["invite", "--no-admin"]);
     join_via_stdin(&b, invite["token"].as_str().unwrap(), "worker");
     wait_connected(&a, "worker");
@@ -351,6 +355,9 @@ fn a_paused_network_device_stays_a_member_and_keeps_its_own_line_here() {
 
     let paused = a.json(&["machine", "disconnect", "worker"]);
     assert_eq!((&paused["state"], &paused["network"]), (&json!("disconnected"), &json!(true)), "{paused}");
+    // The network itself never goes: a call that needs it works at once.
+    a.json(&["invite", "--no-admin"]);
+    assert!(connected());
     let heard = hear("state", json!("disconnected"));
     assert_eq!(heard["params"]["data"]["key"], paused["key"], "the whole record: {heard}");
     let (_, error) = a.err(&["--json", "exec", "--on", "worker", "--", "echo", "no"]);
@@ -376,7 +383,7 @@ fn a_paused_network_device_stays_a_member_and_keeps_its_own_line_here() {
     assert_eq!(machine_state(&a, "worker").as_deref(), Some("disconnected"));
     a.json(&["machine", "access", "worker", "--outbound", "everyone"]);
     a.json(&["server", "restart"]);
-    wait_until("the network is back", || a.json(&["network", "status"])["sync_state"] == "connected");
+    wait_until("the network is back", connected);
     wait_connected(&b, "admin");
     assert_eq!(machine_state(&a, "worker").as_deref(), Some("disconnected"));
     a.json(&["machine", "connect", "worker"]);
