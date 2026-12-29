@@ -88,7 +88,8 @@ minutes and leaves the program running; use the address it prints.
 `apc read <t>` shows its screen. `blocked` means a person is needed: read the
 question and ask your user; don't answer permission prompts yourself.
 `apc keys <t> ...` presses keys, `apc interrupt <t>` stops its current turn.
-`apc get <t>` shows one terminal's state, `apc attach <t>` lets a person take
+`apc get <t>` shows one terminal's state, `apc ps <t>` every process in it
+(what a wrapper started, what is suspended), `apc attach <t>` lets a person take
 it over, `apc put <t> <file>` sends a file next to it (on its machine),
 `apc label` tags terminals, and `apc keep <t>` brings a lost terminal back
 after a crash or reboot.

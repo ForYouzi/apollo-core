@@ -750,6 +750,28 @@ fn what_a_shell_runs_is_in_front_until_it_ends() {
 }
 
 #[test]
+fn every_process_of_a_terminal_is_listed_with_its_original_command_line() {
+    let s = Session::new();
+    let t = s.bg(&["cmd", "/c", "ping", "-n", "30", "127.0.0.1"]);
+    let named = |all: &Value, name: &str| {
+        let found = |p: &&Value| p["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name));
+        all["processes"].as_array().unwrap().iter().find(found).cloned().unwrap_or_default()
+    };
+    wait_until("ping in front", || named(&s.json(&["ps", &t]), "ping.exe")["foreground"] == true);
+    let other = s.bg(&["ping", "-n", "31", "127.0.0.1"]);
+    let all = s.json(&["ps", &t]);
+    let (cmd, ping) = (named(&all, "cmd.exe"), named(&all, "ping.exe"));
+    assert_eq!((&cmd["pid"], &cmd["foreground"]), (&s.json(&["get", &t])["pid"], &Value::Bool(false)), "{all}");
+    assert_eq!(ping["parent"], cmd["pid"], "{all}");
+    assert_eq!(ping["argv"].as_array().unwrap()[1..], ["-n", "30", "127.0.0.1"], "{all}");
+    assert!(ping["command_line"].as_str().unwrap().contains("-n 30 127.0.0.1"), "{all}");
+    assert!(ping["started_ms"].as_u64() >= cmd["started_ms"].as_u64() && ping.get("group").is_none(), "{all}");
+    assert!(ping["cwd"].is_string() && ping.get("argv0").is_none(), "{all}");
+    let other = s.json(&["get", &other])["pid"].clone();
+    assert!(all["processes"].as_array().unwrap().iter().all(|p| p["pid"] != other), "{all}");
+}
+
+#[test]
 fn the_folder_a_shell_moves_to_is_seen_and_a_lost_kept_shell_returns_there() {
     let s = Session::new();
     let dir = s.root.join("moved here");

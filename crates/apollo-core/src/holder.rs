@@ -310,8 +310,12 @@ impl Holder {
                     }
                 }
                 proto::FOREGROUND => {
-                    let pgid = st.terms.get(&id).filter(|t| t.exit.is_none()).map_or(-1, |t| t.pty.foreground());
-                    self.respond(&mut st, id, proto::json_frame(proto::FOREGROUND_IS, id, &proto::Foreground { pgid }));
+                    let t = st.terms.get(&id).filter(|t| t.exit.is_none());
+                    let front = t.map_or(proto::Foreground::UNKNOWN, |t| proto::Foreground {
+                        pgid: t.pty.foreground(),
+                        members: t.pty.members(),
+                    });
+                    self.respond(&mut st, id, proto::json_frame(proto::FOREGROUND_IS, id, &front));
                 }
                 proto::RELEASE => {
                     st.core.as_ref().expect("current core").output.retire(id);

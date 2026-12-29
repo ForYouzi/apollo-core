@@ -109,10 +109,17 @@ pub struct HeldTerminal {
     pub saved_offset: u64,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct Foreground {
     /// -1 when there is none or the terminal is gone.
     pub pgid: i32,
+    /// The processes of its job, which only the holder can read (Windows).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<u32>,
+}
+
+impl Foreground {
+    pub const UNKNOWN: Foreground = Foreground { pgid: -1, members: Vec::new() };
 }
 
 #[derive(Serialize, Deserialize)]

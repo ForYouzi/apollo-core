@@ -8,6 +8,7 @@ Terminals
   ls                          list live terminals (--all: finished too)
                               --table prints a table even when piped
   get <t>                     show one terminal
+  ps <t>                      its processes as a tree; a filled dot is in front
   attach [t]                  put this terminal on it (ctrl+\ detaches)
   read <t>                    print its screen and history
   kill <t>                    end its program
@@ -47,7 +48,7 @@ More
   schema                      the API as JSON Schema, for app builders
 
 <t> is an address like t7 or t1b, or a name. In a terminal, attach, read, get,
-kill, rm, wait and interrupt pick one when it's left out.
+ps, kill, rm, wait and interrupt pick one when it's left out.
 Options: --json (default when piped; run and read print text), -V --version,
 --licenses (what apc includes, and their licenses).
 Per command: apc <command> --help

@@ -17,6 +17,17 @@ mod unix;
 pub use unix::*;
 
 #[cfg(unix)]
+mod unix_processes;
+#[cfg(unix)]
+pub use unix_processes::*;
+#[cfg(windows)]
+mod windows_processes;
+#[cfg(windows)]
+pub use windows_processes::terminal_processes;
+#[cfg(windows)]
+pub(crate) use windows_processes::{environ, processes, startup};
+
+#[cfg(unix)]
 mod unix_resume;
 #[cfg(unix)]
 pub(crate) use unix_resume::*;

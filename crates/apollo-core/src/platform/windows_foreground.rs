@@ -20,7 +20,7 @@ struct Proc {
 
 /// The pid in front of terminal `root`, whose job holds everything it started.
 pub(super) fn in_front(job: HANDLE, root: u32) -> u32 {
-    newest_child(root, &unsafe { job_processes(job) }).unwrap_or(root)
+    newest_child(root, &job_processes(job)).unwrap_or(root)
 }
 
 /// A known shell root's newest child, console hosts aside (Windows starts
@@ -58,14 +58,19 @@ fn newest_child(root: u32, procs: &[Proc]) -> Option<u32> {
         .map(|p| p.pid)
 }
 
-/// The job's live processes: a few per terminal, so read one by one (a
+/// The job's first live processes: a few per terminal, so read one by one (a
 /// whole-system snapshot would cost more, twice a second per terminal).
-unsafe fn job_processes(job: HANDLE) -> Vec<Proc> {
+fn job_processes(job: HANDLE) -> Vec<Proc> {
+    job_pids(job).into_iter().take(64).filter_map(|pid| unsafe { about(pid) }).collect()
+}
+
+/// The job's live processes, at most 513: enough to tell that 512 are not all.
+pub(super) fn job_pids(job: HANDLE) -> Vec<u32> {
     #[repr(C)]
     struct Ids {
         assigned: u32,
         listed: u32,
-        ids: [usize; 64],
+        ids: [usize; 513],
     }
     unsafe {
         let mut list: Ids = zeroed();
@@ -78,7 +83,7 @@ unsafe fn job_processes(job: HANDLE) -> Vec<Proc> {
             null_mut(),
         );
         let n = (list.listed as usize).min(list.ids.len());
-        list.ids[..n].iter().filter_map(|&pid| about(pid as u32)).collect()
+        list.ids[..n].iter().map(|&pid| pid as u32).collect()
     }
 }
 

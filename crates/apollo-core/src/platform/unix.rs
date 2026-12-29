@@ -916,6 +916,11 @@ impl Pty {
         unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) }
     }
 
+    /// None: core finds a terminal's processes by their session.
+    pub fn members(&self) -> Vec<u32> {
+        Vec::new()
+    }
+
     /// The program's group, plus whatever group is in the foreground.
     pub fn signal(&self, pid: u32, signal: i32) {
         let sid = pid as i32;

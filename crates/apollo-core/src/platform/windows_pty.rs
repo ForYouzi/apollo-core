@@ -358,6 +358,11 @@ impl Pty {
         super::windows_foreground::in_front(self.job.as_raw_handle() as HANDLE, self.pid) as i32
     }
 
+    /// The processes of its job, one more than an answer lists at most.
+    pub fn members(&self) -> Vec<u32> {
+        super::windows_foreground::job_pids(self.job.as_raw_handle() as HANDLE)
+    }
+
     /// Ctrl+C through the console for an interrupt; anything harder ends the
     /// whole job (Windows has no hangup or terminate to ask with).
     pub fn signal(&self, _pid: u32, signal: i32) {

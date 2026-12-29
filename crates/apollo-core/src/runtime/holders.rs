@@ -468,9 +468,9 @@ impl Core {
                     }
                 }
                 proto::FOREGROUND_IS => {
-                    let pgid = proto::parse::<proto::Foreground>(&payload).map_or(-1, |f| f.pgid);
+                    let front = proto::parse(&payload).unwrap_or(proto::Foreground::UNKNOWN);
                     for tx in st.foreground.remove(&id).unwrap_or_default() {
-                        let _ = tx.send(pgid);
+                        let _ = tx.send(front.clone());
                     }
                 }
                 proto::BYE => {

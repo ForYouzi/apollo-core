@@ -28,6 +28,17 @@ old output, so scripts reading it can match text from the lost program. Each sav
 is consumed or discarded once, even with the setting off. A power cut that
 saves nothing starts blank.
 
+## See what runs in a terminal
+
+```sh
+apc ps web
+```
+
+It prints the terminal's processes as a tree: the shell, what it started, a
+suspended program, each part of a pipeline. A filled dot marks what is in
+front. When piped, it prints JSON with folders and start times. It works for
+`box/t3` too. [The API docs](API#processes) explain each field.
+
 ## Default shell
 
 With no program, `apc run --bg` starts the machine's shell: `$SHELL` (or

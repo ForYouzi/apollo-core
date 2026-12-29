@@ -320,6 +320,7 @@ const ON_A_TERMINAL: &[&str] = &[
     "terminal.label",
     "terminal.keep",
     "terminal.read",
+    "terminal.processes",
     "terminal.send",
     "terminal.keys",
     "terminal.interrupt",

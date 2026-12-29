@@ -52,6 +52,8 @@ enum Cmd {
     },
     /// Show one terminal.
     Get(TerminalParams),
+    /// List a terminal's processes as a tree (the filled dots are in front).
+    Ps(TerminalParams),
     /// End a terminal's program (hangup, then escalate).
     Kill(TerminalParams),
     /// Remove a finished terminal.
@@ -497,6 +499,12 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             let human = describe(&r);
             Out { json: r, human }
         }
+        Cmd::Ps(mut p) => {
+            p.terminal = pick(p.terminal)?;
+            let r = call("terminal.processes", to(&p))?;
+            let human = process_tree(&r);
+            Out { json: r, human }
+        }
         Cmd::Kill(mut p) => {
             (p.terminal, p.caller) = (pick(p.terminal)?, Some(caller()));
             let r = call("terminal.kill", to(&p))?;
@@ -865,6 +873,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("run", "terminal.run"),
     ("ls", "terminal.list"),
     ("get", "terminal.get"),
+    ("ps", "terminal.processes"),
     ("kill", "terminal.kill"),
     ("rm", "terminal.rm"),
     ("label", "terminal.label"),

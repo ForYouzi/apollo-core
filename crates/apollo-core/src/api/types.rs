@@ -444,6 +444,44 @@ pub struct KeepParams {
 }
 
 #[derive(Serialize, JsonSchema)]
+pub struct ProcessesResult {
+    /// By pid, at most 512.
+    pub processes: Vec<ProcessInfo>,
+    /// False when there were more, or when something could not be read.
+    pub complete: bool,
+}
+
+/// One process, as the OS has it. What the OS does not tell is left out.
+#[derive(Serialize, JsonSchema, Default)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    /// Its parent's pid; 0 when Windows gave that number to a newer process.
+    pub parent: u32,
+    /// Its process group. Windows has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<u32>,
+    /// Its group has the terminal. On Windows: it is the program in front.
+    pub foreground: bool,
+    /// The executable's name as the OS has it (`node`, `vim`, `cmd.exe`).
+    pub name: String,
+    /// The first argument, when it is not just that name (`-zsh`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub argv0: Option<String>,
+    /// Every argument, the first too. What is not UTF-8 is replaced by U+FFFD.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub argv: Option<Vec<String>>,
+    /// Windows only: the text `argv` is split from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command_line: Option<String>,
+    /// Its working directory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// When it started, epoch ms: with `pid`, tells it from a later process that got its number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<u64>,
+}
+
+#[derive(Serialize, JsonSchema)]
 pub struct RemoveResult {
     pub removed: String,
 }

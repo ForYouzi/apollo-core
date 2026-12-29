@@ -18,6 +18,14 @@ apc read web --lines 100            # read without attaching
 
 若想在新 shell 上方显示已丢失的保留程序最后保存的屏幕内容，可在下文提到的 config.toml 中设置 `restore_screen = true`。该选项默认为 false。修改在下一次恢复时生效。一条分隔线会标出旧程序结束的位置；在 Windows 上，旧屏幕内容位于历史记录中。`apc read` 包含这部分旧输出，因此读取输出的脚本可以匹配到已丢失程序的文本。每份已保存的屏幕只会被使用或丢弃一次，即使该选项处于关闭状态也是如此。若因断电未能保存任何内容，恢复后将从空白屏幕开始。
 
+## 查看终端中运行的程序
+
+```sh
+apc ps web
+```
+
+它以树的形式输出终端的进程：shell、shell 启动的程序、挂起的程序，以及管道的每个部分。实心圆点标记位于前台的进程。输出到管道时，它会输出 JSON，包含目录和启动时间。它也适用于 `box/t3`。[API 文档](API-zh-CN#进程)说明了每个字段。
+
 ## 默认 shell
 
 不指定程序时，`apc run --bg` 会启动本机的默认 shell：Unix 上为 `$SHELL`（或 `/bin/sh`），Windows 上若有 PowerShell 7 则使用它，否则使用 Windows PowerShell。可在 `~/.config/apollo-core/config.toml` 中覆盖此设置（Windows 上为 `%APPDATA%\apollo-core\config.toml`）。在这两类系统上，设置 `XDG_CONFIG_HOME` 后，都以它代替最前面的目录：

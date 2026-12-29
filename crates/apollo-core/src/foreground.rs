@@ -23,9 +23,7 @@ pub struct Foreground {
 #[cfg(target_os = "linux")]
 fn about(pid: i32, reported_cwd: impl FnOnce() -> Option<String>) -> Option<Foreground> {
     let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim_end().to_string();
-    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-    let argv =
-        cmdline.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+    let argv = arguments(pid)?;
     let cwd = match read_process_cwd(pid) {
         Ok(cwd) => cwd,
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => reported_cwd()?,
@@ -34,66 +32,29 @@ fn about(pid: i32, reported_cwd: impl FnOnce() -> Option<String>) -> Option<Fore
     Some(Foreground { pid, name, argv, cwd })
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn arguments(pid: i32) -> Option<Vec<String>> {
+    std::fs::read(format!("/proc/{pid}/cmdline")).ok().map(|line| split_arguments(&line))
+}
+
+/// Each argument ends with a NUL, an empty one too.
+#[cfg(any(target_os = "linux", test))]
+fn split_arguments(line: &[u8]) -> Vec<String> {
+    if line.is_empty() {
+        return Vec::new();
+    }
+    let line = line.strip_suffix(b"\0").unwrap_or(line);
+    line.split(|b| *b == 0).map(|arg| String::from_utf8_lossy(arg).into_owned()).collect()
+}
+
 /// A pseudo console has no foreground group: this is the program the
 /// platform put in front, with the folder and command line Windows keeps in
-/// its memory. None for a 32-bit process, whose own copy of them lives elsewhere.
+/// its memory.
 #[cfg(windows)]
 fn about(pid: i32, _reported_cwd: impl FnOnce() -> Option<String>) -> Option<Foreground> {
-    use std::ffi::c_void;
-    use std::mem::{MaybeUninit, size_of};
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
-    use windows_sys::Win32::Foundation::{HANDLE, UNICODE_STRING};
-    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
-    use windows_sys::Win32::System::Threading::*;
-
-    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid as u32) };
-    if raw.is_null() {
-        return None;
-    }
-    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
-    let h = process.as_raw_handle() as HANDLE;
-    let mut wow64 = 0;
-    if unsafe { IsWow64Process(h, &mut wow64) } == 0 || wow64 != 0 {
-        return None;
-    }
-    let read = |at: *const c_void, into: *mut c_void, len: usize| {
-        let mut n = 0;
-        unsafe { ReadProcessMemory(h, at, into, len, &mut n) != 0 && n == len }
-    };
-    fn value<T>(read: impl Fn(*const c_void, *mut c_void, usize) -> bool, at: *const c_void) -> Option<T> {
-        let mut v = MaybeUninit::<T>::uninit();
-        read(at, v.as_mut_ptr().cast(), size_of::<T>()).then(|| unsafe { v.assume_init() })
-    }
-    let text = |s: UNICODE_STRING| -> Option<Vec<u16>> {
-        let mut buf = vec![0u16; s.Length as usize / 2];
-        read(s.Buffer.cast(), buf.as_mut_ptr().cast(), buf.len() * 2).then_some(buf)
-    };
-
-    let mut basic: PROCESS_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-    let size = size_of::<PROCESS_BASIC_INFORMATION>() as u32;
-    let status =
-        unsafe { NtQueryInformationProcess(h, ProcessBasicInformation, (&raw mut basic).cast(), size, &mut 0) };
-    if status != 0 || basic.PebBaseAddress.is_null() {
-        return None;
-    }
-    let peb: PEB = value(read, basic.PebBaseAddress.cast())?;
-    let params: RTL_USER_PROCESS_PARAMETERS = value(read, peb.ProcessParameters.cast())?;
-    // CurrentDirectory.DosPath: right after the standard handles, in what the SDK calls Reserved2.
-    let dir: UNICODE_STRING = value(read, peb.ProcessParameters.cast::<u8>().wrapping_add(0x38).cast())?;
-    let mut cwd = String::from_utf16(&text(dir)?).ok()?;
-    if cwd.len() > 3 && cwd.ends_with('\\') {
-        cwd.pop(); // Windows keeps C:\dir\; only a drive's root has one
-    }
-    let image = String::from_utf16(&text(params.ImagePathName)?).ok()?;
-    let name = image.rsplit('\\').next().unwrap_or(&image).to_string();
-
-    let argv = crate::platform::split_command_line(text(params.CommandLine)?)
-        .ok()?
-        .into_iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-    Some(Foreground { pid, name, argv, cwd })
+    let startup = crate::platform::startup(pid as u32)?;
+    let name = startup.image.rsplit('\\').next().unwrap_or(&startup.image).to_string();
+    Some(Foreground { pid, name, argv: startup.argv()?, cwd: startup.cwd })
 }
 
 #[cfg(target_os = "macos")]
@@ -271,6 +232,12 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_argument_stays() {
+        assert_eq!(split_arguments(b"sh\0\0two words\0bad\xff\0\0"), ["sh", "", "two words", "bad\u{fffd}", ""]);
+        assert!(split_arguments(b"").is_empty());
+    }
 
     #[test]
     fn directory_reports_accept_local_absolute_paths_only() {

@@ -396,7 +396,10 @@ mod tests {
         let queue = OutputQueue::new(b"welcome, all tails".to_vec());
         queue.respond(1, proto::json_frame(proto::SPAWNED, 1, &proto::Spawned { pid: 11 }));
         output(&queue, 1, b"one");
-        queue.respond(1, proto::json_frame(proto::FOREGROUND_IS, 1, &proto::Foreground { pgid: 11 }));
+        queue.respond(
+            1,
+            proto::json_frame(proto::FOREGROUND_IS, 1, &proto::Foreground { pgid: 11, members: Vec::new() }),
+        );
         output(&queue, 1, b"two");
         queue.exited(1, proto::json_frame(proto::EXITED, 1, &proto::Exit { code: Some(0), signal: None }));
         output(&queue, 2, b"other");
@@ -522,7 +525,8 @@ mod tests {
         assert!(queue.respond(1, proto::frame(proto::SPAWN_FAILED, 1, &vec![0; METADATA - HEADER])));
         let write = next(&queue);
         queue.exited(2, proto::json_frame(proto::EXITED, 2, &proto::Exit { code: Some(0), signal: None }));
-        let foreground = || proto::json_frame(proto::FOREGROUND_IS, 3, &proto::Foreground { pgid: 0 });
+        let foreground =
+            || proto::json_frame(proto::FOREGROUND_IS, 3, &proto::Foreground { pgid: 0, members: Vec::new() });
         assert!(!queue.respond(3, foreground()));
         queue.complete(write);
         assert_eq!(next(&queue).frame()[0], proto::EXITED);

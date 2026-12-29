@@ -34,10 +34,12 @@ pub const FINISHED_LINES: usize = 1000;
 pub const IDENTITY_VARS: &[&str] = &["TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM"];
 
 mod doc;
+mod processes;
 mod put;
 mod run;
 mod types;
 use doc::*;
+use processes::*;
 use put::*;
 pub use put::{begin_read, forget_puts};
 mod waiting;
@@ -141,6 +143,9 @@ methods! { Ctx<'_>;
     "terminal.read" => terminal_read, ReadParams => ReadResult,
         "The screen plus `lines` of history as text, live or finished.",
         errors ["not_found", "machine_unknown", "denied"];
+    "terminal.processes" => terminal_processes, TerminalParams => ProcessesResult,
+        "Every process of a live terminal, by pid: its session (Windows: its job) and what left it but was started in it. Read when asked.",
+        errors ["not_found", "machine_unknown", "finished", "unavailable", "denied"];
     "terminal.attach" => terminal_attach, AttachParams => AttachResult,
         "Open a raw stream to a live terminal on this framed connection (see `hello` with `framed`). Loss ends the stream even when kept; reattach after the restarted event.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "needs_framed", "denied"];

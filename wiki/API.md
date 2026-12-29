@@ -231,6 +231,40 @@ gets `missed` with a fresh snapshot: drop events whose `seq` is not above
 it. `seq` restarts with each core process; take a fresh snapshot after
 reconnecting.
 
+## Processes
+
+`terminal.processes {terminal}` lists every process of a live terminal. It is
+read when asked: there is no event for it. `foreground` in the terminal's
+record is only the leader of what is in front.
+
+```
+{"processes":[{"pid":812,"parent":640,"group":812,"foreground":false,"name":"zsh","argv0":"-zsh","argv":["-zsh"],"cwd":"/srv/app","started_ms":1767000000000}],"complete":true}
+```
+
+- On Unix these are the processes of the terminal's session, and those that
+  left it but still carry its marker in their environment, with what they
+  started. On Windows they are the processes of its job, and marked ones that
+  left it. A process of another terminal is never listed.
+- macOS hides the environment of its own programs (`/bin/sh`, `/bin/sleep`).
+  One of those that left the session is listed only if a marked process
+  started it and still runs.
+- `foreground` is true for each process of the group that has the terminal.
+  Windows has no groups: `group` is left out, and `foreground` is true for the
+  one program in front.
+- `argv` has every argument, the first and empty ones too. Bytes that are not
+  UTF-8 become U+FFFD. `argv0` is there only when the first argument is not
+  just the executable's name.
+- `command_line` is the original text on Windows. Unix has none.
+- `started_ms` with `pid` tells a process from a later one with the same number.
+- What the OS refuses is left out, such as the folder of another account's
+  program.
+- The list is sorted by `pid` and has at most 512 processes. `complete` is
+  false when there were more, or when something about a listed process or about
+  what is in front could not be read.
+
+A finished terminal answers `finished`. For a terminal on another machine, that
+machine answers. Core does not say which process is an agent.
+
 ## Documents
 
 `doc.get {name, on?}` reads opaque JSON and its version. An unwritten name

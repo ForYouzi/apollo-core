@@ -236,3 +236,17 @@ fn connect_counts_the_plain_lines_the_core_answers() {
         assert_eq!(plain_line(format!("{line}\n").as_bytes()), (answered, last), "{line}");
     }
 }
+
+#[test]
+fn processes_are_a_tree_with_what_is_in_front_marked() {
+    let p = |pid: u32, parent: u32, foreground: bool, argv: &[&str]| json!({"pid": pid, "parent": parent, "foreground": foreground, "name": "sh", "argv": argv});
+    let refused = json!({"pid": 90, "parent": 1, "foreground": false, "name": "sudo"});
+    // Numbers wrap around: a child can have a lower one than its parent.
+    let list = [p(7, 80, true, &["cat", "", "two words", "\u{1b}[2J"]), p(80, 1, false, &["-zsh"]), refused];
+    let tree = picker::plain(&process_tree(&json!({"processes": list, "complete": false})));
+    let lines: Vec<&str> = tree.lines().collect();
+    assert_eq!(lines[0], "\u{25cb} 80    -zsh");
+    assert_eq!(lines[1], "\u{25cf} \u{2514}\u{2500} 7  cat \"\" \"two words\" \"\\u{1b}[2J\"");
+    assert_eq!(lines[2], "\u{25cb} 90    sudo");
+    assert!(lines[3].starts_with("[apc] incomplete"), "{tree}");
+}

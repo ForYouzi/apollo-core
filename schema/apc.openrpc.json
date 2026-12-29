@@ -1215,6 +1215,106 @@
         ],
         "type": "object"
       },
+      "ProcessInfo": {
+        "description": "One process, as the OS has it. What the OS does not tell is left out.",
+        "properties": {
+          "argv": {
+            "description": "Every argument, the first too. What is not UTF-8 is replaced by U+FFFD.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "argv0": {
+            "description": "The first argument, when it is not just that name (`-zsh`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "command_line": {
+            "description": "Windows only: the text `argv` is split from.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cwd": {
+            "description": "Its working directory.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "foreground": {
+            "description": "Its group has the terminal. On Windows: it is the program in front.",
+            "type": "boolean"
+          },
+          "group": {
+            "description": "Its process group. Windows has none.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "The executable's name as the OS has it (`node`, `vim`, `cmd.exe`).",
+            "type": "string"
+          },
+          "parent": {
+            "description": "Its parent's pid; 0 when Windows gave that number to a newer process.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pid": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "started_ms": {
+            "description": "When it started, epoch ms: with `pid`, tells it from a later process that got its number.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "pid",
+          "parent",
+          "foreground",
+          "name"
+        ],
+        "type": "object"
+      },
+      "ProcessesResult": {
+        "properties": {
+          "complete": {
+            "description": "False when there were more, or when something could not be read.",
+            "type": "boolean"
+          },
+          "processes": {
+            "description": "By pid, at most 512.",
+            "items": {
+              "$ref": "#/components/schemas/ProcessInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "processes",
+          "complete"
+        ],
+        "type": "object"
+      },
       "PutBeginResult": {
         "properties": {
           "transfer": {
@@ -3532,6 +3632,77 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/ReadResult"
+        }
+      }
+    },
+    {
+      "description": "Every process of a live terminal, by pid: its session (Windows: its job) and what left it but was started in it. Read when asked.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "finished"
+          },
+          "message": "finished"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "terminal.processes",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Who is calling; a parent looking at its child has seen its news.",
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "description": "Who is calling; a parent looking at its child has seen its news.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProcessesResult"
         }
       }
     },

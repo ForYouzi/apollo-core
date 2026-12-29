@@ -2,6 +2,8 @@
 //! normal terminal ends. Inherited tokens find even detached descendants.
 //! A process that leaves the session and drops its environment escapes.
 
+#[cfg(windows)]
+use crate::platform::{environ, processes};
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
@@ -17,8 +19,7 @@ pub fn token() -> String {
 }
 
 /// The oldest a process carrying one of `tokens` can be (`now()`'s clock); 0
-/// when one has no stamp (made by an older apc).
-#[cfg(unix)]
+/// when one has no stamp (Windows).
 fn oldest(tokens: &[String]) -> u64 {
     let stamp = |t: &String| t.split_once('-').and_then(|(s, _)| s.parse::<u64>().ok());
     tokens.iter().map(stamp).min().flatten().unwrap_or(0)
@@ -62,11 +63,6 @@ fn now() -> u64 {
 #[cfg(windows)]
 pub fn sweep(_: &[String]) {}
 
-#[cfg(windows)]
-pub fn members(_: &[String]) -> Vec<i32> {
-    Vec::new()
-}
-
 /// Hang up, then terminate, then kill every process carrying one of
 /// `tokens`, looking again before each step (they may fork). Returns once none
 /// remain or KILL had its time.
@@ -102,7 +98,6 @@ pub fn sweep(tokens: &[String]) {
 /// environment holds `APC_SCOPE=<one of tokens>`, plus their descendants:
 /// macOS hides the environment of its own binaries (an agent's `/bin/bash`
 /// tool shell), but not their parents.
-#[cfg(unix)]
 pub fn members(tokens: &[String]) -> Vec<i32> {
     if tokens.is_empty() {
         return Vec::new();
@@ -148,9 +143,17 @@ fn processes() -> Vec<(i32, i32, u64)> {
         let started = fields.get(19).and_then(|t| t.parse().ok()).unwrap_or(u64::MAX); // field 22, in ticks
         (state != "Z" && state != "X").then_some((pid, ppid, started))
     };
-    let pids =
-        std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok());
-    pids.filter_map(stat).collect()
+    pids().into_iter().filter_map(stat).collect()
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn pids() -> Vec<i32> {
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse().ok())
+        .collect()
 }
 
 /// NUL-separated `KEY=value` entries; a zombie has none.
@@ -160,14 +163,20 @@ fn environ(pid: i32) -> Option<Vec<u8>> {
 }
 
 #[cfg(target_os = "macos")]
-fn processes() -> Vec<(i32, i32, u64)> {
+pub(crate) fn pids() -> Vec<i32> {
     let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     let mut pids = vec![0i32; n.max(0) as usize + 64];
     let size = (pids.len() * std::mem::size_of::<i32>()) as libc::c_int;
     let got = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
     pids.truncate(got.max(0) as usize);
-    pids.into_iter()
-        .filter(|&pid| pid > 0)
+    pids.retain(|&pid| pid > 0);
+    pids
+}
+
+#[cfg(target_os = "macos")]
+fn processes() -> Vec<(i32, i32, u64)> {
+    pids()
+        .into_iter()
         .filter_map(|pid| {
             let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
             let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;

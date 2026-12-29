@@ -109,6 +109,25 @@ API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API�
 
 已结束终端上的 `reason`：`exited`、`killed`、`server_stop`、`host_shutdown`、`holder_lost`、`stopped_by_restart`。存活的保留记录在等待新 shell 期间也可能带有 `reason: "signaled"`。`seq` 按顺序每条事件递增一。`heartbeat` 每 15 s 到达一次，携带当前 `seq`（当队列中没有发给你的事件时）。落后的订阅者会收到 `missed` 及一份新快照：丢弃 `seq` 不大于该快照的所有事件。`seq` 会随每个 core 进程重新计数；重连后需获取新的快照。
 
+## 进程
+
+`terminal.processes {terminal}` 列出一个存活终端的全部进程。它只在调用时读取，没有对应的事件。终端记录中的 `foreground` 只是前台程序的组长。
+
+```
+{"processes":[{"pid":812,"parent":640,"group":812,"foreground":false,"name":"zsh","argv0":"-zsh","argv":["-zsh"],"cwd":"/srv/app","started_ms":1767000000000}],"complete":true}
+```
+
+- 在 Unix 上，列出的是该终端会话中的进程，以及已离开会话但环境中仍带有其标记的进程和它们启动的进程。在 Windows 上，列出的是其作业中的进程，以及已离开作业但带有标记的进程。其他终端的进程绝不会列出。
+- macOS 会隐藏系统自带程序（`/bin/sh`、`/bin/sleep`）的环境。这类程序离开会话后，只有当启动它的带标记进程仍在运行时才会列出。
+- 拥有终端的进程组中，每个进程的 `foreground` 都为 true。Windows 没有进程组：`group` 会省略，只有位于前台的那一个程序的 `foreground` 为 true。
+- `argv` 包含全部参数，包括第一个参数和空参数。非 UTF-8 的字节会变为 U+FFFD。只有当第一个参数不只是可执行文件名时，才会有 `argv0`。
+- `command_line` 是 Windows 上的原始文本。Unix 没有此字段。
+- `started_ms` 与 `pid` 一起使用，可以区分某个进程和后来使用同一编号的进程。
+- 操作系统拒绝提供的内容会省略，例如其他账户的程序所在的目录。
+- 列表按 `pid` 排序，最多 512 个进程。如果还有更多进程，或者无法读取某个已列出进程的信息或前台信息，`complete` 为 false。
+
+已结束的终端会返回 `finished` 错误。对于另一台机器上的终端，由那台机器应答。core 不判断哪个进程是智能体。
+
 ## 文档
 
 `doc.get {name, on?}` 读取不透明的 JSON 及其版本号。未写入过的名称会返回 `{value: null, version: 0}`。`doc.set {name, value, version, on?}` 仅在版本号匹配时写入，并返回新版本号。过期的写入会以 `conflict` 类型失败，并在消息中附带当前版本号；重试前请重新读取。写入 null 会删除值但保留版本号，使旧的写入方无法在无人察觉的情况下重新创建它。

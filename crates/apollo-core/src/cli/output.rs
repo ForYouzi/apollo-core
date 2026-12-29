@@ -209,6 +209,35 @@ pub(super) fn command(t: &Value) -> String {
     argv.join(" ")
 }
 
+/// A terminal's processes, children under their parent: a filled dot is in front.
+pub(super) fn process_tree(r: &Value) -> String {
+    let word = |arg: &str| match arg.is_empty() || arg.contains(|c: char| c.is_whitespace() || c.is_control()) {
+        true => format!("{arg:?}"),
+        false => arg.into(),
+    };
+    let row = |p: &Value| {
+        let argv: Vec<String> =
+            p["argv"].as_array().into_iter().flatten().filter_map(Value::as_str).map(word).collect();
+        let command = if argv.is_empty() { word(p["name"].as_str().unwrap_or("?")) } else { argv.join(" ") };
+        picker::Item {
+            value: p["pid"].to_string(),
+            mark: if p["foreground"] == true { "\u{25cf}" } else { "\u{25cb}" }.into(),
+            head: p["pid"].to_string(),
+            rest: command.clone(),
+            short: command,
+            tail: String::new(),
+            parent: Some(p["parent"].to_string()),
+        }
+    };
+    let rows: Vec<picker::Item> = r["processes"].as_array().into_iter().flatten().map(row).collect();
+    let cols = if std::io::stdout().is_terminal() { crate::attach::window_size().0 as usize } else { usize::MAX };
+    let mut lines = picker::table(&rows, cols);
+    if r["complete"] == false {
+        lines.push("[apc] incomplete: there are more, or some could not be read".into());
+    }
+    lines.join("\n")
+}
+
 pub(super) fn table(r: &Value) -> String {
     let mut out = String::new();
     let cols = if std::io::stdout().is_terminal() { crate::attach::window_size().0 as usize } else { usize::MAX };

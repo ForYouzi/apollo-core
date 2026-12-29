@@ -862,25 +862,9 @@ fn job_kills_on_close() -> bool {
 }
 
 pub fn parent_pid() -> u32 {
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
-    unsafe {
-        let me = GetCurrentProcessId();
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snap == INVALID_HANDLE_VALUE {
-            return 0;
-        }
-        let snap = OwnedHandle::from_raw_handle(snap as RawHandle);
-        let mut entry: PROCESSENTRY32W = zeroed();
-        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-        let mut ok = Process32FirstW(snap.as_raw_handle() as HANDLE, &mut entry);
-        while ok != 0 {
-            if entry.th32ProcessID == me {
-                return entry.th32ParentProcessID;
-            }
-            ok = Process32NextW(snap.as_raw_handle() as HANDLE, &mut entry);
-        }
-        0
-    }
+    let me = std::process::id();
+    let found = super::windows_processes::snapshot().into_iter().find(|p| p.th32ProcessID == me);
+    found.map_or(0, |p| p.th32ParentProcessID)
 }
 
 pub fn exit_signal(_: &std::process::ExitStatus) -> Option<i32> {
