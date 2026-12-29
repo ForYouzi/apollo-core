@@ -42,6 +42,9 @@ pub struct Terminal {
     /// Its program is being ended by `terminal.park`: however it ends, the terminal waits.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) parking: bool,
+    /// Parked by the loss of its holder, which may have left programs: `reason` no longer says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) abandoned: bool,
     /// The record as it was before a `terminal.recover` whose program doesn't run yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
@@ -94,7 +97,7 @@ pub struct Terminal {
     /// Goes up when what was saved of its screen must never be shown any more (a clear, an unkeep).
     #[serde(default)]
     pub(crate) screen_epoch: u64,
-    /// The screen saved at a planned restart or a loss is still to be read: newer than all saved before.
+    /// The screen of a planned restart or a loss was saved: newer than any still being written.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) screen_kept: bool,
     /// How far its program's output had come when the screen was cleared: a core that has only
@@ -275,6 +278,11 @@ impl Terminal {
         true
     }
 
+    /// Its holder died without ending what it ran: whatever is left of that is ended when core starts.
+    pub(crate) fn leaves_programs(&self) -> bool {
+        self.abandoned || self.reason.as_deref().is_some_and(leaves_programs)
+    }
+
     pub(crate) fn program_lost(&self) -> bool {
         self.is_live() && self.pid.is_none() && self.reason.as_deref().is_some_and(|r| r != "spawn_pending")
     }
@@ -407,6 +415,7 @@ impl Registry {
                 recovery: new.recovery,
                 waiting: false,
                 parking: false,
+                abandoned: false,
                 before: None,
                 last_cwd: None,
                 restart_env: BTreeMap::new(),
@@ -576,9 +585,15 @@ impl Registry {
     }
 }
 
+/// Whether programs may outlive a terminal that ended for this reason only because nothing ended them.
+pub(crate) fn leaves_programs(reason: &str) -> bool {
+    matches!(reason, "holder_lost" | "stopped_by_restart")
+}
+
 /// The core's own bookkeeping in the record: saved with it, never shown.
 const PRIVATE: &[&str] = &[
     "parking",
+    "abandoned",
     "before",
     "sized",
     "cell",

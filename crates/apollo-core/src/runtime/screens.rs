@@ -49,7 +49,6 @@ pub(crate) struct Losing {
     mark: Mark,
     grid: (u16, u16),
     history: usize,
-    kept: bool,
 }
 
 impl Core {
@@ -165,7 +164,14 @@ impl Core {
         let valid = |st: &State| st.reg.terminals.get(&id).is_some_and(|t| mark(t) == capture.mark);
         let off = self.restores_screens() == Some(false);
         let published = written.and_then(|()| {
-            let publish = !off && valid(&self.lock());
+            let publish = !off && {
+                let st = self.lock();
+                // `last_saved` takes the final screen first: one from before this program goes, or this doesn't come.
+                if valid(&st) && !st.reg.terminals[&id].screen_kept {
+                    self.forget_saved_screen(id)?;
+                }
+                valid(&st)
+            };
             if publish { std::fs::rename(&tmp, &path) } else { std::fs::remove_file(&tmp) }.map(|()| publish)
         });
         match published {
@@ -234,15 +240,15 @@ impl Core {
             let t = &st.reg.terminals[&id];
             let size = t.grid(t.cols, t.rows);
             let (grid, history) = ((size.cols, size.rows), self.history_bytes(st, id));
-            Losing { id, mark: mark(t), grid, history, kept: t.screen_kept }
+            Losing { id, mark: mark(t), grid, history }
         };
         ids.iter().filter(|id| !st.screens.contains_key(id)).map(of).collect()
     }
 
     /// The last that is known of its screen, rebuilt for a new shell.
     pub(crate) fn lost_screen(&self, losing: &Losing) -> Lost {
-        let &Losing { id, mark, grid: (cols, rows), history, kept } = losing;
-        let Some((old, live)) = self.last_saved(id, mark, history, kept) else {
+        let &Losing { id, mark, grid: (cols, rows), history } = losing;
+        let Some((old, live)) = self.last_saved(id, mark, history) else {
             return Lost { mark, screen: None, live: false };
         };
         let mut screen = Screen::new(cols, rows, history);
@@ -250,13 +256,11 @@ impl Core {
         Lost { mark, screen: Some(screen), live }
     }
 
-    /// What the loss or a planned restart saved, if that is still to be read (`kept`), else what was
-    /// saved while it ran (then true); or the other if that can't be read.
-    pub(crate) fn last_saved(&self, id: u32, mark: Mark, history: usize, kept: bool) -> Option<(Screen, bool)> {
-        let mut files = [(self.snapshot_path(id), 0), (self.live_screen_path(id), size_of::<Mark>())];
-        if !kept {
-            files.reverse();
-        }
+    /// What the loss or a planned restart saved, or if that can't be read, what was saved while it ran
+    /// (then true). The first is never the older one, whatever the record says after a crash: nothing is
+    /// saved of a running program beside it.
+    pub(crate) fn last_saved(&self, id: u32, mark: Mark, history: usize) -> Option<(Screen, bool)> {
+        let files = [(self.snapshot_path(id), 0), (self.live_screen_path(id), size_of::<Mark>())];
         for (path, skip) in files {
             let is_live = skip > 0;
             let Ok(bytes) = std::fs::read(path) else { continue };
@@ -372,6 +376,32 @@ mod tests {
     }
 
     #[test]
+    fn the_final_screen_wins_also_if_the_crash_came_before_the_record_said_so() {
+        let (core, root) = restoring_core();
+        let id = kept(&core, "first");
+        save(&core, id);
+        prints(&core, id, " and last");
+        let before = core.lock().reg.terminals[&id].clone();
+        core.record_finish(&mut core.lock(), id, Exit { code: None, signal: None }, "holder_lost");
+        core.lock().reg.terminals.insert(id, before);
+        assert_eq!(lost(&core, id).as_deref(), Some("first and last"));
+        end(core, root);
+    }
+
+    #[test]
+    fn no_screen_is_saved_beside_an_older_final_one_that_cannot_be_removed() {
+        let (core, root) = restoring_core();
+        let id = kept(&core, "new");
+        std::fs::create_dir(core.snapshot_path(id)).unwrap();
+        core.save_live_screen(id).unwrap();
+        assert_eq!(files(&core), 1, "the older one would win");
+        std::fs::remove_dir(core.snapshot_path(id)).unwrap();
+        save(&core, id);
+        assert_eq!(lost(&core, id).as_deref(), Some("new"), "the next round tries again");
+        end(core, root);
+    }
+
+    #[test]
     fn a_screen_that_became_invalid_never_comes_back_not_even_from_a_late_write_or_an_undone_removal() {
         let (core, root) = restoring_core();
         let id = kept(&core, "secret");
@@ -446,7 +476,7 @@ mod tests {
     }
 
     fn shown(core: &Core, id: u32) -> String {
-        core.with_screen(&core.lock(), id, |screen| screen.plain_text()).unwrap_or_default()
+        core.with_screen(&core.lock(), id, |screen, _| screen.plain_text()).unwrap_or_default()
     }
 
     #[tokio::test]

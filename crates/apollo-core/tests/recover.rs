@@ -263,6 +263,8 @@ fn what_a_power_loss_leaves_of_a_screen_stays_until_a_recovered_program_runs() {
     wait_until("its screen is saved", || saved().contains("old-text"));
     crash(&s);
     assert!(text(&s, &t).contains("old-text"), "it can be read while it waits");
+    let read = ok(&s, "terminal.read", json!({"terminal": t}));
+    assert_eq!(read["complete"], false, "it may have printed more since: {read}");
     fails(&s, "terminal.recover", json!({"terminal": t, "argv": ["no-such-program"], "screen": false}));
     assert!(text(&s, &t).contains("old-text"));
     let argv = json!(["sh", "-c", "echo new-text; exec sleep 300"]);
@@ -273,8 +275,7 @@ fn what_a_power_loss_leaves_of_a_screen_stays_until_a_recovered_program_runs() {
     crash(&s);
     assert!(text(&s, &t).contains("old-text"));
     ok(&s, "terminal.recover", json!({"terminal": t, "argv": argv, "screen": false}));
-    assert!(!saved().contains("old-text"));
-    wait_until("the new one", || saved().contains("new-text"));
+    wait_until("only the new one", || saved().contains("new-text") && !saved().contains("old-text"));
     crash(&s);
     assert!(!text(&s, &t).contains("old-text"), "what was left out never comes back");
 }
@@ -571,22 +572,56 @@ fn one_that_already_lost_its_program_is_parked_too() {
 #[test]
 fn parking_leaves_a_program_alone_that_was_recovered_before_the_last_one_ended() {
     let s = started("");
-    let quick = kept(&s, "manual", json!({}));
-    let stubborn = json!(["sh", "-c", "trap '' HUP TERM; echo old-text; while :; do sleep 0.02; done"]);
-    let slow = kept(&s, "manual", json!({"argv": stubborn}));
-    let mut events = s.connect();
-    events.call(1, "events.subscribe", json!({"terminal": quick}));
     let hurt = s.root.join("hurt");
     let new = format!("trap 'touch {}' HUP TERM; echo ready; while :; do sleep 0.02; done", hurt.display());
-    std::thread::scope(|scope| {
-        let parking = scope.spawn(|| ok(&s, "terminal.park", json!({"terminals": [quick, slow]})));
-        next_event(&mut events, |e| e["params"]["type"] == "lost");
-        ok(&s, "terminal.recover", json!({"terminal": quick, "argv": ["sh", "-c", new]}));
-        wait_until("its traps are set", || text(&s, &quick).contains("ready"));
-        let parked = parking.join().unwrap();
-        assert_eq!(parked["terminals"][1]["waiting"], true, "{parked}");
+    let stubborn = json!(["sh", "-c", "trap '' HUP TERM; echo old-text; while :; do sleep 0.02; done"]);
+    // It says something only if the other one is still to be ended when the new one is ready: about
+    // a second. A machine too slow for that now gets another try.
+    let in_time = (0..20).any(|_| {
+        let (quick, slow) = (kept(&s, "manual", json!({})), kept(&s, "manual", json!({"argv": stubborn})));
+        let mut events = s.connect();
+        events.call(1, "events.subscribe", json!({"terminal": quick}));
+        let in_time = std::thread::scope(|scope| {
+            let parking = scope.spawn(|| ok(&s, "terminal.park", json!({"terminals": [quick, slow]})));
+            next_event(&mut events, |e| e["params"]["type"] == "lost");
+            ok(&s, "terminal.recover", json!({"terminal": quick, "argv": ["sh", "-c", new]}));
+            wait_until("its traps are set", || text(&s, &quick).contains("ready"));
+            let in_time = pid(&s, &slow).is_some();
+            let parked = parking.join().unwrap();
+            assert_eq!(parked["terminals"][1]["waiting"], true, "{parked}");
+            in_time
+        });
+        assert!(pid(&s, &quick).is_some() && !hurt.exists());
+        in_time
     });
-    assert!(pid(&s, &quick).is_some() && !hurt.exists());
+    assert!(in_time, "the other one never outlived the start of the new one");
+}
+
+#[test]
+fn a_crash_while_parking_leaves_no_program_that_would_not_end() {
+    let s = started("");
+    // Python: macOS hides the environment of its own programs, by which a lost one is found.
+    let asked = s.root.join("asked");
+    let program = format!(
+        "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n\
+         signal.signal(signal.SIGHUP, lambda *_: open({asked:?}, 'w').close())\n\
+         print('old-text', flush=True)\nfor _ in range(3000): time.sleep(0.02)"
+    );
+    let t = kept(&s, "manual", json!({"argv": ["python3", "-c", program]}));
+    let status = s.json(&["server", "status"]);
+    let was = pid(&s, &t).unwrap();
+    let mut conn = s.connect();
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "terminal.park", "params": {"terminals": [t]}});
+    writeln!(conn.writer, "{request}").unwrap();
+    wait_until("it is asked to end", || asked.exists());
+    signal(status["pid"].as_i64().unwrap(), libc::SIGKILL);
+    signal(status["holder"]["pid"].as_i64().unwrap(), libc::SIGKILL);
+    wait_until("core gone", || !s.connect_ok());
+
+    let r = get(&s, &t);
+    assert_eq!((&r["waiting"], &r["reason"]), (&json!(true), &json!("parked")), "{r}");
+    ok(&s, "terminal.recover", json!({"terminal": t}));
+    assert!(!pid_alive(was), "it ends before another starts");
 }
 
 #[test]
@@ -714,17 +749,18 @@ fn recovery_works_for_terminals_on_another_machine() {
     resumed(&s, &t);
     assert!(text(&rohan, there).contains("old-text"), "that machine's setting decides");
     assert_eq!(fails(&s, "terminal.recover", json!({"terminal": t}))["kind"], "refused");
-    let r = s.json(&["keep", &auto, "--recovery", "manual"]);
+    let changed = kept(&s, "auto", json!({"on": "rohan"}));
+    ok(&s, "terminal.park", json!({"terminals": [changed]}));
+    let r = s.json(&["keep", &changed, "--recovery", "manual"]);
     assert_eq!((&r["recovery"], &r["waiting"]), (&json!("manual"), &json!(true)));
 
-    // Core there stops and starts, and one more there shows that it brought back what it brings back.
-    let other = kept(&s, "auto", json!({"on": "rohan"}));
-    let was = pid(&rohan, other.strip_prefix("rohan/").unwrap());
+    // Core there stops and starts: only then the parked automatic one comes back.
+    assert_eq!(get(&s, &auto)["waiting"], true);
     rohan.json(&["server", "stop"]);
-    let back = || pid(&rohan, other.strip_prefix("rohan/").unwrap());
-    wait_until("the automatic one there", || back().is_some_and(|now| Some(now) != was));
+    wait_until("the automatic one there", || pid(&rohan, auto.strip_prefix("rohan/").unwrap()).is_some());
     wait_until("the line", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
-    assert_eq!((&get(&s, &t)["waiting"], &get(&s, &auto)["waiting"]), (&json!(true), &json!(true)));
+    wait_until("this core knows", || get(&s, &auto)["waiting"] == false);
+    assert_eq!((&get(&s, &t)["waiting"], &get(&s, &changed)["waiting"]), (&json!(true), &json!(true)));
     let (argv, starts) = counted(&rohan);
     let recover = json!({"terminal": t, "argv": argv});
     let answers: Vec<Value> = std::thread::scope(|scope| {

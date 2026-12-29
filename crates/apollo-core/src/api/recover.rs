@@ -155,7 +155,13 @@ pub(super) async fn terminal_recover(core: Ctx<'_>, p: RecoverParams) -> Result<
         (Some(line), argv) if argv.is_empty() => Some(crate::platform::shell_line(&line)),
         _ => return Err(RpcError::invalid_params("give argv or line, not both")),
     };
-    waits(&core.lock(), id)?;
+    // Every start gives the terminal a new scope: with another one than now, somebody else's program
+    // came and went meanwhile, and what it waits for is no longer what this caller saw.
+    let scope = {
+        let st = core.lock();
+        waits(&st, id)?;
+        st.reg.terminals[&id].scope.clone()
+    };
     if let Some(cwd) = p.cwd.clone() {
         if !std::path::Path::new(&cwd).is_absolute() {
             return Err(RpcError::invalid_params(format!("cwd must be an absolute path, not {cwd:?}")));
@@ -192,6 +198,10 @@ pub(super) async fn terminal_recover(core: Ctx<'_>, p: RecoverParams) -> Result<
             return Err(RpcError::new("unavailable", why, "nothing was started; try again in a moment"));
         }
         waits(&st, id)?;
+        if st.reg.terminals[&id].scope != scope {
+            let message = format!("{} was started by another call meanwhile", crate::terminals::address(id));
+            return Err(RpcError::new("refused", message, "it waits again; look at it before starting it once more"));
+        }
         if !core.claim(&mut st, id, &usual, lost, Some(by_hand)) {
             return Err(no_holder("it disconnected"));
         }
@@ -303,6 +313,92 @@ mod tests {
         assert_eq!((was.keep, was.die_with_parent), (false, true), "nothing changed");
         core.lock().killing.clear();
         assert_eq!(keep(json!({"terminal": t, "outlive_parent": true})).await.unwrap()["die_with_parent"], false);
+        drop(core);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A manual terminal without a program, and a holder that never answers.
+    fn waiting() -> (std::sync::Arc<crate::runtime::Core>, std::path::PathBuf, u32) {
+        let (core, root) = crate::runtime::tests::test_core();
+        std::fs::write(&core.paths.config, "shell = ['/bin/sh']\nrestore_screen = true").unwrap();
+        let id = {
+            let mut st = core.lock();
+            st.holders.push(crate::runtime::Link::fake("fake").0);
+            let argv = vec!["sh".into()];
+            let id =
+                st.reg.create(NewTerminal { argv, keep: true, cols: 80, rows: 24, ..Default::default() }, 0).unwrap();
+            let t = st.reg.terminals.get_mut(&id).unwrap();
+            (t.recovery, t.waiting, t.reason) = (Recovery::Manual, true, Some("holder_lost".into()));
+            id
+        };
+        (core, root, id)
+    }
+
+    fn ends(core: &crate::runtime::Core, id: u32, reason: &str) {
+        core.record_finish(&mut core.lock(), id, proto::Exit { code: None, signal: None }, reason);
+    }
+
+    #[tokio::test]
+    async fn a_recovery_does_not_start_a_second_program_when_another_ones_came_and_went_meanwhile() {
+        let (core, root, id) = waiting();
+        let call = Call { core: &core, conn: None, peer: None, plain: None, can_wait: false };
+        core.sweeps.store(1, Ordering::SeqCst); // the first is held up
+        let first = dispatch(&call, "terminal.recover", json!({"terminal": crate::terminals::address(id)}));
+        let second = async {
+            tokio::task::yield_now().await;
+            let usual = Usual { shell: &["sh".into()], env: &Default::default(), restore_screen: false };
+            let by_hand = ByHand { argv: None, cwd: None, env: Default::default() };
+            assert!(core.claim(&mut core.lock(), id, &usual, None, Some(by_hand)));
+            core.spawn_result(&mut core.lock(), "fake", id, Ok(1));
+            ends(&core, id, "signaled");
+            assert!(core.lock().reg.terminals[&id].waiting);
+            core.sweeps.store(0, Ordering::SeqCst);
+        };
+        let (first, ()) = tokio::join!(first, second);
+        let error = first.unwrap_err();
+        assert_eq!(error.kind, "refused", "{}", error.message);
+        assert!(core.lock().reg.terminals[&id].waiting);
+        drop(core);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn what_a_parked_terminal_may_have_left_is_known_until_it_has_a_program_again() {
+        let (core, root, id) = waiting();
+        let park = |reason| {
+            core.lock().reg.terminals.get_mut(&id).unwrap().parking = true;
+            ends(&core, id, reason);
+            let st = core.lock();
+            assert_eq!(st.reg.terminals[&id].reason.as_deref(), Some("parked"));
+            st.reg.terminals[&id].leaves_programs()
+        };
+        assert!(park("parked"), "its holder was lost before that");
+        assert!(park("parked"), "and once more");
+        let usual = Usual { shell: &["sh".into()], env: &Default::default(), restore_screen: false };
+        assert!(core.claim(&mut core.lock(), id, &usual, None, None));
+        assert!(!park("exited"), "as after any normal end, what left the terminal may stay");
+        drop(core);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_read_is_complete_only_with_the_screen_saved_at_the_end() {
+        let (core, root, id) = waiting();
+        let call = Call { core: &core, conn: None, peer: None, plain: None, can_wait: false };
+        let read = || dispatch(&call, "terminal.read", json!({"terminal": crate::terminals::address(id)}));
+        let screen = |text: &str| {
+            let mut screen = ghostty_vt::Terminal::new(80, 24, 0);
+            screen.write(text.as_bytes());
+            screen
+        };
+        // Built for a start that failed: maybe out of a file saved while the program ran.
+        core.lock().screens.insert(id, screen("tried"));
+        let r = read().await.unwrap();
+        assert_eq!((&r["text"], &r["complete"]), (&json!("tried"), &json!(false)));
+        core.lock().reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
+        assert_eq!(read().await.unwrap()["complete"], true, "of a program that runs");
+        ends(&core, id, "holder_lost");
+        assert_eq!(read().await.unwrap()["complete"], true);
         drop(core);
         std::fs::remove_dir_all(root).unwrap();
     }

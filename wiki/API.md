@@ -591,8 +591,9 @@ A client that restores terminals by its own rules takes over from core:
   waits. Its record has `waiting: true`, no `pid`, and still its name, labels,
   screen and resume command. No process belongs to it. It waits on after a restart
   of core. Nothing but `terminal.recover` starts it.
-- While it waits, `terminal.read` shows its last screen. Send, keys, attach and
-  the like answer `unavailable`: "waits for terminal.recover". A wait ends at
+- While it waits, `terminal.read` shows its last screen. `complete` is false when
+  that was saved while the program ran, as after a power loss: the end may be missing.
+  Send, keys, attach and the like answer `unavailable`: "waits for terminal.recover". A wait ends at
   once. Kill and `terminal.rm` end the waiting.
 - `recovery: "auto"` for one that waits lets core start it now, except after
   `terminal.park`.
@@ -610,7 +611,8 @@ terminal and returns its record once the program runs.
 - When `cwd` isn't there, it fails with `spawn_failed` and `data.cause: "no_folder"`.
   After that and every other `spawn_failed` the terminal waits on, unchanged.
 - One at a time: a call for a terminal that has a program, is being started, or
-  is started by core is `refused`. Two calls never start two programs. If a crash
+  is started by core is `refused`, and so is one during which another call started it,
+  even if that program has ended again. Two calls never start two programs. If a crash
   comes between, the terminal has that program or waits again.
 - When the holder doesn't answer in time, the error has `data.started: "unknown"`.
   The terminal is then not waiting until the holder says what happened.
