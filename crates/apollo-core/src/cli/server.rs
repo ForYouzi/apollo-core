@@ -365,19 +365,7 @@ pub(super) fn restart(paths: &Paths, fresh: bool) -> Result<bool, RpcError> {
         }
         return Ok(false);
     };
-    let params = if fresh {
-        let hello = client::call(&stream, "hello", json!({}))?;
-        if !hello["features"].as_array().is_some_and(|f| f.contains(&json!("restart_environment"))) {
-            return Err(RpcError::new(
-                "refused",
-                "--fresh needs a newer running core",
-                "run apc update, then retry apc server restart --fresh",
-            ));
-        }
-        json!({"environment": environment})
-    } else {
-        json!({})
-    };
+    let params = if fresh { json!({"environment": environment}) } else { json!({}) };
     client::call(&stream, "server.restart", params)?;
     wait_closed(&stream);
     Ok(true)

@@ -58,12 +58,12 @@ async fn relay_403_parks_across_reload_even_with_a_fresh_cloud_ticket() {
 }
 
 #[tokio::test]
-async fn renewal_checks_home_coverage_and_prioritizes_cut_over_legacy() {
+async fn renewal_checks_home_coverage_and_prioritizes_cut() {
     for (status, count, backup, expected) in [
         (200, 1, 200, renewal::Decision::Covered),
         (200, 0, 200, renewal::Decision::Retry),
         (200, 1, 503, renewal::Decision::Retry),
-        (200, 1, 404, renewal::Decision::Reload),
+        (200, 1, 404, renewal::Decision::Retry),
         (404, 0, 403, renewal::Decision::Cut),
     ] {
         let clients = [relay(status, count).await, relay(backup, 0).await];

@@ -141,7 +141,7 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
                 conn.with(|out| out.close(here, b""));
                 return Err(disconnected(&m.name));
             }
-            conn.outbox().set_relayed(here, true);
+            conn.outbox().set_relayed(here);
             st.relayed.insert((conn_key(conn), here), viewer);
             drop(st);
             r["channel"] = here.into();

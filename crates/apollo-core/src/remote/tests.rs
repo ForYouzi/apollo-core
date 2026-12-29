@@ -204,7 +204,7 @@ async fn automatic_input_survives_a_relays_reconnect() {
     let conn = Arc::new(Conn::default());
     conn.with(|out| out.open(7));
     let (old_frames, mut old_rx) = mpsc::unbounded_channel();
-    conn.outbox().set_relayed(7, true);
+    conn.outbox().set_relayed(7);
     core.lock().relayed.insert(
         (conn_key(&conn), 7),
         Relayed {
@@ -247,7 +247,7 @@ async fn detaching_a_relay_drops_output_waiting_for_credit() {
     let conn = Arc::new(Conn::default());
     conn.with(|out| {
         out.open(7);
-        out.set_relayed(7, true);
+        out.set_relayed(7);
         assert!(out.data(7, &vec![b'x'; wire::WINDOW + 1]));
         while out.next_frame().is_some() {}
         assert_eq!(out.queued(7), 1);
@@ -304,7 +304,7 @@ async fn reattach_applies_missed_sizes_without_replaying_delivered_activity() {
     {
         conn.with(|out| {
             out.open(ch);
-            out.set_relayed(ch, true);
+            out.set_relayed(ch);
         });
         core.lock().relayed.insert(
             (conn_key(&conn), ch),
@@ -450,7 +450,7 @@ async fn a_new_attachment_replaces_what_the_old_one_left_queued() {
     let (mut line, _) = new_line();
     conn.with(|out| {
         out.open(7);
-        out.set_relayed(7, true);
+        out.set_relayed(7);
     });
     core.lock().relayed.insert(
         (conn_key(&conn), 7),
@@ -690,7 +690,7 @@ fn frames_on_a_local_channel_do_not_wait_for_the_state_lock_when_another_channel
     let conn = Arc::new(Conn::default());
     conn.with(|out| {
         out.open(1);
-        out.set_relayed(1, true);
+        out.set_relayed(1);
         out.open(2);
     });
     // Stands in for output being parsed.

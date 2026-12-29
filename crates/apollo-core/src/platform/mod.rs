@@ -597,7 +597,6 @@ pub fn random_hex() -> String {
 /// Windows holder maps them onto its own means).
 pub mod signal {
     pub const HUP: i32 = 1;
-    pub const INT: i32 = 2;
     pub const KILL: i32 = 9;
     pub const TERM: i32 = 15;
 }

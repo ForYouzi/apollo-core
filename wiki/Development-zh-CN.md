@@ -27,7 +27,7 @@ just check
 just docs-check
 ```
 
-- `just check` 运行格式检查、cargo-deny、clippy 和全部测试。在 Windows 上，`just test` 会先拉取固定版本的 ConPTY。
+- `just check` 运行格式检查、cargo-deny、clippy、未使用代码检查和全部测试。在 Windows 上，`just test` 会先拉取固定版本的 ConPTY。
 - `just docs-check` 会将[命令参考](Commands-zh-CN)及 wiki 中的每条命令与构建出的程序进行比对，并检查 wiki 的页面、语言和链接。`just docs` 用于生成命令参考和导航。
 - 修改方法、参数或返回值后，运行：`APC_UPDATE_SCHEMA=1 cargo test -p apollo-core --test m0`。
 - 变更依赖后，运行：`just notices`（仅 Unix，需要 `jq`）。`apc --licenses` 和每个压缩包都会包含这些许可文本。

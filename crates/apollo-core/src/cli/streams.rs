@@ -69,11 +69,7 @@ async fn upgrade(
         if let Some(e) = reply.get("error") {
             return Err(io::Error::other(RpcError::from_json(e)));
         }
-        if id == 1 {
-            if !stream::supports(&reply["result"]) {
-                return Err(io::Error::other("update the local Core for network streams"));
-            }
-        } else if reply["result"]["ready"] == true {
+        if id == 2 && reply["result"]["ready"] == true {
             return Ok((read, write, reply["result"].clone()));
         }
     }

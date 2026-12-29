@@ -4,7 +4,7 @@ use super::windows::{check, wide};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io;
 use std::mem::{size_of, zeroed};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::{Path, PathBuf};
@@ -373,14 +373,9 @@ impl Pty {
         super::windows_foreground::job_pids(self.job.as_raw_handle() as HANDLE)
     }
 
-    /// Ctrl+C through the console for an interrupt; anything harder ends the
-    /// whole job (Windows has no hangup or terminate to ask with).
-    pub fn signal(&self, _pid: u32, signal: i32) {
-        if signal == super::signal::INT {
-            let _ = (&self.input).write_all(b"\x03");
-        } else {
-            unsafe { TerminateJobObject(self.job.as_raw_handle() as HANDLE, 1) };
-        }
+    /// Ends the whole job, whatever the signal: Windows has no hangup or terminate to ask with.
+    pub fn signal(&self, _pid: u32, _signal: i32) {
+        unsafe { TerminateJobObject(self.job.as_raw_handle() as HANDLE, 1) };
     }
 
     pub fn hang_up(&self, _pid: u32, still_open: bool) {

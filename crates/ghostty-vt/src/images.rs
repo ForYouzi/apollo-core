@@ -93,6 +93,7 @@ pub struct Image<'a> {
     /// Bits per pixel: 24 is RGB, 32 is RGBA.
     pub depth: u8,
     pub data: &'a [u8],
+    #[allow(dead_code)] // tests look through it
     pub placements: Vec<Placement>,
 }
 
@@ -116,6 +117,7 @@ pub struct Placement {
 
 impl Terminal {
     /// The images on one of the two screens and in its history, oldest first.
+    #[allow(dead_code)] // tests look through it
     pub fn images(&self, alternate: bool) -> Vec<Image<'_>> {
         let images = self.kept_images(alternate).into_iter().map(|(mut image, kept)| {
             // One that hangs on placeholder text has no place that could be told.

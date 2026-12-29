@@ -583,7 +583,6 @@ impl HttpClient {
         match res.status {
             StatusCode::OK => Ok(decode_json::<Coverage>(&res.body)?.covered),
             StatusCode::FORBIDDEN => Err(ClientError::Cut("relay denied renewal".into())),
-            StatusCode::NOT_FOUND => Err(ClientError::NotFound("relay does not support renewal".into())),
             status => Err(ClientError::Status(status.as_u16(), "relay renewal failed".into())),
         }
     }

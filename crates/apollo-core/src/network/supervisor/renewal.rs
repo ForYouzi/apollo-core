@@ -52,7 +52,6 @@ pub(super) async fn post_all(
         posts.spawn(async move { (url, client.renew_ticket(&token).await) });
     }
     let mut covered = BTreeSet::new();
-    let mut legacy = false;
     let mut transient = false;
     while let Some(result) = posts.join_next().await {
         match result {
@@ -62,14 +61,11 @@ pub(super) async fn post_all(
                 }
             }
             Ok((_, Err(ClientError::Cut(_)))) => return Decision::Cut,
-            Ok((_, Err(ClientError::NotFound(_)))) => legacy = true,
             _ => transient = true,
         }
     }
     let homes = connected_homes();
-    if legacy {
-        Decision::Reload
-    } else if transient || homes.is_empty() || !homes.iter().all(|url| covered.contains(url)) {
+    if transient || homes.is_empty() || !homes.iter().all(|url| covered.contains(url)) {
         Decision::Retry
     } else {
         Decision::Covered

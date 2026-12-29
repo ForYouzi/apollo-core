@@ -15,10 +15,6 @@ pub const MAX: usize = 32 * 1024;
 pub const SETUP: Duration = Duration::from_secs(10);
 const LINE: usize = 65536;
 
-pub fn supports(hello: &Value) -> bool {
-    hello["features"].as_array().is_some_and(|fs| fs.iter().any(|f| f == FEATURE))
-}
-
 pub async fn header(read: &mut (impl AsyncBufRead + Unpin), limit: Duration) -> io::Result<Value> {
     let mut bytes = Vec::new();
     tokio::time::timeout(limit, read.take(LINE as u64).read_until(b'\n', &mut bytes)).await??;

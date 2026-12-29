@@ -58,7 +58,6 @@ fn parse_on_off(s: &str) -> Result<bool, String> {
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct MachineAccessParams {
     /// Network device name or key prefix.
-    #[serde(alias = "member")]
     pub machine: String,
     /// Who may connect to this device: everyone, nobody, or comma-separated names/keys.
     #[arg(long)]
@@ -85,7 +84,6 @@ pub struct MachineAccessParams {
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct MachineBlockParams {
     /// Network device name or key prefix.
-    #[serde(alias = "member")]
     pub machine: String,
     /// Allow this device again under the network's access rules.
     #[serde(default)]
@@ -177,11 +175,14 @@ pub struct HelloParams {
     pub framed: bool,
     /// Another core dialing in: who it is. Its terminals may then be parents
     /// of terminals here, and hear from them.
+    #[allow(dead_code)] // read before it is parsed
     pub core: Option<CoreInfo>,
     /// What that core calls this one (`rohan`), so news about `t7` reaches it as `rohan/t7`.
+    #[allow(dead_code)] // read before it is parsed
     pub calls_you: Option<String>,
     /// Features supported by a core dialing in.
     #[serde(default)]
+    #[allow(dead_code)] // read before it is parsed
     pub features: Vec<String>,
 }
 
@@ -263,6 +264,7 @@ pub struct DocGetParams {
     /// Document name: 1-128 of a-z 0-9 - _ . starting with a letter or digit.
     pub name: String,
     /// Another machine; omitted for this core.
+    #[allow(dead_code)] // read before it is parsed
     pub on: Option<String>,
 }
 
@@ -273,6 +275,7 @@ pub struct DocSetParams {
     pub value: serde_json::Value,
     /// Current version from doc.get; zero for a name never written.
     pub version: u64,
+    #[allow(dead_code)] // read before it is parsed
     pub on: Option<String>,
     /// Keep it only in this core's memory, for its own clients: never on disk, gone when the core
     /// stops or restarts. A name is either saved or ephemeral.
@@ -288,6 +291,7 @@ pub struct DocListParams {
     /// Only names that start with this.
     pub prefix: Option<String>,
     /// Another machine; omitted for this core.
+    #[allow(dead_code)] // read before it is parsed
     pub on: Option<String>,
 }
 
@@ -1242,8 +1246,8 @@ pub struct MachineAddParams {
     /// Hide from interactive pickers and client sidebars (e.g. short-lived
     /// sandboxes). apc treats it like any other machine; remove it with
     /// `apc machine rm`.
-    #[arg(long = "hidden", alias = "temp")]
-    #[serde(default, alias = "hidden")]
+    #[arg(long = "hidden")]
+    #[serde(default)]
     pub temporary: bool,
     /// Copy this apc there when it has none or one too old, without asking
     /// (for scripts; in a terminal you are asked).

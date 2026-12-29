@@ -190,12 +190,12 @@ fn the_primary_screens_pen_margins_and_charset_stay_out_of_the_alternate_replay(
     let mut viewer = Terminal::new(30, 6, 1 << 20);
     viewer.write(&source.paint(0));
     assert_eq!(viewer.screen_rows(), source.screen_rows());
-    assert_eq!(viewer.format(ffi::FORMAT_VT, None, false), source.format(ffi::FORMAT_VT, None, false));
+    assert_eq!(viewer.format(ffi::FORMAT_VT), source.format(ffi::FORMAT_VT));
     for t in [&mut source, &mut viewer] {
         t.write(b"\x1b[?1049lx\r\ny\r\nz");
     }
     assert_eq!(viewer.screen_rows(), source.screen_rows());
-    assert_eq!(viewer.format(ffi::FORMAT_VT, None, false), source.format(ffi::FORMAT_VT, None, false));
+    assert_eq!(viewer.format(ffi::FORMAT_VT), source.format(ffi::FORMAT_VT));
 }
 
 #[test]
@@ -434,7 +434,7 @@ fn clear_keeps_the_cursors_whole_line_and_everything_that_is_not_text() {
     assert!(t.dec_mode(2004));
     t.write(b"\x1b[6nX");
     assert_eq!(t.take_responses(), b"\x1b[2;4R");
-    assert!(String::from_utf8_lossy(&t.format(ffi::FORMAT_VT, None, false)).contains("\x1b[48;5;2mX"), "its color");
+    assert!(String::from_utf8_lossy(&t.format(ffi::FORMAT_VT)).contains("\x1b[48;5;2mX"), "its color");
     // The region is still set: a line feed on its last row scrolls inside it.
     t.write(b"\x1b[7;1H\n\n\x1b[8;1Hlast");
     assert!(t.screen_rows()[0].starts_with("$ abcdefgh") && t.screen_rows()[7].starts_with("last"));

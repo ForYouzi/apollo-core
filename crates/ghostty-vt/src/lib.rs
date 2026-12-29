@@ -681,6 +681,7 @@ impl Terminal {
     }
 
     /// The visible screen as rows, each padded to the screen width.
+    #[allow(dead_code)] // tests look through it
     pub fn screen_rows(&self) -> Vec<String> {
         self.rows().into_iter().map(|row| row.text).collect()
     }
@@ -870,7 +871,7 @@ impl Terminal {
 
     /// The active screen and its scrollback as plain text, soft wraps joined.
     pub fn plain_text(&self) -> String {
-        String::from_utf8_lossy(&self.format(ffi::FORMAT_PLAIN, None, false)).into_owned()
+        String::from_utf8_lossy(&self.format(ffi::FORMAT_PLAIN)).into_owned()
     }
 
     /// The same, each row as it is on the screen, without the space at its end.
@@ -896,8 +897,8 @@ impl Terminal {
         bar.total.saturating_sub(self.size().1 as u64) as u32
     }
 
-    fn format(&self, emit: i32, selection: Option<&ffi::Selection>, extras: bool) -> Vec<u8> {
-        self.format_with(emit, selection, extras, emit == ffi::FORMAT_PLAIN)
+    fn format(&self, emit: i32) -> Vec<u8> {
+        self.format_with(emit, None, false, emit == ffi::FORMAT_PLAIN)
     }
 
     /// `joined`: soft-wrapped lines joined and trailing space trimmed.
@@ -961,11 +962,13 @@ impl Terminal {
     /// Bytes that repaint this terminal on a fresh viewer: up to `history`
     /// scrollback lines (main screen only), then the screen with its modes,
     /// cursor and title.
+    #[allow(dead_code)] // tests look through it
     pub fn paint(&self, history: usize) -> Vec<u8> {
         self.paint_with_reflow(history, false)
     }
 
     /// Preserve soft wraps for a viewer that paints at the source grid.
+    #[allow(dead_code)] // tests look through it
     pub fn paint_with_reflow(&self, history: usize, reflow: bool) -> Vec<u8> {
         self.paint_over(history, reflow, [&[], &[]])
     }
@@ -1077,7 +1080,7 @@ impl Terminal {
             out = primary.replay();
             out.extend(b"\x1b[0m\r\n");
         }
-        out.extend(self.format(ffi::FORMAT_VT, None, false));
+        out.extend(self.format(ffi::FORMAT_VT));
         while out.last().is_some_and(|b| b" \r\n".contains(b)) {
             out.pop();
         }

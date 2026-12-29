@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 /// The `LANG` to add when `env` sets no locale. `system`: the system's
 /// `<language>_<region>`; `exists`: whether this machine has a locale.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn missing_lang(
     env: &BTreeMap<String, String>,
     system: Option<String>,

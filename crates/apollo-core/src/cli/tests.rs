@@ -164,6 +164,95 @@ fn get_keeps_an_unsent_first_message_visible_to_people() {
 }
 
 #[test]
+fn help_and_manual_name_every_command() {
+    let names =
+        |text: &str, name: &str| text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(|word| word == name);
+    let for_people = ["events", "connect", "server", "schema", "update"];
+    let all = Cli::command();
+    for name in all.get_subcommands().filter(|c| !c.is_hide_set()).map(|c| c.get_name()) {
+        assert!(names(HELP, name), "help misses `{name}`");
+        assert!(for_people.contains(&name) || names(SKILL, name), "skill misses `{name}`");
+    }
+}
+
+/// Which API method each command calls. Methods missing here are API-only.
+const COMMANDS: &[(&str, &str)] = &[
+    ("run", "terminal.run"),
+    ("ls", "terminal.list"),
+    ("get", "terminal.get"),
+    ("ps", "terminal.processes"),
+    ("kill", "terminal.kill"),
+    ("rm", "terminal.rm"),
+    ("label", "terminal.label"),
+    ("keep", "terminal.keep"),
+    ("recover", "terminal.recover"),
+    ("send", "terminal.send"),
+    ("wait", "terminal.wait"),
+    ("keys", "terminal.keys"),
+    ("interrupt", "terminal.interrupt"),
+    ("report", "terminal.report"),
+    ("attach", "terminal.attach"),
+    ("read", "terminal.read"),
+    ("clear", "terminal.clear"),
+    ("put", "terminal.put"),
+    ("exec", "machine.exec"),
+    ("stream", "stream.open"),
+    ("forward", "stream.check"),
+    ("forward", "stream.open"),
+    ("file read", "file.read"),
+    ("file write", "file.write"),
+    ("file edit", "file.edit"),
+    ("file ls", "file.list"),
+    ("file stat", "file.stat"),
+    ("events", "events.subscribe"),
+    ("emit", "events.emit"),
+    ("templates", "templates.list"),
+    ("schema", "rpc.discover"),
+    ("server start", "server.status"),
+    ("server status", "server.status"),
+    ("server ls", "server.status"),
+    ("server rm", "server.status"),
+    ("server stop", "server.stop"),
+    ("server restart", "server.restart"),
+    ("invite", "network.invite.create"),
+    ("invite", "network.invite.list"),
+    ("invite", "network.invite.cancel"),
+    ("network login start", "network.login.start"),
+    ("network login wait", "network.login.wait"),
+    ("network login cancel", "network.login.cancel"),
+    ("network status", "network.status"),
+    ("network leave", "network.leave"),
+    ("network relays", "network.relays"),
+    ("machine add", "machine.add"),
+    ("machine ls", "machine.list"),
+    ("machine login", "machine.connect"),
+    ("machine connect", "machine.connect"),
+    ("machine disconnect", "machine.disconnect"),
+    ("machine update", "machine.update"),
+    ("machine rename", "machine.rename"),
+    ("machine rm", "machine.rm"),
+    ("machine access", "machine.access"),
+    ("machine block", "machine.block"),
+];
+/// Methods without a command: handshake, exact input (a person has send and
+/// keys), opaque document storage, what a client has recovery start and what it
+/// parks, and the pieces of a put between cores.
+const API_ONLY: &[&str] = &[
+    "hello",
+    "terminal.write",
+    "doc.get",
+    "doc.set",
+    "doc.list",
+    "terminal.resume",
+    "terminal.park",
+    "ssh_agent.register",
+    "terminal.put_begin",
+    "terminal.put_chunk",
+    "terminal.put_finish",
+    "terminal.put_abort",
+];
+
+#[test]
 fn every_api_method_has_a_command_or_is_api_only() {
     Cli::command().debug_assert();
     for method in crate::api::METHOD_NAMES {
