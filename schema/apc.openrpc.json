@@ -36,6 +36,18 @@
         ],
         "type": "string"
       },
+      "ClearResult": {
+        "properties": {
+          "cleared": {
+            "description": "False: a full-screen program runs in it, and nothing changed.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cleared"
+        ],
+        "type": "object"
+      },
       "CoreInfo": {
         "properties": {
           "id": {
@@ -1419,6 +1431,13 @@
         ],
         "type": "object"
       },
+      "ReadFormat": {
+        "enum": [
+          "text",
+          "ansi"
+        ],
+        "type": "string"
+      },
       "ReadResult": {
         "properties": {
           "complete": {
@@ -1426,7 +1445,7 @@
             "type": "boolean"
           },
           "how": {
-            "description": "\"screen\", \"history\", or \"stitched\" (a full-screen app, read by scrolling it).",
+            "description": "\"screen\", \"history\", or \"stitched\" (a full-screen app, read by scrolling it).\n\"stitched_text\": stitched for `ansi`, but as plain text; scrolled pages keep no styles.",
             "type": "string"
           },
           "text": {
@@ -2397,6 +2416,20 @@
           "children"
         ],
         "type": "object"
+      },
+      "WriteResult": {
+        "properties": {
+          "written": {
+            "description": "Bytes handed on.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "written"
+        ],
+        "type": "object"
       }
     }
   },
@@ -3156,6 +3189,21 @@
           }
         },
         {
+          "description": "Scrollback kept for this terminal, in MB, 0 to 1024 (default: config\n`history_mb`, else 5).",
+          "name": "history_mb",
+          "required": false,
+          "schema": {
+            "description": "Scrollback kept for this terminal, in MB, 0 to 1024 (default: config\n`history_mb`, else 5).",
+            "format": "double",
+            "maximum": 1024,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        {
           "description": "Recover a lost terminal in place using its resume command, if it has one, or a shell.",
           "name": "keep",
           "required": false,
@@ -3188,6 +3236,15 @@
               "string",
               "null"
             ]
+          }
+        },
+        {
+          "description": "The first word is a program, even when a template has that name.",
+          "name": "literal",
+          "required": false,
+          "schema": {
+            "description": "The first word is a program, even when a template has that name.",
+            "type": "boolean"
           }
         },
         {
@@ -3293,6 +3350,18 @@
               "number",
               "null"
             ]
+          }
+        },
+        {
+          "description": "Leave this variable of the core out (repeatable). One that `env` sets\nis set. Not APC_*, TERM or PWD: those are the program's own.",
+          "name": "unset_env",
+          "required": false,
+          "schema": {
+            "description": "Leave this variable of the core out (repeatable). One that `env` sets\nis set. Not APC_*, TERM or PWD: those are the program's own.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         {
@@ -3736,7 +3805,7 @@
       }
     },
     {
-      "description": "The screen plus `lines` of history as text, live or finished.",
+      "description": "The screen plus `lines` of history as text, or with styles and links (`format`), live or finished.",
       "errors": [
         {
           "code": -32000,
@@ -3751,6 +3820,13 @@
             "kind": "machine_unknown"
           },
           "message": "machine_unknown"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
         },
         {
           "code": -32000,
@@ -3771,6 +3847,16 @@
               "string",
               "null"
             ]
+          }
+        },
+        {
+          "description": "`text`, or `ansi`: the same lines with their styles (SGR) and links\n(OSC 8), each line complete in itself.",
+          "name": "format",
+          "required": false,
+          "schema": {
+            "$ref": "#/components/schemas/ReadFormat",
+            "default": "text",
+            "description": "`text`, or `ansi`: the same lines with their styles (SGR) and links\n(OSC 8), each line complete in itself."
           }
         },
         {
@@ -3870,6 +3956,77 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/ProcessesResult"
+        }
+      }
+    },
+    {
+      "description": "Drop the scrollback and the screen except the line with the cursor, which moves to the top. The program isn't told. A full-screen program is left alone: cleared false.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "finished"
+          },
+          "message": "finished"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "terminal.clear",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Who is calling; a parent looking at its child has seen its news.",
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "description": "Who is calling; a parent looking at its child has seen its news.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ClearResult"
         }
       }
     },
@@ -4713,6 +4870,81 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/KeysResult"
+        }
+      }
+    },
+    {
+      "description": "Give the program exactly these bytes: no paste, no Enter. In order with send and keys, but waits for no person. Changes no size or colors. Answers once the bytes are on their way to the program.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "finished"
+          },
+          "message": "finished"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "terminal.write",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "The bytes, base64; at most 1 MiB raw.",
+          "name": "data",
+          "required": true,
+          "schema": {
+            "description": "The bytes, base64; at most 1 MiB raw.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/WriteResult"
         }
       }
     },

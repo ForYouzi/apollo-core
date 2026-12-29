@@ -3,10 +3,11 @@
 use super::*;
 
 pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResult, RpcError> {
+    check_options(&p)?;
     // A template is found only by template lookup, never by terminal name.
     let template = match p.argv.first() {
-        Some(name) => crate::templates::load(&core.paths, name)?,
-        None => None,
+        Some(name) if !p.literal => crate::templates::load(&core.paths, name)?,
+        _ => None,
     };
     let first = template.as_ref().map(|t| crate::templates::first_message(t, &p.argv[1..].join(" ")));
     match (&template, p.line.take(), p.argv.is_empty()) {
@@ -23,7 +24,7 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
     let timeout = if p.wait { Some(wait_timeout(core, p.timeout)?) } else { None }; // checked before it starts
     if p.wait {
         // A pager in a real terminal waits for a person: a waited run would hang on it.
-        for pager in ["PAGER", "GIT_PAGER", "GH_PAGER"] {
+        for pager in ["PAGER", "GIT_PAGER", "GH_PAGER"].into_iter().filter(|pager| !names(&p.unset_env, pager)) {
             p.env.insert(pager.into(), "cat".into());
         }
     }
@@ -72,6 +73,31 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
     core.flush_saved().await?;
     let (wait, output) = waited?;
     Ok(RunResult { terminal: Public(started), first_message, wait, output })
+}
+
+/// What a run may ask for, checked before it starts anything.
+fn check_options(p: &RunParams) -> Result<(), RpcError> {
+    for name in &p.unset_env {
+        if name.is_empty() || name.contains(['=', '\0']) {
+            return Err(RpcError::invalid_params(format!("{name:?} is no variable name")));
+        }
+        let is = |own: &str| crate::platform::environment_key_eq(name.as_ref(), own);
+        let apc = name.get(..4).is_some_and(|start| crate::platform::environment_key_eq(start.as_ref(), "APC_"));
+        if apc || is("TERM") || is("PWD") || is(crate::resume::TOKEN) {
+            return Err(RpcError::invalid_params(format!("{name} can't be unset: every program gets its own")));
+        }
+    }
+    match p.history_mb {
+        Some(mb) if !(0.0..=1024.0).contains(&mb) => {
+            Err(RpcError::invalid_params(format!("history_mb must be 0 to 1024, not {mb}")))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether one of these is the variable `key`, compared as the OS does.
+fn names(unset: &[String], key: &str) -> bool {
+    unset.iter().any(|name| crate::platform::environment_key_eq(key.as_ref(), name))
 }
 
 /// Output a run hands back: at most `RUN_OUTPUT` bytes, whole lines from the
@@ -138,7 +164,7 @@ async fn start<'a>(
     // A caller on another machine has no folder here: home, then.
     let from_afar = p.caller.as_deref().is_some_and(|c| c.contains('/'));
     let cwd = crate::exec::folder(p.cwd.as_deref(), from_afar);
-    let env = child_env(core.program_env().await, p.env.clone());
+    let env = child_env(core.program_env().await, &p.unset_env, p.env.clone());
     let identity = terminal_identity(&env);
     // Set once, at start: an explicit parent, else the calling terminal.
     let parent = match (&p.parent, &p.caller) {
@@ -183,7 +209,7 @@ async fn start<'a>(
             identity: identity.clone(),
         };
         let id = st.reg.create(new, now_ms())?;
-        let mut screen = ghostty_vt::Terminal::new(cols, rows, settings.history_bytes());
+        let mut screen = ghostty_vt::Terminal::new(cols, rows, settings.history_bytes(p.history_mb));
         screen.set_xtversion(&identity);
         if let Some(display) = &p.display {
             display.apply(&mut screen);
@@ -195,6 +221,8 @@ async fn start<'a>(
         terminal.scope = Some(scope);
         terminal.resume = resume;
         terminal.restart_env = p.env;
+        terminal.unset_env = p.unset_env;
+        terminal.history_mb = p.history_mb;
         terminal.holder = Some(instance);
         let (tx, rx) = tokio::sync::oneshot::channel();
         st.pending.insert(id, tx);
@@ -274,6 +302,7 @@ pub(crate) fn inherit_identity(core: &Core, params: &mut serde_json::Value) {
     if params.is_object() && params["env"].is_null() {
         params["env"] = json!({});
     }
+    let unset: Vec<String> = serde_json::from_value(params["unset_env"].clone()).unwrap_or_default();
     let Some(id) = params["caller"].as_str().and_then(crate::terminals::parse_id) else { return };
     let Some(env) = params["env"].as_object_mut() else { return };
     let st = core.lock();
@@ -281,7 +310,7 @@ pub(crate) fn inherit_identity(core: &Core, params: &mut serde_json::Value) {
     // A program and its version belong together: neither is filled in alone.
     for vars in [&["TERM"][..], &["COLORTERM"], &["TERM_PROGRAM", "TERM_PROGRAM_VERSION"]] {
         let is = |key: &str| vars.iter().find(|v| crate::platform::environment_key_eq(key.as_ref(), v));
-        if env.keys().any(|key| is(key).is_some()) {
+        if env.keys().chain(&unset).any(|key| is(key).is_some()) {
             continue;
         }
         let given =
@@ -290,8 +319,12 @@ pub(crate) fn inherit_identity(core: &Core, params: &mut serde_json::Value) {
     }
 }
 
-/// The core's environment with its own terminal identity and explicit client overrides.
-pub(crate) fn child_env(base: BTreeMap<String, String>, extra: BTreeMap<String, String>) -> BTreeMap<String, String> {
+/// The core's environment with its own terminal identity, without `unset`, and with explicit client overrides.
+pub(crate) fn child_env(
+    base: BTreeMap<String, String>,
+    unset: &[String],
+    extra: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
     let identity_key =
         |key: &str| IDENTITY_VARS.iter().copied().find(|name| crate::platform::environment_key_eq(key.as_ref(), name));
     let mut env: BTreeMap<String, String> = base
@@ -304,16 +337,19 @@ pub(crate) fn child_env(base: BTreeMap<String, String>, extra: BTreeMap<String, 
     env.insert("TERM".into(), "xterm-256color".into());
     env.insert("COLORTERM".into(), "truecolor".into());
     env.insert("TERM_PROGRAM".into(), "ghostty".into());
+    env.retain(|key, _| !names(unset, key));
     let extra = extra.into_iter().map(|(key, value)| (identity_key(&key).map_or(key, str::to_owned), value)).collect();
     crate::platform::merge_env(&mut env, extra);
     env.retain(|key, _| !crate::platform::resume_env(key.as_ref()));
     if let Ok(session) = std::env::var("APC_SESSION") {
         env.insert("APC_SESSION".into(), session);
     }
-    if let Some(lang) = crate::locale::for_programs(&env) {
+    if !names(unset, "LANG")
+        && let Some(lang) = crate::locale::for_programs(&env)
+    {
         env.insert("LANG".into(), lang); // a core started from Finder has none
     }
-    if env.get("TERM_PROGRAM").is_some_and(|p| p == "ghostty") {
+    if env.get("TERM_PROGRAM").is_some_and(|p| p == "ghostty") && !names(unset, "TERM_PROGRAM_VERSION") {
         env.entry("TERM_PROGRAM_VERSION".into()).or_insert_with(|| ghostty_vt::VERSION.into());
     }
     env
@@ -332,7 +368,7 @@ mod tests {
         for (overrides, expected) in
             [([ghostty()].into(), ghostty_vt::VERSION), ([ghostty(), (version.into(), "".into())].into(), "")]
         {
-            let env = super::child_env(Default::default(), overrides);
+            let env = super::child_env(Default::default(), &[], overrides);
             assert_eq!(env["TERM_PROGRAM"], "ghostty");
             assert_eq!(env["TERM_PROGRAM_VERSION"], expected);
         }
@@ -344,7 +380,7 @@ mod tests {
         if cfg!(windows) {
             overrides.insert("osc7577_token".into(), "client".into());
         }
-        let env = super::child_env(Default::default(), overrides);
+        let env = super::child_env(Default::default(), &[], overrides);
         assert!(!env.keys().any(|key| key.eq_ignore_ascii_case(crate::resume::TOKEN)));
     }
 

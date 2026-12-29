@@ -276,8 +276,9 @@ impl Core {
         crate::config::load(&self.paths.config).unwrap_or_default()
     }
 
-    pub fn history_bytes(&self) -> usize {
-        self.settings().history_bytes()
+    /// Scrollback for this terminal, live or finished.
+    pub fn history_bytes(&self, st: &State, id: u32) -> usize {
+        self.settings().history_bytes(st.reg.terminals.get(&id).and_then(|t| t.history_mb))
     }
 
     /// Global lock order: `network.view` MUST always be acquired before `core.state`.
@@ -300,11 +301,11 @@ impl Core {
     }
 
     /// A live terminal's saved screen, read once: a later loss must not bring back an older one.
-    pub(crate) fn take_saved_screen(&self, id: u32) -> Option<Screen> {
+    pub(crate) fn take_saved_screen(&self, id: u32, history: usize) -> Option<Screen> {
         let path = self.snapshot_path(id);
         let bytes = std::fs::read(&path).ok();
         let _ = std::fs::remove_file(&path);
-        Screen::restore(&bytes?, self.history_bytes())
+        Screen::restore(&bytes?, history)
     }
 
     pub fn save(&self, st: &State) {
@@ -453,7 +454,7 @@ impl Core {
             Some(screen) => Some(look(screen)),
             None => {
                 let bytes = std::fs::read(self.snapshot_path(id)).ok()?;
-                Screen::restore(&bytes, self.history_bytes()).map(|screen| look(&screen))
+                Screen::restore(&bytes, self.history_bytes(st, id)).map(|screen| look(&screen))
             }
         }
     }

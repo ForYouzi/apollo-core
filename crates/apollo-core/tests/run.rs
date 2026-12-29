@@ -264,3 +264,143 @@ fn a_program_that_says_it_stopped_working_returns_and_a_slow_one_keeps_running()
         "{full}"
     );
 }
+
+/// Two cores, `local` with `rohan` added, both started with these variables.
+fn two_machines(env: &[(&str, &str)]) -> (Session, Session) {
+    let (mut rohan, mut s) = (Session::new(), Session::new());
+    for session in [&mut rohan, &mut s] {
+        session.env.extend(env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    }
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
+    // Started by hand, a core takes the environment it is given.
+    rohan.json(&["server", "start"]);
+    s.json(&["server", "start"]);
+    s.json(&["machine", "add", "rohan"]);
+    (rohan, s)
+}
+
+#[test]
+fn literal_runs_the_program_even_when_a_template_has_its_name() {
+    let (rohan, s) = two_machines(&[]);
+    for session in [&rohan, &s] {
+        let dir = session.root.join("config/apollo-core/templates");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("sleep.md"), "---\nready: quiet\ncommand: echo from-the-template; cat\n---\n").unwrap();
+    }
+    for on in [&[][..], &["--on", "rohan"]] {
+        let t = run(&s, &[on, &["sleep", "100"]].concat());
+        assert_eq!(get(&s, &t)["template"], "sleep");
+        let t = run(&s, &[on, &["--literal", "sleep", "100"]].concat());
+        let r = get(&s, &t);
+        assert_eq!((&r["template"], &r["argv"]), (&serde_json::Value::Null, &serde_json::json!(["sleep", "100"])));
+    }
+    // What follows a program is its own, also what looks like a flag of apc.
+    let (_, out) = apc(&s, &["run", "--literal", "echo", "--name", "x"]);
+    assert_eq!(out.trim(), "--name x");
+}
+
+/// Prints these variables as `vars=A:B.`, `unset` for the missing ones, then stays.
+fn print_vars(names: &[&str]) -> String {
+    let values: Vec<String> = names.iter().map(|n| format!("${{{n}-unset}}")).collect();
+    format!("echo \"vars={}.\"; exec cat", values.join(":"))
+}
+
+#[test]
+fn unset_variables_are_missing_also_after_a_recovery() {
+    let (_rohan, s) = two_machines(&[("LANE_SECRET", "of-the-core"), ("LANE_KEPT", "kept")]);
+    let vars = print_vars(&["LANE_SECRET", "LANE_KEPT"]);
+    for on in [&[][..], &["--on", "rohan"]] {
+        let t = run(&s, &[on, &["sh", "-c", &vars]].concat());
+        wait_until("the core's own", || text(&s, &t).contains("vars=of-the-core:kept."));
+        let t = run(&s, &[on, &["--unset", "LANE_SECRET", "--unset", "LANE_NEVER", "sh", "-c", &vars]].concat());
+        wait_until("one unset", || text(&s, &t).contains("vars=unset:kept."));
+    }
+    // Unset and set: set.
+    let params =
+        serde_json::json!({"argv": ["sh", "-c", vars], "unset_env": ["LANE_SECRET"], "env": {"LANE_SECRET": "mine"}});
+    let t = s.connect().call(1, "terminal.run", params)["result"]["address"].as_str().unwrap().to_string();
+    wait_until("set again", || text(&s, &t).contains("vars=mine:kept."));
+
+    let params =
+        serde_json::json!({"argv": ["sleep", "100"], "keep": true, "unset_env": ["LANE_SECRET"], "history_mb": 0});
+    let t = s.connect().call(1, "terminal.run", params)["result"]["address"].as_str().unwrap().to_string();
+    let old = get(&s, &t)["pid"].as_i64().unwrap();
+    let holder = s.json(&["server", "status"])["holder"]["pid"].as_i64().unwrap();
+    unsafe { libc::kill(holder as i32, libc::SIGKILL) };
+    wait_until("recovery", || get(&s, &t)["pid"].as_i64().is_some_and(|p| p != old));
+    s.json(&["send", &t, vars.trim_end_matches("; exec cat")]);
+    wait_until("still unset", || text(&s, &t).contains("vars=unset:kept."));
+    s.json(&["send", &t, "seq 20000; echo done-$((1+1))"]);
+    let all = || s.json(&["read", &t, "--lines", "30000"])["text"].as_str().unwrap().to_string();
+    wait_until("it printed all", || all().contains("done-2"));
+    assert!(all().lines().count() < 1000, "its own scrollback limit too: {}", all().lines().count());
+
+    for name in ["APC_SESSION", "APC_TERMINAL_ID", "TERM", "PWD", "OSC7577_TOKEN", "", "A=B"] {
+        for on in [&[][..], &["--on", "rohan"]] {
+            let (_, err) = s.err(&[&["run", "--bg", "--unset", name], on, &["true"]].concat());
+            assert_eq!(err["error"]["kind"], "invalid_params", "{name}: {err}");
+        }
+    }
+}
+
+#[test]
+fn an_unset_terminal_type_does_not_come_back_from_the_starter_or_the_defaults() {
+    let (_rohan, s) = two_machines(&[]);
+    let app = app_terminal(&s);
+    let vars = print_vars(&["TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION"]);
+    for on in [&[][..], &["--on", "rohan"]] {
+        let start = |unset: &[&str]| {
+            let args = [&["run", "--bg"], on, unset, &["sh", "-c", &vars]].concat();
+            as_parent(&s, &app, &args)["address"].as_str().unwrap().to_owned()
+        };
+        for (unset, expected) in [
+            (&["--unset", "COLORTERM"][..], "xterm-app:unset:kitty:apollo 1."),
+            (&["--unset", "TERM_PROGRAM"], "xterm-app:24bit:unset:unset."),
+            // A program and its version belong together: without its version it isn't the starter's.
+            (&["--unset", "TERM_PROGRAM_VERSION"], "xterm-app:24bit:ghostty:unset."),
+        ] {
+            let t = start(unset);
+            wait_until(expected, || text(&s, &t).contains(&format!("vars={expected}")));
+        }
+    }
+}
+
+#[test]
+fn each_terminal_keeps_as_much_history_as_it_was_given() {
+    let (rohan, s) = two_machines(&[]);
+    let start = |more: serde_json::Value| {
+        let mut params = serde_json::json!({
+            "argv": ["sh", "-c", "seq 100000; echo done; exec cat"], "size": {"cols": 16, "rows": 10},
+        });
+        params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        s.connect().call(1, "terminal.run", params)
+    };
+    let kept = |t: &str| {
+        let r = s.json(&["read", t, "--lines", "200000"]);
+        let text = r["text"].as_str().unwrap();
+        assert!(text.ends_with("100000\ndone"), "{t} has it all");
+        (text.lines().count(), r["complete"].as_bool().unwrap())
+    };
+    for on in [serde_json::Value::Null, "rohan".into()] {
+        let address = |mb: serde_json::Value| {
+            let reply = start(serde_json::json!({"on": on, "history_mb": mb}));
+            let t = reply["result"]["address"].as_str().unwrap_or_else(|| panic!("{reply}")).to_string();
+            wait_until("it printed all", || s.json(&["read", &t])["text"].as_str().unwrap().ends_with("done"));
+            t
+        };
+        let (small, large, none) = (address(1.into()), address(20.into()), address(0.into()));
+        let before = [kept(&small), kept(&large), kept(&none)];
+        assert!(before[0].0 < 50_000 && !before[0].1, "{before:?}");
+        assert_eq!(before[1], (100_001, true));
+        assert!(before[2].0 < 1000, "{before:?}");
+        // More output after the restart: the limit holds, not only what was saved.
+        let core = if on.is_null() { &s } else { &rohan };
+        core.json(&["server", "restart"]);
+        wait_until("the machine is back", || s.apc(&["get", &small]).status.success());
+        assert_eq!([kept(&small), kept(&large), kept(&none)], before);
+    }
+    for bad in [serde_json::json!(-1), serde_json::json!(1025), serde_json::json!("10")] {
+        let reply = start(serde_json::json!({"history_mb": bad}));
+        assert_eq!(reply["error"]["data"]["kind"], "invalid_params", "{reply}");
+    }
+}

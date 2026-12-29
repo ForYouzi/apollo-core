@@ -242,14 +242,15 @@ impl Core {
                 resume.adopt(h.pid, h.raw_offset);
                 self.resume_output(st, id, &tail, now_ms());
             }
+            let history = self.history_bytes(st, id);
             let saved = if handover {
-                self.take_saved_screen(id)
+                self.take_saved_screen(id, history)
             } else {
                 let _ = std::fs::remove_file(self.snapshot_path(id));
                 None
             };
             let exact = saved.is_some();
-            let mut screen = saved.unwrap_or_else(|| Screen::new(h.cols, h.rows, self.history_bytes()));
+            let mut screen = saved.unwrap_or_else(|| Screen::new(h.cols, h.rows, history));
             screen.set_xtversion(&st.reg.terminals[&id].identity);
             let replay_from =
                 if exact { h.saved_offset.saturating_sub(h.raw_offset).min(tail.len() as u64) as usize } else { 0 };

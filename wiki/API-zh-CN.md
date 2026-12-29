@@ -68,6 +68,18 @@ API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API�
 
 查看端通过发送 CLOSE 分离。core 会丢弃排队中的输出并回复一个空的 CLOSE，在中继流上同样如此。程序结束时，core 会发送 CLOSE，载荷为 `{"reason":"exited","exit_code":0,"signal":null}`（`reason` 同终端记录中的取值：exited、killed、server_stop 等）。
 
+## 运行选项
+
+除程序外，`terminal.run` 还接受以下参数。它们与 `on` 一起使用时同样有效。
+
+| 参数 | 作用 |
+|---|---|
+| `literal: true` | `argv[0]` 是程序，即使有同名模板也是如此 |
+| `unset_env: ["TMUX", "STY"]` | 在应用 `env` 之前去掉 core 的这些变量：两处都有的名称会被设置 |
+| `history_mb: 10` | 该终端的回滚历史大小，单位 MB，范围 0 到 1024，代替配置中的 `history_mb` |
+
+`APC_*`、`TERM`、`PWD` 和 `OSC7577_TOKEN` 不能去掉：返回 `invalid_params`。去掉的 `COLORTERM` 或 `TERM_PROGRAM` 不会再出现：既不取自 core 的默认值，也不取自启动它的终端。core 会把 `unset_env` 和 `history_mb` 随终端一同保存。恢复的程序、重启后的 core 以及保存的屏幕都使用相同的值。
+
 ## 原样输入、清屏与带样式读取
 
 `terminal.write {terminal, data}` 把这些字节原样交给程序：base64 编码，最多 1 MiB。不作为粘贴，不加回车，也不做转换。它与 `terminal.send`、`terminal.keys` 以及查看端的输入保持先后顺序。它会等待另一次投递结束，但不等待人的草稿，也不等待静默。它不是查看端：尺寸、颜色和主控权都不变。core 把字节转交出去后，回复 `{written}`。

@@ -26,6 +26,12 @@ pub struct Terminal {
     /// Only caller overrides, never the inherited core environment.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub restart_env: BTreeMap<String, String>,
+    /// The core's variables its run left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unset_env: Vec<String>,
+    /// Its own scrollback limit, in MB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_mb: Option<f64>,
     #[serde(default)]
     pub restart_after_ms: u64,
     #[serde(default)]
@@ -287,6 +293,8 @@ impl Registry {
                 keep: new.keep,
                 last_cwd: None,
                 restart_env: BTreeMap::new(),
+                unset_env: Vec::new(),
+                history_mb: None,
                 restart_after_ms: 0,
                 restart_delay_ms: 0,
                 program_started_ms: None,
@@ -457,6 +465,8 @@ const PRIVATE: &[&str] = &[
     "afar",
     "last_cwd",
     "restart_env",
+    "unset_env",
+    "history_mb",
     "restart_after_ms",
     "restart_delay_ms",
     "program_started_ms",

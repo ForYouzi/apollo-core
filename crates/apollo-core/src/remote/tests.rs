@@ -598,7 +598,7 @@ async fn outbound_off_callbacks_mirror_caps_key_grants_and_ssh_peer_protection()
         t.afar.insert(grant1.clone());
         t.afar.insert(sandbox.id.clone());
         t.pid = Some(999999);
-        st.screens.insert(parent_id, ghostty_vt::Terminal::new(80, 24, core.history_bytes()));
+        st.screens.insert(parent_id, ghostty_vt::Terminal::new(80, 24, 1 << 20));
     }
 
     let (frames, mut rx) = mpsc::unbounded_channel();

@@ -7,13 +7,17 @@ use super::*;
 /// Flags given before the program stay; flags after the task are added.
 /// Also says whether those flags asked for --json.
 pub(super) fn flags_after_task(paths: &Paths, p: RunParams) -> Result<(RunParams, bool), RpcError> {
-    let Some((q, json)) = trailing_flags(paths, &p.argv)? else { return Ok((p, false)) };
+    // `--literal`: no template, so no task.
+    let trailing = if p.literal { None } else { trailing_flags(paths, &p.argv)? };
+    let Some((q, json)) = trailing else { return Ok((p, false)) };
     let merged = RunParams {
         argv: q.argv,
         name: q.name.or(p.name),
         cwd: q.cwd.or(p.cwd),
         on: q.on.or(p.on),
         labels: [p.labels, q.labels].concat(),
+        unset_env: [p.unset_env, q.unset_env].concat(),
+        literal: q.literal,
         parent: q.parent.or(p.parent),
         no_parent: p.no_parent || q.no_parent,
         no_notify: p.no_notify || q.no_notify,
@@ -59,7 +63,7 @@ fn trailing_flags(paths: &Paths, argv: &[String]) -> Result<Option<(RunParams, b
     let args =
         ["apc".to_string(), "run".into()].into_iter().chain(flags).chain(["--".into(), argv[0].clone()]).chain(task);
     match Cli::try_parse_from(args) {
-        Ok(Cli { cmd: Some(Cmd::Run(q)), json, .. }) => Ok(Some((q, json))),
+        Ok(Cli { cmd: Some(Cmd::Run(q)), json, .. }) => Ok(Some((*q, json))),
         Ok(_) => Ok(None),
         Err(e) => Err(RpcError::new("usage", usage_message(&e), "see `apc run --help`")),
     }

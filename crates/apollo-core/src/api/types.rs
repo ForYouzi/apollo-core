@@ -381,6 +381,21 @@ pub struct RunParams {
     #[arg(skip)]
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Leave this variable of the core out (repeatable). One that `env` sets
+    /// is set. Not APC_*, TERM or PWD: those are the program's own.
+    #[arg(long = "unset", value_name = "NAME")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unset_env: Vec<String>,
+    /// The first word is a program, even when a template has that name.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub literal: bool,
+    /// Scrollback kept for this terminal, in MB, 0 to 1024 (default: config
+    /// `history_mb`, else 5).
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 1024))]
+    pub history_mb: Option<f64>,
     /// Labels, key=value (repeatable).
     #[arg(long = "label", value_name = "K=V")]
     #[serde(default, with = "label_map")]

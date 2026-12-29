@@ -42,6 +42,19 @@ suspended program, each part of a pipeline. A filled dot marks what is in
 front. When piped, it prints JSON with folders and start times. It works for
 `box/t3` too. [The API docs](API#processes) explain each field.
 
+## Choose what a program starts with
+
+```sh
+apc run --bg --unset TMUX --unset STY zsh   # without these variables of core
+apc run --literal reviewer --help           # the program, not the template of that name
+```
+
+`--unset` leaves a variable of core out. `APC_*`, `TERM` and `PWD` always stay.
+A kept terminal comes back without it too.
+
+Every terminal keeps 5 MB of scrollback. Set `history_mb` in config.toml for all new ones.
+An app can choose it for one terminal, see [run options](API#run-options).
+
 ## Default shell
 
 With no program, `apc run --bg` starts the machine's shell: `$SHELL` (or

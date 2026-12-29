@@ -25,7 +25,7 @@ pub struct Config {
     pub draft_wait: Option<Duration>,
     /// Initial size for terminals started without a size, `COLSxROWS` (default 200x120).
     pub headless: Option<String>,
-    /// Scrollback kept per live terminal, in MB (default 5).
+    /// Scrollback kept per live terminal, in MB (default 5), unless its run says.
     pub history_mb: Option<f64>,
     /// After a kept program is lost, show its last saved screen above its replacement (default off).
     pub restore_screen: Option<bool>,
@@ -72,8 +72,9 @@ impl Config {
         std::time::Duration::from_secs_f64(self.machine_timeout.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(30.0))
     }
 
-    pub fn history_bytes(&self) -> usize {
-        (self.history_mb.unwrap_or(5.0).max(0.0) * 1024.0 * 1024.0) as usize
+    /// Scrollback for a terminal: its own `mb`, else the setting.
+    pub fn history_bytes(&self, mb: Option<f64>) -> usize {
+        (mb.or(self.history_mb).unwrap_or(5.0).max(0.0) * 1024.0 * 1024.0) as usize
     }
 
     pub fn cloud_url(&self) -> Result<String, RpcError> {

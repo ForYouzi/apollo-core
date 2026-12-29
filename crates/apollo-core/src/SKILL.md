@@ -85,6 +85,8 @@ apc run --bg --name web bun dev; apc wait web --output ready
 
 `apc run` without `--bg` waits like a shell, but checks in after a few
 minutes and leaves the program running; use the address it prints.
+`--unset NAME` starts it without a variable of the core; `--literal` runs a
+program that has the name of a template.
 
 ## Steer or unstick an agent
 

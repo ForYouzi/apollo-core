@@ -868,7 +868,7 @@ async fn cancelled_stitch_restores_viewport_before_releasing_busy_gate() {
             )
             .unwrap();
         st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
-        st.screens.insert(id, Screen::new(40, 6, core.history_bytes()));
+        st.screens.insert(id, Screen::new(40, 6, 1 << 20));
         st.relays.insert(id, Relay::default());
         id
     };

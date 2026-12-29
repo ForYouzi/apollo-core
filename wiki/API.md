@@ -130,6 +130,21 @@ When the program ends, the core sends CLOSE with
 `{"reason":"exited","exit_code":0,"signal":null}` (`reason` as in the
 terminal record: exited, killed, server_stop, ...).
 
+## Run options
+
+`terminal.run` takes these besides the program. They also work with `on`.
+
+| param | effect |
+|---|---|
+| `literal: true` | `argv[0]` is a program, even when a template has that name |
+| `unset_env: ["TMUX", "STY"]` | leaves these variables of core out, before `env` is applied: a name in both is set |
+| `history_mb: 10` | this terminal's scrollback in MB, 0 to 1024, instead of `history_mb` in the config |
+
+`APC_*`, `TERM`, `PWD` and `OSC7577_TOKEN` can't be unset: `invalid_params`. An unset `COLORTERM` or
+`TERM_PROGRAM` stays unset: it comes neither from core's defaults nor from the starter.
+Core saves `unset_env` and `history_mb` with the terminal. A recovered program,
+a restarted core and a saved screen use the same values.
+
 ## Exact input, clear, and styled reads
 
 `terminal.write {terminal, data}` gives the program exactly these bytes: base64,

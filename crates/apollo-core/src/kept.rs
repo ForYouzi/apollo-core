@@ -90,7 +90,7 @@ impl Core {
             let Some(holder) = st.current() else { break };
             let instance = holder.instance.clone();
             let t = st.reg.terminals.get_mut(&id).expect("pending");
-            let env = crate::api::child_env(base_env.clone(), t.restart_env.clone());
+            let env = crate::api::child_env(base_env.clone(), &t.unset_env, t.restart_env.clone());
             t.identity = crate::api::terminal_identity(&env);
             let cwd = t
                 .last_cwd
@@ -139,10 +139,11 @@ impl Core {
             if !restore_screen {
                 let _ = std::fs::remove_file(self.snapshot_path(id));
             }
+            let history = self.history_bytes(&st, id);
             // A retry after a failed spawn keeps the screen the first try built.
             let mut screen = st.screens.remove(&id).filter(|_| restore_screen).unwrap_or_else(|| {
-                let mut screen = ghostty_vt::Terminal::new(spawn.cols, spawn.rows, self.history_bytes());
-                if restore_screen && let Some(old) = self.take_saved_screen(id) {
+                let mut screen = ghostty_vt::Terminal::new(spawn.cols, spawn.rows, history);
+                if restore_screen && let Some(old) = self.take_saved_screen(id, history) {
                     screen.write(&old.replay());
                     screen.write(if resuming { RESUMING } else { RESTORED });
                     // ConPTY paints a new console from the top left: move what was there into history.
