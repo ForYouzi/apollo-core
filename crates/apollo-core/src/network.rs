@@ -23,7 +23,7 @@ pub(crate) use login_rpc::LoginFlow;
 pub use login_rpc::{
     NetworkLoginCancelResult, NetworkLoginStartParams, NetworkLoginStartResult, NetworkLoginWaitResult,
 };
-pub(crate) use rpc::{leave, leave_offline, status, status_offline};
+pub(crate) use rpc::{Members, leave, leave_offline, refresh_members, status, status_offline};
 pub(crate) use supervisor::reload;
 pub use sync::PendingInviteSummary;
 
@@ -44,6 +44,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 pub(crate) const TARGET: &str = "net:";
 pub(crate) const FEATURE: &str = "network";
 
+/// How long a peer may take to answer a hello.
+const HELLO: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(5) };
 const REMOVED_MSG: &str = "network membership removed";
 
 #[derive(Default)]
@@ -55,9 +57,17 @@ struct EnrollmentState {
     removed_network: Option<[u8; 32]>,
     invites_owner: Option<([u8; 32], EndpointId)>,
     invites: Arc<Mutex<BTreeMap<String, sync::PendingInvite>>>,
+    saves: Arc<tokio::sync::Mutex<()>>,
+    /// What runs the network, and loads it again.
+    task: Option<tokio::task::AbortHandle>,
 }
 
 impl Enrollment {
+    /// Whose turn it is to write `network.json`, also when the network is loaded again.
+    fn saves(&self) -> Arc<tokio::sync::Mutex<()>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).saves.clone()
+    }
+
     pub(super) fn invites_for(
         &self,
         network_id: [u8; 32],
@@ -185,6 +195,9 @@ pub struct NetworkMemberView {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct NetworkStatusResult {
     pub joined: bool,
+    /// Whether `cloud_url` is set in this core's config, so that `network.login.start` needs no address.
+    #[serde(default)]
+    pub login_configured: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -299,6 +312,23 @@ pub struct NetworkRelaysResult {
 
 // --- Core integration helpers ------------------------------------------------
 
+/// A core that stops says so to its peers. Else they hold on to lines that lead nowhere until
+/// those time out, also one they opened while it stopped. What it runs here ends first: nobody
+/// here has to hear of it as a change.
+pub(crate) async fn stop(core: &Core) {
+    let Some(network) = core.network() else { return };
+    if let Some(task) = core.network_enrollment.0.lock().unwrap_or_else(|p| p.into_inner()).task.take() {
+        task.abort();
+    }
+    {
+        let mut st = core.lock();
+        let devices: Vec<_> = st.machines.iter().filter(|m| is_network_machine(m)).map(|m| m.id.clone()).collect();
+        devices.iter().filter_map(|id| st.line_tasks.remove(id)).for_each(|line| line.abort());
+    }
+    // Most answer within a round trip; the next core must not wait for one that doesn't.
+    let _ = tokio::time::timeout(Duration::from_millis(500), network.endpoint.close()).await;
+}
+
 pub(super) fn peer_key(target: &str) -> Option<EndpointId> {
     target.strip_prefix(TARGET)?.parse().ok()
 }
@@ -327,6 +357,26 @@ pub(crate) fn identity_available(core: &Core, identity: &crate::api::CoreInfo) -
     identity.id != core.info.id
         && !st.machines.iter().any(|m| !is_network_machine(m) && m.id == identity.id)
         && !crate::remote::ssh_peer_claims(&st, &identity.id)
+}
+
+/// What the log can have of an error here: a server and other devices write some of them.
+pub(crate) fn known(err: &io::Error) -> String {
+    let text = err.to_string();
+    if text.contains(chain::VERSION_MISMATCH) {
+        return chain::VERSION_MISMATCH.into();
+    }
+    match err.get_ref().and_then(|inner| inner.downcast_ref::<client::ClientError>()) {
+        Some(err) => err.known(),
+        None => crate::logs::known(err),
+    }
+}
+
+/// Of a call to a device that failed: ours, or nothing but that it did.
+pub(crate) fn known_dial_failure(err: &RpcError) -> &'static str {
+    let ours = [net::KX_UPDATE, REMOVED_MSG, chain::VERSION_MISMATCH, "no answer within 10 s", "no hello within"];
+    ours.into_iter()
+        .find(|ours| err.message.contains(ours))
+        .unwrap_or("its connection failed, apc machine ls shows why")
 }
 
 pub(crate) fn removed_error() -> io::Error {
@@ -465,15 +515,6 @@ impl Network {
         view.peer_cores.iter().any(|(key, info)| info.id == id && view.state.is_live_member(*key, now))
     }
 
-    pub(crate) fn shadowed_name(&self, core_id: &str) -> Option<String> {
-        let view = self.lock_view();
-        let me = self.endpoint.id();
-        view.peer_cores
-            .iter()
-            .find(|(key, info)| info.id == core_id && (view.trusts(me, **key, true) || view.trusts(me, **key, false)))
-            .map(|(key, _)| view.local.display_name_for(&view.state, *key))
-    }
-
     pub(crate) fn sync_machines(&self, core: &Arc<Core>) {
         self.reconcile(core, self.lock_view());
     }
@@ -513,19 +554,19 @@ impl Network {
             keep
         });
         for id in removed {
-            crate::remote::forget(core, &mut st, &id);
+            crate::remote::forget(core, &mut st, &id, b"");
         }
 
         let mut added = Vec::new();
-        let outgoing: Vec<(EndpointId, bool)> = view
+        let outgoing: Vec<(EndpointId, bool, bool)> = view
             .state
             .members
             .values()
             .filter(|m| m.key != me && view.trusts(me, m.key, true))
-            .map(|m| (m.key, view.local.hidden.contains(&m.key)))
+            .map(|m| (m.key, view.local.hidden.contains(&m.key), view.local.paused.contains(&m.key)))
             .collect();
 
-        for (key, temporary) in outgoing {
+        for (key, temporary, paused) in outgoing {
             let learned = view.peer_cores.get(&key);
             if learned.is_some_and(|c| c.id == core.info.id || ssh_ids.contains(&c.id)) {
                 continue;
@@ -550,6 +591,7 @@ impl Network {
                 let (old_name, old_id) = (st.machines[pos].name.clone(), st.machines[pos].id.clone());
                 st.machines[pos].host = expected_host;
                 st.machines[pos].temporary = temporary;
+                st.machines[pos].paused = paused;
                 if old_id != expected_id {
                     st.machines[pos].id = expected_id.clone();
                     migrate_machine_id(&mut st, &old_id, &expected_id);
@@ -564,6 +606,7 @@ impl Network {
                     target,
                     via: false,
                     temporary,
+                    paused,
                     session: None,
                     id: expected_id.clone(),
                     host: expected_host,
@@ -583,6 +626,7 @@ impl Network {
             .filter_map(|key| view.peer_cores.get(key).map(|info| info.id.as_str()))
             .collect();
         crate::remote::forget_network_peers(core, &mut st, &inbound);
+        *st.members = Some(self.members(&view));
         drop(st);
         drop(view);
         for id in added {
@@ -608,9 +652,10 @@ impl Network {
             }
         });
         for id in removed {
-            crate::remote::forget(core, &mut st, &id);
+            crate::remote::forget(core, &mut st, &id, b"");
         }
         crate::remote::forget_network_peers(core, &mut st, &BTreeSet::new());
+        *st.members = None;
         drop(st);
         drop(view);
         core.changed.notify_waiters();
@@ -678,9 +723,12 @@ impl Network {
             .connect_with_fallback(key, allow_fallback, Duration::from_secs(10), |addr| self.connect_peer(core, addr))
             .await;
         let conn = match connect_res {
-            Ok(Ok(conn)) => conn,
+            Ok(Ok(conn)) => {
+                net::keys_exchanged(key);
+                conn
+            }
             Ok(Err(e)) if net::dial_kx_mismatch(&e) => {
-                net::log_kx_mismatch();
+                net::log_kx_mismatch(Some(key));
                 return Err(unavailable(net::KX_UPDATE.into()));
             }
             Ok(Err(e)) if e.kind() == io::ErrorKind::PermissionDenied => {
@@ -726,7 +774,7 @@ impl Network {
 
             Ok((tx, output, reply["result"].clone()))
         };
-        match tokio::time::timeout(Duration::from_secs(5), result).await {
+        match tokio::time::timeout(HELLO, result).await {
             Ok(Ok((tx, output, hello))) => {
                 peer.session = stream_session(&hello);
                 Ok(Dialed {
@@ -742,7 +790,11 @@ impl Network {
                 peer.finish();
                 match failure {
                     Ok(Err(e)) => Err(e),
-                    _ => Err(unavailable("no hello within 5 s".into())),
+                    _ => {
+                        // It leads nowhere, whatever it says of itself: the next try opens another.
+                        peer.conn.close(0u32.into(), b"");
+                        Err(unavailable(format!("no hello within {} s", HELLO.as_secs())))
+                    }
                 }
             }
         }
@@ -780,9 +832,6 @@ pub(super) fn mirror_client_for(mode: &store::NetworkMode) -> io::Result<client:
 }
 
 fn stream_session(hello: &Value) -> Option<String> {
-    if !crate::stream::supports(hello) {
-        return None;
-    }
     hello["stream_session"]
         .as_str()
         .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -859,30 +908,12 @@ mod tests {
     }
 
     #[test]
-    fn stream_session_requires_feature_and_valid_session() {
+    fn a_stream_session_is_32_hex_digits() {
         let valid = "a".repeat(32);
-        assert_eq!(
-            stream_session(&serde_json::json!({
-                "features": ["network_stream_v1"],
-                "stream_session": valid,
-            })),
-            Some(valid.clone())
-        );
-        assert_eq!(stream_session(&serde_json::json!({"stream_session": valid})), None);
-        assert_eq!(stream_session(&serde_json::json!({"features": ["network_stream_v1"]})), None);
-        assert_eq!(
-            stream_session(&serde_json::json!({
-                "features": ["network_stream_v1"],
-                "stream_session": "too-short",
-            })),
-            None
-        );
-        assert_eq!(
-            stream_session(&serde_json::json!({
-                "features": ["network_stream_v1"],
-                "stream_session": "g".repeat(32),
-            })),
-            None
-        );
+        assert_eq!(stream_session(&serde_json::json!({"stream_session": valid})), Some(valid));
+        assert_eq!(stream_session(&serde_json::json!({})), None);
+        for bad in ["too-short".to_string(), "g".repeat(32)] {
+            assert_eq!(stream_session(&serde_json::json!({"stream_session": bad})), None);
+        }
     }
 }

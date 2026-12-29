@@ -43,7 +43,7 @@ fn written_bytes_reach_the_program_unchanged_and_in_order_with_keys() {
         shows(&s, &t, "ready");
         // A lone ESC, a NUL, a carriage return, bytes that are not UTF-8.
         let reply = write(&s, &t, b"\x1b\x00\r\xff\xfe");
-        assert_eq!(reply["result"], json!({"written": 5}), "{reply}");
+        assert_eq!(reply["result"], json!({"written": 5, "turn": 0}), "{reply}");
         write(&s, &t, b"a");
         write(&s, &t, b"b");
         s.json(&["keys", &t, "c"]);
@@ -224,4 +224,82 @@ fn a_styled_read_finds_links_in_long_history_and_after_the_program_ended() {
         let expected = format!("\x1b]8;;https://example.com/{n}\x1b\\page-{n}\x1b]8;;\x1b\\");
         assert_eq!(text.split('\n').nth(row), Some(expected.as_str()));
     }
+}
+
+#[test]
+fn a_read_gives_lines_or_the_rows_they_take_on_the_screen() {
+    let (_rohan, s) = with_rohan();
+    let long = format!("{} {}", "a".repeat(199), "b".repeat(250));
+    let program =
+        format!("i=1; while [ $i -le 200 ]; do echo line $i; i=$((i+1)); done; echo '{long}'; exec sleep 100");
+    for on in [&[][..], &["--on", "rohan"]] {
+        let t = run(&s, &[on, &["sh", "-c", &program]].concat());
+        shows(&s, &t, "bbb");
+        let lines = |extra: &[&str]| -> Vec<String> {
+            let text = read(&s, &t, extra)["text"].as_str().unwrap().to_string();
+            text.lines().map(String::from).collect()
+        };
+        let joined = lines(&["--lines", "50"]);
+        assert_eq!((joined.last(), joined.len()), (Some(&long), 170), "{joined:?}");
+        // 200 columns: three rows.
+        let rows = lines(&["--lines", "50", "--rows"]);
+        assert_eq!(rows[167..], ["a".repeat(199), "b".repeat(200), "b".repeat(50)]);
+        assert_eq!((rows[0].as_str(), rows.len()), ("line 34", 170));
+        assert_eq!(lines(&["--lines", "50", "--rows", "--ansi"]), rows);
+        assert_eq!(lines(&["--rows"]).len(), 120, "the screen alone");
+    }
+}
+
+#[test]
+fn a_finished_program_that_left_more_than_a_read_may_have_is_not_called_complete() {
+    let s = Session::new();
+    let t = run(&s, &["sh", "-c", "i=1; while [ $i -le 1500 ]; do echo line $i; i=$((i+1)); done"]);
+    wait_until("finished", || get(&s, &t)["state"] == "finished");
+    for extra in [&[][..], &["--rows"]] {
+        for (lines, complete) in [("900", true), ("1000", true), ("1001", false), ("5000", false)] {
+            let r = read(&s, &t, &[&["--lines", lines], extra].concat());
+            assert_eq!(r["complete"], complete, "{lines} {extra:?}");
+        }
+    }
+}
+
+#[test]
+fn a_core_that_does_not_know_a_way_to_read_is_not_asked_for_it() {
+    use std::io::{BufRead, BufReader, Write};
+    // One of v0.0.1 would ignore it, and scroll all the same.
+    let s = Session::new();
+    std::fs::create_dir_all(s.socket().parent().unwrap()).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(s.socket()).unwrap();
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let heard = asked.clone();
+    let knows = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let known = knows.clone();
+    std::thread::spawn(move || {
+        for (connection, stream) in listener.incoming().flatten().enumerate() {
+            for line in BufReader::new(&stream).lines().map_while(Result::ok) {
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let method = request["method"].as_str().unwrap().to_string();
+                let result = match method.as_str() {
+                    "hello" if known.load(std::sync::atomic::Ordering::SeqCst) => json!({"features": ["read_modes"]}),
+                    "hello" => json!({"features": ["framed"]}),
+                    _ => json!({"text": "read", "complete": true, "how": "history", "stopped": true}),
+                };
+                heard.lock().unwrap().push((connection, method));
+                writeln!(&stream, "{}", json!({"jsonrpc": "2.0", "id": request["id"], "result": result})).unwrap();
+            }
+        }
+    });
+    for extra in [&["--rows"][..], &["--scroll", "never"], &["--scroll", "idle"]] {
+        let (_, error) = s.err(&[&["--json", "read", "t1"], extra].concat());
+        assert_eq!(error["error"]["kind"], "needs_update", "{error}");
+    }
+    assert!(!asked.lock().unwrap().iter().any(|(_, method)| method == "terminal.read"));
+    assert_eq!(read(&s, "t1", &["--lines", "10"])["text"], "read");
+    // The core that says it knows is the one that reads, even if another takes over in between.
+    knows.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(read(&s, "t1", &["--rows"])["text"], "read");
+    let asked = asked.lock().unwrap();
+    let [.., (first, hello), (second, method)] = &asked[..] else { panic!("{asked:?}") };
+    assert_eq!((first, hello.as_str(), method.as_str()), (second, "hello", "terminal.read"));
+    std::fs::remove_file(s.socket()).unwrap();
 }

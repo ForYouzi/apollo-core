@@ -1,11 +1,13 @@
 What apc needs to keep images for viewers that attach later and over a planned
 restart, and is not in the C API: PNG decoding, the images of the screen that
-isn't shown, where a placement is in the history, one limit for both screens,
-and putting images back. Erased history takes its images along.
+isn't shown, those without a placement, where one is in the history, one limit
+for both screens,
+and putting images back, those placed relative to another one too. Erased
+history takes its images along.
 
 --- a/src/lib_vt.zig
 +++ b/src/lib_vt.zig
-@@ -404,6 +404,11 @@ comptime {
+@@ -404,6 +404,14 @@ comptime {
              @export(&c.kitty_graphics_placement_viewport_pos, .{ .name = "ghostty_kitty_graphics_placement_viewport_pos" });
              @export(&c.kitty_graphics_placement_source_rect, .{ .name = "ghostty_kitty_graphics_placement_source_rect" });
              @export(&c.kitty_graphics_placement_render_info, .{ .name = "ghostty_kitty_graphics_placement_render_info" });
@@ -14,6 +16,9 @@ and putting images back. Erased history takes its images along.
 +            @export(&c.kitty_graphics_trim, .{ .name = "apc_kitty_graphics_trim" });
 +            @export(&c.kitty_graphics_restore_image, .{ .name = "apc_kitty_graphics_restore_image" });
 +            @export(&c.kitty_graphics_restore_placement, .{ .name = "apc_kitty_graphics_restore_placement" });
++            @export(&c.kitty_graphics_placement_parent, .{ .name = "apc_kitty_graphics_placement_parent" });
++            @export(&c.kitty_graphics_waiting_images, .{ .name = "apc_kitty_graphics_waiting_images" });
++            @export(&c.kitty_graphics_restore_parent, .{ .name = "apc_kitty_graphics_restore_parent" });
          }
          if (features.grid_introspection) {
              @export(&c.grid_ref_cell, .{ .name = "ghostty_grid_ref_cell" });
@@ -37,7 +42,7 @@ and putting images back. Erased history takes its images along.
  
 --- a/src/terminal/c/kitty_graphics.zig
 +++ b/src/terminal/c/kitty_graphics.zig
-@@ -585,6 +585,186 @@ pub fn placement_render_info(
+@@ -585,6 +585,257 @@ pub fn placement_render_info(
      return .success;
  }
  
@@ -111,6 +116,21 @@ and putting images back. Erased history takes its images along.
 +    return .success;
 +}
 +
++/// apc: the images that the program can still place, but has not or not any more.
++/// Writes the IDs of at most `len`; returns how many there are.
++pub fn waiting_images(storage: KittyGraphics, out: [*]u32, len: usize) callconv(lib.calling_conv) usize {
++    if (comptime !build_options.kitty_graphics) return 0;
++    var count: usize = 0;
++    var it = storage.images.iterator();
++    while (it.next()) |entry| {
++        const meta = entry.value_ptr.metadata;
++        if (meta.placement_count > 0 or meta.implicit_id or meta.scrolled_away) continue;
++        if (count < len) out[count] = entry.key_ptr.*;
++        count += 1;
++    }
++    return count;
++}
++
 +/// apc: a saved image, and where to put it back.
 +pub const SavedImage = extern struct {
 +    id: u32,
@@ -169,10 +189,12 @@ and putting images back. Erased history takes its images along.
 +}
 +
 +/// apc: places it again; the cursor and the VT stream stay as they are.
++/// `id`: the one it has now, which is a new one if the program gave none.
 +pub fn restore_placement(
 +    terminal_: terminal_c.Terminal,
 +    alternate: bool,
 +    saved: *const SavedPlacement,
++    id: *u32,
 +) callconv(lib.calling_conv) Result {
 +    if (comptime !build_options.kitty_graphics) return .no_value;
 +    const t = (terminal_ orelse return .invalid_value).terminal;
@@ -193,16 +215,70 @@ and putting images back. Erased history takes its images along.
 +    if (saved.virtual == 0) {
 +        const top = screen.pages.getTopLeft(.active);
 +        const away: usize = @abs(saved.row);
-+        var pin = (if (saved.row < 0) top.up(away) else top.down(away)) orelse return .no_value;
-+        // One placed beside another can begin left or right of the screen.
-+        pin.x = @intCast(std.math.clamp(saved.col, 0, @as(i32, t.cols) - 1));
-+        p.location = .{ .pin = screen.pages.trackPin(pin) catch return .out_of_memory };
++        // One placed beside another can begin outside of all rows; it gets its parent back later.
++        if (if (saved.row < 0) top.up(away) else top.down(away)) |row| {
++            var pin = row;
++            pin.x = @intCast(std.math.clamp(saved.col, 0, @as(i32, t.cols) - 1));
++            p.location = .{ .pin = screen.pages.trackPin(pin) catch return .out_of_memory };
++        }
 +    }
 +    screen.kitty_images.addPlacement(t.io(), screen.alloc, screen, saved.image, saved.id, p) catch {
 +        p.deinit(screen);
 +        return .out_of_memory;
 +    };
++    id.* = if (saved.id != 0) saved.id else screen.kitty_images.next_internal_placement_id -% 1;
 +    return .success;
++}
++
++/// apc: names a placement.
++pub const Key = extern struct {
++    image: u32,
++    id: u32,
++    external: u32,
++
++    fn stored(self: Key) kitty_storage.ImageStorage.PlacementKey {
++        return .{ .image_id = self.image, .placement_id = .{
++            .tag = if (self.external != 0) .external else .internal,
++            .id = self.id,
++        } };
++    }
++};
++
++/// apc: what a placement hangs on, and how many cells away.
++pub const Parent = extern struct { key: Key, col: i32, row: i32 };
++
++/// apc: no value for a placement with a place of its own, or for placeholders.
++pub fn placement_parent(iter_: PlacementIterator, out: *Parent) callconv(lib.calling_conv) Result {
++    if (comptime !build_options.kitty_graphics) return .no_value;
++    const entry = (iter_ orelse return .invalid_value).entry orelse return .invalid_value;
++    const rel = switch (entry.value_ptr.location) {
++        .relative => |rel| rel,
++        .pin, .virtual => return .no_value,
++    };
++    const id = rel.parent.placement_id;
++    out.* = .{
++        .key = .{ .image = rel.parent.image_id, .id = id.id, .external = @intFromBool(id.tag == .external) },
++        .col = rel.horizontal_offset,
++        .row = rel.vertical_offset,
++    };
++    return .success;
++}
++
++/// apc: hangs a placement that was put back on its parent again. Without one it goes.
++pub fn restore_parent(
++    terminal_: terminal_c.Terminal,
++    alternate: bool,
++    child: *const Key,
++    parent: *const Parent,
++) callconv(lib.calling_conv) void {
++    if (comptime !build_options.kitty_graphics) return;
++    const t = (terminal_ orelse return).terminal;
++    const screen = t.screens.get(if (alternate) .alternate else .primary) orelse return;
++    screen.kitty_images.hang(screen, child.stored(), .{
++        .parent = parent.key.stored(),
++        .horizontal_offset = parent.col,
++        .vertical_offset = parent.row,
++    });
 +}
 +
 +/// apc: both screens together keep at most `limit` bytes of images; those of
@@ -226,7 +302,7 @@ and putting images back. Erased history takes its images along.
  /// Converts the placement's internal pin to viewport-relative column
 --- a/src/terminal/c/main.zig
 +++ b/src/terminal/c/main.zig
-@@ -28,6 +28,11 @@ pub const kitty_graphics_placement_grid_size = kitty_graphics.placement_grid_siz
+@@ -28,6 +28,14 @@ pub const kitty_graphics_placement_grid_size = kitty_graphics.placement_grid_siz
  pub const kitty_graphics_placement_viewport_pos = kitty_graphics.placement_viewport_pos;
  pub const kitty_graphics_placement_source_rect = kitty_graphics.placement_source_rect;
  pub const kitty_graphics_placement_render_info = kitty_graphics.placement_render_info;
@@ -235,12 +311,47 @@ and putting images back. Erased history takes its images along.
 +pub const kitty_graphics_trim = kitty_graphics.trim;
 +pub const kitty_graphics_restore_image = kitty_graphics.restore_image;
 +pub const kitty_graphics_restore_placement = kitty_graphics.restore_placement;
++pub const kitty_graphics_placement_parent = kitty_graphics.placement_parent;
++pub const kitty_graphics_waiting_images = kitty_graphics.waiting_images;
++pub const kitty_graphics_restore_parent = kitty_graphics.restore_parent;
  pub const types = @import("types.zig");
  pub const modes = @import("modes.zig");
  pub const osc = @import("osc.zig");
+--- a/src/terminal/kitty/graphics_image.zig
++++ b/src/terminal/kitty/graphics_image.zig
+@@ -735,8 +735,11 @@ pub const Image = struct {
+         /// them.
+         implicit_id: bool = false,
+ 
++        /// apc: its last placement left with its row of the history.
++        scrolled_away: bool = false,
++
+         /// Number of placements referencing this image.
+-        placement_count: u30 = 0,
++        placement_count: u29 = 0,
+     } = .{},
+ 
+     /// Unique, monotonically increasing stamp assigned each time an
 --- a/src/terminal/kitty/graphics_storage.zig
 +++ b/src/terminal/kitty/graphics_storage.zig
-@@ -1411,6 +1411,25 @@ pub const ImageStorage = struct {
+@@ -412,6 +412,7 @@ pub const ImageStorage = struct {
+             };
+         }
+         gop.value_ptr.* = p;
++        self.images.getPtr(image_id).?.metadata.scrolled_away = false; // apc
+ 
+         // This always mutates
+         self.markMutated(io);
+@@ -609,6 +610,8 @@ pub const ImageStorage = struct {
+             };
+             if (!pin.garbage) continue;
+ 
++            const image = self.images.getPtr(entry.key_ptr.image_id).?; // apc
++            image.metadata.scrolled_away = true;
+             self.removePlacement(s, entry);
+             removed = true;
+         }
+@@ -1411,6 +1414,33 @@ pub const ImageStorage = struct {
      /// The protocol defines d=a/A in terms of visible placements, and an
      /// uppercase delete only frees data for images selected by those
      /// placements.
@@ -261,6 +372,14 @@ and putting images back. Erased history takes its images along.
 +        if (self.placements.count() == before) return;
 +        _ = self.removeOrphans(s, alloc);
 +        self.markMutated(io);
++    }
++
++    /// apc: makes a placement relative to another one.
++    pub fn hang(self: *ImageStorage, s: *terminal.Screen, child: PlacementKey, relative: Placement.Relative) void {
++        const p = self.placements.getPtr(child) orelse return;
++        p.deinit(s);
++        p.location = .{ .relative = relative };
++        _ = self.removeOrphans(s, null);
 +    }
 +
      fn deleteVisiblePlacements(

@@ -11,16 +11,15 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-pub const BIN: &str = env!("CARGO_BIN_EXE_apc");
+pub const BIN: &str = env!("CARGO_BIN_EXE_apollo-core");
 
 /// A program that prints every byte it receives as hex, one at a time
 /// (GNU and BSD alike; plain od waits for 16 bytes).
 pub const BYTES: &str = "stty raw -echo; while :; do dd bs=1 count=1 2>/dev/null | od -An -tx1; done";
 
-/// The folder tests put their scratch data in: `APC_TEST_TMPDIR` if set, else
-/// /var/tmp, whose short path keeps socket paths under the macOS limit.
+/// The folder tests put their scratch data in: its short path keeps socket paths under the macOS limit.
 pub fn test_tmp() -> PathBuf {
-    std::env::var_os("APC_TEST_TMPDIR").map_or_else(|| "/var/tmp".into(), Into::into)
+    "/var/tmp".into()
 }
 
 /// Like `Command::output`, through files. macOS makes a pipe before it marks it to be closed in
@@ -43,7 +42,7 @@ pub fn output(cmd: &mut Command) -> std::io::Result<Output> {
     Ok(Output { status, stdout: read(&mut out)?, stderr: read(&mut err)? })
 }
 
-/// Host PATH without any directory under the real user HOME that holds `apc`,
+/// Host PATH without any directory under the real user HOME that holds core,
 /// so isolated test sessions never discover the host's installed binary.
 fn isolated_path() -> std::ffi::OsString {
     let real_home = std::env::var_os("HOME").map(PathBuf::from);
@@ -52,7 +51,7 @@ fn isolated_path() -> std::ffi::OsString {
             std::env::split_paths(&p)
                 .filter(|dir| {
                     let under_home = real_home.as_ref().is_some_and(|h| dir.starts_with(h));
-                    !(under_home && dir.join("apc").exists())
+                    !(under_home && ["apollo-core", "apc"].iter().any(|name| dir.join(name).exists()))
                 })
                 .collect()
         })
@@ -190,6 +189,16 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        // What a rare failure on CI needs to be understood.
+        if std::thread::panicking() {
+            for (name, text) in ["core.log", "holder.log"]
+                .map(|name| (name, std::fs::read(self.root.join("state/apollo-core/test").join(name))))
+            {
+                let text = String::from_utf8_lossy(&text.unwrap_or_default()).into_owned();
+                let from = text.lines().count().saturating_sub(40);
+                eprintln!("--- {name}\n{}", text.lines().skip(from).collect::<Vec<_>>().join("\n"));
+            }
+        }
         // Bring the core up (it adopts the holder's terminals), then stop everything.
         // Never panic here: a panic during cleanup aborts every other test's cleanup.
         let _ = self.try_apc(&["server", "status"]);
@@ -304,6 +313,56 @@ pub fn fake_ssh(local: &Session, hosts: &[(&str, &Session)]) -> (String, String)
     std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     ("APC_SSH".into(), path.display().to_string())
+}
+
+/// An ssh like `fake_ssh` that notes each connection in `<root>/dials`, and waits while
+/// `<root>/hold` exists if the command matches `held`.
+pub fn gated_ssh(s: &Session, hosts: &[(&str, &Session)], held: &str) -> (String, String) {
+    let (_, ssh) = fake_ssh(s, hosts);
+    let gate = executable(
+        s,
+        &format!(
+            "#!/bin/sh\necho $$ >> {root}/dials\ncase \"$2\" in {held}) while [ -e {root}/hold ]; do touch {root}/held; sleep 0.02; done;; esac\nexec {ssh} \"$@\"\n",
+            root = s.root.display()
+        ),
+    );
+    ("APC_SSH".into(), gate)
+}
+
+pub fn dials(s: &Session) -> Vec<i64> {
+    let dials = std::fs::read_to_string(s.root.join("dials")).unwrap_or_default();
+    dials.lines().filter_map(|pid| pid.parse().ok()).collect()
+}
+
+/// How the first machine's line is.
+pub fn machine_state(s: &Session) -> Value {
+    s.json(&["machine", "ls"])["machines"][0]["state"].clone()
+}
+
+/// The `machine` events up to one that is `done`: each says something new, in order.
+pub fn machine_events(c: &mut Conn, done: impl Fn(&Value) -> bool) -> Vec<Value> {
+    let mut heard: Vec<Value> = Vec::new();
+    loop {
+        let event = next_event(c, |m| m["method"] == "event")["params"].clone();
+        if event["type"] != "machine" {
+            continue;
+        }
+        if let Some(last) = heard.last() {
+            assert!(last["seq"].as_u64() < event["seq"].as_u64(), "{last} {event}");
+            assert_ne!(last["data"], event["data"], "told twice");
+        }
+        heard.push(event);
+        if done(&heard[heard.len() - 1]["data"]) {
+            return heard;
+        }
+    }
+}
+
+/// `field` as it changed over these events.
+pub fn changes(events: &[Value], field: &str) -> Vec<Value> {
+    let mut values: Vec<_> = events.iter().map(|e| e["data"][field].clone()).collect();
+    values.dedup();
+    values
 }
 
 /// On a runner too loaded to keep fixed timings (CI): timing-only checks skip.

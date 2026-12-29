@@ -15,10 +15,6 @@ pub const MAX: usize = 32 * 1024;
 pub const SETUP: Duration = Duration::from_secs(10);
 const LINE: usize = 65536;
 
-pub fn supports(hello: &Value) -> bool {
-    hello["features"].as_array().is_some_and(|fs| fs.iter().any(|f| f == FEATURE))
-}
-
 pub async fn header(read: &mut (impl AsyncBufRead + Unpin), limit: Duration) -> io::Result<Value> {
     let mut bytes = Vec::new();
     tokio::time::timeout(limit, read.take(LINE as u64).read_until(b'\n', &mut bytes)).await??;
@@ -58,7 +54,7 @@ pub async fn frame(read: &mut (impl AsyncRead + Unpin), exec_reply: bool) -> io:
         (0, wire::CLOSE) => {
             let value: Value = serde_json::from_slice(&bytes)?;
             if let Some(error) = value.get("error") {
-                return Err(io::Error::other(RpcError::from_json(error).message));
+                return Err(io::Error::other(RpcError::from_json(error)));
             }
             if exec_reply {
                 match (value["code"].as_i64(), value["signal"].as_i64()) {

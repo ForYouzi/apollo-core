@@ -3,6 +3,7 @@
 //! draw programs themselves.
 
 use crate::runtime::Core;
+use crate::terminals::Terminal;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -189,51 +190,146 @@ fn reported_directory(report: &str, hostname: &str) -> Option<String> {
     (!path.starts_with("//") && !path.chars().any(char::is_control)).then_some(path)
 }
 
+/// The job a shell holds suspended.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub(crate) struct Job {
+    /// Its process group.
+    pub group: i32,
+    /// What was stopped of it then, by pid and start: its leader may be gone since, and another
+    /// process or group may get an old number.
+    pub stopped: Vec<(u32, Option<u64>)>,
+}
+
+impl Job {
+    /// Those of it that are left behind the shell `root`: whether each is stopped now.
+    fn left(&self, root: u32) -> Vec<bool> {
+        let mut members = crate::platform::job_members(root, self.group);
+        members.retain(|m| self.stopped.contains(&(m.pid, m.started)));
+        members.iter().map(|m| m.stopped).collect()
+    }
+}
+
+/// The group `group` of the shell `root`, if something of it is stopped.
+fn suspended_job(root: u32, group: i32) -> Option<Job> {
+    let members = crate::platform::job_members(root, group);
+    let stopped: Vec<_> = members.iter().filter(|m| m.stopped).map(|m| (m.pid, m.started)).collect();
+    (!stopped.is_empty()).then_some(Job { group, stopped })
+}
+
+/// Whether its suspended job still is.
+pub(crate) fn still_suspended(t: &Terminal) -> bool {
+    t.pid.zip(t.job.as_ref()).is_some_and(|(root, job)| job.left(root).contains(&true))
+}
+
+/// Whether what was seen in front last doesn't tell whose a new report is.
+pub(crate) fn unsure(t: &Terminal) -> bool {
+    t.suspended || t.front.is_none()
+}
+
+/// Whether a report comes from another program than the suspended one whose status stands: from
+/// what was seen in front, or printed while that one is stopped.
+pub(crate) fn from_another(t: &Terminal, source: Option<&crate::status::Source>) -> bool {
+    let printed = source.is_none() || !crate::status::stands(t);
+    t.suspended && (t.front.is_some() || (printed && still_suspended(t)))
+}
+
 impl Core {
-    /// Keeps every live terminal's `foreground` current, with an event on each change.
+    /// Keeps every live terminal's `foreground` current.
     pub async fn watch_foreground(self: Arc<Self>) {
         let ms = std::env::var("APC_FOREGROUND_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(500);
-        let hostname = crate::platform::hostname();
         loop {
             tokio::time::sleep(Duration::from_millis(ms)).await;
             let live: Vec<u32> = self.lock().reg.terminals.values().filter(|t| t.is_live()).map(|t| t.id()).collect();
             for id in live {
                 self.reconcile_resume(id);
-                let pgid = self.foreground(id).await;
-                let now = (pgid > 0).then_some(pgid).and_then(|pid| {
-                    about(pid, || {
-                        let st = self.lock();
-                        reported_directory(st.screens.get(&id)?.reported_pwd()?, &hostname)
-                    })
-                });
-                let mut st = self.lock();
-                let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.is_live()) else {
-                    continue;
-                };
-                let at_shell = crate::platform::foreground_tracks_jobs()
-                    && now.as_ref().is_some_and(|n| Some(n.pid as u32) == t.pid && shell_root(n));
-                if at_shell {
-                    t.report_seqs.clear(); // the next program's hook counts from its own start
-                }
-                let change = (at_shell && (t.status.is_some() || !t.records.is_empty())).then(|| {
-                    t.first_task_turn = None;
-                    crate::status::reset(t)
-                });
-                let foreground_changed = t.foreground != now;
-                if let Some(f) = &now {
-                    t.last_cwd = Some(f.cwd.clone());
-                }
-                t.foreground = now.clone();
-                if change.is_some() || foreground_changed {
-                    self.save_soon();
-                }
-                if let Some(change) = change {
-                    self.status_changed(&mut st, id, change);
-                }
-                if foreground_changed {
-                    self.emit(&mut st, "foreground", id, serde_json::to_value(&now).unwrap_or_default());
-                }
+                self.look_in_front(id).await;
             }
+        }
+    }
+
+    /// What is in front in terminal `id` now, with an event on each change. A program that is over
+    /// loses its status: the shell is back and doesn't hold it suspended.
+    pub(crate) async fn look_in_front(&self, id: u32) {
+        let pgid = self.foreground(id).await;
+        let sent = self.lock().progress_sent.get(&id).map_or(0, |(sent, _)| *sent);
+        let now = (pgid > 0).then_some(pgid).and_then(|pid| {
+            about(pid, || {
+                let st = self.lock();
+                reported_directory(st.screens.get(&id)?.reported_pwd()?, &crate::platform::hostname())
+            })
+        });
+        let known = |t: &Terminal| (t.pid, t.front, t.job.clone());
+        let (root, before, was, holds) = {
+            let st = self.lock();
+            let Some(t) = st.reg.terminals.get(&id).filter(|t| t.is_live()) else { return };
+            let (root, before, was) = known(t);
+            (root, before, was, before.is_some() || t.progress.is_some() || crate::status::stands(t))
+        };
+        // A pipeline's leader can be gone, but the program of the terminal can't: that is a failed look.
+        let seen = now.is_some() || (pgid > 0 && Some(pgid as u32) != root);
+        let shell = now.as_ref().is_some_and(|n| Some(n.pid as u32) == root && shell_root(n));
+        let at_shell = shell && crate::platform::foreground_tracks_jobs();
+        // The suspended job, unless it is in front again; and whether a program that had a status is over.
+        let (job, over) = match (root, &was) {
+            (Some(root), Some(job)) if seen => {
+                let left = job.left(root);
+                let again = pgid == job.group && !left.is_empty();
+                let job = was.clone().filter(|job| pgid != job.group && left.contains(&true));
+                (job.clone(), job.is_none() && !again)
+            }
+            (Some(root), None) if at_shell => {
+                let job = before.filter(|group| *group != pgid).and_then(|group| suspended_job(root, group));
+                (job.clone(), job.is_none())
+            }
+            _ => (was.clone(), false),
+        };
+        if over && (holds || was.is_some()) && self.foreground(id).await != pgid {
+            return; // back in front since we asked
+        }
+        let mut st = self.lock();
+        let same = |t: &&mut Terminal| t.is_live() && known(t) == (root, before, was.clone());
+        let Some(t) = st.reg.terminals.get_mut(&id).filter(same) else { return };
+        if at_shell && over {
+            t.report_seqs.clear(); // the next program's hook counts from its own start
+        }
+        let mut change = None;
+        if over && (t.suspended || crate::status::stands(t)) {
+            t.first_task_turn = None;
+            change = Some(crate::status::reset(t));
+        } else if job != was {
+            t.suspended = job.is_some();
+            t.job = job;
+            change = Some(crate::status::Change { suspended: true, ..Default::default() });
+        }
+        if seen {
+            t.front = (!shell).then_some(pgid);
+        }
+        // No program is in front, or another one than at the last look, and it sent nothing since.
+        let another = seen && before.is_some() && before != t.front;
+        let (count, looked) = st.progress_sent.get(&id).copied().unwrap_or_default();
+        let progress_over = at_shell || (another && count == looked);
+        if seen && let Some((_, looked)) = st.progress_sent.get_mut(&id) {
+            *looked = sent;
+        }
+        let t = st.reg.terminals.get_mut(&id).expect("live terminal");
+        let foreground_changed = t.foreground != now;
+        if let Some(f) = &now {
+            t.last_cwd = Some(f.cwd.clone());
+        }
+        t.foreground = now.clone();
+        if change.as_ref().is_some_and(|change| change.suspended) {
+            self.save(&st); // after a crash, it tells whose the reports in the holder's tail are
+        } else if change.is_some() || foreground_changed {
+            self.save_soon();
+        }
+        if let Some(change) = change {
+            self.status_changed(&mut st, id, change);
+        }
+        if progress_over {
+            self.set_progress(&mut st, id, None);
+        }
+        if foreground_changed {
+            self.emit(&mut st, "foreground", id, serde_json::to_value(&now).unwrap_or_default());
         }
     }
 }
@@ -241,6 +337,26 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_report_beside_a_suspended_program_is_from_what_is_in_front() {
+        let mut reg = crate::terminals::Registry::default();
+        let new = crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
+        let id = reg.create(new, 0).unwrap();
+        let t = reg.terminals.get_mut(&id).unwrap();
+        // The suspended group is gone: it ended just now.
+        let job = Some(Job { group: i32::MAX, stopped: vec![(1, Some(1))] });
+        (t.pid, t.job, t.suspended) = (Some(std::process::id()), job, true);
+        t.records.insert("sub".into(), serde_json::from_value(serde_json::json!({"state": "working"})).unwrap());
+        let hook = crate::status::Source::default();
+        t.front = Some(7);
+        assert!(from_another(t, None) && from_another(t, Some(&hook)));
+        t.front = None;
+        assert!(!from_another(t, Some(&hook)), "the shell is in front: a late hook of the suspended one");
+        t.suspended = false;
+        t.front = Some(7);
+        assert!(!from_another(t, None) && !from_another(t, Some(&hook)));
+    }
 
     #[test]
     fn an_empty_argument_stays() {

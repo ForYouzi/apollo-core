@@ -23,6 +23,15 @@ pub struct WaitSpec {
     pub timeout: Duration,
     /// End at once if this turn already ended (a wait right after a send).
     pub after_turn: Option<u64>,
+    /// End only once such a turn ended, whatever the status does meanwhile.
+    pub only_turn: bool,
+}
+
+impl WaitSpec {
+    /// For what a send or a launch started; without a turn, for the program as it is.
+    pub fn after(timeout: Duration, turn: Option<u64>) -> WaitSpec {
+        WaitSpec { output: None, timeout, after_turn: turn, only_turn: false }
+    }
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]
@@ -177,7 +186,7 @@ impl Core {
         let pending = spec.after_turn.is_some() && !stuck(now);
         let already =
             if spec.output.is_some() { stuck(now) } else { start.reported && !pending && ends(Some("working"), now) };
-        if already {
+        if already && !spec.only_turn {
             return result(true, "status", None);
         }
         let deadline = tokio::time::Instant::now() + spec.timeout;
@@ -191,17 +200,26 @@ impl Core {
             if let Some(from) = waiter.and_then(|w| self.lock().take_message(w)) {
                 return WaitResult { from, ..result(false, "message", None) };
             }
+            // A turn that was counted while the holder was away has no event of its own.
+            let ended =
+                |t: &crate::terminals::Terminal| t.is_live() && !t.program_lost() && Some(t.turn) > spec.after_turn;
+            if spec.only_turn && events.is_empty() && self.lock().reg.terminals.get(&id).is_some_and(ended) {
+                return result(true, "status", None);
+            }
             tokio::select! {
-                _ = changed, if waiter.is_some() => {}
+                _ = changed, if waiter.is_some() || spec.only_turn => {}
                 event = events.recv() => {
                     let Some(event) = event else { return result(true, "exit", None) };
+                    // A finish clears the status just before it says how the program
+                    // ended: that is an exit, and its finished or lost event follows.
+                    let gone = || !self.lock().reg.terminals.get(&id).is_some_and(|t| t.is_live() && !t.program_lost());
                     match event["type"].as_str() {
-                        Some("status") => {
+                        Some("turn") if spec.only_turn && event["data"]["turn"].as_u64() > spec.after_turn && !gone() => {
+                            return result(true, "status", Some(event["data"]["state"].as_str().map(String::from)));
+                        }
+                        Some("status") if !spec.only_turn => {
                             let new = crate::status::event_state(&event["data"]).map(String::from);
                             let stop = if spec.output.is_some() { stuck(new.as_deref()) } else { ends(prev.as_deref(), new.as_deref()) };
-                            // A finish clears the status just before it says how the program
-                            // ended: that is an exit, and its finished or lost event follows.
-                            let gone = || !self.lock().reg.terminals.get(&id).is_some_and(|t| t.is_live() && !t.program_lost());
                             if stop && !(new.is_none() && gone()) {
                                 return result(true, "status", Some(new));
                             }

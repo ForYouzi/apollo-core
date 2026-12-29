@@ -325,6 +325,108 @@ fn hosted_login_invite_join_remote_run_access_narrowing_and_p2p_revoke_while_mir
 }
 
 #[test]
+fn a_paused_network_device_stays_a_member_and_keeps_its_own_line_here() {
+    let rt = TestRuntime::new();
+    let relay = SelfHostedRelay::start(&rt.handle());
+    let (a, b) = (Session::new(), Session::new());
+    let (url, ca, claim) = (&relay.url, &relay.ca_sha256, &relay.claim_token);
+    for s in [&a, &b] {
+        std::fs::create_dir_all(s.root.join("config/apollo-core")).unwrap();
+        std::fs::write(s.root.join("config/apollo-core/config.toml"), "log = \"debug\"\n").unwrap();
+    }
+    a.json(&["network", "new", "--relay", url, "--ca-sha256", ca, "--claim", claim, "--name", "admin"]);
+    // The core that starts now loads the network in the background.
+    a.json(&["server", "status"]);
+    let connected = || a.json(&["network", "status"])["sync_state"] == "connected";
+    wait_until("the network is there", connected);
+    let invite = a.json(&["invite", "--no-admin"]);
+    join_via_stdin(&b, invite["token"].as_str().unwrap(), "worker");
+    wait_connected(&a, "worker");
+    wait_connected(&b, "admin");
+    let mut events = a.connect();
+    events.call(1, "events.subscribe", json!({"machines": true}));
+    let mut hear = |field: &str, value: Value| {
+        common::next_event(&mut events, |m| m["params"]["type"] == "machine" && m["params"]["data"][field] == value)
+    };
+
+    // A pause that can't be saved is none.
+    let saved = a.root.join("state/apollo-core/test/network.json");
+    std::fs::rename(&saved, a.root.join("saved")).unwrap();
+    let (_, error) = a.err(&["--json", "machine", "disconnect", "worker"]);
+    std::fs::rename(a.root.join("saved"), &saved).unwrap();
+    assert_eq!(error["error"]["kind"], "internal", "{error}");
+    assert_eq!(machine_state(&a, "worker").as_deref(), Some("connected"));
+
+    // A write that has begun there goes on to its last step, though who sent it is cut off.
+    let cat = common::run(&a, &["--on", "worker", "cat"]);
+    let step = |text: &str| json!({"data": apollo_core::put::encode(text.as_bytes())});
+    let steps = json!({"terminal": cat, "steps": [step("one\n"), {"pause_ms": 1500}, step("two\n")]});
+    let paused = std::thread::scope(|scope| {
+        let write = scope.spawn(|| a.connect().call(1, "terminal.write", steps));
+        wait_until("the first step", || common::text(&a, &cat).contains("one"));
+        let paused = a.json(&["machine", "disconnect", "worker"]);
+        // Cut off, unless this machine was so slow that the write was over before.
+        let reply = write.join().unwrap();
+        assert!(reply["result"]["written"] == 8 || reply["error"]["data"]["kind"] == "unavailable", "{reply}");
+        paused
+    });
+    wait_until("the last step", || common::text(&b, cat.split_once('/').unwrap().1).contains("two"));
+    assert_eq!((&paused["state"], &paused["network"]), (&json!("disconnected"), &json!(true)), "{paused}");
+    // The network itself never goes: a call that needs it works at once.
+    a.json(&["invite", "--no-admin"]);
+    assert!(connected());
+    let heard = hear("state", json!("disconnected"));
+    assert_eq!(heard["params"]["data"]["key"], paused["key"], "the whole record: {heard}");
+    let (_, error) = a.err(&["--json", "exec", "--on", "worker", "--", "echo", "no"]);
+    assert_eq!(error["error"]["kind"], "unavailable", "{error}");
+    let member = |s: &Session| {
+        let status = s.json(&["network", "status"]);
+        status["members"].as_array().unwrap().iter().any(|m| m["name"] == "worker" && m["blocked"] == false)
+    };
+    assert!(member(&a));
+    // Blocked and let in again, it is still paused.
+    a.json(&["machine", "block", "worker"]);
+    hear("state", json!("blocked"));
+    a.json(&["machine", "block", "worker", "--off"]);
+    hear("state", json!("disconnected"));
+    wait_connected(&b, "admin");
+    // Its line to us is its own.
+    assert_eq!(exec_stdout(&b, "admin", &["echo", "still-there"]).trim(), "still-there");
+    assert_eq!(machine_state(&b, "admin").as_deref(), Some("connected"));
+
+    // A change in the network, and a restart, don't end the pause.
+    a.json(&["machine", "access", "worker", "--outbound", "nobody"]);
+    hear("outbound", json!("nobody"));
+    assert_eq!(machine_state(&a, "worker").as_deref(), Some("disconnected"));
+    a.json(&["machine", "access", "worker", "--outbound", "everyone"]);
+    a.json(&["server", "restart"]);
+    wait_until("the network is back", connected);
+    wait_connected(&b, "admin");
+    assert_eq!(machine_state(&a, "worker").as_deref(), Some("disconnected"));
+    a.json(&["machine", "connect", "worker"]);
+    wait_connected(&a, "worker");
+    assert_eq!(exec_stdout(&a, "worker", &["echo", "back"]).trim(), "back");
+
+    b.json(&["network", "leave"]);
+    let good = std::fs::read(&saved).unwrap();
+    std::fs::write(&saved, r#"{"version": "SECRET-key"}"#).unwrap();
+    a.apc(&["machine", "access", "worker", "--outbound", "nobody"]);
+    std::fs::write(&saved, good).unwrap();
+    let log = |s: &Session| std::fs::read_to_string(s.root.join("state/apollo-core/test/core.log")).unwrap();
+    let count = |s: &Session, text: &str| log(s).lines().filter(|line| line.ends_with(text)).count();
+    assert_eq!(count(&a, "]: the network is on"), 2, "once for each core: {}", log(&a));
+    wait_until("it left", || count(&b, "]: left the network") == 1);
+    let errors: Vec<_> = log(&a).lines().filter(|line| line.contains(" error ")).map(String::from).collect();
+    let not_saved = "network.json isn't valid: line 1, column 24";
+    assert!(errors.len() == 1 && errors[0].ends_with(not_saved), "{errors:#?}");
+    assert!(!log(&b).contains(" error "), "{}", log(&b));
+    for log in [log(&a), log(&b)] {
+        assert!(!log.contains("SECRET") && log.contains(" debug "), "{log}");
+        assert!(!log.contains(invite["token"].as_str().unwrap()) && !log.contains(claim.as_str()), "{log}");
+    }
+}
+
+#[test]
 fn mutual_peer_names_survive_network_restart() {
     let rt = TestRuntime::new();
     let relay = SelfHostedRelay::start(&rt.handle());

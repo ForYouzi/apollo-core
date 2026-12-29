@@ -8,7 +8,8 @@
 ## apc
 
 ```text
-apc - run programs and coding agents in terminals that stay alive
+apollo-core - run programs and coding agents in terminals that stay alive
+The command is apollo-core; apc is short for it.
 
 Usage: apc <command> [options]
        apc               pick a terminal and attach (new… on top)
@@ -16,21 +17,31 @@ Usage: apc <command> [options]
 Terminals
   run <cmd|template> [task]   run it and wait like a shell (--bg: don't wait)
                               (--unset X: without that variable, --literal: no template)
+                              failed? "cause" in the JSON error says why; if it has
+                              started: unknown, it may have run: look before a retry
   ls                          list live terminals (--all: finished too)
                               --table prints a table even when piped
-  get <t>                     show one terminal
+  get <t>                     show one terminal (suspended: stopped with ctrl+z;
+                              progress: how far its program says it is)
   ps <t>                      its processes as a tree; a filled dot is in front
   attach [t]                  put this terminal on it (ctrl+\ detaches)
-  read <t>                    print its screen and history (--ansi: with colors and links)
+  read <t>                    print its screen and history (--ansi: with colors and links,
+                              --rows: wrapped lines as rows)
+                              --scroll never: turn no wheel for a full-screen program's history
+                              --scroll idle: only while it reports idle or done
   clear <t>                   empty both, except the line with the cursor
   kill <t>                    end its program
   rm <t>                      remove a finished terminal
   label <t> k=v...            set labels
   keep <t> [--off]            recover lost terminals in place (also run --keep)
                               signal death recovers too; streams end on loss, reattach
+                              --recovery manual: it waits for recover instead
+  recover <t> [cmd]           start a waiting terminal: cmd, else its resume command,
+                              else a shell (--cwd, --env K=V, --screen true|false)
 
 Talk to programs
-  send <t> <text>             paste text and press enter
+  send <t> <text>             paste text and press enter (refused while the agent there is
+                              blocked or suspended; --force types anyway)
   keys <t> <keys...>          press keys: enter, esc, up, ctrl+c
   interrupt <t>               press the stop key, report what happened
   wait <t>                    wait until it stops working (--output X: until it prints X,
@@ -42,6 +53,7 @@ Talk to programs
 Machines
   machine add|ls|login|update|rename|rm   machines over SSH or a command
                               (--via 'fly ssh console -a x --pty=false -C')
+  machine disconnect|connect  leave one alone, then dial it again
 
 No terminal
   stream --on m <cmd>         pipe bytes through an Apollo Network command
@@ -51,14 +63,21 @@ No terminal
   file read|write|edit [--on m] <path>
                               a file here or there: print it, write what is piped
                               in, or replace exact text (--old X --new Y)
+  file ls|stat [--on m] [path]
+                              what a folder has, what a path is ('~': home there)
 
 More
   templates                   list templates
-  events                      follow changes live (--topic 'tui.*': what clients send)
+  events                      follow changes live: status, suspended, progress and more
+                              (--topic 'tui.*': what clients send, --machines: machines too,
+                              --effects: bells, notifications and clipboard writes)
   emit <topic> [json]         send a topic to clients of this core that follow it
-  server start|stop|status|restart|ls
+  server start|stop|status|restart|ls|rm
                               stop parks kept terminals; next start resumes them or opens shells
                               ls: every session and whether its core runs
+                              rm <session>: delete a stopped one and all it saved
+                              start --allow-unelevated-clients: Windows, gives every
+                              program of this account the rights of an elevated core
   update [--version X|--from <file>]   latest release, at least X, or a build
   connect                     the API over stdin/stdout (ssh box apc connect)
   schema                      the API as JSON Schema, for app builders
@@ -73,6 +92,7 @@ on its own (no notes to parent agents, no <apc> tags on messages).
 shell = ["nu"] overrides the shell for new terminals and keep recovery.
 draft_wait = 60: seconds a draft holds sends and notes after your last key;
 0 keeps only the quiet pause. Changes apply to the next delivery.
+log = "info": what core.log and holder.log hold: error, info or debug.
 
 Examples
   apc run --on vps "cd app && npm test"     like ssh, in a terminal that stays
@@ -158,6 +178,8 @@ Options:
       --label <K=V>                Only terminals carrying all of these labels (repeatable)
       --doc <NAME>                 Documents by name (repeatable); a name ending in `*` is a prefix. Naming narrows, so documents alone hear only them — name a terminal for both
       --topic <NAME>               Topics other clients send with `events.emit`, named like documents (repeatable). Only named ones are heard
+      --machines                   Changes of machines too: added, renamed, their line, removed
+      --effects                    Bells, notifications and clipboard writes of these terminals too, while they happen
   -h, --help                       Print help
 ```
 
@@ -192,6 +214,8 @@ Commands:
   read   Print a text file, or lines of it (--offset, --limit)
   write  Write what is piped in as the file, making missing folders
   edit   Replace exact text found once (--old X --new Y, repeatable); all or none
+  ls     List a folder, folders first (JSON: with kinds, sizes and times)
+  stat   Say what a path is, or that it isn't there
   help   Print this message or the help of the given subcommand(s)
 
 Options:
@@ -218,6 +242,24 @@ Options:
   -h, --help          Print help
 ```
 
+## apc file ls
+
+```text
+List a folder, folders first (JSON: with kinds, sizes and times)
+
+Usage: apc file ls [OPTIONS] [PATH]
+
+Arguments:
+  [PATH]  The folder (default: where apc runs; with --on, that machine's home; '~' in quotes: its home) [default: .]
+
+Options:
+      --json           JSON output even in a terminal
+      --on <MACHINE>   On another machine (see `apc machine ls`)
+      --cwd <CWD>      Where a relative path starts (default: where apc runs; through the API, the core's; with --on, that machine's home)
+      --limit <LIMIT>  At most this many entries, the first in order (default 1000; 1 to 10,000)
+  -h, --help           Print help
+```
+
 ## apc file read
 
 ```text
@@ -235,6 +277,23 @@ Options:
       --offset <OFFSET>  The first line to give, from 1
       --limit <LIMIT>    At most this many lines (default: all, up to 8 MB)
   -h, --help             Print help
+```
+
+## apc file stat
+
+```text
+Say what a path is, or that it isn't there
+
+Usage: apc file stat [OPTIONS] <PATH>
+
+Arguments:
+  <PATH>  The file: absolute, or from `cwd`
+
+Options:
+      --json          JSON output even in a terminal
+      --on <MACHINE>  On another machine (see `apc machine ls`)
+      --cwd <CWD>     Where a relative path starts (default: where apc runs; through the API, the core's; with --on, that machine's home)
+  -h, --help          Print help
 ```
 
 ## apc file write
@@ -309,12 +368,25 @@ Keep a live terminal after loss (--off disables)
 Usage: apc keep [OPTIONS] <TERMINAL>
 
 Arguments:
-  <TERMINAL>  The terminal: `t7`, a name, or `machine/t7`
+  <TERMINAL>
+          The terminal: `t7`, a name, or `machine/t7`
 
 Options:
-      --json  JSON output even in a terminal
-      --off   Keep this live terminal after loss. Existing streams end with the loss reason; reattach after `restarted`
-  -h, --help  Print help
+      --json
+          JSON output even in a terminal
+
+      --off
+          Don't keep it any more
+
+      --recovery <RECOVERY>
+          After a loss, core starts it again (auto), or it waits for terminal.recover (manual). Left out: as it was
+
+          Possible values:
+          - auto:   Core, by itself
+          - manual: A client, with `terminal.recover`; until then it waits
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## apc keys
@@ -388,13 +460,15 @@ Other machines
 Usage: apc machine [OPTIONS] <COMMAND>
 
 Commands:
-  add     Add a machine you reach with ssh: apc machine add vps
-  ls      List machines
-  login   Log in again (a password or code) after the machine says it needs one. On Windows: reconnect once its SSH keys work
-  update  Copy this apc there and restart apc there (its terminals keep running)
-  rename  Give a machine a new name here
-  rm      Forget a machine
-  help    Print this message or the help of the given subcommand(s)
+  add         Add a machine you reach with ssh: apc machine add vps
+  ls          List machines
+  login       Log in again (a password or code) after the machine says it needs one. On Windows: reconnect once its SSH keys work
+  connect     Connect to a machine now, and end its pause
+  disconnect  Pause a machine: close the line and don't dial it until `apc machine connect`. Its terminals keep running there
+  update      Copy this apc there and restart apc there (its terminals keep running)
+  rename      Give a machine a new name here
+  rm          Forget a machine
+  help        Print this message or the help of the given subcommand(s)
 
 Options:
       --json  JSON output even in a terminal
@@ -419,6 +493,36 @@ Options:
       --name <NAME>        What to call it here (default: the target's host)
       --session <SESSION>  The apc session on that machine (default: its default)
   -h, --help               Print help
+```
+
+## apc machine connect
+
+```text
+Connect to a machine now, and end its pause
+
+Usage: apc machine connect [OPTIONS] <MACHINE>
+
+Arguments:
+  <MACHINE>  The machine's name
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## apc machine disconnect
+
+```text
+Pause a machine: close the line and don't dial it until `apc machine connect`. Its terminals keep running there
+
+Usage: apc machine disconnect [OPTIONS] <MACHINE>
+
+Arguments:
+  <MACHINE>  The machine's name
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
 ```
 
 ## apc machine login
@@ -534,13 +638,55 @@ Print a terminal's screen and history
 Usage: apc read [OPTIONS] [TERMINAL]
 
 Arguments:
-  [TERMINAL]  The terminal: `t7`, a name, or `machine/t7`
+  [TERMINAL]
+          The terminal: `t7`, a name, or `machine/t7`
 
 Options:
-      --json           JSON output even in a terminal
-      --lines <LINES>  Lines of history above the screen [default: 0]
-      --ansi           With colors, styles and links
-  -h, --help           Print help
+      --json
+          JSON output even in a terminal
+
+      --lines <LINES>
+          Lines of history above the screen
+          
+          [default: 0]
+
+      --rows
+          The rows as they are on the screen, and `lines` counts them. Else a line the terminal wrapped is one line
+
+      --scroll <SCROLL>
+          When a full-screen program is scrolled for its history with the mouse wheel
+
+          Possible values:
+          - auto:  Unless it reports working, blocked or error
+          - never: Never: only what is on the screen and in core's history
+          - idle:  Only while it reports idle or done
+          
+          [default: auto]
+
+      --ansi
+          With colors, styles and links
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## apc recover
+
+```text
+Start a terminal that waits for it: lost with --recovery manual, or parked by an app
+
+Usage: apc recover [OPTIONS] <TERMINAL> [ARGV]...
+
+Arguments:
+  <TERMINAL>  The terminal: `t7`, a name, or `machine/t7`
+  [ARGV]...   Program and arguments (default: its resume command if it has one, else that machine's shell)
+
+Options:
+      --cwd <CWD>            Folder to start in, absolute on that machine; never another one (default: its last folder, or where that is gone the one it started in, else home)
+      --json                 JSON output even in a terminal
+      --env <K=V>            Set on top of the environment it was run with, key=value (repeatable). Later recoveries have it too
+      --screen <true|false>  Show its old screen above (default: `restore_screen` in that machine's config) [possible values: true, false]
+  -h, --help                 Print help
 ```
 
 ## apc report
@@ -625,25 +771,64 @@ Start a program, or a template by name with its task: apc run reviewer "review s
 Usage: apc run [OPTIONS] [ARGV]...
 
 Arguments:
-  [ARGV]...  Program and arguments, or a template name and its task. With neither argv nor line: that machine's own shell
+  [ARGV]...
+          Program and arguments, or a template name and its task. With neither argv nor line: that machine's own shell
 
 Options:
-      --json               JSON output even in a terminal
-      --name <NAME>        Name, unique among live terminals: 1-32 of a-z 0-9 - _ 
-      --cwd <CWD>          Working directory (default: where apc runs; through the API, the core's; with --on, that machine's home)
-      --on <MACHINE>       Run it on another machine (see `apc machine ls`); its address is `machine/t7`
-      --unset <NAME>       Leave this variable of the core out (repeatable). One that `env` sets is set. Not APC_*, TERM or PWD: those are the program's own
-      --literal            The first word is a program, even when a template has that name
-      --label <K=V>        Labels, key=value (repeatable)
-      --parent <PARENT>    Parent terminal (default: the terminal it is started from)
-      --no-parent          No parent, even when started from a terminal
-      --no-notify          Don't type notes about it into its parent
-      --outlive-parent     Keep it running when its parent's program ends (by default it ends too)
-      --rm                 Remove it right after it exits (once a waiting parent has the exit code)
-      --keep               Recover a lost terminal in place using its resume command, if it has one, or a shell
-      --bg                 Start it and come back at once (a server, several workers)
-      --timeout <TIMEOUT>  Seconds before a wait checks in, leaving it running (default: config `wait_timeout`, else 180)
-  -h, --help               Print help
+      --json
+          JSON output even in a terminal
+
+      --name <NAME>
+          Name, unique among live terminals: 1-32 of a-z 0-9 - _ 
+
+      --cwd <CWD>
+          Working directory (default: where apc runs; through the API, the core's; with --on, that machine's home)
+
+      --on <MACHINE>
+          Run it on another machine (see `apc machine ls`); its address is `machine/t7`
+
+      --unset <NAME>
+          Leave this variable of the core out (repeatable). One that `env` sets is set. Not APC_*, TERM or PWD: those are the program's own
+
+      --literal
+          The first word is a program, even when a template has that name
+
+      --label <K=V>
+          Labels, key=value (repeatable)
+
+      --parent <PARENT>
+          Parent terminal (default: the terminal it is started from)
+
+      --no-parent
+          No parent, even when started from a terminal
+
+      --no-notify
+          Don't type notes about it into its parent
+
+      --outlive-parent
+          Keep it running when its parent's program ends (by default it ends too)
+
+      --rm
+          Remove it right after it exits (once a waiting parent has the exit code)
+
+      --keep
+          Recover a lost terminal in place using its resume command, if it has one, or a shell
+
+      --recovery <RECOVERY>
+          Who starts it again after a loss: core (auto, the default), or a client with terminal.recover (manual), and until then it waits. Counts while it is kept
+
+          Possible values:
+          - auto:   Core, by itself
+          - manual: A client, with `terminal.recover`; until then it waits
+
+      --bg
+          Start it and come back at once (a server, several workers)
+
+      --timeout <TIMEOUT>
+          Seconds before a wait checks in, leaving it running (default: config `wait_timeout`, else 180)
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## apc schema
@@ -670,7 +855,7 @@ Arguments:
   <TEXT>      Pasted, then submitted with Enter
 
 Options:
-      --force              Type even if the program is blocked (it may answer its dialog)
+      --force              Type even if the program is blocked (it may answer its dialog) or suspended (its shell gets it)
       --json               JSON output even in a terminal
       --if <STATUS>        Only type if the status is exactly this [possible values: idle, working]
       --wait               Then wait for the turn this send started
@@ -690,6 +875,7 @@ Commands:
   stop     
   status   
   ls       List every session of this user and whether its core runs. Starts none
+  rm       Delete a stopped session: its documents, saved screens, machines and network credentials
   restart  Restart the core with its existing environment. Running programs stay alive
   help     Print this message or the help of the given subcommand(s)
 
@@ -730,6 +916,30 @@ Options:
           Print help (see a summary with '-h')
 ```
 
+## apc server rm
+
+```text
+Delete a stopped session: its documents, saved screens, machines and network credentials.
+
+Refused while its core or its programs run, while a core starts, and when that can't be told.
+
+Usage: apc server rm [OPTIONS] <SESSION>
+
+Arguments:
+  <SESSION>
+          
+
+Options:
+      --force
+          Also the default session, and one whose kept terminals wait to come back
+
+      --json
+          JSON output even in a terminal
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
 ## apc server start
 
 ```text
@@ -738,8 +948,16 @@ Start a stopped core using this shell's environment
 Usage: apc server start [OPTIONS]
 
 Options:
-      --json  JSON output even in a terminal
-  -h, --help  Print help
+      --allow-unelevated-clients
+          Windows, elevated: gives every program of this account the rights of the elevated core.
+          
+          Without it, an elevated core refuses programs that aren't elevated. It lasts through restarts and updates, until the core stops or restarts with --fresh. Refused on a core that isn't elevated.
+
+      --json
+          JSON output even in a terminal
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## apc server status

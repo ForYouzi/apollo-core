@@ -568,7 +568,7 @@ impl Network {
         let mut sync_err = None;
         if let Some((new_client, seeded_rev)) = migration_client {
             let all_entries = self.lock_view().local.entries.clone();
-            if let Err(first_err) = replay_entries_to_mirror(
+            if replay_entries_to_mirror(
                 &new_client,
                 &self.secret_key,
                 self.network_id,
@@ -577,6 +577,7 @@ impl Network {
                 seeded_rev,
             )
             .await
+            .is_err()
             {
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                 if let Err(err) = replay_entries_to_mirror(
@@ -589,10 +590,6 @@ impl Network {
                 )
                 .await
                 {
-                    eprintln!(
-                        "core: warning: failed to append committed SetRelays entry to new mirror: {} (retry: {})",
-                        first_err.message, err.message
-                    );
                     sync_err = Some(err);
                 }
             }
@@ -622,16 +619,86 @@ impl Network {
         Ok(NetworkRelaysResult { relays, rev: entry.rev })
     }
 
-    pub(crate) fn merge_machine_views(&self, machines: &mut Vec<crate::remote::MachineView>) {
-        let (members, hidden) = {
-            let view = self.lock_view();
-            (member_views(&view.local, &view.state, &view.peer_cores, self.endpoint.id()), view.local.hidden.clone())
-        };
+    pub(super) fn members(&self, view: &super::View) -> Members {
+        let me = self.endpoint.id();
+        let trusted =
+            view.peer_cores.iter().filter(|(key, _)| view.trusts(me, **key, true) || view.trusts(me, **key, false));
+        let mut names = BTreeMap::new();
+        for (key, info) in trusted {
+            names.entry(info.id.clone()).or_insert_with(|| view.local.display_name_for(&view.state, *key));
+        }
+        Members {
+            members: member_views(&view.local, &view.state, &view.peer_cores, me),
+            hidden: view.local.hidden.clone(),
+            names,
+        }
+    }
+
+    /// Saves whether the device at `target` is dialed, and only then keeps to it: `reconcile` reads
+    /// it too. One at a time, from reading to keeping.
+    pub(crate) async fn set_paused(&self, core: &Arc<Core>, target: &str, paused: bool) -> io::Result<()> {
+        let key = super::peer_key(target).ok_or_else(|| io::Error::other("not a network device"))?;
+        let gone = || io::Error::other("network membership changed or left");
+        // Each write has a share: it goes on when whoever asked is gone.
+        let turn = Arc::new(core.network_enrollment.saves().lock_owned().await);
+        loop {
+            let before = self.lock_view().local.clone();
+            let mut next = before.clone();
+            if paused {
+                next.paused.insert(key)
+            } else {
+                next.paused.remove(&key)
+            };
+            let (writes, turn) = (core.clone(), turn.clone());
+            let file = tokio::task::spawn_blocking(move || {
+                let _turn = turn;
+                if !store::save_matching_network(&writes.paths, &next)? {
+                    return Ok(None);
+                }
+                store::network_file(&writes.paths).map(Some)
+            });
+            let file = file.await.map_err(io::Error::other)??.ok_or_else(gone)?;
+            if !core.network().is_some_and(|now| std::ptr::eq(&*now, self)) {
+                return Err(gone());
+            }
+            let mut view = self.lock_view();
+            // A block, say, saves by itself: then neither may write over the other.
+            if view.local == before && store::network_file(&core.paths)? == file {
+                if paused {
+                    view.local.paused.insert(key)
+                } else {
+                    view.local.paused.remove(&key)
+                };
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// What the network knows for the list of machines: kept in `State`, so whoever holds its lock
+/// can make the whole list.
+pub(crate) struct Members {
+    members: Vec<super::NetworkMemberView>,
+    hidden: BTreeSet<EndpointId>,
+    /// The name of each trusted member by its core's id.
+    names: BTreeMap<String, String>,
+}
+
+/// Brings them up to date with the clock and everything else.
+pub(crate) fn refresh_members(core: &Core) {
+    let Some(net) = core.network() else { return };
+    let view = net.lock_view();
+    *core.lock().members = Some(net.members(&view));
+}
+
+impl Members {
+    pub(crate) fn merge(&self, machines: &mut Vec<crate::remote::MachineView>) {
+        let Members { members, hidden, names } = self;
         let mut represented = BTreeSet::new();
         let mut shadowed_cores = BTreeSet::new();
         for view in machines.iter_mut() {
             if !view.network {
-                view.shadows_network = self.shadowed_name(&view.machine.id);
+                view.shadows_network = names.get(&view.machine.id).cloned();
                 if view.shadows_network.is_some() {
                     shadowed_cores.insert(view.machine.id.clone());
                 }
@@ -655,14 +722,15 @@ impl Network {
                 continue;
             }
             let target = format!("{}{}", super::TARGET, member.key);
-            let id = member.core_id.unwrap_or_else(|| target.clone());
+            let id = member.core_id.clone().unwrap_or_else(|| target.clone());
             machines.push(crate::remote::MachineView {
                 machine: Machine {
-                    name: member.name,
+                    name: member.name.clone(),
                     target,
                     via: false,
                     temporary: member.inbound == "nobody"
                         || member.key.parse::<EndpointId>().ok().is_some_and(|k| hidden.contains(&k)),
+                    paused: false,
                     session: None,
                     id,
                     host: String::new(),
@@ -674,11 +742,13 @@ impl Network {
                 state: if member.blocked { "blocked" } else { "inbound_only" }.into(),
                 since_ms: None,
                 why: None,
+                updating: None,
+                percent: None,
                 shadows_network: None,
-                key: Some(member.key),
+                key: Some(member.key.clone()),
                 admin: Some(member.admin),
-                inbound: Some(member.inbound),
-                outbound: Some(member.outbound),
+                inbound: Some(member.inbound.clone()),
+                outbound: Some(member.outbound.clone()),
                 expires_at: member.expires_at,
             });
         }
@@ -752,6 +822,7 @@ fn status_with(
     machines: &[Machine],
     removed_net: Option<[u8; 32]>,
 ) -> Result<NetworkStatusResult, RpcError> {
+    let login_configured = crate::config::load(&paths.config).is_ok_and(|config| config.cloud_url().is_ok());
     let build_status = |local: &LocalNetwork,
                         state: Option<&chain::NetworkState>,
                         peer_cores: &BTreeMap<EndpointId, crate::api::CoreInfo>,
@@ -792,6 +863,7 @@ fn status_with(
             .unwrap_or_default();
         NetworkStatusResult {
             joined: true,
+            login_configured,
             network_id: Some(hex_encode(&local.network_id)),
             mode: Some(mode_str),
             cloud_url,
@@ -820,7 +892,7 @@ fn status_with(
     }
 
     let Some(local) = store::load_network(paths).map_err(|e| RpcError::internal(e.to_string()))? else {
-        return Ok(NetworkStatusResult::default());
+        return Ok(NetworkStatusResult { login_configured, ..Default::default() });
     };
     let own = local.public_key();
     let state = local.replay().ok();

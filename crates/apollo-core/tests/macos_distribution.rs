@@ -5,7 +5,7 @@ mod common;
 
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -19,7 +19,10 @@ fn calendar_and_reminder_descriptions_cover_macos_13_and_14() {
             assert!(plist.contains(&format!("<key>NS{service}{access}UsageDescription</key>")));
         }
     }
-    assert!(plist.contains("<key>CFBundleExecutable</key><string>apc</string>"), "the program in Contents/MacOS");
+    assert!(
+        plist.contains("<key>CFBundleExecutable</key><string>apollo-core</string>"),
+        "the program in Contents/MacOS"
+    );
 }
 
 struct Scratch {
@@ -67,8 +70,8 @@ fn script(s: &Scratch, name: &str, args: impl IntoIterator<Item = impl AsRef<OsS
 fn mac_sign_uses_runtime_and_entitlements_even_for_ad_hoc_builds() {
     let s = Scratch::new();
     stub(&s, "codesign", "exit 0");
-    std::fs::create_dir_all(s.root.join("apc/Contents/MacOS")).unwrap();
-    let out = script(&s, "mac-sign", [s.root.join("apc")]).output().unwrap();
+    std::fs::create_dir_all(s.root.join("core/Contents/MacOS")).unwrap();
+    let out = script(&s, "mac-sign", [s.root.join("core")]).output().unwrap();
     assert!(out.status.success(), "{out:?}");
     let calls = std::fs::read_to_string(s.root.join("calls")).unwrap();
     assert!(calls.contains("--options runtime"), "{calls}");
@@ -76,23 +79,23 @@ fn mac_sign_uses_runtime_and_entitlements_even_for_ad_hoc_builds() {
     assert!(calls.contains("--identifier io.github.foryouzi.apollo-core"), "{calls}");
     assert!(calls.contains("--verify --strict"), "{calls}");
     let lines: Vec<_> = calls.lines().collect();
-    assert!(lines[0].ends_with("/Contents/MacOS/apc"), "nested executable first: {calls}");
-    assert!(lines[1].ends_with("/apc"), "then bundle: {calls}");
+    assert!(lines[0].ends_with("/Contents/MacOS/apollo-core"), "nested executable first: {calls}");
+    assert!(lines[1].ends_with("/core"), "then bundle: {calls}");
 }
 
 #[test]
 fn release_archive_binaries_verify_independently() {
     let s = Scratch::new();
-    let bin = s.root.join("apc");
+    let bin = s.root.join("apollo-core");
     let app = s.root.join("Apollo Core.app");
-    std::fs::copy(env!("CARGO_BIN_EXE_apc"), &bin).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_apollo-core"), &bin).unwrap();
     if !cfg!(target_os = "macos") {
         // Model resource sealing: an executable copied out of a signed bundle
         // fails verification until signed again as a standalone target.
         stub(
             &s,
             "codesign",
-            "for last; do :; done\ncase $1 in --force) if [ -d \"$last/Contents\" ]; then echo sealed > \"$last/Contents/MacOS/apc\"; else echo standalone > \"$last\"; fi ;; --verify) if [ -f \"$last\" ]; then grep -q standalone \"$last\"; fi ;; esac",
+            "for last; do :; done\ncase $1 in --force) if [ -d \"$last/Contents\" ]; then echo sealed > \"$last/Contents/MacOS/apollo-core\"; else echo standalone > \"$last\"; fi ;; --verify) if [ -f \"$last\" ]; then grep -q standalone \"$last\"; fi ;; esac",
         );
     }
     let archive = s.root.join("release.tar.gz");
@@ -108,8 +111,13 @@ fn release_archive_binaries_verify_independently() {
     let extracted = s.root.join("extracted");
     std::fs::create_dir(&extracted).unwrap();
     assert!(Command::new("tar").arg("-xzf").arg(archive).arg("-C").arg(&extracted).status().unwrap().success());
+    // v0.0.1 updates itself from what is called `apc`, in the archive and in the bundle.
+    for dir in [extracted.clone(), extracted.join("Apollo Core.app/Contents/MacOS")] {
+        assert!(dir.join("apollo-core").symlink_metadata().unwrap().is_file());
+        assert_eq!(std::fs::read_link(dir.join("apc")).unwrap(), Path::new("apollo-core"));
+    }
     let standalone = s.root.join("bare-apollo-core");
-    std::fs::rename(extracted.join("apc"), &standalone).unwrap();
+    std::fs::rename(extracted.join("apollo-core"), &standalone).unwrap();
     for path in [extracted.join("Apollo Core.app"), standalone] {
         let out = Command::new("codesign")
             .args(["--verify", "--strict"])
@@ -125,7 +133,7 @@ fn release_archive_binaries_verify_independently() {
 #[test]
 fn production_signing_covers_both_release_targets() {
     let workflow = std::fs::read_to_string(format!("{ROOT}/.github/workflows/release.yml")).unwrap();
-    assert!(workflow.contains("for it in 'Apollo Core.app' apc; do"));
+    assert!(workflow.contains("for it in 'Apollo Core.app' apollo-core; do"));
     for script in ["mac-sign", "mac-notarize"] {
         assert!(workflow.contains(&format!("scripts/{script} \"target/${{{{ matrix.target }}}}/release/$it\"")));
     }

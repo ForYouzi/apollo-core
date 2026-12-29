@@ -1,6 +1,6 @@
 use super::chain::{RelayEndpoint, hex_decode_32};
 use iroh::endpoint::{BindError, BindOpts, ConnectError, ConnectingError, Connection, QuicTransportConfig, presets};
-use iroh::{Endpoint, RelayMap, RelayMode, SecretKey, Watcher};
+use iroh::{Endpoint, EndpointId, RelayMap, RelayMode, SecretKey, Watcher};
 use rustls::client::WebPkiServerVerifier;
 use rustls::crypto::{CryptoProvider, aws_lc_rs};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -9,8 +9,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
-use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 pub(crate) const SHARED_CORE_ALPN: &[u8] = b"apollo-core/1";
 pub(crate) const NET_SYNC_ALPN: &[u8] = b"apollo-net/1";
@@ -54,7 +54,7 @@ fn incoming_kx_mismatch(err: &ConnectingError) -> bool {
 
 pub(crate) fn log_incoming_kx_mismatch(err: &ConnectingError) {
     if incoming_kx_mismatch(err) {
-        log_kx_mismatch();
+        log_kx_mismatch(None);
     }
 }
 
@@ -71,14 +71,21 @@ pub(crate) fn tls_kx_mismatch(err: &(dyn std::error::Error + 'static)) -> bool {
     )
 }
 
-pub(crate) fn log_kx_mismatch() {
-    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
-    let now = Instant::now();
-    if last.is_none_or(|prev| now.duration_since(prev) >= Duration::from_secs(5)) {
-        *last = Some(now);
-        eprintln!("Network TLS key exchange failed: {KX_UPDATE}");
-    }
+fn key_exchange(peer: Option<EndpointId>) -> String {
+    format!("key exchange {}", peer.map_or("incoming".into(), |peer| peer.to_string()))
+}
+
+/// Who calls says who it is only after the keys are exchanged. So all of those are one, and no
+/// connection that works says that theirs do now.
+pub(crate) fn log_kx_mismatch(peer: Option<EndpointId>) {
+    let who = peer.map_or("a device that calls".into(), |peer| format!("device {}", peer.fmt_short()));
+    let text = format_args!("no connection with {who}: {KX_UPDATE}");
+    crate::logs::failing(&key_exchange(peer), crate::logs::Level::Error, text);
+}
+
+/// A connection with this device works: a later fault is news again.
+pub(crate) fn keys_exchanged(peer: EndpointId) {
+    crate::logs::ended(&key_exchange(Some(peer)));
 }
 
 pub(crate) fn resolve_ipv6_alias(host: &str) -> Option<Ipv6Addr> {
@@ -142,7 +149,7 @@ fn env_extra_ca_certs() -> &'static [CertificateDer<'static>] {
         match load_ca_bundle(&path) {
             Ok(certs) => certs,
             Err(err) => {
-                eprintln!("network: ignoring SSL_CERT_FILE ({}): {err}", path.display());
+                crate::logs::error!("the certificates of SSL_CERT_FILE don't count, {}: {err}", path.display());
                 Vec::new()
             }
         }
@@ -268,8 +275,8 @@ impl RelayConfigSpec {
     }
 }
 
-fn invalid_input(msg: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, msg.into())
+fn invalid_input(msg: impl Into<std::borrow::Cow<'static, str>>) -> io::Error {
+    crate::logs::said_by_us(io::ErrorKind::InvalidInput, msg.into())
 }
 
 fn parse_relay_parts(raw: &str) -> io::Result<(&'static str, String, Option<u16>, String)> {
@@ -554,7 +561,7 @@ pub(crate) fn log_paths(conn: Connection, peer: iroh::EndpointId) {
             let current: Vec<_> =
                 list.iter().filter(|path| path.is_selected()).map(|path| path.remote_addr().clone()).collect();
             if !current.is_empty() && current != last {
-                eprintln!("core: network line {peer}: {current:?}");
+                crate::logs::debug!("the network reaches device {} at {current:?}", peer.fmt_short());
                 last = current;
             }
         }
@@ -565,6 +572,23 @@ pub(crate) fn log_paths(conn: Connection, peer: iroh::EndpointId) {
 mod tests {
     use super::*;
     use iroh::EndpointAddr;
+
+    #[test]
+    fn a_failed_key_exchange_is_news_for_each_device_and_again_after_one_that_worked() {
+        let peer = || SecretKey::generate().public();
+        let (one, other) = (peer(), peer());
+        log_kx_mismatch(Some(one));
+        assert!(!crate::logs::began(&key_exchange(Some(one))), "said");
+        assert!(crate::logs::began(&key_exchange(Some(other))), "not said of this one");
+        keys_exchanged(one);
+        assert!(crate::logs::began(&key_exchange(Some(one))));
+        log_kx_mismatch(None);
+        [one, other].into_iter().for_each(keys_exchanged);
+        assert!(!crate::logs::began(&key_exchange(None)), "nobody knows whose that was");
+        crate::logs::ended(&key_exchange(None));
+        let advice = "relays have conflicting proxy settings (check HTTPS_PROXY / NO_PROXY)";
+        assert_eq!(crate::logs::known(&invalid_input(advice)), advice);
+    }
 
     #[tokio::test]
     async fn a_classic_only_peer_cannot_connect_in_either_direction() {

@@ -28,7 +28,11 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
             p.env.insert(pager.into(), "cat".into());
         }
     }
-    let (mut started, removal) = start(core, p, template).await?;
+    let (mut started, removal) = start(core, p, template, from_afar(core)).await.map_err(|e| {
+        // Everything else that stops it comes before the holder is asked. For the core that sent
+        // the run (`remote/run.rs`); not part of the published API.
+        if e.kind == "spawn_failed" { e } else { e.with("started", "no") }
+    })?;
     if started.parent.as_ref().is_some_and(|p| p.contains('/')) && from_afar(core) {
         started.parent = caller.clone();
     }
@@ -49,7 +53,7 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
         Some(timeout) => {
             // A template's task: wait for the turn it started, not the idle before it.
             let after_turn = first_message.as_ref().and_then(|f| f.turn);
-            let spec = WaitSpec { output: None, timeout, after_turn };
+            let spec = WaitSpec::after(timeout, after_turn);
             tokio::select! {
                 biased;
                 () = crate::server::request_cancelled() => Err(crate::server::cancelled()),
@@ -60,6 +64,8 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
                         caller: None,
                         lines: if full_screen { 0 } else { FINISHED_LINES },
                         format: ReadFormat::Text,
+                        rows: false,
+                        scroll: ReadScroll::Auto,
                         ansi: false,
                     };
                     let text = tail(terminal_read(core, read).await.map(|r| r.text).unwrap_or_default(), id);
@@ -146,24 +152,19 @@ async fn start<'a>(
     core: &'a Arc<Core>,
     p: RunParams,
     template: Option<crate::templates::Template>,
+    dialed_in: bool,
 ) -> Result<(Terminal, Option<RemoveAfterRun<'a>>), RpcError> {
     not_stopping(&core.lock())?;
-    core.ensure_holder().await.map_err(|e| {
-        RpcError::new(
-            "unavailable",
-            format!("no holder: {e}"),
-            "run apc server restart on this machine, then retry; see holder.log and core.log in the state directory",
-        )
-    })?;
+    core.ensure_holder().await.map_err(no_holder)?;
     let settings = crate::config::load(&core.paths.config)?;
     let (cols, rows) = match p.size {
         Some(size) if size.cols > 0 && size.rows > 0 => (size.cols, size.rows),
         Some(_) => return Err(RpcError::invalid_params("size.cols and size.rows must be at least 1")),
         None => settings.headless()?,
     };
-    // A caller on another machine has no folder here: home, then.
+    // Whoever asks from another machine has no folder here: home, then.
     let from_afar = p.caller.as_deref().is_some_and(|c| c.contains('/'));
-    let cwd = crate::exec::folder(p.cwd.as_deref(), from_afar);
+    let cwd = crate::exec::folder(p.cwd.as_deref(), dialed_in || from_afar)?;
     let env = child_env(core.program_env().await, &p.unset_env, p.env.clone());
     let identity = terminal_identity(&env);
     // Set once, at start: an explicit parent, else the calling terminal.
@@ -178,7 +179,7 @@ async fn start<'a>(
             .map(crate::terminals::address),
         _ => None,
     };
-    let (id, rx) = {
+    let (id, mut rx) = {
         let mut st = core.lock();
         not_stopping(&st)?;
         let instance = st
@@ -199,6 +200,7 @@ async fn start<'a>(
             notify: !p.no_notify,
             rm: p.rm,
             keep: p.keep,
+            recovery: p.recovery.unwrap_or_default(),
             name: p.name,
             labels: labels(&p.labels),
             argv: p.argv.clone(),
@@ -240,16 +242,29 @@ async fn start<'a>(
         (id, rx)
     };
     let removal = if p.wait && p.rm { Some(RemoveAfterRun { core, id }) } else { None };
-    let spawn_ms = std::env::var("APC_SPAWN_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000);
-    let spawned = tokio::time::timeout(Duration::from_millis(spawn_ms), rx).await;
+    let answer = tokio::time::timeout(spawn_timeout(), &mut rx).await;
+    conclude(core, id, answer.ok().and_then(Result::ok), &mut rx).map(|started| (started, removal))
+}
+
+type Spawned = Result<Terminal, proto::SpawnFailed>;
+
+/// What a run says of its start; `None`: the holder did not answer in time.
+pub(crate) fn conclude(
+    core: &Core,
+    id: u32,
+    answer: Option<Spawned>,
+    rx: &mut tokio::sync::oneshot::Receiver<Spawned>,
+) -> Result<Terminal, RpcError> {
     let mut st = core.lock();
-    match spawned {
+    // An answer that came before we had the lock was accepted, so it counts. A later one finds
+    // nobody waiting, and `spawn_result` ends its program.
+    match answer.or_else(|| rx.try_recv().ok()) {
         // As it was when it started: with --rm it may already be gone.
-        Ok(Ok(Ok(started))) => Ok((started, removal)),
+        Some(Ok(started)) => Ok(started),
         other => {
             st.pending.remove(&id);
             let keep = st.reg.terminals.get(&id).is_some_and(|t| {
-                t.keep && t.is_live() && (t.reason.is_some() || t.pid.is_some() || !matches!(&other, Ok(Ok(Err(_)))))
+                t.keep && t.is_live() && (t.reason.is_some() || t.pid.is_some() || !matches!(&other, Some(Err(_))))
             });
             if keep {
                 let t = st.reg.terminals.get_mut(&id).expect("kept live record");
@@ -261,13 +276,35 @@ async fn start<'a>(
                 st.screens.remove(&id);
                 core.remove(&mut st, id);
             }
-            let error = match other {
-                Ok(Ok(Err(e))) => e,
-                _ => "the holder did not answer".into(),
+            let failed = match other {
+                Some(Err(failed)) => failed,
+                _ => proto::SpawnFailed::uncertain("the holder did not answer"),
             };
-            Err(RpcError::new("spawn_failed", error, "check the program name and cwd"))
+            let error = not_started(failed);
+            // Only a kept one stays. Without it, its program is ended should it still start.
+            Err(if keep { error.with("terminal", crate::terminals::address(id)) } else { error })
         }
     }
+}
+
+/// Why a program did not start, or that nobody can tell.
+pub(super) fn not_started(failed: proto::SpawnFailed) -> RpcError {
+    let error =
+        RpcError::new("spawn_failed", failed.error, "check the program name and cwd").with("cause", failed.cause);
+    if failed.uncertain { error.with("started", "unknown") } else { error }
+}
+
+/// How long a call waits for the holder to say whether a program started.
+pub(super) fn spawn_timeout() -> Duration {
+    Duration::from_millis(std::env::var("APC_SPAWN_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000))
+}
+
+pub(super) fn no_holder(e: impl std::fmt::Display) -> RpcError {
+    RpcError::new(
+        "unavailable",
+        format!("no holder: {e}"),
+        "run apc server restart on this machine, then retry; see holder.log and core.log in the state directory",
+    )
 }
 
 /// Per-program runtime fields, shared by initial runs and replacement shells.

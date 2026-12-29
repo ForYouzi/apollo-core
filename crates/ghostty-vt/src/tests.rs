@@ -190,12 +190,12 @@ fn the_primary_screens_pen_margins_and_charset_stay_out_of_the_alternate_replay(
     let mut viewer = Terminal::new(30, 6, 1 << 20);
     viewer.write(&source.paint(0));
     assert_eq!(viewer.screen_rows(), source.screen_rows());
-    assert_eq!(viewer.format(ffi::FORMAT_VT, None, false), source.format(ffi::FORMAT_VT, None, false));
+    assert_eq!(viewer.format(ffi::FORMAT_VT), source.format(ffi::FORMAT_VT));
     for t in [&mut source, &mut viewer] {
         t.write(b"\x1b[?1049lx\r\ny\r\nz");
     }
     assert_eq!(viewer.screen_rows(), source.screen_rows());
-    assert_eq!(viewer.format(ffi::FORMAT_VT, None, false), source.format(ffi::FORMAT_VT, None, false));
+    assert_eq!(viewer.format(ffi::FORMAT_VT), source.format(ffi::FORMAT_VT));
 }
 
 #[test]
@@ -254,6 +254,43 @@ fn program_status_reports_and_title_changes_reach_us() {
     assert!(!t.take_title_changed());
     t.write(b"\x1b]2;hi\x07");
     assert!(t.take_title_changed());
+}
+
+#[test]
+fn progress_reports_reach_us_as_sent_and_the_last_one_counts() {
+    let said = |sequences: &[&str]| {
+        let mut t = Terminal::new(80, 24, 1 << 20);
+        sequences.iter().for_each(|text| t.write(text.as_bytes()));
+        let said = t.take_progress().map(|p| (p.state, p.percent, p.raw));
+        assert_eq!(t.take_progress(), None, "taken once");
+        said
+    };
+    for (sent, state, percent) in [
+        ("4;1;40", "normal", Some(40)),
+        ("4;2;40", "error", Some(40)),
+        ("4;3;40", "indeterminate", None),
+        ("4;4;40", "paused", Some(40)),
+        ("4;0;0", "none", None),
+        ("4;0", "none", None),
+        ("4;1;0", "normal", Some(0)),
+        ("4;1;100", "normal", Some(100)),
+        ("4;1;101", "normal", None),
+        ("4;1;99999999999999999999", "normal", None),
+        ("4;1;-1", "normal", None),
+        ("4;1;", "normal", None),
+        ("4;1", "normal", None),
+        ("4;2", "error", None),
+    ] {
+        assert_eq!(said(&[&format!("\x1b]9;{sent}\x07")]), Some((state, percent, sent.into())), "{sent}");
+    }
+    for no_progress in ["\x1b]9;4;7;40\x07", "\x1b]9;4\x07", "\x1b]9;a notification\x07", "plain"] {
+        assert_eq!(said(&[no_progress]), None, "{}", no_progress.escape_debug());
+    }
+    assert_eq!(said(&["\x1b]9;4;1;4", "0\x1b\\"]), Some(("normal", Some(40), "4;1;40".into())), "in two pieces");
+    assert_eq!(said(&["\x1b]9;4;1;40\x07\x1b]9;4;3\x07"]), Some(("indeterminate", None, "4;3".into())));
+    assert_eq!(said(&["\x1bc"]), Some(("none", None, String::new())), "a full reset: nobody sent it");
+    let long = format!("\x1b]9;4;1;\u{e9}{}\x07", "x".repeat(100));
+    assert_eq!(said(&[&long]), Some(("normal", None, format!("4;1;{}", "x".repeat(28)))), "32 plain characters");
 }
 
 #[test]
@@ -397,7 +434,7 @@ fn clear_keeps_the_cursors_whole_line_and_everything_that_is_not_text() {
     assert!(t.dec_mode(2004));
     t.write(b"\x1b[6nX");
     assert_eq!(t.take_responses(), b"\x1b[2;4R");
-    assert!(String::from_utf8_lossy(&t.format(ffi::FORMAT_VT, None, false)).contains("\x1b[48;5;2mX"), "its color");
+    assert!(String::from_utf8_lossy(&t.format(ffi::FORMAT_VT)).contains("\x1b[48;5;2mX"), "its color");
     // The region is still set: a line feed on its last row scrolls inside it.
     t.write(b"\x1b[7;1H\n\n\x1b[8;1Hlast");
     assert!(t.screen_rows()[0].starts_with("$ abcdefgh") && t.screen_rows()[7].starts_with("last"));
@@ -509,6 +546,12 @@ fn images_are_kept_where_they_were_placed_until_they_or_their_rows_go() {
     assert_eq!(kept(&short, false), [(7, vec![Some((0, -96))])]);
     short.write(&b"\r\n".repeat(50_000));
     assert_eq!(kept(&short, false), []);
+    // For good: only one that was never placed, or taken off by the program, waits for a place.
+    short.write(format!("\x1b_Ga=T,f=100,i=8,p=1,q=2;{PNG}\x1b\\\x1b_Ga=t,f=100,i=9,q=2;{PNG}\x1b\\").as_bytes());
+    let all = |t: &Terminal| t.kept_images(false).iter().map(|(i, kept)| (i.id, kept.len())).collect::<Vec<_>>();
+    assert_eq!(all(&short), [(8, 1), (9, 0)]);
+    short.write(b"\x1b_Ga=d,d=i,i=8,q=2\x1b\\");
+    assert_eq!(all(&short), [(8, 0), (9, 0)]);
 }
 
 #[test]
@@ -592,6 +635,68 @@ fn saved_images_come_back_where_they_were_without_a_trace_in_the_stream() {
 }
 
 #[test]
+fn an_image_placed_relative_to_another_one_still_is_when_it_comes_back() {
+    for alternate in [false, true] {
+        let mut t = Terminal::new(20, 9, 1 << 20);
+        if alternate {
+            t.write(b"\x1b[?47h");
+        }
+        // One hangs on the first, one on that one; neither has an id. One hangs on placeholder text.
+        for command in [
+            "a=T,i=1,p=3",
+            "a=t,i=2",
+            "a=p,i=2,P=1,Q=3,H=2,V=1",
+            "a=T,i=4,P=2,H=1,V=1",
+            "a=T,U=1,i=5,p=2,c=2,r=1",
+            "a=T,i=6,p=1,P=5,Q=2",
+            "a=T,i=7,p=1",
+        ] {
+            t.write(format!("\x1b[2;2H\x1b_G{command},f=100,q=2;{PNG}\x1b\\").as_bytes());
+        }
+        let mut back = Terminal::restore(&t.snapshot().unwrap(), 1 << 20).unwrap();
+        assert!(back.restore_images(&t.saved_images()));
+        // Again, as what came back must be kept by the next restart too.
+        let mut again = Terminal::restore(&back.snapshot().unwrap(), 1 << 20).unwrap();
+        assert!(again.restore_images(&back.saved_images()));
+        let steps = [
+            ("nothing", String::new(), 5),
+            ("the first one moves", "\x1b[5;6H\x1b_Ga=p,i=1,p=3,q=2\x1b\\".into(), 5),
+            ("something on the one at the placeholder", "\x1b_Ga=p,i=7,p=2,P=6,Q=1\x1b\\".into(), 5),
+            ("the first one goes", "\x1b_Ga=d,d=i,i=1,q=2\x1b\\".into(), 2),
+        ];
+        for (what, step, count) in steps {
+            t.write(step.as_bytes());
+            let (images, replies) = (kept(&t, alternate), t.take_responses());
+            assert_eq!(images.len(), count, "{what}: {images:?}");
+            for t in [&mut back, &mut again] {
+                t.write(step.as_bytes());
+                assert_eq!(kept(t, alternate), images, "{what}");
+                assert_eq!(String::from_utf8_lossy(&t.take_responses()), String::from_utf8_lossy(&replies), "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_image_without_a_place_on_the_screen_comes_back_too() {
+    let mut t = Terminal::new(20, 9, 1 << 20);
+    // One that was only sent, and one that hangs above the first row there is.
+    for command in ["a=t,i=1", "a=T,i=2,p=1", "a=T,i=3,P=2,Q=1,V=-1,c=2,r=3"] {
+        t.write(format!("\x1b[1;1H\x1b_G{command},f=100,q=2;{PNG}\x1b\\").as_bytes());
+    }
+    let mut back = Terminal::restore(&t.snapshot().unwrap(), 1 << 20).unwrap();
+    assert!(back.restore_images(&t.saved_images()));
+    for step in ["", "\x1b[4;5H\x1b_Ga=p,i=2,p=1\x1b\\", "\x1b_Ga=p,i=1,p=9\x1b\\"] {
+        let [ours, theirs] = [&mut t, &mut back].map(|t| {
+            t.write(step.as_bytes());
+            (kept(t, false), String::from_utf8(t.take_responses()).unwrap())
+        });
+        assert_eq!(ours, theirs, "{step:?}");
+        assert!(step.is_empty() || ours.1.ends_with("OK\x1b\\"), "{ours:?}");
+    }
+}
+
+#[test]
 fn a_restored_terminal_keeps_its_colors_and_tells_nobody() {
     let mut t = Terminal::new(20, 5, 0);
     t.set_display(Some([1, 2, 3]), Some([9; 3]), Some([4, 5, 6]), &[(1, [7, 8, 9])], Some(false));
@@ -615,4 +720,91 @@ fn an_unused_image_id_is_used_by_no_image_shown_or_not() {
     let mut t = Terminal::new(20, 5, 0);
     t.write(format!("\x1b_Ga=t,f=100,i=50,q=2;{PNG}\x1b\\\x1b[?47h\x1b_Ga=t,f=100,i=49,q=2;{PNG}\x1b\\").as_bytes());
     assert_eq!(t.unused_image_id(50), 48);
+}
+
+#[test]
+fn memory_grows_with_the_history_of_the_primary_screen_even_under_a_full_screen_program() {
+    let mut t = Terminal::new(80, 24, 64 << 20);
+    let empty = t.memory();
+    t.write("line\r\n".repeat(100_000).as_bytes());
+    let full = t.memory();
+    assert!(empty > 0 && full > empty + (30 << 20) && full < 80 << 20, "{empty} {full}");
+    t.write(b"\x1b[?1049h");
+    assert!(t.memory() >= full);
+}
+
+#[test]
+fn a_row_says_whether_the_terminal_wrapped_it_and_where_its_padding_begins() {
+    let mut t = Terminal::new(6, 5, 0);
+    // A real space at the edge; a wide character that doesn't fit; a line of its own.
+    t.write("ab cd ef\r\nxxxxx修y\r\nend".as_bytes());
+    let rows: Vec<_> = t.rows().into_iter().map(|r| (r.text[..r.len].to_string(), r.wrapped)).collect();
+    let want = [("ab cd ", false), ("ef", true), ("xxxxx", false), ("修y", true), ("end", false)];
+    assert_eq!(rows, want.map(|(text, wrapped)| (text.to_string(), wrapped)));
+    assert!(t.rows().iter().all(|row| row.text.chars().count() == 6));
+    assert_eq!(t.plain_rows(), "ab cd\nef\nxxxxx\n修y\nend");
+}
+
+#[test]
+fn bells_notifications_and_clipboard_writes_reach_us_in_order_with_status_and_title() {
+    let mut t = Terminal::new(80, 24, 1 << 20);
+    let mut said = |text: &str| {
+        text.as_bytes().chunks(3).for_each(|part| t.write(part));
+        let effects = t.take_effects();
+        t.take_status_reports();
+        t.take_title_changed();
+        t.take_progress();
+        (effects, String::from_utf8(t.take_responses()).unwrap())
+    };
+    let at_start = |what| PlacedEffect { what, after_reports: 0, last: false };
+    let notify = |title: &str, body: &str| at_start(Effect::Notify { title: title.into(), body: body.into() });
+    let place = |list: Vec<PlacedEffect>| (list, String::new());
+    assert_eq!(said("a\x07b"), place(vec![at_start(Effect::Bell)]));
+    assert_eq!(said("\x1b]9;tests: pass\x07"), place(vec![notify("", "tests: pass")]), "its end is no bell");
+    assert_eq!(said("\x1b]777;notify;Build;done; ok\x1b\\"), place(vec![notify("Build", "done; ok")]));
+    let clipboard = |data: Option<&[u8]>| at_start(Effect::Clipboard(data.map(<[u8]>::to_vec)));
+    assert_eq!(said("\x1b]52;c;aGkAIQ==\x07"), place(vec![clipboard(Some(b"hi\0!"))]));
+    assert_eq!(said("\x1b]52;;aGk\x07"), place(vec![clipboard(Some(b"hi"))]));
+    let long = |raw: usize| format!("\x1b]52;c;{}\x07", "AAAA".repeat(raw.div_ceil(3)));
+    assert_eq!(said(&long(CLIPBOARD_MAX_BYTES - 1)).0, [clipboard(Some(&vec![0; CLIPBOARD_MAX_BYTES / 3 * 3]))]);
+    assert_eq!(said(&long(CLIPBOARD_MAX_BYTES + 1)), place(vec![clipboard(None)]));
+    // Progress, a question, the X selection, clearing it, and what isn't base64.
+    for nothing in ["9;4;1;40", "52;c;?", "52;p;aGk=", "52;c;", "52;c;a", "99;;hello", "2;title"] {
+        assert_eq!(said(&format!("\x1b]{nothing}\x07")), place(vec![]), "{nothing}");
+    }
+    // Kitty's clipboard is refused at once, as before.
+    let (none, reply) = said("\x1b]5522;type=write:id=7\x1b\\");
+    assert!(none.is_empty() && reply.contains("ENOSYS"), "{reply:?}");
+
+    let (placed, _) = said("\x07\x1b]7501;state=working\x07\x1b]7501;state=done\x07\x07\x1b]2;done\x07\x07");
+    let places: Vec<_> = placed.iter().map(|e| (e.after_reports, e.last)).collect();
+    assert_eq!(places, [(0, false), (2, false), (2, true)]);
+    assert_eq!(said("\x1b]9;4;1;40\x07\x07").0.len(), 1);
+    let (placed, _) = said("\x07\x1b]9;4;1;40\x07\x07");
+    assert_eq!(placed.iter().map(|e| e.last).collect::<Vec<_>>(), [false, true], "after the progress");
+    let long = said(&format!("\x1b]9;{}\x07", "x".repeat(10_000))).0;
+    assert!(!format!("{long:?}").contains(&"x".repeat(4096)), "no notification is long");
+    assert_eq!(said(&"\x07".repeat(1000)).0.len(), MAX_EFFECTS, "no more than anyone is told");
+}
+
+#[test]
+fn a_wiped_terminal_keeps_modes_and_no_text() {
+    for before in [
+        "",
+        "\x1b[?1049hfull screen",
+        "\x1b[2;3r\x1b[?6h",
+        "\x1b[1\"qprotected\x1b[0\"q",
+        "\x1b]133;A\x07$ \x1b]133;B\x07",
+    ] {
+        let mut t = Terminal::new(20, 4, 1 << 20);
+        t.write(b"\x1b[?2004h\x1b]2;title\x07");
+        t.write("a secret line\r\n".repeat(30).as_bytes());
+        t.write(before.as_bytes());
+        t.write(b"secret\x1b[3");
+        t.wipe();
+        assert_eq!((t.plain_text().trim(), t.history_rows(), t.cursor()), ("", 0, (0, 0, false)), "{before:?}");
+        assert!(t.dec_mode(2004) && t.title() == "title");
+        t.write(b"new");
+        assert_eq!(t.plain_text(), "new");
+    }
 }

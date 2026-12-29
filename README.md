@@ -1,6 +1,20 @@
+<div align="center">
+
+<img src="assets/logo.svg" alt="Apollo icon: a black A on a yellow rounded square" width="128" height="128"/>
+
 # apollo-core
 
-`apc` runs programs and coding agents in terminals that stay alive after you leave. Agents can start other agents, send them work, and hear back. You can attach to any terminal and take over. It is the server for the Apollo app and Apollo TUI.
+**Terminals that stay alive, for programs and coding agents.**
+
+[![Release](https://img.shields.io/github/v/release/ForYouzi/apollo-core?label=release&color=f5b82e)](https://github.com/ForYouzi/apollo-core/releases/latest) [![CI](https://github.com/ForYouzi/apollo-core/actions/workflows/ci.yml/badge.svg)](https://github.com/ForYouzi/apollo-core/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-5ab8ff.svg)](LICENSE)
+
+**[Download](https://github.com/ForYouzi/apollo-core/releases/latest)** · **[Wiki](https://github.com/ForYouzi/apollo-core/wiki)** · [简体中文](https://github.com/ForYouzi/apollo-core/wiki/Home-zh-CN)
+
+<sub>macOS (Apple silicon and Intel) · Linux x86_64 and arm64 · Windows x64</sub>
+
+</div>
+
+The command is `apollo-core`; `apc` is short for it. It runs programs and coding agents in terminals that stay alive after you leave. Agents can start other agents, send them work, and hear back. You can attach to any terminal and take over. It is the server for the [Apollo app](https://github.com/ForYouzi/apollo-app) and [Apollo TUI](https://github.com/ForYouzi/apollo-tui).
 
 ```sh
 curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh
@@ -10,7 +24,7 @@ apc attach web                      # take over; Ctrl+\ detaches
 
 Windows: `powershell -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex"`
 
-**Everything else is in the [wiki](https://github.com/ForYouzi/apollo-core/wiki)** · [简体中文](https://github.com/ForYouzi/apollo-core/wiki/Home-zh-CN). Agents: run `apc --skill`.
+Everything else is in the [wiki](https://github.com/ForYouzi/apollo-core/wiki). Agents: run `apc --skill`.
 
 ## Thanks, herdr
 

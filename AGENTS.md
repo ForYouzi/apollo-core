@@ -1,6 +1,6 @@
 # apollo-core
 
-`apc` is a terminal runtime for coding agents: it runs programs in terminals, keeps them alive, relays raw bytes to any viewer, keeps the status programs report, and lets agents start, talk to, read, wait on and get notified by other agents. It draws nothing. It is the server for the Apollo app and Apollo TUI.
+`apollo-core` is a terminal runtime for coding agents: it runs programs in terminals, keeps them alive, relays raw bytes to any viewer, keeps the status programs report, and lets agents start, talk to, read, wait on and get notified by other agents. It draws nothing. It is the server for the Apollo app and Apollo TUI.
 
 `ForYouzi/apollo-core`, a fork of [herdr-core](https://github.com/herdrdev/herdr-core): README.md thanks it, NOTICE and LICENSE stay. This file holds the rules and the traps; the code is authoritative. [CLAUDE.md](CLAUDE.md) imports it. If AGENTS.local.md exists, read it too.
 
@@ -17,11 +17,11 @@ Change only this project. Work for the Apollo app or Apollo TUI is an issue here
 ## What must stay true
 
 - **The Apollo app and Apollo TUI can do everything they do today on core.** When one of them needs something every client would need, core gets it; what is about layout, looks or one agent stays in the client.
-- **One name.** The program is `apc`, the project apollo-core, variables `APC_*`, labels `apollo.*`. No `herdr`, no `hc`, no alias, no fallback for either. The exceptions are thanks, the license, and the protocol of herdr's relay and cloud servers, marked in `network/client.rs` and `network/chain.rs`.
+- **One name, and one short for it.** The project, the program and its process are `apollo-core`. `apc` is a link to it, does the same, and is what examples use. Variables are `APC_*`, labels `apollo.*`. What finds the program looks for `apollo-core`, then `apc`. Another program called `apc` is never replaced. No third name; no `herdr`, no `hc`, no alias, no fallback for either. The exceptions are thanks, the license, and the protocol of herdr's relay and cloud servers, marked in `network/client.rs` and `network/chain.rs`.
 - **No legacy code.** From v0.0.1 on, a planned restart must keep terminals across our own releases, and that is all the compatibility there is.
 - **Core is a runtime, not a multiplexer.** What needs a layout or a workspace doesn't belong here. Clients keep theirs with `doc.*`.
 - **Status is what a program or its hook reports**, by OSC 7501 or `terminal.report`. No screen detection, no list of agents, no code for one vendor.
-- **Labels are what apps say to each other.** Core keeps and passes them on; `apollo.name` and `apollo.name-kind` mean nothing to it. The exceptions are its own `apc.run`, and `where` in what `ls` prints.
+- **Labels are what apps say to each other.** Core keeps and passes them on; what they mean is not its business. It reads only its own `apc.run`, `where` for what `ls` prints, and `apollo.name`, `apollo.pane-name` and `apollo.space-name` for its log lines.
 - **Every action reports what was observed**, never what was assumed.
 
 ## How the code is written
@@ -32,6 +32,7 @@ Change only this project. Work for the Apollo app or Apollo TUI is an issue here
 - Code for one OS goes in `platform/` behind one interface; shared code has no `#[cfg]`. A quirk gets a test on its platform.
 - A failing test first for every documented behavior. One good test each, and a few end to end with real PTYs. The suite runs in seconds; keep it so.
 - Source files under about 32 KB, never over 48 KB.
+- Logs go through the macros of `logs.rs`, in three levels: `error` (a person lost something or may have to act), `info` (the life of core, rare), `debug` (what helps to find a fault). What nobody needs isn't logged, and a retry is one line, not one each. Core's lines name a terminal with `logs::terminals`, never by its address alone. Never at any level: what a program prints or a person types, arguments and variables of programs, documents, labels but the three that name a terminal, clipboard text, notes, keys, tokens, invite and login codes, or text from outside, which can quote them: of an error of ssh, a server or a parser only its kind, status or place (`logs::known`).
 - `rustfmt.toml` width 120. CI uses Rust 1.95.0; a newer clippy complains about code that is fine.
 - When agent-facing behavior changes, change the manual in `crates/apollo-core/src/SKILL.md`. `skills/apollo-core/SKILL.md` only says when to use core.
 

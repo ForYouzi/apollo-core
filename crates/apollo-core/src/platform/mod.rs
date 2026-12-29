@@ -11,6 +11,10 @@ pub(crate) const CONPTY: bool = cfg!(windows);
 /// Windows core and holder endpoints can alias in the shared pipe namespace.
 pub(crate) const HOLDER_CAN_ALIAS_CORE: bool = cfg!(windows);
 
+/// Windows calls a folder a program may not enter "not a directory" when it starts one there.
+/// Elsewhere only a path through a file is.
+pub(crate) const NO_ENTRY_IS_NO_DIRECTORY: bool = cfg!(windows);
+
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
@@ -25,7 +29,7 @@ mod windows_processes;
 #[cfg(windows)]
 pub use windows_processes::terminal_processes;
 #[cfg(windows)]
-pub(crate) use windows_processes::{environ, processes, startup};
+pub(crate) use windows_processes::{environ, job_members, processes, startup};
 
 #[cfg(unix)]
 mod unix_resume;
@@ -71,10 +75,15 @@ pub(crate) fn resume_executable() -> std::io::Result<std::path::PathBuf> {
         use std::os::unix::ffi::OsStrExt;
         if let Some(path) = exe.as_os_str().as_bytes().strip_suffix(b" (deleted)") {
             let path = std::path::Path::new(std::ffi::OsStr::from_bytes(path));
+            let path = crate::names::present(path.to_path_buf());
             if path.is_file() {
-                return Ok(path.to_path_buf());
+                return Ok(path);
             }
         }
+    }
+    let exe = crate::names::present(exe);
+    if exe.is_file() {
+        return Ok(exe);
     }
     Err(std::io::ErrorKind::NotFound.into())
 }
@@ -113,10 +122,13 @@ const CORE_INPUTS: &[&str] = &[
     "APC_HEARTBEAT_MS",
     "APC_HOLDER_GRACE_MS",
     "APC_IMAGE_ANSWER_MS",
+    crate::logs::VAR,
+    "APC_LOGS_MS",
     "APC_QUIET_MS",
     "APC_READY_MS",
     "APC_RECONNECT_MS",
     "APC_RETAIN_MS",
+    "APC_SCREENS_MS",
     "APC_SETTLE_MS",
     "APC_SPAWN_MS",
     "APC_SSH",
@@ -175,10 +187,8 @@ pub(crate) fn core_environment(cmd: &mut std::process::Command, state: &std::pat
             std::collections::BTreeMap::new()
         };
         if let Err(error) = windows_env::refresh(&mut env) {
-            use std::io::Write;
-            if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(state.join("core.log")) {
-                let _ = writeln!(log, "core: cannot read Windows user environment: {error}");
-            }
+            let text = format_args!("started without this account's environment, it can't be read: {error}");
+            crate::logs::error_of_new_core(state, text);
             for name in [
                 "SystemRoot",
                 "windir",
@@ -248,6 +258,15 @@ pub fn start_logout_linger() {
     systemd::start_logout_linger();
 }
 
+/// A process of a shell's job.
+pub(crate) struct JobMember {
+    pub pid: u32,
+    /// Told apart from another one with its number by this; the unit is the system's own.
+    pub started: Option<u64>,
+    /// By Ctrl+Z.
+    pub stopped: bool,
+}
+
 /// Whether foreground observations can distinguish a shell from its jobs.
 pub fn foreground_tracks_jobs() -> bool {
     cfg!(unix)
@@ -277,7 +296,7 @@ pub fn prepare_core() {
 pub fn prepare_holder() {
     #[cfg(target_os = "macos")]
     if let Err(error) = macos_appkit::check_in() {
-        eprintln!("holder: background app registration unavailable: {error}");
+        crate::logs::debug!("not registered as a background app: {error}");
     }
 }
 
@@ -316,7 +335,7 @@ pub fn holder_can_start_core(session: Option<LoginSession>) -> bool {
 pub(crate) fn raise_nofile_limit() {
     #[cfg(unix)]
     if let Err(error) = unix::raise_nofile_limit() {
-        eprintln!("cannot raise open file limit; using inherited limit: {error}");
+        crate::logs::info!("the limit of open files stays as low as it was: {error}");
     }
 }
 
@@ -327,6 +346,15 @@ pub fn core_executable(exe: &std::path::Path) -> std::path::PathBuf {
     }
     #[cfg(not(target_os = "macos"))]
     exe.to_path_buf()
+}
+
+/// The links called `apc` that lead right into the macOS bundle `exe` is in: where an install put them.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+pub(crate) fn links_to(exe: &std::path::Path) -> Vec<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    return macos_bundle::links_to(exe, crate::names::SHORT);
+    #[cfg(not(target_os = "macos"))]
+    Vec::new()
 }
 
 pub fn prefer_release_bundle() -> bool {
@@ -361,14 +389,14 @@ pub fn spawn_core_job(cmd: &mut std::process::Command, log: &std::path::Path, cl
 pub fn update_source(path: &std::path::Path) -> std::path::PathBuf {
     #[cfg(target_os = "macos")]
     if path.is_dir() {
-        return path.join(macos_bundle::EXECUTABLE);
+        return macos_bundle::executable(path);
     }
     path.to_path_buf()
 }
 
 pub fn bundle_update_hint() -> Option<&'static str> {
     cfg!(target_os = "macos")
-        .then_some("use apc update, or --from 'Apollo Core.app' (its Contents/MacOS/apc also works)")
+        .then_some("use apc update, or --from 'Apollo Core.app' (its Contents/MacOS/apollo-core also works)")
 }
 
 /// Keep the early shutdown watch alive for the core's lifetime.
@@ -421,6 +449,22 @@ pub fn host_shutdown_in_progress() -> bool {
 
 /// What marks a process as an ssh login's.
 pub const SSH_LOGIN: &[&str] = &["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"];
+
+/// This account's home folder: HOME, on Windows USERPROFILE, else what the system knows.
+/// Never core's own folder: the home folder it started in may have been replaced since.
+pub(crate) fn home() -> Result<String, crate::rpc::RpcError> {
+    known_home(std::env::home_dir())
+}
+
+fn known_home(home: Option<std::path::PathBuf>) -> Result<String, crate::rpc::RpcError> {
+    home.filter(|home| home.is_absolute()).map(|home| home.display().to_string()).ok_or_else(|| {
+        crate::rpc::RpcError::new(
+            "unavailable",
+            "this machine's core knows no home folder",
+            "give an absolute folder, or start its core with one set (HOME, on Windows USERPROFILE)",
+        )
+    })
+}
 
 /// This process's environment, without what isn't UTF-8.
 pub fn utf8_vars() -> impl Iterator<Item = (String, String)> {
@@ -521,8 +565,13 @@ pub async fn program_env() -> std::collections::BTreeMap<String, String> {
     #[cfg(windows)]
     {
         env = tokio::task::spawn_blocking(move || {
-            if let Err(error) = windows_env::refresh(&mut env) {
-                eprintln!("cannot refresh Windows environment; using inherited settings: {error}");
+            use crate::logs::{Level, ended, failing};
+            match windows_env::refresh(&mut env) {
+                Ok(()) => drop(ended("environment")),
+                Err(error) => {
+                    let text = format_args!("programs start with the environment core began with: {error}");
+                    failing("environment", Level::Info, text);
+                }
             }
             env
         })
@@ -531,7 +580,8 @@ pub async fn program_env() -> std::collections::BTreeMap<String, String> {
     }
     #[cfg(target_os = "macos")]
     env.remove("XPC_FLAGS");
-    env.retain(|k, _| !SSH_LOGIN.contains(&k.as_str()));
+    // Windows may have it from the registry: it is of one core or holder, never of a program.
+    env.retain(|k, _| !SSH_LOGIN.contains(&k.as_str()) && !environment_key_eq(k.as_ref(), crate::logs::VAR));
     drop_unreachable_displays(&mut env);
     env
 }
@@ -547,7 +597,6 @@ pub fn random_hex() -> String {
 /// Windows holder maps them onto its own means).
 pub mod signal {
     pub const HUP: i32 = 1;
-    pub const INT: i32 = 2;
     pub const KILL: i32 = 9;
     pub const TERM: i32 = 15;
 }

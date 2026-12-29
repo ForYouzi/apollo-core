@@ -2,7 +2,7 @@
 # Submit the signed bundle and staple its ticket before packaging.
 set -euo pipefail
 
-bin=${1:?usage: mac-notarize signed-apc}
+bin=${1:?usage: mac-notarize signed-apollo-core}
 : "${APPLE_API_KEY:?missing notary API private key}"
 : "${APPLE_API_KEY_ID:?missing notary API key ID}"
 : "${APPLE_API_ISSUER:?missing notary API issuer}"

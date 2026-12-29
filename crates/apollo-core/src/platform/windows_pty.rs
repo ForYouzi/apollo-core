@@ -4,7 +4,7 @@ use super::windows::{check, wide};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io;
 use std::mem::{size_of, zeroed};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::{Path, PathBuf};
@@ -117,8 +117,15 @@ fn command_line(argv: &[String], env: &BTreeMap<String, String>) -> io::Result<V
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("PATHEXT"))
         .map_or(".COM;.EXE;.BAT;.CMD".into(), |(_, v)| v.clone());
-    let found = resolve(program, &path, &exts)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{program}: not found on PATH")))?;
+    let found = resolve(program, &path, &exts).ok_or_else(|| {
+        // Given by its path it may be there, though we can't look.
+        let names = if is_path(program) { with_exts(Path::new(program), &exts) } else { Vec::new() };
+        let denied = |e: &io::Error| e.kind() == io::ErrorKind::PermissionDenied;
+        names
+            .iter()
+            .find_map(|name| name.metadata().err().filter(denied))
+            .unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{program}: not found on PATH")))
+    })?;
     let ext = found.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     if ext == "cmd" || ext == "bat" {
         return batch_line(&found, &argv[1..]).map(|l| wide(l.as_ref()));
@@ -179,20 +186,23 @@ fn batch_line(script: &Path, args: &[String]) -> io::Result<String> {
 }
 
 pub(super) fn resolve(program: &str, path: &str, exts: &str) -> Option<PathBuf> {
-    let with_exts = |base: PathBuf| -> Option<PathBuf> {
-        if base.extension().is_some() && base.is_file() {
-            return Some(base);
-        }
-        exts.split(';')
-            .filter(|e| !e.is_empty())
-            .map(|e| PathBuf::from(format!("{}{e}", base.display())))
-            .find(|p| p.is_file())
-    };
-    let p = Path::new(program);
-    if p.components().count() > 1 || p.is_absolute() {
-        return with_exts(p.to_path_buf());
+    let there = |base: &Path| with_exts(base, exts).into_iter().find(|name| name.is_file());
+    if is_path(program) {
+        return there(Path::new(program));
     }
-    std::env::split_paths(path).find_map(|dir| with_exts(dir.join(program)))
+    std::env::split_paths(path).find_map(|dir| there(&dir.join(program)))
+}
+
+fn is_path(program: &str) -> bool {
+    let program = Path::new(program);
+    program.components().count() > 1 || program.is_absolute()
+}
+
+/// The files `base` can mean, in order: itself if it has an extension, then with each of PATHEXT.
+fn with_exts(base: &Path, exts: &str) -> Vec<PathBuf> {
+    let itself = base.extension().map(|_| base.to_path_buf());
+    let added = exts.split(';').filter(|e| !e.is_empty()).map(|e| PathBuf::from(format!("{}{e}", base.display())));
+    itself.into_iter().chain(added).collect()
 }
 
 /// One argument as Windows' command line parsing reads it back.
@@ -363,14 +373,9 @@ impl Pty {
         super::windows_foreground::job_pids(self.job.as_raw_handle() as HANDLE)
     }
 
-    /// Ctrl+C through the console for an interrupt; anything harder ends the
-    /// whole job (Windows has no hangup or terminate to ask with).
-    pub fn signal(&self, _pid: u32, signal: i32) {
-        if signal == super::signal::INT {
-            let _ = (&self.input).write_all(b"\x03");
-        } else {
-            unsafe { TerminateJobObject(self.job.as_raw_handle() as HANDLE, 1) };
-        }
+    /// Ends the whole job, whatever the signal: Windows has no hangup or terminate to ask with.
+    pub fn signal(&self, _pid: u32, _signal: i32) {
+        unsafe { TerminateJobObject(self.job.as_raw_handle() as HANDLE, 1) };
     }
 
     pub fn hang_up(&self, _pid: u32, still_open: bool) {

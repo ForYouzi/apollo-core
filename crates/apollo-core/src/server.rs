@@ -2,13 +2,14 @@
 //! (a named pipe on Windows).
 
 use crate::api::{self, CoreInfo};
+use crate::logs::{Level, debug, error, failing, info};
 use crate::paths::Paths;
 use crate::platform::{self, AsyncListener};
 use crate::rpc::{self, RpcError};
 use crate::runtime::Core;
 use crate::wire::{self, Conn};
 use serde_json::Value;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -42,6 +43,13 @@ pub(crate) fn check_cancelled() -> Result<(), RpcError> {
     }
 }
 
+/// `f` as the handling of a `terminal.send`, and what its caller's leaving does.
+#[cfg(test)]
+pub(crate) fn as_send<F: Future>(f: F) -> (impl Future<Output = F::Output>, impl Fn()) {
+    let call = Arc::new(Cancellation { send: true, cancelled: tokio::sync::watch::Sender::new(false) });
+    (CANCEL_ON_DISCONNECT.scope(call.clone(), f), move || call.cancel())
+}
+
 pub(crate) fn cancelled() -> RpcError {
     RpcError::new("cancelled", "caller cancelled the request", "check the terminal before retrying")
 }
@@ -57,14 +65,16 @@ type Reader = BufReader<platform::AsyncRead>;
 type Writer = platform::AsyncWrite;
 
 pub fn serve() -> io::Result<()> {
-    platform::raise_nofile_limit();
     let paths = Paths::from_env().map_err(|e| io::Error::other(e.message))?;
+    crate::logs::start("core", &paths);
+    platform::raise_nofile_limit();
     paths.create_dirs()?;
-    let mut lock =
-        std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(paths.state.join("core.lock"))?;
+    let path = paths.state.join("core.lock");
+    let mut lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path)?;
     // Someone else holds the lock: they serve (or are handing over to whoever
-    // starts the next core). Waiting here would start an unwanted core after a stop.
-    if !platform::try_lock(&lock) {
+    // starts the next core), or delete this session. Waiting here would start
+    // an unwanted core after a stop.
+    if !crate::paths::lock(&lock, &path) {
         return Ok(());
     }
     // A core of another state on this socket (another HOME or XDG_STATE_HOME):
@@ -75,9 +85,15 @@ pub fn serve() -> io::Result<()> {
     // Where we listen, for clients whose env points elsewhere.
     lock.set_len(0)?;
     io::Write::write_all(&mut lock, paths.socket.as_os_str().as_encoded_bytes())?;
+    if let Ok(exe) = crate::client::exe() {
+        crate::names::complete(&exe);
+    }
     // The winning serve is still single-threaded, including when launched by an old holder.
     let _ = platform::login_session();
     unsafe { crate::restart::restore(&paths) };
+    crate::logs::follow_setting();
+    let log = crate::logs::Log::new(&paths.state, crate::logs::CORE);
+    log.limit();
     let info = load_identity(&paths.state, platform::machine_id())?;
     let socket = paths.socket.clone();
     let _shutdown_watch = platform::monitor_host_shutdown();
@@ -85,8 +101,10 @@ pub fn serve() -> io::Result<()> {
     let core = Core::start(paths, info)?;
     let bound = AsyncListener::bind(&socket)?;
 
-    tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
+    let mut starts = None;
+    let stopped = tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
         let mut listener = AsyncListener::serve(bound)?;
+        crate::logs::started(&core.paths);
         platform::start_logout_linger();
         crate::restart::discard(&core.paths);
         let kept = core.clone();
@@ -102,11 +120,16 @@ pub fn serve() -> io::Result<()> {
         }
         crate::remote::start_all(&core);
         if let Err(err) = crate::network::reload(&core) {
-            eprintln!("core: network unavailable: {err}");
+            error!("the network is off: {}", crate::network::known(&err));
         }
         tokio::spawn(core.clone().watch_foreground());
+        let agents = core.clone();
+        tokio::spawn(async move { agents.ssh_agents.keep_looking().await });
         tokio::spawn(core.clone().save_when_due());
+        tokio::spawn(core.clone().save_live_screens());
+        tokio::spawn(core.clone().limit_logs(log));
         tokio::spawn(core.clone().expire_image_answers());
+        tokio::spawn(core.clone().tell_progress_when_due());
         let term = platform::termination();
         tokio::pin!(term);
         loop {
@@ -114,38 +137,64 @@ pub fn serve() -> io::Result<()> {
                 accepted = listener.accept() => {
                     match accepted {
                         Ok((read, write)) => {
+                            crate::logs::ended("accept");
                             tokio::spawn(connection(core.clone(), read, write));
                         }
                         Err(err) => {
-                            eprintln!("core: accept failed: {err}");
+                            failing("accept", Level::Error, format_args!("clients can't connect: {err}"));
                             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
                         }
                     }
                 }
-                _ = core.stop.notified() => break,
+                _ = core.stop.notified() => {
+                    if core.restart.load(std::sync::atomic::Ordering::SeqCst) {
+                        info!("restarting: a client asked for it, programs keep running");
+                    }
+                    break;
+                }
                 // Keep programs/screens, but only an explicit restart preserves environment.
                 _ = &mut term => {
+                    info!("stopping: the system asked for it, programs keep running");
                     crate::restart::on_sigterm(&core);
                     break;
                 }
             }
+        }
+        if starts_next(&core) {
+            starts = crate::client::hold_starts(&core.paths).await;
         }
         platform::remove_endpoint(&socket);
         // Programs that outlive a restart still have it as their agent.
         if !core.restart.load(std::sync::atomic::Ordering::SeqCst) {
             platform::remove_endpoint(&core.paths.ssh_agent());
         }
-        finish(&core).await
-    })
+        let finished = finish(&core).await;
+        crate::network::stop(&core).await;
+        finished
+    });
+    if starts_next(&core) {
+        drop(lock); // The pipe closed with the runtime.
+        let unelevated_clients = !core.restart_fresh.load(std::sync::atomic::Ordering::SeqCst);
+        if let Err(e) = crate::client::spawn_core(&core.paths, true, unelevated_clients, starts) {
+            error!("cannot start the next core: {}", e.message);
+        }
+    }
+    stopped
+}
+
+/// Whoever asks for a restart starts the next core, except when that may be a program that isn't
+/// elevated: the core it starts could not reach the elevated holders, and their terminals.
+fn starts_next(core: &Core) -> bool {
+    platform::unelevated_clients() && core.restart.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Finish queued registry work before the runtime cancels its tasks (which still own Core).
 pub(crate) async fn finish(core: &Core) -> io::Result<()> {
     if core.restart.load(std::sync::atomic::Ordering::SeqCst) {
-        core.handover().await?;
+        core.handover().await.inspect_err(|e| error!("the last changes are not saved: {e}"))?;
     }
     if let Err(e) = core.flush_saved().await {
-        let _ = writeln!(io::stderr(), "core: final registry flush failed: {}", e.message);
+        error!("the last changes are not saved: {}", e.message);
     }
     Ok(())
 }
@@ -175,9 +224,8 @@ fn load_identity(state: &Path, machine_id: Option<String>) -> io::Result<CoreInf
     let saved: Option<Identity> = crate::paths::read_state(&path)?;
     let info = match saved {
         Some(saved) if saved.machine_id.is_some() && machine_id.is_some() && saved.machine_id != machine_id => {
-            let _ = writeln!(
-                io::stderr(),
-                "core: this disk came from another machine: a new identity, its terminals forgotten"
+            info!(
+                "this disk came from another machine: core has a new identity, and that machine's terminals are gone"
             );
             // All gone before the new identity is written, or the next start tries again.
             for name in CLONE_FORGETS {
@@ -207,6 +255,8 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, write: Writer) -
     let plain = std::sync::Mutex::new(None);
     let result = messages(core.clone(), &plain, read, write).await;
     api::plain_ended(&core, &plain);
+    drop(plain);
+    core.unsubscribe_closed(&mut core.lock());
     result
 }
 
@@ -372,7 +422,7 @@ pub(crate) async fn framed_connection(
         _ = &mut writer => Ok(()),
         () = conn.end.notified() => Ok(()),
         () = conn.overflowed.notified() => {
-            let _ = writeln!(io::stderr(), "core: a client stopped reading its replies: disconnected");
+            debug!("a client stopped reading its replies: disconnected");
             Ok(())
         }
     };
@@ -414,9 +464,19 @@ pub fn heartbeat_every() -> std::time::Duration {
     std::time::Duration::from_millis(ms)
 }
 
+/// What a plain subscriber that fell behind gets in place of its queue. Under one lock: an event
+/// that comes between the two would be told after the snapshot that has it.
+fn caught_up(core: &Core, sub: &mut api::PlainSub) -> Option<String> {
+    let st = core.lock();
+    if !sub.behind.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+    while sub.rx.try_recv().is_ok() {}
+    Some(core.missed_line(&st, &sub.filter))
+}
+
 /// A plain connection after `events.subscribe`: notifications only, until it closes.
 async fn plain_events(core: &Arc<Core>, mut sub: api::PlainSub, mut read: Reader, mut write: Writer) -> io::Result<()> {
-    use std::sync::atomic::Ordering;
     let stuck = std::time::Duration::from_secs(30);
     let mut tick = tokio::time::interval(heartbeat_every());
     tick.tick().await;
@@ -434,17 +494,11 @@ async fn plain_events(core: &Arc<Core>, mut sub: api::PlainSub, mut read: Reader
                 continue;
             }
         };
-        let mut lines = vec![line];
-        if sub.behind.swap(false, Ordering::SeqCst) {
-            while sub.rx.try_recv().is_ok() {}
-            lines = vec![core.missed_line(&sub.filter)];
-        }
-        for line in lines {
-            // A client that stops reading for this long is dropped.
-            match tokio::time::timeout(stuck, write.write_all(line.as_bytes())).await {
-                Ok(result) => result?,
-                Err(_) => return Ok(()),
-            }
+        let line = caught_up(core, &mut sub).unwrap_or(line);
+        // A client that stops reading for this long is dropped.
+        match tokio::time::timeout(stuck, write.write_all(line.as_bytes())).await {
+            Ok(result) => result?,
+            Err(_) => return Ok(()),
         }
     }
 }
@@ -522,6 +576,11 @@ async fn read_frames(
                     inflight.cancel(Some(&id));
                     continue;
                 }
+                // Another core: at once, so what it asks last is what counts.
+                if request["method"] == "$/effects" {
+                    core.effects_wanted(conn, &request["params"]);
+                    continue;
+                }
                 let pending = crate::api::begin_read(conn, &request);
                 let (core, conn) = (core.clone(), conn.clone());
                 let call_peer = network.cloned();
@@ -549,7 +608,10 @@ async fn read_frames(
                 // Once an authorized stop/restart starts, finish it locally even if the network peer leaves.
                 // A piece of a put too: cut off, it would leave its file.
                 let piece = matches!(request["method"].as_str(), Some("terminal.put_begin" | "terminal.put_chunk"));
-                let peer_closed = (!lifecycle && !piece).then_some(network).flatten().map(crate::network::Peer::closed);
+                // Nor may a write end between its steps.
+                let write = request["method"] == "terminal.write";
+                let peer_closed =
+                    (!lifecycle && !piece && !write).then_some(network).flatten().map(crate::network::Peer::closed);
                 inflight.spawn(request, |_| async move {
                     if let Some(peer_closed) = peer_closed {
                         tokio::select! { biased; () = peer_closed => {}, () = call => {} }
@@ -800,6 +862,37 @@ mod tests {
         drop(started.expect("a core endpoint must not hold up holder discovery").unwrap()?);
         let _ = std::fs::remove_dir_all(root);
         Ok(())
+    }
+
+    #[test]
+    fn nothing_the_snapshot_after_a_gap_has_is_told_again() {
+        let root = crate::test_tmp().join(format!("apc-caught-up-{}", platform::random_hex()));
+        let paths = Paths {
+            socket: root.join("core.sock"),
+            holder_socket: root.join("holder.sock"),
+            state: root.clone(),
+            config: root.join("config.toml"),
+        };
+        paths.create_dirs().unwrap();
+        let core = Core::start(paths, CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let behind = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        tx.try_send("old".into()).unwrap();
+        let mut sub = api::PlainSub { rx, behind, filter: Default::default() };
+        std::thread::scope(|scope| {
+            // Whoever has the lock can still send: until it is free, neither the queue nor the mark changes.
+            let st = core.lock();
+            let (core, taken) = (&core, sub.behind.clone());
+            let missed = scope.spawn(|| (caught_up(core, &mut sub), sub.rx.try_recv().is_err()));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(taken.load(std::sync::atomic::Ordering::SeqCst) && tx.capacity() == 3);
+            tx.try_send("late".into()).unwrap();
+            drop(st);
+            let (missed, empty) = missed.join().unwrap();
+            assert!(missed.unwrap().contains("missed") && empty);
+        });
+        drop(core);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

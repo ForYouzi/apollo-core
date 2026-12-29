@@ -5,6 +5,7 @@
 //! authenticates every connection with a mutual HMAC-SHA256 challenge-response
 //! before any RPC or holder frame flows.
 
+use crate::logs;
 use aws_lc_rs::hmac;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
@@ -46,6 +47,11 @@ pub(super) fn is_tcp_endpoint(path: &Path) -> io::Result<bool> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(err),
     }
+}
+
+/// Whether a listener of core wrote this file.
+pub(super) fn is_record(path: &Path) -> bool {
+    read_endpoint(path).is_ok()
 }
 
 fn fill_random(buf: &mut [u8]) -> io::Result<()> {
@@ -331,11 +337,12 @@ impl AsyncTcpListener {
                 let (stream, _) = match listener.accept().await {
                     Ok(pair) => pair,
                     Err(err) => {
-                        eprintln!("core: loopback accept failed: {err}");
+                        logs::failing("accept", logs::Level::Error, format_args!("clients can't connect: {err}"));
                         tokio::time::sleep(Duration::from_millis(25)).await;
                         continue;
                     }
                 };
+                logs::ended("accept");
                 let Ok(permit) = permits.clone().try_acquire_owned() else {
                     drop(stream);
                     continue;
@@ -393,11 +400,12 @@ impl SyncTcpListener {
                 let mut stream = match accepted {
                     Ok(stream) => stream,
                     Err(err) => {
-                        eprintln!("holder: loopback accept failed: {err}");
+                        logs::failing("accept", logs::Level::Error, format_args!("core can't connect: {err}"));
                         std::thread::sleep(Duration::from_millis(25));
                         continue;
                     }
                 };
+                logs::ended("accept");
                 let Ok(permit) = permits.clone().try_acquire_owned() else {
                     drop(stream);
                     continue;

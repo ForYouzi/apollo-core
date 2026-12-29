@@ -78,6 +78,9 @@ pub struct LocalNetwork {
     pub blocked: BTreeSet<EndpointId>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub hidden: BTreeSet<EndpointId>,
+    /// Devices this core doesn't dial until `machine.connect`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub paused: BTreeSet<EndpointId>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub names: BTreeMap<EndpointId, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,6 +104,7 @@ impl LocalNetwork {
             seen_removed: BTreeSet::new(),
             blocked: BTreeSet::new(),
             hidden: BTreeSet::new(),
+            paused: BTreeSet::new(),
             names: BTreeMap::new(),
             ticket: None,
             relay_cut: false,
@@ -134,7 +138,10 @@ impl LocalNetwork {
     pub fn replay(&self) -> io::Result<NetworkState> {
         let state = NetworkState::replay(&self.entries)?;
         if state.network_id != self.network_id {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "stored network_id does not match chain genesis"));
+            return Err(crate::logs::said_by_us(
+                io::ErrorKind::InvalidData,
+                "stored network_id does not match chain genesis".into(),
+            ));
         }
         Ok(state)
     }
@@ -289,8 +296,9 @@ pub fn try_lock(paths: &Paths) -> io::Result<Option<std::fs::File>> {
 }
 
 pub fn lock_now(paths: &Paths) -> io::Result<std::fs::File> {
-    try_lock(paths)?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "another network operation is in progress"))
+    try_lock(paths)?.ok_or_else(|| {
+        crate::logs::said_by_us(io::ErrorKind::WouldBlock, "another network operation is in progress".into())
+    })
 }
 
 pub async fn acquire_lock(paths: &Paths) -> io::Result<std::fs::File> {
@@ -342,7 +350,10 @@ fn acquire_lock_blocking(paths: &Paths) -> io::Result<std::fs::File> {
             return Ok(lock);
         }
         if std::time::Instant::now() >= deadline {
-            return Err(io::Error::new(io::ErrorKind::WouldBlock, "another network operation is in progress"));
+            return Err(crate::logs::said_by_us(
+                io::ErrorKind::WouldBlock,
+                "another network operation is in progress".into(),
+            ));
         }
         std::thread::sleep(Duration::from_millis(15));
     }
@@ -365,6 +376,11 @@ pub fn save_matching_network(paths: &Paths, data: &LocalNetwork) -> io::Result<b
     }
     save_network(paths, data)?;
     Ok(true)
+}
+
+/// Which file `network.json` is now: every write makes another.
+pub fn network_file(paths: &Paths) -> io::Result<String> {
+    std::fs::metadata(network_path(paths)).map(|m| crate::platform::file_identity(&m))
 }
 
 pub fn delete_network(paths: &Paths) -> io::Result<bool> {
@@ -481,6 +497,7 @@ mod tests {
             seen_removed: BTreeSet::new(),
             blocked: BTreeSet::new(),
             hidden: BTreeSet::new(),
+            paused: BTreeSet::new(),
             names: BTreeMap::new(),
             ticket: Some(CachedTicket { token: "tok.sig".into(), exp: 1_700_086_400 }),
             relay_cut: false,

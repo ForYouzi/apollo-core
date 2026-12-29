@@ -27,12 +27,19 @@ just check
 just docs-check
 ```
 
-- `just check` runs formatting, cargo-deny, clippy, and all tests. On Windows, `just test` fetches the pinned ConPTY first.
+- `just check` runs formatting, cargo-deny, clippy, a check for code that nothing uses, and all tests. On Windows, `just test` fetches the pinned ConPTY first.
 - `just docs-check` compares the [command reference](Commands) and every command in the wiki with the built program, and checks the wiki's pages, languages and links. `just docs` writes the reference and the navigation.
 - After a change to a method, its params or results: `APC_UPDATE_SCHEMA=1 cargo test -p apollo-core --test m0`.
 - After a dependency change: `just notices` (Unix; needs `jq`). `apc --licenses` and every archive carry these texts.
 
 Tests use sessions of their own. Don't point them at a running core.
+
+`tests/sshd.rs` starts a real `sshd` as you, with keys and folders of its own. Where it can't, it says so and skips.
+OpenSSH 10.1 and newer put a forwarded agent into the account's real `~/.ssh/agent`, so the tests of forwarding are skipped there too. To run them, put an older OpenSSH first in `PATH`.
+CI sets two variables for its Linux job:
+
+- `APC_TEST_NEEDS_SSHD=1`: a test that would be skipped fails instead.
+- `APC_TEST_THROWAWAY_ACCOUNT=1`: this account is thrown away afterwards, so sockets may go into its `~/.ssh/agent`. Never set it for your own account.
 
 `just install` installs this checkout and restarts your core. Terminals keep running. A core it has to start gets only your login's variables, never the rest of the build shell's.
 
@@ -59,6 +66,8 @@ flowchart LR
   draft --> publish["publish as latest"]
   publish --> links["install through the public links"]
 ```
+
+The program is built and packed as `apollo-core`, with `apc` beside it: a link, on macOS also inside the app, and in the Windows zip a copy. v0.0.1 updates itself from what is called `apc`, so it must stay there. `scripts/try-upgrade.sh` updates the published v0.0.1 with the new packages, goes back to it, and forward again.
 
 Nothing is public before all five packages have been installed, run and updated on their own systems, and the draft holds the very same files. So an update never sees half of a release. A manual run of the workflow on a branch does all of this except publishing. Once a release is published, the workflow installs it on Linux, macOS and Windows with the commands from [Install](Install). Its notes list the issues of the milestone that were closed as completed. A tag is never moved, and a release is never replaced: a mistake is fixed in the next one.
 

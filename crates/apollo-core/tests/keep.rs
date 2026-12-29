@@ -490,26 +490,199 @@ fn shows_what_was_left(setting: Option<bool>, lose: impl Fn(&Session, &serde_jso
 }
 
 #[test]
-fn a_saved_screen_comes_back_once_not_after_a_later_loss_that_saved_nothing() {
+fn a_planned_restart_leaves_no_minute_in_which_a_power_loss_takes_the_screen() {
     let s = Session::new();
-    let config = s.root.join("config/apollo-core/config.toml");
-    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
-    std::fs::write(&config, "shell = ['/bin/sh']\nrestore_screen = true\n").unwrap();
+    set_restore(&s, true);
     let t = run(&s, &["--keep", "sh", "-c", "printf 'before-the-update\\n'; exec sleep 100"]);
     wait_until("output", || text(&s, &t).contains("before-the-update"));
-    // An update hands the screen to the next core, which reads it.
+    // An update hands the screen to the next core, which uses the file up and saves its own at once.
     s.json(&["server", "restart"]);
     assert_eq!(get(&s, &t)["screen"], "exact");
-    let old = get(&s, &t)["pid"].as_i64().unwrap();
-    // A power cut: nothing gets saved.
+    wait_until("saved, long before the minute is over", || saved(&s, &t).contains("before-the-update"));
+    let shown = &after_power_loss(&s, &[&t])[0];
+    assert_eq!(shown.matches("before-the-update").count(), 1, "{shown:?}");
+    assert!(shown.contains("this is a new shell"), "{shown:?}");
+}
+
+#[test]
+fn restarts_in_a_row_lose_nothing_that_a_kept_terminal_showed() {
+    let s = restoring_session(true);
+    let t = run(&s, &["--keep"]);
+    let mut shown = Vec::new();
+    for round in 0..4 {
+        s.json(&["send", &t, &format!("echo round-{round}-$((1+1))")]);
+        shown.push(format!("round-{round}-2"));
+        wait_until("printed", || text(&s, &t).contains(shown.last().unwrap()));
+        s.json(&["server", "restart"]);
+        let now = text(&s, &t);
+        assert!(shown.iter().all(|line| now.matches(line).count() == 1), "{shown:?}: {now:?}");
+        assert_eq!(get(&s, &t)["screen"], "exact");
+    }
+    let after = &after_power_loss(&s, &[&t])[0];
+    assert!(shown.iter().all(|line| after.matches(line).count() == 1), "{shown:?}: {after:?}");
+}
+
+#[test]
+fn a_clear_says_so_when_an_old_screen_cannot_be_deleted() {
+    let s = Session::new();
+    let t = run(&s, &["--keep"]);
+    // A folder in its place: nobody can delete that like a file.
+    std::fs::create_dir_all(s.root.join(format!("state/apollo-core/test/screens/{t}.snap/x"))).unwrap();
+    assert_eq!(s.err(&["clear", &t]).1["error"]["kind"], "unavailable");
+}
+
+/// Where a live kept terminal's screen is saved about once a minute.
+fn live_screen(s: &Session, t: &str) -> std::path::PathBuf {
+    s.root.join(format!("state/apollo-core/test/screens/{t}-live.snap"))
+}
+
+/// What the saved screen shows, after the 16 bytes that say whose it is; empty when there is none.
+fn saved(s: &Session, t: &str) -> String {
+    let bytes = std::fs::read(live_screen(s, t)).unwrap_or_default();
+    let screen = bytes.get(16..).and_then(|bytes| ghostty_vt::Terminal::restore(bytes, 1 << 20));
+    screen.map(|screen| screen.plain_text()).unwrap_or_default()
+}
+
+/// Nobody gets to save anything.
+fn power_loss(s: &Session) {
     let status = s.json(&["server", "status"]);
-    unsafe {
-        libc::kill(status["pid"].as_i64().unwrap() as i32, libc::SIGKILL);
-        libc::kill(status["holder"]["pid"].as_i64().unwrap() as i32, libc::SIGKILL);
+    for pid in [&status["pid"], &status["holder"]["pid"]] {
+        unsafe { libc::kill(pid.as_i64().unwrap() as i32, libc::SIGKILL) };
     }
     wait_until("core gone", || !s.connect_ok());
-    wait_until("new shell", || get(&s, &t)["pid"].as_i64().is_some_and(|p| p != old));
-    s.json(&["send", &t, "echo after-$((1+1))"]);
-    wait_until("new shell answers", || text(&s, &t).contains("after-2"));
-    assert!(!text(&s, &t).contains("before-the-update"), "a screen from before the update came back");
+}
+
+fn restoring_session(setting: bool) -> Session {
+    let mut s = Session::new();
+    s.env.push(("APC_SCREENS_MS".into(), "50".into()));
+    set_restore(&s, setting);
+    s
+}
+
+fn set_restore(s: &Session, setting: bool) {
+    let config = s.root.join("config/apollo-core/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(config, format!("shell = ['/bin/sh']\nrestore_screen = {setting}\n")).unwrap();
+}
+
+/// A power loss, and what the terminals show once they have new shells.
+fn after_power_loss(s: &Session, terminals: &[&str]) -> Vec<String> {
+    let pids = |s: &Session| terminals.iter().map(|t| get(s, t)["pid"].as_i64()).collect::<Vec<_>>();
+    let old = pids(s);
+    power_loss(s);
+    wait_until("new shells", || pids(s).iter().zip(&old).all(|(new, old)| new.is_some() && new != old));
+    terminals.iter().map(|t| text(s, t)).collect()
+}
+
+#[test]
+fn a_power_loss_leaves_the_screen_saved_last_above_the_new_shell() {
+    let s = restoring_session(true);
+    let t = run(&s, &["--keep", "sh", "-c", "printf 'first-output\\n'; exec sleep 100"]);
+    wait_until("first save", || saved(&s, &t).contains("first-output"));
+    let mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(live_screen(&s, &t)).unwrap().permissions());
+    assert_eq!(mode & 0o777, 0o600);
+    let shown = &after_power_loss(&s, &[&t])[0];
+    let at = |needle: &str| shown.find(needle).unwrap_or_else(|| panic!("{needle:?} missing: {shown:?}"));
+    assert!(at("first-output") < at("this is a new shell"), "{shown:?}");
+
+    s.json(&["send", &t, "echo more-$((1+1))"]);
+    wait_until("second save", || saved(&s, &t).contains("more-2"));
+    let shown = &after_power_loss(&s, &[&t])[0];
+    assert_eq!((shown.matches("first-output").count(), shown.contains("more-2")), (1, true), "{shown:?}");
+}
+
+#[test]
+fn cleared_text_never_comes_back_after_a_power_loss() {
+    let s = restoring_session(true);
+    // One is lost right after its clear, one after it was saved again.
+    let terminals = [run(&s, &["--keep"]), run(&s, &["--keep"])];
+    for t in &terminals {
+        s.json(&["send", t, "echo secret-$((1+1))"]);
+        wait_until("saved", || saved(&s, t).contains("secret-2"));
+        assert_eq!(s.json(&["clear", t])["cleared"], true);
+    }
+    s.json(&["send", &terminals[1], "echo later-$((1+1))"]);
+    wait_until("save after the clear", || saved(&s, &terminals[1]).contains("later-2"));
+    s.json(&["send", &terminals[0], "echo secret-$((1+1))"]);
+    wait_until("saved", || saved(&s, &terminals[0]).contains("secret-2"));
+    s.json(&["clear", &terminals[0]]);
+    let shown = after_power_loss(&s, &[&terminals[0], &terminals[1]]);
+    assert!(!shown[0].contains("secret-2"), "{shown:?}");
+    assert!(shown[1].contains("later-2") && !shown[1].contains("secret-2"), "{shown:?}");
+}
+
+#[test]
+fn live_screens_are_saved_only_while_the_setting_is_on_and_the_terminal_is_kept() {
+    let s = restoring_session(true);
+    let kept = |name: &str| {
+        let t = run(&s, &["--keep", "sh", "-c", &format!("echo {name}; exec cat")]);
+        wait_until("saved", || saved(&s, &t).contains(name));
+        t
+    };
+    let t = kept("unkept");
+    s.json(&["keep", &t, "--off"]);
+    wait_until("no longer kept", || !live_screen(&s, &t).exists());
+    let t = kept("killed");
+    s.json(&["kill", &t]);
+    wait_until("ended", || !live_screen(&s, &t).exists());
+
+    let t = kept("setting");
+    set_restore(&s, false);
+    wait_until("gone with the setting", || !live_screen(&s, &t).exists());
+}
+
+#[test]
+fn cleared_text_never_comes_back_when_the_core_dies_and_its_holder_lives_on() {
+    let s = restoring_session(true);
+    let terminals = [run(&s, &["--keep"]), run(&s, &["--keep"])];
+    for t in &terminals {
+        s.json(&["send", t, "echo secret-$((1+1))"]);
+        wait_until("printed", || text(&s, t).contains("secret-2"));
+        assert_eq!(s.json(&["clear", t])["cleared"], true);
+    }
+    // One printed again, one did not.
+    s.json(&["send", &terminals[1], "echo later-$((1+1))"]);
+    wait_until("printed", || text(&s, &terminals[1]).contains("later-2"));
+    let pid = get(&s, &terminals[0])["pid"].clone();
+    // Twice: the second core starts from what the first one recorded.
+    for _ in 0..2 {
+        unsafe { libc::kill(s.json(&["server", "status"])["pid"].as_i64().unwrap() as i32, libc::SIGKILL) };
+        wait_until("core gone", || !s.connect_ok());
+        let shown = terminals.each_ref().map(|t| text(&s, t));
+        assert!(!shown.concat().contains("secret"), "{shown:?}");
+        assert!(shown[1].contains("later-2"), "{shown:?}");
+        wait_until("saved", || saved(&s, &terminals[1]).contains("later-2") && live_screen(&s, &terminals[0]).exists());
+        assert!(!terminals.each_ref().map(|t| saved(&s, t)).concat().contains("secret"));
+    }
+    assert_eq!(get(&s, &terminals[0])["pid"], pid, "the same program all along");
+}
+
+#[test]
+fn a_clear_and_an_unkeep_delete_what_a_planned_restart_saved() {
+    let s = Session::new();
+    for args in [&["clear"][..], &["keep", "--off"]] {
+        let t = run(&s, &["--keep"]);
+        // One whose removal a power loss undid.
+        let file = s.root.join(format!("state/apollo-core/test/screens/{t}.snap"));
+        std::fs::write(&file, "old").unwrap();
+        s.json(&[&args[..1], &[&t], &args[1..]].concat());
+        assert!(!file.exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn a_kept_terminal_that_printed_nothing_new_is_not_saved_again() {
+    use std::os::unix::fs::MetadataExt;
+    let s = restoring_session(true);
+    let quiet = run(&s, &["--keep", "sh", "-c", "echo quiet; exec sleep 100"]);
+    let busy = run(&s, &["--keep", "cat"]);
+    wait_until("both saved", || saved(&s, &quiet).contains("quiet") && live_screen(&s, &busy).exists());
+    let file = std::fs::metadata(live_screen(&s, &quiet)).unwrap();
+    // Every save of the other shows that another round is over.
+    for round in ["one", "two", "three"] {
+        s.json(&["send", &busy, round]);
+        wait_until(round, || saved(&s, &busy).contains(round));
+    }
+    let now = std::fs::metadata(live_screen(&s, &quiet)).unwrap();
+    assert_eq!((now.ino(), now.mtime_nsec()), (file.ino(), file.mtime_nsec()));
 }

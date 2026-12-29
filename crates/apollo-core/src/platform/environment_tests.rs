@@ -143,3 +143,13 @@ async fn xpc_flags_belong_to_neither_a_replacement_core_nor_its_programs() {
     assert_eq!(env.get(OsStr::new("XPC_SERVICE_NAME")).unwrap(), "0");
     assert!(!super::program_env().await.contains_key("XPC_FLAGS"));
 }
+
+#[test]
+fn a_home_folder_is_an_absolute_path_or_an_error_never_a_guess() {
+    let home = std::env::temp_dir();
+    assert_eq!(super::known_home(Some(home.clone())), Ok(home.display().to_string()));
+    for unknown in [None, Some("".into()), Some("here".into())] {
+        assert_eq!(super::known_home(unknown).unwrap_err().kind, "unavailable");
+    }
+    assert!(super::home().is_ok(), "without HOME too: the account has one");
+}

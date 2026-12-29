@@ -7,6 +7,7 @@ mod output;
 
 use self::output::{Abort, OutputQueue, TURN};
 use crate::holder_proto::{self as proto, Exit, Goodbye, HeldTerminal};
+use crate::logs::{Level, debug, error, failing, info};
 use crate::paths::Paths;
 use crate::platform::{self, Process, Pty, Stream};
 use std::collections::{HashMap, VecDeque};
@@ -86,13 +87,17 @@ fn pixels(x: Option<u16>, y: Option<u16>) -> (u16, u16) {
 
 /// Runs a holder on `socket` (each holder has its own; the core picks the path).
 pub fn run(socket: std::path::PathBuf) -> io::Result<()> {
+    let paths = Paths::from_env().map_err(|e| io::Error::other(e.message))?;
+    crate::logs::start("holder", &paths);
     let login_session = platform::login_session();
     platform::prepare_holder();
     platform::raise_nofile_limit();
-    let paths = Paths::from_env().map_err(|e| io::Error::other(e.message))?;
     paths.create_dirs()?;
+    crate::logs::Log::new(&paths.state, crate::logs::HOLDER).follow();
     // A taken path means another holder lives there; a stale file is removed by the core.
     let listener = platform::listen(&socket)?;
+    crate::logs::follow_setting();
+    crate::logs::started(&paths);
     let grace = std::env::var("APC_HOLDER_GRACE_MS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -123,15 +128,16 @@ pub fn run(socket: std::path::PathBuf) -> io::Result<()> {
         let stream = match stream {
             Ok(stream) => stream,
             Err(err) => {
-                let _ = writeln!(io::stderr(), "holder: accept failed: {err}");
+                failing("accept", Level::Error, format_args!("core can't connect: {err}"));
                 std::thread::sleep(Duration::from_millis(25));
                 continue;
             }
         };
+        crate::logs::ended("accept");
         let holder = holder.clone();
         std::thread::spawn(move || {
             if let Err(e) = holder.serve(stream) {
-                let _ = writeln!(io::stderr(), "holder: core connection: {e}");
+                debug!("the connection of a core broke: {e}");
             }
         });
     }
@@ -139,14 +145,15 @@ pub fn run(socket: std::path::PathBuf) -> io::Result<()> {
 }
 
 impl Holder {
-    fn exit(&self) -> ! {
+    fn exit(&self, why: &str) -> ! {
+        info!("ended: {why}");
         platform::remove_endpoint(&self.socket);
         std::process::exit(0);
     }
 
     fn exit_if_drained(&self, st: &State) {
         if self.draining.load(std::sync::atomic::Ordering::SeqCst) && st.terms.is_empty() {
-            self.exit();
+            self.exit("another holder takes new terminals, and the last one here is gone");
         }
     }
 
@@ -212,7 +219,9 @@ impl Holder {
         match proto::read(&mut stream)? {
             Some((proto::HELLO, _, payload)) => {
                 // Checked before the core it has is let go.
-                if proto::parse::<proto::Hello>(&payload)?.version != proto::VERSION {
+                let version = proto::parse::<proto::Hello>(&payload)?.version;
+                if version != proto::VERSION {
+                    debug!("refused a core of protocol {version}, this holder has {}", proto::VERSION);
                     return Ok(());
                 }
             }
@@ -241,6 +250,7 @@ impl Holder {
                 login_session: self.login_session,
                 draining: self.draining.load(std::sync::atomic::Ordering::SeqCst),
                 previous: st.previous.into(),
+                follows_log: true,
                 terminals: ids
                     .iter()
                     .map(|id| {
@@ -268,6 +278,11 @@ impl Holder {
             st.core = Some(Core { generation, output: output.clone(), stream: kept });
             (generation, output)
         };
+        debug!("core connected");
+        crate::logs::core_starts();
+        if crate::logs::ended("no core") {
+            info!("a core is connected again");
+        }
         let holder = self.clone();
         std::thread::spawn(move || holder.write_to_core(generation, writer, output));
 
@@ -357,7 +372,7 @@ impl Holder {
                         if !delivered {
                             self.core_gone(&mut st);
                         }
-                        self.exit();
+                        self.exit("core stopped");
                     }
                     if st.handover.as_ref().is_some_and(|core| core.generation == generation) {
                         drop(self.finish_handover(st, !delivered));
@@ -381,9 +396,10 @@ impl Holder {
                 proto::json_frame(
                     proto::SPAWN_FAILED,
                     id,
-                    &proto::SpawnFailed {
-                        error: "holder is draining; start a terminal through the current core".into(),
-                    },
+                    &proto::SpawnFailed::new(
+                        "holder is draining; start a terminal through the current core",
+                        proto::Cause::Unknown,
+                    ),
                 ),
             );
         }
@@ -393,8 +409,9 @@ impl Holder {
         let frame = match started {
             Err(e) => {
                 let error = format!("cannot start {:?}: {e}", spec.argv.first().map_or("", |s| s.as_str()));
-                let _ = writeln!(io::stderr(), "holder: {}: {error}", crate::terminals::address(id));
-                proto::json_frame(proto::SPAWN_FAILED, id, &proto::SpawnFailed { error })
+                let cause = proto::Cause::of(&e, &spec.cwd);
+                debug!("{}: {}", crate::terminals::address(id), crate::logs::failed_start(&error));
+                proto::json_frame(proto::SPAWN_FAILED, id, &proto::SpawnFailed::new(error, cause))
             }
             Ok((reader, mut writer, pty, child)) => {
                 let pid = child.id();
@@ -477,7 +494,7 @@ impl Holder {
         let (code, signal) = match platform::wait(&mut child) {
             Ok(ended) => ended,
             Err(e) => {
-                let _ = writeln!(io::stderr(), "holder: wait {}: {e}", crate::terminals::address(id));
+                error!("the end of the program of {} can't be seen: {e}", crate::terminals::address(id));
                 return;
             }
         };
@@ -516,7 +533,7 @@ impl Holder {
                 continue;
             }
             if st.terms.is_empty() {
-                self.exit();
+                self.exit("no core is connected, and no terminal is left");
             }
             let now = Instant::now();
             st.restarts.retain(|t| now.duration_since(*t) < Duration::from_secs(300));
@@ -528,11 +545,15 @@ impl Holder {
             st.core_left = now;
             drop(st);
             if !platform::holder_can_start_core(self.login_session) {
-                let _ = writeln!(io::stderr(), "holder: original GUI login unavailable; waiting for a fresh launcher");
+                let text =
+                    format_args!("no core is connected, and its login is over: the next apc in a new login starts one");
+                failing("no core", Level::Info, text);
                 continue;
             }
-            if let Err(e) = crate::client::spawn_core(&self.paths, false) {
-                let _ = writeln!(io::stderr(), "holder: cannot start core: {e:?}");
+            failing("no core", Level::Info, format_args!("no core is connected: starting one"));
+            match crate::client::spawn_core(&self.paths, false, false, None) {
+                Ok(_) => crate::logs::core_starts(),
+                Err(e) => crate::logs::core_failed(&e.message),
             }
         }
     }

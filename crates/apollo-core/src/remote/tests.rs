@@ -3,6 +3,7 @@ use crate::events::{Filter, Sink};
 use crate::paths::Paths;
 use std::sync::atomic::AtomicBool;
 
+mod clients;
 mod peers;
 
 #[tokio::test]
@@ -89,7 +90,7 @@ async fn removing_or_replacing_a_machine_drops_its_status_poll() {
         drop(line);
         {
             let mut st = core.lock();
-            forget(&core, &mut st, "away");
+            forget(&core, &mut st, "away", b"");
             if replacement {
                 st.lines.insert("away".into(), LineState::Connecting);
             } else {
@@ -107,6 +108,51 @@ async fn removing_or_replacing_a_machine_drops_its_status_poll() {
         drop(core);
         let _ = std::fs::remove_dir_all(root);
     }
+}
+
+#[tokio::test]
+async fn a_read_an_older_core_would_do_differently_is_refused() {
+    let (frames, mut sent) = mpsc::unbounded_channel();
+    let line = Line::new(frames, None);
+    line.learn(&json!({"features": ["framed"]}));
+    let read = |more: Value| {
+        let mut params = json!({"terminal": "t1", "lines": 100, "rows": false, "scroll": "auto"});
+        params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        line.call("away", "terminal.read", params, Duration::from_millis(1))
+    };
+    for more in [json!({"rows": true}), json!({"scroll": "never"}), json!({"scroll": "idle"})] {
+        assert_eq!(read(more).await.unwrap_err().kind, "needs_update");
+        assert!(sent.try_recv().is_err());
+    }
+    let _ = read(json!({})).await;
+    assert!(sent.try_recv().is_ok(), "an ordinary read goes on as before");
+    line.learn(&json!({"features": crate::api::FEATURES}));
+    let _ = read(json!({"rows": true})).await;
+    assert!(sent.try_recv().is_ok());
+}
+
+#[tokio::test]
+async fn what_an_older_core_would_leave_out_is_refused_before_it_is_sent() {
+    let (frames, mut sent) = mpsc::unbounded_channel();
+    let line = Line::new(frames, None);
+    line.learn(&json!({"features": ["framed"]}));
+    let call = |method: &'static str, params: Value| line.call("away", method, params, Duration::from_millis(1));
+    for (method, params) in [
+        ("terminal.run", json!({"argv": ["x"], "keep": true, "recovery": "manual"})),
+        ("terminal.keep", json!({"terminal": "t1", "keep": true, "recovery": "manual"})),
+        ("terminal.keep", json!({"terminal": "t1", "keep": true, "outlive_parent": true})),
+    ] {
+        assert_eq!(call(method, params).await.unwrap_err().kind, "needs_update");
+        assert!(sent.try_recv().is_err());
+    }
+    // It has known these from the start.
+    let _ = call("terminal.run", json!({"argv": ["x"], "outlive_parent": true})).await;
+    let _ = call("terminal.keep", json!({"terminal": "t1", "keep": true})).await;
+    assert!(sent.try_recv().is_ok() && sent.try_recv().is_ok());
+    while sent.try_recv().is_ok() {}
+    line.learn(&json!({"features": crate::api::FEATURES}));
+    let _ = call("terminal.keep", json!({"terminal": "t1", "recovery": "manual"})).await;
+    assert!(sent.try_recv().is_ok());
 }
 
 #[tokio::test]
@@ -147,6 +193,7 @@ async fn automatic_input_survives_a_relays_reconnect() {
         target: "away".into(),
         via: false,
         temporary: false,
+        paused: false,
         session: None,
         id: "remote".into(),
         host: "away".into(),
@@ -157,7 +204,7 @@ async fn automatic_input_survives_a_relays_reconnect() {
     let conn = Arc::new(Conn::default());
     conn.with(|out| out.open(7));
     let (old_frames, mut old_rx) = mpsc::unbounded_channel();
-    conn.outbox().set_relayed(7, true);
+    conn.outbox().set_relayed(7);
     core.lock().relayed.insert(
         (conn_key(&conn), 7),
         Relayed {
@@ -200,7 +247,7 @@ async fn detaching_a_relay_drops_output_waiting_for_credit() {
     let conn = Arc::new(Conn::default());
     conn.with(|out| {
         out.open(7);
-        out.set_relayed(7, true);
+        out.set_relayed(7);
         assert!(out.data(7, &vec![b'x'; wire::WINDOW + 1]));
         while out.next_frame().is_some() {}
         assert_eq!(out.queued(7), 1);
@@ -257,7 +304,7 @@ async fn reattach_applies_missed_sizes_without_replaying_delivered_activity() {
     {
         conn.with(|out| {
             out.open(ch);
-            out.set_relayed(ch, true);
+            out.set_relayed(ch);
         });
         core.lock().relayed.insert(
             (conn_key(&conn), ch),
@@ -324,6 +371,7 @@ async fn failed_reattach_drains_pending_data_before_close() {
         target: "away".into(),
         via: false,
         temporary: false,
+        paused: false,
         session: None,
         id: "remote".into(),
         host: "away".into(),
@@ -402,7 +450,7 @@ async fn a_new_attachment_replaces_what_the_old_one_left_queued() {
     let (mut line, _) = new_line();
     conn.with(|out| {
         out.open(7);
-        out.set_relayed(7, true);
+        out.set_relayed(7);
     });
     core.lock().relayed.insert(
         (conn_key(&conn), 7),
@@ -476,6 +524,7 @@ fn remote_misses_and_renames_keep_subscribers_on_the_current_machine() {
         target: "rohan".into(),
         via: false,
         temporary: false,
+        paused: false,
         session: None,
         id: "remote".into(),
         host: "rohan".into(),
@@ -542,6 +591,27 @@ fn remote_misses_and_renames_keep_subscribers_on_the_current_machine() {
     let status: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
     assert_eq!(status["params"]["terminal"], "renamed/t1");
     assert_eq!(core.lock().mirrors[&machine.id]["renamed/t1"]["status"]["state"], "blocked");
+    // Also while the machine tells everything again: what didn't change has no event of its own.
+    let now = [("t1", "blocked"), ("t2", "idle")];
+    let now = now.map(|(t, status)| json!({"address": t, "state": "live", "status": {"state": status}}));
+    mirror_replace(&core, &machine, now[..1].to_vec());
+    let all = Arc::new(Conn::default());
+    all.with(|out| {
+        out.open(1);
+        assert!(out.data_lines(1, &vec![b'\n'; wire::MAX_PENDING]));
+    });
+    core.subscribe(&mut core.lock(), Filter::default(), Sink::Framed { conn: all.clone(), channel: 1 });
+    mirror_replace(&core, &machine, now.to_vec());
+    let mut bytes = Vec::new();
+    all.with(|out| {
+        while let Some(frame) = out.next_frame() {
+            bytes.extend_from_slice(&frame[wire::HEADER..]);
+        }
+    });
+    let text = String::from_utf8(bytes).unwrap();
+    let missed: Value = serde_json::from_str(text.lines().find(|line| line.contains("missed")).unwrap()).unwrap();
+    assert_eq!(missed["params"]["terminals"].as_array().unwrap().len(), 2, "{missed}");
+    while rx.try_recv().is_ok() {}
     core.lock().machines.clear();
     mirror_event(&core, &machine, json!({"type": "doc", "data": {"name": "app", "version": 1}}));
     assert!(rx.try_recv().is_err(), "removed machines must not emit doc events");
@@ -620,7 +690,7 @@ fn frames_on_a_local_channel_do_not_wait_for_the_state_lock_when_another_channel
     let conn = Arc::new(Conn::default());
     conn.with(|out| {
         out.open(1);
-        out.set_relayed(1, true);
+        out.set_relayed(1);
         out.open(2);
     });
     // Stands in for output being parsed.
@@ -672,9 +742,12 @@ async fn outbound_off_callbacks_mirror_caps_key_grants_and_ssh_peer_protection()
     assert_ne!(grant1, grant2, "network grant keys must bind to member key, not bare core id");
     assert_ne!(grant1, sandbox.id);
     // Insert grant1 (plus a legacy bare core-id grant that must not authorize a network line).
+    let (link, _typed) = crate::runtime::Link::fake("fake");
     {
         let mut st = core.lock();
+        st.holders.push(link);
         let t = st.reg.terminals.get_mut(&parent_id).unwrap();
+        t.holder = Some("fake".into());
         t.afar.insert(grant1.clone());
         t.afar.insert(sandbox.id.clone());
         t.pid = Some(999999);
@@ -958,6 +1031,76 @@ async fn tell_peer_frames_each_child_note_separately() {
     assert_eq!(m2["params"]["text"], "<apc>note-2</apc>");
     assert!(prx.try_recv().is_err());
 
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn whoever_missed_changes_of_machines_gets_them_all_again() {
+    let root = crate::test_tmp().join(format!("apc-machines-missed-{}", crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let filter = Filter { machines: true, ..Default::default() };
+    let (tx, mut rx) = mpsc::channel(4);
+    core.subscribe(&mut core.lock(), filter.clone(), Sink::Plain { tx, behind: Arc::default() });
+    let away = json!({"name": "away", "target": "away", "id": "a", "host": "away", "version": "0", "session": null});
+    core.lock().machines.push(serde_json::from_value(away).unwrap());
+    core.lock().lines.insert("a".into(), LineState::NeedsLogin { since_ms: 5 });
+    drop(core.lock().machines.iter_mut()); // touched, but the same
+    let mut hear = || rx.try_recv().ok().map(|line| serde_json::from_str::<Value>(&line).unwrap()["params"].clone());
+    let states: Vec<_> =
+        std::iter::from_fn(&mut hear).map(|e| (e["seq"].clone(), e["data"]["state"].clone())).collect();
+    assert_eq!(states, [(json!(1), json!("connecting")), (json!(2), json!("needs_login"))]);
+    let missed: Value = serde_json::from_str(&core.missed_line(&core.lock(), &filter)).unwrap();
+    assert_eq!((&missed["method"], &missed["params"]["seq"]), (&json!("missed"), &json!(2)));
+    assert_eq!(missed["params"]["machines"][0]["state"], "needs_login", "{missed}");
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn only_this_cores_own_clients_manage_its_machines() {
+    let root = crate::test_tmp().join(format!("apc-machines-own-{}", crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    for (name, paused) in [("on", false), ("off", true)] {
+        let machine = json!({"name": name, "target": name, "id": name, "host": name, "version": "0", "session": null, "paused": paused});
+        core.lock().machines.push(serde_json::from_value(machine).unwrap());
+    }
+    let dialed_in = Arc::new(Conn::default());
+    assert!(peer_joined(&core, &dialed_in, &json!({"core": {"id": "afar", "name": "afar"}})));
+    // A paired device or a network admin; it may have no core.
+    let device = Arc::new(Conn::for_network());
+    for conn in [&dialed_in, &device] {
+        for (method, params) in [
+            ("machine.update", json!({"machine": "on"})),
+            ("machine.update", json!({"machine": "nobody"})),
+            ("machine.disconnect", json!({"machine": "on"})),
+            ("machine.connect", json!({"machine": "off"})),
+            ("events.subscribe", json!({"machines": true})),
+        ] {
+            let call = crate::api::Call { core: &core, conn: Some(conn), peer: None, plain: None, can_wait: true };
+            let refused = crate::api::dispatch(&call, method, params).await.unwrap_err();
+            assert_eq!(refused.kind, "denied", "{method}: {}", refused.message);
+        }
+    }
+    let st = core.lock();
+    assert_eq!(st.machines.iter().map(|m| m.paused).collect::<Vec<_>>(), [false, true]);
+    assert!(st.updating.is_empty() && st.lines.is_empty() && st.events.subs.is_empty());
+    drop(st);
+    peer_left(&core, &dialed_in);
     drop(core);
     let _ = std::fs::remove_dir_all(root);
 }

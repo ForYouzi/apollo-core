@@ -1,4 +1,5 @@
-apc - run programs and coding agents in terminals that stay alive
+apollo-core - run programs and coding agents in terminals that stay alive
+The command is apollo-core; apc is short for it.
 
 Usage: apc <command> [options]
        apc               pick a terminal and attach (new… on top)
@@ -6,21 +7,31 @@ Usage: apc <command> [options]
 Terminals
   run <cmd|template> [task]   run it and wait like a shell (--bg: don't wait)
                               (--unset X: without that variable, --literal: no template)
+                              failed? "cause" in the JSON error says why; if it has
+                              started: unknown, it may have run: look before a retry
   ls                          list live terminals (--all: finished too)
                               --table prints a table even when piped
-  get <t>                     show one terminal
+  get <t>                     show one terminal (suspended: stopped with ctrl+z;
+                              progress: how far its program says it is)
   ps <t>                      its processes as a tree; a filled dot is in front
   attach [t]                  put this terminal on it (ctrl+\ detaches)
-  read <t>                    print its screen and history (--ansi: with colors and links)
+  read <t>                    print its screen and history (--ansi: with colors and links,
+                              --rows: wrapped lines as rows)
+                              --scroll never: turn no wheel for a full-screen program's history
+                              --scroll idle: only while it reports idle or done
   clear <t>                   empty both, except the line with the cursor
   kill <t>                    end its program
   rm <t>                      remove a finished terminal
   label <t> k=v...            set labels
   keep <t> [--off]            recover lost terminals in place (also run --keep)
                               signal death recovers too; streams end on loss, reattach
+                              --recovery manual: it waits for recover instead
+  recover <t> [cmd]           start a waiting terminal: cmd, else its resume command,
+                              else a shell (--cwd, --env K=V, --screen true|false)
 
 Talk to programs
-  send <t> <text>             paste text and press enter
+  send <t> <text>             paste text and press enter (refused while the agent there is
+                              blocked or suspended; --force types anyway)
   keys <t> <keys...>          press keys: enter, esc, up, ctrl+c
   interrupt <t>               press the stop key, report what happened
   wait <t>                    wait until it stops working (--output X: until it prints X,
@@ -32,6 +43,7 @@ Talk to programs
 Machines
   machine add|ls|login|update|rename|rm   machines over SSH or a command
                               (--via 'fly ssh console -a x --pty=false -C')
+  machine disconnect|connect  leave one alone, then dial it again
 
 No terminal
   stream --on m <cmd>         pipe bytes through an Apollo Network command
@@ -41,14 +53,21 @@ No terminal
   file read|write|edit [--on m] <path>
                               a file here or there: print it, write what is piped
                               in, or replace exact text (--old X --new Y)
+  file ls|stat [--on m] [path]
+                              what a folder has, what a path is ('~': home there)
 
 More
   templates                   list templates
-  events                      follow changes live (--topic 'tui.*': what clients send)
+  events                      follow changes live: status, suspended, progress and more
+                              (--topic 'tui.*': what clients send, --machines: machines too,
+                              --effects: bells, notifications and clipboard writes)
   emit <topic> [json]         send a topic to clients of this core that follow it
-  server start|stop|status|restart|ls
+  server start|stop|status|restart|ls|rm
                               stop parks kept terminals; next start resumes them or opens shells
                               ls: every session and whether its core runs
+                              rm <session>: delete a stopped one and all it saved
+                              start --allow-unelevated-clients: Windows, gives every
+                              program of this account the rights of an elevated core
   update [--version X|--from <file>]   latest release, at least X, or a build
   connect                     the API over stdin/stdout (ssh box apc connect)
   schema                      the API as JSON Schema, for app builders
@@ -63,6 +82,7 @@ on its own (no notes to parent agents, no <apc> tags on messages).
 shell = ["nu"] overrides the shell for new terminals and keep recovery.
 draft_wait = 60: seconds a draft holds sends and notes after your last key;
 0 keeps only the quiet pause. Changes apply to the next delivery.
+log = "info": what core.log and holder.log hold: error, info or debug.
 
 Examples
   apc run --on vps "cd app && npm test"     like ssh, in a terminal that stays

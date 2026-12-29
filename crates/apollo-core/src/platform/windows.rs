@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::*;
@@ -22,6 +23,7 @@ use windows_sys::core::BOOL;
 
 pub(super) use super::windows_pty::resolve;
 use super::windows_pty::{env_block, quote};
+use crate::names::{NAME, SHORT, file_name};
 
 pub(super) fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
@@ -265,6 +267,42 @@ fn pipe_security() -> io::Result<*const SECURITY_ATTRIBUTES> {
     })
 }
 
+/// This core was started to let the programs of its account in that aren't elevated.
+static UNELEVATED_CLIENTS: AtomicBool = AtomicBool::new(false);
+
+/// Before the core's pipe is made. Refused where it would do nothing.
+pub fn allow_unelevated_clients() -> Result<(), crate::rpc::RpcError> {
+    let (_, level) = owner_sid_and_level()
+        .map_err(|e| crate::rpc::RpcError::internal(format!("cannot tell whether this process is elevated: {e}")))?;
+    if level != "HI" {
+        return Err(crate::rpc::RpcError::new(
+            "usage",
+            "--allow-unelevated-clients is only for an elevated core on Windows, and this process isn't elevated",
+            "leave it out: every program of this account can use a core that isn't elevated",
+        ));
+    }
+    UNELEVATED_CLIENTS.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+pub fn unelevated_clients() -> bool {
+    UNELEVATED_CLIENTS.load(Ordering::SeqCst)
+}
+
+/// Who may open the core's pipe for clients. With `--allow-unelevated-clients` its label is that of
+/// normal programs, so only lower ones (a browser's sandbox) stay out, and the account may read and
+/// write but not change who has access. Holder pipes and files never get this.
+fn client_pipe_security() -> io::Result<*const SECURITY_ATTRIBUTES> {
+    if !unelevated_clients() {
+        return pipe_security();
+    }
+    static MADE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    security_attributes_from_sddl(&MADE, || {
+        let (sid_text, _) = owner_sid_and_level()?;
+        Ok(format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{sid_text})S:(ML;;NRNW;;;ME)"))
+    })
+}
+
 /// Protected owner-only DACL for state directories (no inherited ACLs; files created
 /// inside inherit SYSTEM + current user full control).
 fn dir_security() -> io::Result<*const SECURITY_ATTRIBUTES> {
@@ -305,6 +343,11 @@ pub(crate) fn holder_endpoints(prefix: &str) -> io::Result<Vec<PathBuf>> {
         .collect();
     sockets.sort();
     Ok(sockets)
+}
+
+/// The same: a search that fails is an error.
+pub(crate) fn all_holder_endpoints(prefix: &str) -> io::Result<Vec<PathBuf>> {
+    holder_endpoints(prefix)
 }
 
 /// Holders are found by name, and a search cannot look below `\\.\pipe\`:
@@ -432,7 +475,7 @@ impl AsyncListener {
     fn create(name: &Path, first: bool) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
         let mut options = tokio::net::windows::named_pipe::ServerOptions::new();
         options.first_pipe_instance(first).reject_remote_clients(true);
-        unsafe { options.create_with_security_attributes_raw(name, pipe_security()? as *mut c_void) }
+        unsafe { options.create_with_security_attributes_raw(name, client_pipe_security()? as *mut c_void) }
     }
 
     pub async fn accept(&mut self) -> io::Result<(AsyncRead, AsyncWrite)> {
@@ -444,6 +487,38 @@ impl AsyncListener {
 
 /// Pipe names vanish with their last handle.
 pub fn remove_endpoint(_: &Path) {}
+
+/// None is a file.
+pub fn is_endpoint(_: &Path) -> bool {
+    false
+}
+
+pub fn remove_dead_endpoint(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+pub fn remove_agent_link(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Takes a stopped session's folder out of the way. A folder with an open file in it doesn't move,
+/// so the locks go first. A core that starts just then has them open itself: then nothing moves,
+/// or it is moved back.
+pub(crate) fn move_session(from: &Path, to: &Path, locks: [Option<File>; 2]) -> io::Result<()> {
+    drop(locks);
+    std::fs::rename(from, to)?;
+    for name in ["start.lock", "core.lock"] {
+        let free = match std::fs::OpenOptions::new().write(true).open(to.join(name)) {
+            Ok(file) => try_lock(&file),
+            Err(e) => e.kind() == io::ErrorKind::NotFound,
+        };
+        if !free {
+            std::fs::rename(to, from)?;
+            return Err(io::Error::other("a core of it is starting"));
+        }
+    }
+    Ok(())
+}
 
 // --- Files -----------------------------------------------------------------
 
@@ -505,38 +580,6 @@ pub fn private_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub fn tighten_private_dir(path: &Path) -> io::Result<()> {
-    use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
-    use windows_sys::Win32::Security::{
-        ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION,
-    };
-    if path.as_os_str().to_string_lossy().starts_with(r"\\.\pipe") {
-        return Ok(());
-    }
-    private_dir(path)?;
-    let sa = dir_security()?;
-    let name = wide(path.as_os_str());
-    unsafe {
-        let mut present: BOOL = 0;
-        let mut defaulted: BOOL = 0;
-        let mut dacl: *mut ACL = null_mut();
-        check(GetSecurityDescriptorDacl((*sa).lpSecurityDescriptor, &mut present, &mut dacl, &mut defaulted))?;
-        let status = SetNamedSecurityInfoW(
-            name.as_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            null_mut(),
-            null_mut(),
-            dacl,
-            null_mut(),
-        );
-        if status != ERROR_SUCCESS {
-            return Err(io::Error::from_raw_os_error(status as i32));
-        }
-    }
-    Ok(())
-}
-
 /// A new file with the user state directory's inherited permissions.
 pub fn private_file(path: &Path) -> io::Result<File> {
     std::fs::OpenOptions::new().write(true).create_new(true).open(path)
@@ -581,12 +624,8 @@ pub fn can_replace(_: &Path) -> bool {
     true
 }
 
-pub fn make_executable(_: &Path) -> io::Result<()> {
-    Ok(())
-}
-
-/// The files of a release, as they sit beside apc.exe.
-const RELEASE: [&str; 3] = ["apc.exe", r"conpty\conpty.dll", r"conpty\x64\OpenConsole.exe"];
+/// The files of a release beside its program.
+const CONPTY: [&str; 2] = [r"conpty\conpty.dll", r"conpty\x64\OpenConsole.exe"];
 
 /// The executable path of a running process, when the OS can report it.
 pub fn process_exe(pid: u32) -> Option<PathBuf> {
@@ -615,19 +654,39 @@ pub fn process_exe(pid: u32) -> Option<PathBuf> {
 pub fn default_install_candidates() -> Vec<PathBuf> {
     let Some(local) = std::env::var_os("LOCALAPPDATA") else { return Vec::new() };
     let dir = PathBuf::from(local).join(r"Programs\apollo-core");
-    vec![dir.join("apc.exe")]
+    [NAME, SHORT].map(|name| dir.join(file_name(name))).into()
 }
 
-/// Puts the release whose apc.exe is `from` where `dest`'s folder
-/// is. Windows won't overwrite a running file but will rename one: every
+/// Whether both are one build: two names of a file, or a copy of it, which keeps size and time.
+pub(crate) fn same_program(a: &Path, b: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    let build = |path: &Path| std::fs::metadata(path).map(|m| (m.file_size(), m.last_write_time())).ok();
+    build(a).is_some_and(|a| Some(a) == build(b))
+}
+
+/// Makes `at` another name of the program at `to`, unless something is there. A symbolic link needs
+/// rights people don't have; where the disk has no hard links either, it is a copy.
+pub(crate) fn link_program(to: &Path, at: &Path) -> io::Result<()> {
+    if std::fs::hard_link(to, at).is_ok() {
+        return Ok(());
+    }
+    let copy = PathBuf::from(format!("{}.new-{}-{}", at.display(), std::process::id(), super::random_hex()));
+    std::fs::copy(to, &copy).and_then(|_| rename_noreplace(&copy, at)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&copy);
+    })
+}
+
+/// Puts the release whose program is `from` where `dest`'s folder is, and says where it is now.
+/// Windows won't overwrite a running file but will rename one: every
 /// file is staged and checked first, then each old one is moved aside and
 /// the new one moved in; any failure moves everything back. Moved-aside
 /// files go on the next update.
-pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::Result<()> {
+pub fn swap_in(from: &Path, dest: &Path, short_only: bool, works: impl Fn(&Path) -> bool) -> io::Result<PathBuf> {
     let dir = dest.parent().ok_or_else(|| io::Error::other("no folder"))?;
     let src = from.parent().ok_or_else(|| io::Error::other("no folder"))?;
-    if !from.file_name().is_some_and(|name| name.eq_ignore_ascii_case(RELEASE[0])) {
-        return Err(io::Error::other(format!("name it {}, with its conpty folder beside it", RELEASE[0])));
+    if !from.file_name().is_some_and(|file| [NAME, SHORT].iter().any(|name| file.eq_ignore_ascii_case(file_name(name))))
+    {
+        return Err(io::Error::other(format!("name it {}, with its conpty folder beside it", file_name(NAME))));
     }
     let _lock = retry(|| {
         std::os::windows::fs::OpenOptionsExt::share_mode(
@@ -652,7 +711,7 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
                     && hex.bytes().all(|b| b.is_ascii_hexdigit())
             })
         };
-        let ours = ["apc.exe", "conpty.dll", "openconsole.exe"]
+        let ours = ["apollo-core.exe", "apc.exe", "conpty.dll", "openconsole.exe"]
             .iter()
             .flat_map(|f| ["old", "new", "failed"].map(|w| format!("{f}.{w}-")))
             .any(|prefix| name.strip_prefix(&prefix).is_some_and(tagged));
@@ -663,29 +722,35 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
     let tag = format!("{}-{}", std::process::id(), crate::platform::random_hex());
     let aside = |p: &Path, what: &str| PathBuf::from(format!("{}.{what}-{tag}", p.display()));
 
-    // (staged, final) pairs, all staged before anything moves.
-    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let stage = || -> io::Result<Vec<(PathBuf, PathBuf)>> {
-        let mut done = Vec::new();
-        for rel in RELEASE {
+    let plan = crate::names::plan(dest, short_only, crate::names::look)?;
+    // (staged, final) pairs, all staged before anything moves. Nothing staged: the old one only goes.
+    let mut staged: Vec<(Option<PathBuf>, PathBuf)> = Vec::new();
+    let result = (|| {
+        let program = aside(&plan.file, "new");
+        staged.push((Some(program.clone()), plan.file.clone()));
+        std::fs::copy(from, &program)?;
+        if !works(&program) {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
+        }
+        if let Some(link) = &plan.link {
+            staged.push((Some(aside(link, "new")), link.clone()));
+            link_program(&program, &aside(link, "new"))?;
+        }
+        staged.extend(plan.remove.iter().map(|name| (None, name.clone())));
+        for rel in CONPTY {
             let (from, to) = (src.join(rel), dir.join(rel));
             if !from.is_file() {
                 continue; // a bare exe (an app's own build): its ConPTY stays
             }
             std::fs::create_dir_all(to.parent().unwrap())?;
+            staged.push((Some(aside(&to, "new")), to.clone()));
             std::fs::copy(&from, aside(&to, "new"))?;
-            done.push((aside(&to, "new"), to));
-        }
-        Ok(done)
-    };
-    let result = (|| {
-        staged = stage()?;
-        if !staged.first().is_some_and(|(s, _)| works(s)) {
-            return Err(io::Error::from(io::ErrorKind::InvalidData));
         }
         Ok(())
     })();
-    let cleanup = |staged: &[(PathBuf, PathBuf)]| staged.iter().for_each(|(s, _)| drop(std::fs::remove_file(s)));
+    let cleanup = |staged: &[(Option<PathBuf>, PathBuf)]| {
+        staged.iter().filter_map(|(new, _)| new.as_ref()).for_each(|new| drop(std::fs::remove_file(new)));
+    };
     if let Err(e) = result {
         cleanup(&staged);
         return Err(e);
@@ -696,7 +761,7 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
     for (new, to) in &staged {
         let old = to.exists().then(|| aside(to, "old"));
         let step = old.as_ref().map_or(Ok(()), |old| retry(|| std::fs::rename(to, old))).and_then(|_| {
-            retry(|| std::fs::rename(new, to)).inspect_err(|_| {
+            new.as_ref().map_or(Ok(()), |new| retry(|| std::fs::rename(new, to))).inspect_err(|_| {
                 if let Some(old) = &old {
                     let _ = retry(|| std::fs::rename(old, to));
                 }
@@ -708,9 +773,9 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
             // go back is said, and its old copy kept out of cleanup's reach.
             let mut stuck = Vec::new();
             for (to, old) in swapped.iter().rev() {
-                let moved = retry(|| std::fs::rename(to, aside(to, "failed")));
+                let moved = !to.exists() || retry(|| std::fs::rename(to, aside(to, "failed"))).is_ok();
                 if let Some(old) = old
-                    && (moved.is_err() || retry(|| std::fs::rename(old, to)).is_err())
+                    && (!moved || retry(|| std::fs::rename(old, to)).is_err())
                 {
                     let keep = aside(to, "keep");
                     let _ = std::fs::rename(old, &keep);
@@ -725,7 +790,7 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
         }
         swapped.push((to.clone(), old));
     }
-    Ok(())
+    Ok(plan.file)
 }
 
 /// A file someone briefly holds (a scanner, an indexer): tried for 5 s.
@@ -747,6 +812,36 @@ fn retry<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
 pub fn file_identity(m: &std::fs::Metadata) -> String {
     use std::os::windows::fs::MetadataExt;
     format!("{}:{}:{}", m.creation_time(), m.last_write_time(), m.file_size())
+}
+
+/// Windows has nothing for this: NTFS keeps the order of such changes in its own journal.
+pub(crate) fn sync_folder(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Whether this process's stderr is the file at `path`.
+pub(crate) fn stderr_is(path: &Path) -> bool {
+    use std::os::windows::io::AsHandle;
+    let id = |file: File| unsafe {
+        let mut info: BY_HANDLE_FILE_INFORMATION = zeroed();
+        check(GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &mut info))?;
+        io::Result::Ok((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+    };
+    let own = io::stderr().as_handle().try_clone_to_owned().and_then(|handle| id(handle.into()));
+    own.ok().zip(File::open(path).and_then(id).ok()).is_some_and(|(own, named)| own == named)
+}
+
+/// What this process writes to stderr goes to `file` from now on, and a line begun is finished first.
+pub(crate) fn set_stderr(file: File) -> io::Result<()> {
+    use std::os::windows::io::IntoRawHandle;
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, SetStdHandle};
+    let _whole_lines = io::stderr().lock();
+    unsafe {
+        let old = GetStdHandle(STD_ERROR_HANDLE);
+        check(SetStdHandle(STD_ERROR_HANDLE, file.into_raw_handle() as HANDLE))?;
+        // Open, it would keep the older log from being replaced.
+        check(CloseHandle(old))
+    }
 }
 
 // --- Processes -------------------------------------------------------------

@@ -16,8 +16,8 @@ use std::time::Instant;
 mod paint;
 #[cfg(test)]
 mod tests;
-use paint::{ANSI, IMAGES, Now, Paint, Paints, REFLOW, SNAPSHOT, paint, paints, with_state};
-pub(crate) use paint::{FORMS, Screens, bare_screen};
+use paint::{ANSI, Now, Paint, REFLOW, SNAPSHOT, paint, paints, with_state};
+pub(crate) use paint::{FORMS, IMAGES, Screens, bare_screen};
 
 /// What a viewer's own terminal looks like, reported by the client.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Default, Debug, PartialEq)]
@@ -68,8 +68,6 @@ pub struct Viewer {
     /// that upload brings it a new paint.
     missed_upload: bool,
     answers: crate::relay::Answers,
-    /// The start of what may be a resize report in its automatic replies.
-    unfinished_report: Vec<u8>,
 }
 
 #[derive(Deserialize)]
@@ -234,8 +232,7 @@ impl Core {
             display: req.display,
             recovering,
             missed_upload: false,
-            answers: Default::default(),
-            unfinished_report: Vec::new(),
+            answers: crate::relay::Answers::of_returning_viewer(req.resumed),
         });
         if claim {
             self.apply_size(&mut st, id, index);
@@ -280,7 +277,7 @@ impl Core {
                         st.image_deadlines.insert(id, (wait, now + image_answer_wait()));
                     }
                     let Some(gate) = st.gates.get_mut(&id) else { continue };
-                    let late = gate.image_answer(&late, false, None);
+                    let late = gate.reply(&late);
                     if let Some(link) = st.link(id) {
                         link.input(id, &late);
                     }
@@ -311,12 +308,9 @@ impl Core {
     fn settle_images(&self, st: &mut State, id: u32) {
         let State { relays, viewers, gates, .. } = st;
         let Some(relay) = relays.get_mut(&id) else { return };
-        let viewers = viewers.get(&id);
-        let answers = relay.give_up(|number| {
-            viewers.into_iter().flatten().any(|v| v.shows_images() && !v.observe && v.answers.expects(number))
-        });
+        let answers = settled(relay, viewers.get(&id));
         if !answers.is_empty() {
-            let answers = gates.entry(id).or_default().image_answer(&answers, false, None);
+            let answers = gates.entry(id).or_default().reply(&answers);
             if let Some(link) = st.link(id) {
                 link.input(id, &answers);
             }
@@ -324,7 +318,7 @@ impl Core {
     }
 
     /// Program output: through the relay to the screen and every viewer,
-    /// then whatever status or title it reported.
+    /// then whatever status, progress or title it reported.
     pub fn output(self: &Arc<Self>, st: &mut State, id: u32, bytes: &[u8]) {
         self.resume_output(st, id, bytes, crate::runtime::now_ms());
         st.last_output.insert(id, Instant::now());
@@ -339,14 +333,23 @@ impl Core {
         let State { screens, relays, viewers, holders, output_watch, gates, .. } = st;
         let holder = holders.iter().find(|l| Some(&l.instance) == instance);
         let Some(screen) = screens.get_mut(&id) else { return };
+        screen.take_effects(); // of what was replayed into it: those aren't live
         let relay = relays.entry(id).or_default();
         relay.win32_input = terminal.as_ref().is_some_and(|t| t.win32_input);
+        relay.received += bytes.len() as u64;
         let viewers_here = viewers.get(&id);
         relay.viewer_answers = !scrolling && viewers_here.into_iter().flatten().any(Viewer::answers_images);
         let (mut recovery_forms, mut then_answers) = ([false; FORMS], false);
-        for viewer in viewers_here.into_iter().flatten().filter(|v| v.recovering) {
-            recovery_forms[viewer.form()] = true;
-            then_answers |= !scrolling && viewer.shows_images() && !viewer.observe;
+        relay.missed = Default::default();
+        for viewer in viewers_here.into_iter().flatten().filter(|v| v.recovering || v.missed_upload && !scrolling) {
+            let answers = !scrolling && viewer.shows_images() && !viewer.observe;
+            if viewer.recovering {
+                recovery_forms[viewer.form()] = true;
+                then_answers |= answers;
+            } else {
+                relay.missed.forms[viewer.form()] = true;
+                relay.missed.answers |= answers;
+            }
         }
         let (out, recovered) = if recovery_forms.contains(&true) {
             relay.feed_to_ground(screen, bytes, recovery_forms, then_answers)
@@ -356,7 +359,7 @@ impl Core {
         if let Some(watchers) = output_watch.get_mut(&id).filter(|_| !scrolling) {
             watchers.retain(|w| w.send(out.clone()).is_ok());
         }
-        let (asked, uploading) = (relay.take_asked(), relay.uploading);
+        let (asked, uploaded) = (relay.take_asked(), relay.uploaded.take());
         let (replies, wait) = relay.take_replies(screen, attached(viewers_here), attached(viewers_here));
         let replies = ordered_replies(gates.entry(id).or_default(), &replies);
         if let Some(link) = holder {
@@ -368,6 +371,10 @@ impl Core {
         }
         let reports = screen.take_status_reports();
         let title = screen.take_title_changed().then(|| screen.title());
+        let progress = screen.take_progress();
+        let mut effects = screen.take_effects();
+        // Nobody hears a program ring because a read scrolls it past its end.
+        effects.retain(|effect| !scrolling || effect.what != ghostty_vt::Effect::Bell);
         let full_screen = screen.alt_screen();
         // Before any repaint below, so it carries the mode this output just set.
         if let Some(t) = terminal.filter(|t| t.win32_input != relay.win32_input) {
@@ -377,55 +384,65 @@ impl Core {
         if full_screen && let Some(t) = st.reg.terminals.get_mut(&id) {
             t.full_screen = true;
         }
-        if !reports.is_empty() {
-            self.report_status(st, id, &reports, None);
+        let last_effects = self.tell_said(st, id, &reports, effects);
+        if !reports.is_empty() && crate::foreground::unsure(&st.reg.terminals[&id]) && st.looks.insert(id) {
+            let _ = self.jobs.send(crate::notes::Job::Look(id));
         }
-        let (at, missed, recovered) = recovered.map_or((0, false, Paints::default()), |ground| {
+        if let Some(progress) = progress {
+            self.progress_sent(st, id, progress);
+        }
+        let painted = |ground: crate::relay::Ground| {
             let mut form = 0..;
             let paint = |screen| form.next().zip(screen).map(|(form, screen)| with_state(st, id, form, screen));
-            (ground.at, ground.uploading, ground.screens.map(paint))
-        });
-        let (mut behind, mut late) = (Vec::new(), Vec::new());
-        for (index, v) in st.viewers.get_mut(&id).into_iter().flatten().enumerate().filter(|_| !scrolling) {
-            let mut from = 0;
-            let mut paint = None;
-            if v.recovering {
-                paint = recovered[v.form()].as_ref();
-                if paint.is_none() {
-                    continue;
-                }
-                from = at;
-                v.recovering = false;
-                v.missed_upload = missed && v.shows_images();
+            let paints = ground.screens.map(paint);
+            let grid = st.reg.terminals.get(&id).map_or((0, 0), |t| (t.cols, t.rows));
+            (ground.at, Now { paints, grid, recovering: false, uploading: ground.uploading })
+        };
+        let (recovered, uploaded) = (recovered.map(painted), uploaded.map(painted));
+        // Sends the bytes up to `to`. False: it falls too far behind.
+        let send = |v: &mut Viewer, ob: &mut wire::Outbox, from: usize, to: usize| {
+            if !ob.data(v.channel, &out[from..to]) {
+                return false;
             }
-            if v.missed_upload && !uploading {
-                late.push(index); // the image is whole, but not in these bytes
+            let (_, end) = ob.position(v.channel);
+            let here = |asked: &&crate::relay::Asked| (asked.at > from || from == 0) && asked.at <= to;
+            for asked in asked.iter().filter(here).filter(|_| !v.observe) {
+                v.answers.expect(asked, v.answers_images(), end - (to - asked.at) as u64);
+            }
+            true
+        };
+        let mut behind = Vec::new();
+        for (index, v) in st.viewers.get_mut(&id).into_iter().flatten().enumerate().filter(|_| !scrolling) {
+            let ground = recovered.as_ref().and_then(|(at, now)| Some((*at, now, now.paints[v.form()].as_ref()?)));
+            if v.recovering && ground.is_none() {
                 continue;
             }
             v.conn.clone().with(|ob| {
-                if let Some(paint) = paint {
+                let mut from = 0;
+                if let Some((at, now, paint)) = ground.filter(|_| v.recovering) {
                     paint.queue(ob, v.channel);
+                    v.painted(now);
+                    from = at;
                 }
-                if !ob.data(v.channel, &out[from..]) {
-                    behind.push(index);
-                } else if !v.observe {
-                    let (_, end) = ob.position(v.channel);
-                    for asked in asked.iter().filter(|asked| asked.at > from || from == 0) {
-                        v.answers.expect(asked, v.answers_images(), end - (out.len() - asked.at) as u64);
+                let mut fits = true;
+                if let Some((at, now)) = uploaded.as_ref().filter(|_| v.missed_upload) {
+                    fits = send(v, ob, from, *at);
+                    if fits {
+                        v.repaint(ob, now);
                     }
+                    from = *at;
+                }
+                if !fits || !send(v, ob, from, out.len()) {
+                    behind.push(index);
                 }
             });
         }
-        if !behind.is_empty() || !late.is_empty() {
-            let now = paints(st, id, behind.iter().chain(&late).map(|&index| &st.viewers[&id][index]));
+        if !behind.is_empty() {
+            let now = paints(st, id, behind.iter().map(|&index| &st.viewers[&id][index]));
             let viewers = st.viewers.get_mut(&id).expect("viewers with queued output");
             for index in behind {
                 let v = &mut viewers[index];
                 v.conn.clone().with(|ob| v.recover(ob, &now));
-            }
-            for index in late {
-                let v = &mut viewers[index];
-                v.conn.clone().with(|ob| v.repaint(ob, &now));
             }
         }
         self.settle_images(st, id);
@@ -434,6 +451,7 @@ impl Core {
             self.save_soon();
             self.emit(st, "title", id, serde_json::json!({"title": title}));
         }
+        self.tell_effects(st, id, last_effects);
     }
 
     /// Applies 7501 reports, or those of a `source` outside the terminal, and tells
@@ -447,8 +465,18 @@ impl Core {
     ) -> bool {
         let word = |st: &State| crate::status::state(&st.reg.terminals[&id]).map(String::from);
         let (mut applied, mut word_changed) = (false, false);
+        let mut another = crate::foreground::from_another(&st.reg.terminals[&id], source);
         for r in reports {
             let was = word(st);
+            if another && r.state == "clear" {
+                // Its own reports are what a program takes back, also by a full reset: it has none.
+                if source.is_none() {
+                    continue;
+                }
+            } else if std::mem::take(&mut another) {
+                let change = crate::status::reset(st.reg.terminals.get_mut(&id).expect("live terminal"));
+                self.status_changed(st, id, change);
+            }
             let t = st.reg.terminals.get_mut(&id).expect("live terminal");
             let change = match source {
                 None => crate::status::apply(t, r),
@@ -492,6 +520,10 @@ impl Core {
                 serde_json::json!({"status": status, "records": records, "reported": reported, "status_ms": status_ms, "status_by": status_by}),
             );
         }
+        if change.suspended {
+            let suspended = st.reg.terminals[&id].suspended;
+            self.emit(st, "suspended", id, serde_json::json!({"suspended": suspended}));
+        }
         if change.turn_ended {
             let state = status.map(|s| s.state);
             self.emit(st, "turn", id, serde_json::json!({"turn": turn, "state": state}));
@@ -527,32 +559,32 @@ impl Core {
         if viewer.observe || bytes.is_empty() {
             return;
         }
-        // Typing must not overtake what came before it.
-        let held = if automatic { Vec::new() } else { std::mem::take(&mut viewer.unfinished_report) };
-        let (bytes, answered) = if automatic {
-            // The core reports the grid: a follower's local one can differ from it.
-            let bytes = crate::relay::without_split_resize_reports(&mut viewer.unfinished_report, bytes);
-            if bytes.is_empty() {
-                return;
-            }
-            viewer.answers.input(&bytes, true)
-        } else {
-            let input = viewer.answers.input(&[held.as_slice(), bytes].concat(), false);
+        let (sent, _) = conn.outbox().position(channel);
+        let (bytes, answered) = viewer.answers.input(bytes, automatic, sent);
+        if !automatic {
             self.apply_size(&mut st, id, index);
-            input
+        }
+        let State { relays, viewers, gates, .. } = &mut *st;
+        let relay = relays.entry(id).or_default();
+        let gate = gates.entry(id).or_default();
+        // Through the gate, so that nothing overtakes what waits there.
+        let (mut now, mut from) = (Vec::new(), 0);
+        let pass = |gate: &mut crate::input::Gate, bytes: &[u8]| match bytes {
+            [] => Vec::new(),
+            _ => gate.viewer_from(bytes, !automatic, Some((conn, channel))),
         };
-        let mut now = Vec::new();
-        let mut from = 0;
-        let viewer = Some((conn, channel));
-        // Insert at the complete answer, before any trailing unfinished APC.
-        // Queue both through the gate so expiry cannot overtake them.
         for (end, query) in answered {
-            now.extend(st.gates.entry(id).or_default().image_answer(&bytes[from..end], !automatic, viewer));
-            let waited = st.relays.get_mut(&id).map(|r| r.answered(&[(end, query)])).unwrap_or_default();
-            now.extend(st.gates.entry(id).or_default().image_answer(&waited, false, None));
+            let part = &bytes[from..end];
+            // Without its start, it went to the program as it came.
+            let start = part.windows(3).rposition(|w| w == b"\x1b_G").unwrap_or(part.len());
+            now.extend(pass(gate, &part[..start]));
+            relay.answer(query, part[start..].to_vec());
+            now.extend(gate.reply(&settled(relay, viewers.get(&id))));
             from = end;
         }
-        now.extend(st.gates.entry(id).or_default().viewer_from(&bytes[from..], !automatic, viewer));
+        now.extend(pass(gate, &bytes[from..]));
+        // One that didn't count can still show that the viewer won't answer those before it.
+        now.extend(gate.reply(&settled(relay, viewers.get(&id))));
         if let Some(link) = st.link(id) {
             link.input(id, &now);
         }
@@ -731,15 +763,20 @@ impl Core {
     }
 }
 
-/// Keep DA1 and image-related status replies behind queued viewer answers.
+/// What the program can have, with core's answers to the images that no viewer will answer.
+fn settled(relay: &mut crate::relay::Relay, viewers: Option<&Vec<Viewer>>) -> Vec<u8> {
+    let answers = |v: &Viewer, number| v.shows_images() && !v.observe && v.answers.expects(number);
+    relay.give_up(|number| viewers.into_iter().flatten().any(|v| answers(v, number)))
+}
+
+/// Keeps replies that programs read in order behind those that the gate holds.
 fn ordered_replies(gate: &mut crate::input::Gate, replies: &[u8]) -> Vec<u8> {
-    let marker_len =
-        if gate.has_queued_image_answer() { crate::relay::waiting_reply_len } else { crate::relay::da1_len };
     let mut now = Vec::with_capacity(replies.len());
     let mut i = 0;
     while i < replies.len() {
-        if let Some(n) = marker_len(&replies[i..]) {
-            now.extend(gate.viewer(&replies[i..i + n], false));
+        let waits = if gate.has_queued_reply() { crate::relay::waiting_reply_len } else { crate::relay::da1_len };
+        if let Some(n) = waits(&replies[i..]) {
+            now.extend(gate.reply(&replies[i..i + n]));
             i += n;
         } else {
             now.push(replies[i]);

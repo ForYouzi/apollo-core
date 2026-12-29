@@ -48,12 +48,40 @@ unsafe extern "C" {
         t: ffi::Terminal,
         alternate: bool,
         placement: *const [u32; PLACEMENT_WORDS],
+        id: *mut u32,
     ) -> i32;
+    fn apc_kitty_graphics_waiting_images(storage: Storage, out: *mut u32, len: usize) -> usize;
+    fn apc_kitty_graphics_placement_parent(it: Placements, out: *mut Parent) -> i32;
+    fn apc_kitty_graphics_restore_parent(
+        t: ffi::Terminal,
+        alternate: bool,
+        child: *const PlacementKey,
+        parent: *const Parent,
+    );
 }
 
 /// The C structs an image and a placement are put back with: 32-bit fields only.
 const IMAGE_WORDS: usize = 5;
 const PLACEMENT_WORDS: usize = 14;
+
+/// A placement by its image, its id, and 1 if the program gave it that id. Any
+/// other id only means something in this terminal.
+pub type PlacementKey = [u32; 3];
+
+/// What a placement hangs on, and how many columns and rows away.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Parent {
+    pub key: PlacementKey,
+    pub away: [i32; 2],
+}
+
+pub struct Kept {
+    /// Without a place too (`at`) if it hangs on placeholder text.
+    pub placement: Placement,
+    pub key: PlacementKey,
+    pub parent: Option<Parent>,
+}
 
 /// An image with at least one placement. An animation is its current frame.
 pub struct Image<'a> {
@@ -65,6 +93,7 @@ pub struct Image<'a> {
     /// Bits per pixel: 24 is RGB, 32 is RGBA.
     pub depth: u8,
     pub data: &'a [u8],
+    #[allow(dead_code)] // tests look through it
     pub placements: Vec<Placement>,
 }
 
@@ -88,10 +117,23 @@ pub struct Placement {
 
 impl Terminal {
     /// The images on one of the two screens and in its history, oldest first.
+    #[allow(dead_code)] // tests look through it
     pub fn images(&self, alternate: bool) -> Vec<Image<'_>> {
+        let images = self.kept_images(alternate).into_iter().map(|(mut image, kept)| {
+            // One that hangs on placeholder text has no place that could be told.
+            let told = kept.into_iter().filter(|k| k.placement.at.is_some() || k.parent.is_none());
+            image.placements = told.map(|k| k.placement).collect();
+            image
+        });
+        images.filter(|image| !image.placements.is_empty()).collect()
+    }
+
+    /// The same with all placements and what each hangs on, beside their image, and with
+    /// the images that have none, as the program can still place them.
+    pub fn kept_images(&self, alternate: bool) -> Vec<(Image<'_>, Vec<Kept>)> {
         const PLACEMENT_ITERATOR: i32 = 1;
         let (mut storage, mut it) = (ptr::null_mut(), ptr::null_mut());
-        let mut images: Vec<(u64, Image<'_>)> = Vec::new();
+        let mut images: Vec<(u64, Image<'_>, Vec<Kept>)> = Vec::new();
         let mut known = HashMap::new();
         unsafe {
             if apc_kitty_graphics_on_screen(self.raw, alternate, &mut storage) != ffi::SUCCESS
@@ -101,27 +143,36 @@ impl Terminal {
             }
             if ghostty_kitty_graphics_get(storage, PLACEMENT_ITERATOR, (&raw mut it).cast()) == ffi::SUCCESS {
                 while ghostty_kitty_graphics_placement_next(it) {
-                    let Some((image, placement)) = self.placement(it, alternate) else { continue };
-                    let at = *known.entry(image).or_insert_with(|| {
-                        images.push(self.image(storage, image)?);
+                    let Some(kept) = self.placement(it, alternate) else { continue };
+                    let at = *known.entry(kept.key[0]).or_insert_with(|| {
+                        let (age, image) = self.image(storage, kept.key[0])?;
+                        images.push((age, image, Vec::new()));
                         Some(images.len() - 1)
                     });
                     if let Some(at) = at {
-                        images[at].1.placements.push(placement);
+                        images[at].2.push(kept);
                     }
                 }
             }
             ghostty_kitty_graphics_placement_iterator_free(it);
+            let mut waiting = Vec::new();
+            let count = apc_kitty_graphics_waiting_images(storage, waiting.as_mut_ptr(), 0);
+            waiting.resize(count, 0);
+            apc_kitty_graphics_waiting_images(storage, waiting.as_mut_ptr(), waiting.len());
+            images.extend(waiting.into_iter().filter_map(|id| {
+                let (age, image) = self.image(storage, id)?;
+                Some((age, image, Vec::new()))
+            }));
         }
-        images.sort_by_key(|(age, _)| *age);
-        for (_, image) in &mut images {
-            image.placements.sort_by_key(|p| (p.at.map(|(col, row)| (row, col)), p.id));
+        images.sort_by_key(|(age, ..)| *age);
+        for (.., kept) in &mut images {
+            kept.sort_by_key(|k| (k.placement.at.map(|(col, row)| (row, col)), k.placement.id));
         }
-        images.into_iter().map(|(_, image)| image).collect()
+        images.into_iter().map(|(_, image, kept)| (image, kept)).collect()
     }
 
-    /// The placement `it` is at, and its image.
-    unsafe fn placement(&self, it: Placements, alternate: bool) -> Option<(u32, Placement)> {
+    /// The placement `it` is at.
+    unsafe fn placement(&self, it: Placements, alternate: bool) -> Option<Kept> {
         const VIRTUAL: i32 = 3;
         const Z: i32 = 12;
         let get = |data: i32| {
@@ -144,7 +195,10 @@ impl Terminal {
             cells: [get(10), get(11)],
             z,
         };
-        (placed || placeholder).then(|| (get(1), placement))
+        let mut parent = Parent::default();
+        let hangs = unsafe { apc_kitty_graphics_placement_parent(it, &mut parent) } == ffi::SUCCESS;
+        let key = [get(1), get(2), on.external.into()];
+        (placed || placeholder || hangs).then(|| Kept { placement, key, parent: hangs.then_some(parent) })
     }
 
     /// An image and how old it is. The bytes stay until `self` changes.
@@ -182,14 +236,25 @@ impl Terminal {
     }
 
     /// The images of both screens, for `restore_images`: a snapshot leaves them out.
+    /// Last comes what hangs on what, by where the placements are in here, as those
+    /// without an id get a new one. v0.0.1 skips that: its image has the id 0.
     pub fn saved_images(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let (mut out, mut hangs) = (Vec::new(), Vec::new());
+        let mut from = 0;
         for alternate in [false, true] {
-            for image in self.images(alternate) {
-                let (count, bytes) = (image.placements.len() as u32, image.data.len() as u32);
+            let images = self.kept_images(alternate);
+            let kept: Vec<_> = images.iter().flat_map(|(_, kept)| kept).collect();
+            let places: HashMap<PlacementKey, u32> = kept.iter().zip(from..).map(|(k, at)| (k.key, at)).collect();
+            for (child, parent) in kept.iter().zip(from..).filter_map(|(k, at)| Some((at, k.parent?))) {
+                let place = places.get(&parent.key).copied().unwrap_or(u32::MAX);
+                words(&mut hangs, &[child, place, parent.away[0] as u32, parent.away[1] as u32]);
+            }
+            from += kept.len() as u32;
+            for (image, kept) in &images {
+                let (count, bytes) = (kept.len() as u32, image.data.len() as u32);
                 words(&mut out, &[alternate.into(), count, bytes]);
                 words(&mut out, &[image.id, image.number, image.width, image.height, image.depth.into()]);
-                for p in image.placements {
+                for Kept { placement: p, .. } in kept {
                     let (col, row) = p.at.unwrap_or_default();
                     let ([left, top], [x, y, w, h], [cols, rows]) = (p.offset, p.crop, p.cells);
                     words(&mut out, &[image.id, p.id, p.at.is_none().into(), col as u32, row as u32]);
@@ -198,12 +263,18 @@ impl Terminal {
                 out.extend_from_slice(image.data);
             }
         }
+        if !hangs.is_empty() {
+            words(&mut out, &[0, 0, hangs.len() as u32]);
+            words(&mut out, &[0; IMAGE_WORDS]);
+            out.extend(hangs);
+        }
         out
     }
 
     /// Puts `saved_images` of the terminal this one was restored from back, without
     /// touching the cursor or an unfinished sequence. False: they were cut short.
     pub fn restore_images(&mut self, mut saved: &[u8]) -> bool {
+        let mut restored = Vec::new();
         while !saved.is_empty() {
             let Some([alternate, count, bytes]) = take_words(&mut saved) else { return false };
             let Some(image) = take_words::<IMAGE_WORDS>(&mut saved) else { return false };
@@ -214,19 +285,35 @@ impl Terminal {
             }
             let Some((data, rest)) = saved.split_at_checked(bytes as usize) else { return false };
             saved = rest;
+            if image[0] == 0 {
+                self.restore_parents(&restored, data);
+                continue;
+            }
             let alternate = alternate != 0;
             unsafe {
-                if apc_kitty_graphics_restore_image(self.raw, alternate, &image, data.as_ptr(), data.len())
-                    == ffi::SUCCESS
-                {
-                    for placement in &placements {
-                        apc_kitty_graphics_restore_placement(self.raw, alternate, placement);
+                let there = apc_kitty_graphics_restore_image(self.raw, alternate, &image, data.as_ptr(), data.len())
+                    == ffi::SUCCESS;
+                for placement in &placements {
+                    let mut id = u32::MAX; // none, if it has no place any more
+                    if there {
+                        apc_kitty_graphics_restore_placement(self.raw, alternate, placement, &mut id);
                     }
+                    restored.push((alternate, [image[0], id, (placement[1] != 0).into()]));
                 }
             }
         }
         self.trim_images();
         true
+    }
+
+    fn restore_parents(&mut self, restored: &[(bool, PlacementKey)], mut hangs: &[u8]) {
+        while let Some([child, parent, col, row]) = take_words(&mut hangs) {
+            let Some((alternate, child)) = restored.get(child as usize) else { continue };
+            // A parent that wasn't kept is one that isn't there: its child goes as well.
+            let key = restored.get(parent as usize).filter(|(on, _)| on == alternate).map_or([0; 3], |(_, key)| *key);
+            let parent = Parent { key, away: [col as i32, row as i32] };
+            unsafe { apc_kitty_graphics_restore_parent(self.raw, *alternate, child, &parent) };
+        }
     }
 
     pub(crate) fn trim_images(&mut self) {

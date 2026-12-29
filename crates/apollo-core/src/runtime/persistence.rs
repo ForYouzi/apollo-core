@@ -1,6 +1,7 @@
 //! Ordered registry persistence, without disk IO on the core state lock.
+use crate::logs;
 use crate::paths::write_atomic;
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -47,7 +48,9 @@ impl RegistryWriter {
                     drop(pending);
                     let result = write(&bytes);
                     if let Err(e) = &result {
-                        let _ = writeln!(io::stderr(), "core: cannot save terminals: {e}");
+                        logs::failing("terminals", logs::Level::Error, format_args!("cannot save terminals: {e}"));
+                    } else if logs::ended("terminals") {
+                        logs::info!("terminals can be saved again");
                     }
                     pending = mutex.lock().unwrap();
                     match result {
@@ -88,6 +91,13 @@ impl RegistryWriter {
     pub async fn flush(&self) -> io::Result<()> {
         let version = self.queue.0.lock().unwrap().submitted;
         let mut completed = self.completed.clone();
+        // The disk takes real time: a paused clock doesn't jump ahead while a blocking task runs.
+        #[cfg(test)]
+        let _writing = {
+            let (writing, done) = std::sync::mpsc::channel::<()>();
+            tokio::task::spawn_blocking(move || done.recv());
+            writing
+        };
         let result = completed
             .wait_for(|done| done.saved >= version || done.failed.as_ref().is_some_and(|(v, _)| *v >= version))
             .await

@@ -58,7 +58,6 @@ fn parse_on_off(s: &str) -> Result<bool, String> {
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct MachineAccessParams {
     /// Network device name or key prefix.
-    #[serde(alias = "member")]
     pub machine: String,
     /// Who may connect to this device: everyone, nobody, or comma-separated names/keys.
     #[arg(long)]
@@ -85,7 +84,6 @@ pub struct MachineAccessParams {
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct MachineBlockParams {
     /// Network device name or key prefix.
-    #[serde(alias = "member")]
     pub machine: String,
     /// Allow this device again under the network's access rules.
     #[serde(default)]
@@ -113,7 +111,7 @@ impl std::str::FromStr for Label {
 }
 
 /// Labels as a JSON object of strings (the last of a repeated key wins).
-mod label_map {
+pub(super) mod label_map {
     use super::Label;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use std::collections::BTreeMap;
@@ -177,11 +175,14 @@ pub struct HelloParams {
     pub framed: bool,
     /// Another core dialing in: who it is. Its terminals may then be parents
     /// of terminals here, and hear from them.
+    #[allow(dead_code)] // read before it is parsed
     pub core: Option<CoreInfo>,
     /// What that core calls this one (`rohan`), so news about `t7` reaches it as `rohan/t7`.
+    #[allow(dead_code)] // read before it is parsed
     pub calls_you: Option<String>,
     /// Features supported by a core dialing in.
     #[serde(default)]
+    #[allow(dead_code)] // read before it is parsed
     pub features: Vec<String>,
 }
 
@@ -207,6 +208,8 @@ pub struct HelloResult {
     pub keeps_running_after_logout: Option<bool>,
     /// Account for the administrator's loginctl enable-linger command.
     pub logout_linger_user: Option<String>,
+    /// See `server.status`.
+    pub resume_commands: bool,
 }
 
 #[derive(Serialize, JsonSchema, Clone)]
@@ -240,6 +243,20 @@ pub struct StatusResult {
     pub keeps_running_after_logout: Option<bool>,
     /// Account for the administrator's loginctl enable-linger command.
     pub logout_linger_user: Option<String>,
+    /// Windows: this elevated core lets programs of its account in that aren't elevated, so every
+    /// one of them has its rights. Left out when it doesn't.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unelevated_clients: bool,
+    /// Whether it can keep a command to start again (`terminal.resume`, OSC 7577). False: it runs
+    /// elevated or as root, or others can open its state folder. Kept terminals get a shell then.
+    pub resume_commands: bool,
+    /// How the saved documents came back when this core started. Not `ok`: tell the person, and
+    /// don't take a document that isn't there for one that was never written. Older cores don't say.
+    #[serde(default)]
+    pub documents: crate::documents::DocumentsState,
+    /// Why it isn't `ok`, with the files a broken one was put aside as.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub documents_why: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -247,6 +264,7 @@ pub struct DocGetParams {
     /// Document name: 1-128 of a-z 0-9 - _ . starting with a letter or digit.
     pub name: String,
     /// Another machine; omitted for this core.
+    #[allow(dead_code)] // read before it is parsed
     pub on: Option<String>,
 }
 
@@ -257,6 +275,7 @@ pub struct DocSetParams {
     pub value: serde_json::Value,
     /// Current version from doc.get; zero for a name never written.
     pub version: u64,
+    #[allow(dead_code)] // read before it is parsed
     pub on: Option<String>,
     /// Keep it only in this core's memory, for its own clients: never on disk, gone when the core
     /// stops or restarts. A name is either saved or ephemeral.
@@ -272,6 +291,7 @@ pub struct DocListParams {
     /// Only names that start with this.
     pub prefix: Option<String>,
     /// Another machine; omitted for this core.
+    #[allow(dead_code)] // read before it is parsed
     pub on: Option<String>,
 }
 
@@ -427,6 +447,11 @@ pub struct RunParams {
     #[arg(long)]
     #[serde(default)]
     pub keep: bool,
+    /// Who starts it again after a loss: core (auto, the default), or a client with
+    /// terminal.recover (manual), and until then it waits. Counts while it is kept.
+    #[arg(long, requires = "keep")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<crate::terminals::Recovery>,
     /// Then wait until it is not working, like `terminal.wait`, and return its
     /// output (the CLI waits unless --bg).
     #[arg(skip)]
@@ -495,15 +520,6 @@ pub struct LabelParams {
     #[serde(with = "label_map")]
     #[schemars(with = "BTreeMap<String, String>")]
     pub labels: Vec<Label>,
-}
-
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct KeepParams {
-    /// The terminal: `t7`, a name, or `machine/t7`.
-    pub terminal: String,
-    /// Keep this live terminal after loss. Existing streams end with the loss reason; reattach after `restarted`.
-    #[arg(long = "off", action = clap::ArgAction::SetFalse, default_value_t = true)]
-    pub keep: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, clap::ValueEnum, Serialize, Deserialize, JsonSchema)]
@@ -618,7 +634,7 @@ pub struct SshAgentParams {
 pub struct SshAgentResult {
     /// What programs started from now on get as `SSH_AUTH_SOCK`.
     pub path: String,
-    /// Whether it leads to this agent now; false when that didn't answer.
+    /// Whether it leads to this agent now; false when that took no connection.
     pub used: bool,
 }
 
@@ -681,6 +697,14 @@ pub struct ReadParams {
     #[arg(skip)]
     #[serde(default)]
     pub format: ReadFormat,
+    /// The rows as they are on the screen, and `lines` counts them. Else a line the terminal wrapped is one line.
+    #[arg(long)]
+    #[serde(default)]
+    pub rows: bool,
+    /// When a full-screen program is scrolled for its history with the mouse wheel.
+    #[arg(long, value_enum, default_value_t)]
+    #[serde(default)]
+    pub scroll: ReadScroll,
     /// With colors, styles and links.
     #[arg(long)]
     #[serde(skip)]
@@ -696,24 +720,22 @@ pub enum ReadFormat {
     Ansi,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadScroll {
+    /// Unless it reports working, blocked or error.
+    #[default]
+    Auto,
+    /// Never: only what is on the screen and in core's history.
+    Never,
+    /// Only while it reports idle or done.
+    Idle,
+}
+
 #[derive(Serialize, JsonSchema)]
 pub struct ClearResult {
     /// False: a program runs in it that draws its own screen, and nothing changed.
     pub cleared: bool,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema)]
-pub struct WriteParams {
-    /// The terminal: `t7`, a name, or `machine/t7`.
-    pub terminal: String,
-    /// The bytes, base64; at most 1 MiB raw.
-    pub data: String,
-}
-
-#[derive(Serialize, JsonSchema)]
-pub struct WriteResult {
-    /// Bytes handed on.
-    pub written: usize,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -725,7 +747,9 @@ pub struct ReadResult {
     /// "stitched_text": stitched for `ansi`, but as plain text; scrolled pages keep no styles.
     pub how: String,
     /// Why it is incomplete. Only the screen: "working", "blocked" or "error"
-    /// (a full-screen app is not scrolled in these states). Stitched: "gap" (it
+    /// (a full-screen app is not scrolled in these states), "no_status" (it
+    /// reports none, and `scroll` is `idle`) or "changed" (it was idle again
+    /// after a change). Stitched: "gap" (it
     /// scrolled past blank rows taller than the screen, like a picture; text on
     /// both sides is there, rows in between may be missing) or "unaligned" (it
     /// lost its place; what it read before that is there).
@@ -826,6 +850,14 @@ pub struct SubscribeParams {
     #[arg(long = "topic", value_name = "NAME")]
     #[serde(default)]
     pub topics: Vec<String>,
+    /// Changes of machines too: added, renamed, their line, removed.
+    #[arg(long)]
+    #[serde(default)]
+    pub machines: bool,
+    /// Bells, notifications and clipboard writes of these terminals too, while they happen.
+    #[arg(long)]
+    #[serde(default)]
+    pub effects: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -838,6 +870,9 @@ pub struct SubscribeResult {
     pub terminals: Vec<serde_json::Value>,
     /// This core's documents that `docs` names, without deleted ones.
     pub docs: Vec<DocVersion>,
+    /// With `machines`: what `machine.list` gives.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machines: Option<Vec<crate::remote::MachineView>>,
     /// Framed mode: the channel events arrive on (JSON lines, with credit).
     /// Plain mode: none; this connection now carries only notifications.
     pub channel: Option<u32>,
@@ -856,7 +891,7 @@ pub struct SendParams {
     pub terminal: String,
     /// Pasted, then submitted with Enter.
     pub text: String,
-    /// Type even if the program is blocked (it may answer its dialog).
+    /// Type even if the program is blocked (it may answer its dialog) or suspended (its shell gets it).
     #[arg(long)]
     #[serde(default)]
     pub force: bool,
@@ -879,12 +914,13 @@ pub struct SendParams {
 
 #[derive(Serialize, JsonSchema)]
 pub struct SendResult {
-    /// The program's status word when the text went in (null: it never said).
+    /// The program's status word when the text went in (null: it never said, or it is
+    /// suspended and its shell got the text).
     pub status: Option<String>,
     /// The turn when the text went in.
     pub turn: u64,
     /// Whether it went `working` within a few seconds; null when it doesn't
-    /// report status, so nobody can tell.
+    /// report status, so nobody can tell. False for a suspended program.
     pub started: Option<bool>,
     /// With `wait`: how that turn ended.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -916,6 +952,10 @@ pub struct WaitParams {
     /// Seconds before it checks in (default: config `wait_timeout`, else 180).
     #[arg(long, value_parser = cli_seconds)]
     pub timeout: Option<f64>,
+    /// End only once a later turn than this one ended: the `turn` that `terminal.write` answered.
+    /// Not with `children` or `output`.
+    #[arg(skip)]
+    pub after_turn: Option<u64>,
     /// See `terminal.send`.
     #[arg(skip)]
     pub caller: Option<String>,
@@ -1206,8 +1246,8 @@ pub struct MachineAddParams {
     /// Hide from interactive pickers and client sidebars (e.g. short-lived
     /// sandboxes). apc treats it like any other machine; remove it with
     /// `apc machine rm`.
-    #[arg(long = "hidden", alias = "temp")]
-    #[serde(default, alias = "hidden")]
+    #[arg(long = "hidden")]
+    #[serde(default)]
     pub temporary: bool,
     /// Copy this apc there when it has none or one too old, without asking
     /// (for scripts; in a terminal you are asked).

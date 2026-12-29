@@ -4,7 +4,7 @@ use crate::paths::Paths;
 use crate::runtime::Core;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -34,9 +34,10 @@ pub(crate) fn prepare(core: &Core, environment: Option<BTreeMap<String, String>>
         return Err(io::Error::other("the core is stopping or restarting"));
     }
     drop(state);
+    core.restart_fresh.store(fresh, Ordering::SeqCst);
     discard(&core.paths);
     if let Err(error) = save(&core.paths, vars, fresh) {
-        let _ = writeln!(io::stderr(), "core: cannot preserve restart environment; using normal start rules: {error}");
+        crate::logs::error!("the next core starts without this one's environment, it can't be saved: {error}");
         discard(&core.paths);
     }
     Ok(())
@@ -72,7 +73,9 @@ pub(crate) fn prepare_start(paths: &Paths, environment: BTreeMap<String, String>
 }
 
 fn save(paths: &Paths, mut vars: Vec<(OsString, OsString)>, fresh: bool) -> io::Result<()> {
-    vars.retain(|(key, _)| !crate::platform::resume_env(key));
+    vars.retain(|(key, _)| {
+        !crate::platform::resume_env(key) && !crate::platform::environment_key_eq(key, crate::logs::VAR)
+    });
     let env = Environment {
         machine_id: crate::platform::machine_id(),
         boot_id: crate::platform::boot_id()?,
@@ -142,7 +145,7 @@ pub(crate) unsafe fn restore(paths: &Paths) {
         Ok(Some(env)) => env,
         Ok(None) => return,
         Err(error) => {
-            let _ = writeln!(io::stderr(), "core: ignoring restart environment: {error}");
+            crate::logs::error!("started without the environment of the core before: {error}");
             discard(paths);
             return;
         }
@@ -172,7 +175,7 @@ fn remove(path: &Path) {
     if let Err(error) = std::fs::remove_file(path)
         && error.kind() != io::ErrorKind::NotFound
     {
-        let _ = writeln!(io::stderr(), "core: cannot remove {}: {error}", path.display());
+        crate::logs::error!("cannot remove {}, which holds core's environment: {error}", path.display());
     }
 }
 
@@ -201,7 +204,7 @@ pub(crate) fn discard_if_stopped(paths: &Paths) {
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => {
-            let _ = writeln!(io::stderr(), "core: cannot lock restart environment for cleanup: {error}");
+            crate::logs::error!("cannot look for a saved environment to remove: {error}");
         }
     }
 }

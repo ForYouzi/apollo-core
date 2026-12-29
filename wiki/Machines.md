@@ -123,6 +123,7 @@ apc attach box/build
 
 A returned address such as `box/t3` points to a terminal on box.
 Use the full address when sending, reading, waiting, or attaching from here.
+A core of v0.0.1 there doesn't refuse a send to a suspended agent: update it with `apc machine update box`.
 Ctrl+\ leaves an attached terminal without ending its program.
 
 Remote paths start at the remote user's home unless you set a working directory.
@@ -165,6 +166,15 @@ apc file edit --on box /srv/app/config.txt --old 'port=3000' --new 'port=4000'
 apc file write --on box /srv/app/note.txt < note.txt
 ```
 
+Look at a folder or a path there. Without a path, `ls` lists the home folder:
+
+```sh
+apc file ls --on box '~/app'
+apc file stat --on box /srv/app/config.txt
+```
+
+Quote `~`, or your own shell replaces it with your home here.
+
 Write replaces the whole file and creates parent folders.
 Edit requires the old text exactly once. Add context if it is missing or repeated.
 Repeat old/new pairs for several edits; all succeed or none do.
@@ -172,11 +182,27 @@ Repeat old/new pairs for several edits; all succeed or none do.
 It travels in small pieces, so typing and other calls to that machine keep going on a slow link,
 and it takes as long as the link needs.
 
+## Leave a machine alone for a while
+
+```sh
+apc machine disconnect box
+apc machine connect box
+```
+
+After disconnect, core closes its line to box and does not dial it, also after a restart.
+Box keeps its name and stays in `apc machine ls` as `disconnected`. Its terminals leave your list, and
+viewers of them end here. The programs keep running there.
+Connect dials box and brings its terminals back.
+
+This works for a device of your network too. It stays a member, and what it opened to this machine stays open.
+
 ## When something goes wrong
 
 - Check `apc machine ls` first. It shows the connection state and the apollo-core version it last matched.
 - If SSH needs a password or code again, run `apc machine login box` in a terminal. On Windows, fix the keys first and use login to reconnect.
-- If apc is missing or incompatible, use `apc machine update box` to copy this apc there and restart that core. Its terminals keep running.
+- If apc is missing or incompatible, use `apc machine update box` to copy this apc there and restart that core. Its terminals keep running. Core does the work and goes on if you leave; `apc machine ls` shows how far it is.
+- If an update says that apc was replaced here, run `apc server restart` first. Core sends only the build it runs.
+- A copy over a line that breaks goes on where it stopped. If it ends anyway, the error says how much arrived.
 - If the connection closes at once, check that the remote login prints no extra text to stdout. The connection carries a byte protocol, not a terminal session.
 - With a custom connection, check that it passes bytes unchanged and does not prompt. Do not request a remote PTY.
 - If a socket path is too long, use a shorter session name or socket path. See [state and endpoints](Security#state-and-endpoints).

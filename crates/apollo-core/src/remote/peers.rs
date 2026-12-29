@@ -1,6 +1,5 @@
 use crate::runtime::{Core, State};
 use serde_json::Value;
-use std::io::{self, Write};
 
 /// A core that dialed in, as this core remembers it (kept across restarts).
 #[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
@@ -20,7 +19,10 @@ pub struct Peer {
 pub(super) fn save_peers(core: &Core, st: &State) {
     let bytes = serde_json::to_vec(&st.peers).expect("peers serialize");
     if let Err(e) = crate::paths::write_atomic(&core.paths.state.join("peers.json"), &bytes) {
-        let _ = writeln!(io::stderr(), "core: cannot save peers: {e}");
+        let text = format_args!("cannot save the machines that dialed in: {e}");
+        crate::logs::failing("peers", crate::logs::Level::Error, text);
+    } else {
+        crate::logs::ended("peers");
     }
 }
 

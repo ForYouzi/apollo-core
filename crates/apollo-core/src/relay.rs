@@ -3,21 +3,18 @@
 //! the screen answered itself: a viewer seeing them would answer a second time.
 //! Images (APC: kitty graphics) are the other way round while a viewer shows
 //! them: the screen takes them (they move the cursor) but the viewer answers.
-//! The screen's own answer is kept, and given when no viewer can answer or none
-//! does: the program gets one, whatever happens to the viewers. Programs read
-//! replies in order (DA1 or DSR's `0n` after kitty's query is how they learn
-//! images don't work), so the screen's DA1 and `0n` after an image wait for it.
+//! The program gets at most one answer to each, in order (`relay/owed.rs`).
 //! An image given as a file or shared memory is on the program's machine, which
 //! may not be the viewer's: it is left out, and the screen says it can't take it.
 
 use ghostty_vt::Terminal as Screen;
-use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 mod graphics;
+mod owed;
 pub(crate) use graphics::Answers;
+pub(crate) use owed::waiting_reply_len;
 
 /// How long DA1 and `0n` wait behind an image for a viewer's answer.
 pub fn image_answer_wait() -> Duration {
@@ -34,6 +31,8 @@ const MAX_STRING: usize = 512;
 pub struct Relay {
     /// An escape sequence still arriving, kept back until it can be judged.
     held: Vec<u8>,
+    /// How much of `held` the screen has already: what a restart cut off.
+    known: usize,
     /// Inside an APC: how many reply bytes were waiting when it began.
     apc: Option<usize>,
     /// Inside an APC no viewer gets.
@@ -42,30 +41,22 @@ pub struct Relay {
     pub(crate) viewer_answers: bool,
     /// An upload in several commands has begun and not ended.
     pub(crate) uploading: bool,
+    /// Rows of history before the command that may end it.
+    history: u32,
+    /// How to paint the viewers that missed the start of that upload.
+    pub(crate) missed: Missed,
+    /// Where it ended in the bytes fed now, if some did.
+    pub(crate) uploaded: Option<Ground>,
     /// Win32 input mode (DEC 9001) at this point in the output stream.
     pub win32_input: bool,
     /// Mode 2048 was enabled with no viewer to report the grid.
     pub(crate) geometry_owed: bool,
-    /// What the program is still to get, in this order. It begins with an answer.
-    owed: VecDeque<Owed>,
-    /// Images a viewer answers since the screen's replies were taken: how many
-    /// reply bytes came before, and the screen's own answer.
-    began: Vec<(usize, Arc<graphics::Query>, Vec<u8>)>,
-    /// Counts waits, so a deadline only ends the wait it was set for.
-    wait: u64,
-    wait_started: bool,
-    /// The last image that wait is for; later ones get a wait of their own.
-    wait_for: u64,
+    /// How far the output of this program had come, in bytes since it started.
+    pub(crate) received: u64,
+    owed: owed::Owed,
     graphics: graphics::Parser,
     query: u64,
     asked: Vec<Asked>,
-}
-
-enum Owed {
-    /// Of a viewer, or else `ours`.
-    Answer { query: Arc<graphics::Query>, ours: Vec<u8>, given: bool },
-    /// The screen's DA1 or `0n` behind it.
-    Reply(Vec<u8>),
 }
 
 /// An image command that viewers may answer.
@@ -77,7 +68,14 @@ pub(crate) struct Asked {
     optional: bool,
 }
 
-/// Where a sequence too long to replay ended, for viewers that missed it.
+#[derive(Default)]
+pub(crate) struct Missed {
+    pub forms: [bool; crate::viewers::FORMS],
+    /// One of them answers for images once it has the paint.
+    pub answers: bool,
+}
+
+/// Where a sequence too long to replay or an upload ended, for viewers that missed it.
 pub(crate) struct Ground {
     /// Where the bytes for viewers go on.
     pub at: usize,
@@ -96,119 +94,9 @@ impl Relay {
         without_resize_reports(&screen.take_responses())
     }
 
-    /// Only DA1 and `0n` after an image wait until a viewer answers or the wait ends.
-    /// `attached`: a viewer could tell the program its grid. Returns the wait that
-    /// began, which the caller ends with `expire` after `image_answer_wait()`.
-    pub fn take_replies(
-        &mut self,
-        screen: &mut Screen,
-        attached: bool,
-        report_geometry: bool,
-    ) -> (Vec<u8>, Option<u64>) {
-        let replies = screen.take_responses();
-        if self.geometry_owed
-            && (!screen.dec_mode(2048) || (report_geometry && without_resize_reports(&replies).len() != replies.len()))
-        {
-            self.geometry_owed = false;
-        }
-        let filter = |bytes: &[u8]| if report_geometry { bytes.to_vec() } else { without_resize_reports(bytes) };
-        self.geometry_owed |= !attached && filter(&replies).len() != replies.len() && screen.dec_mode(2048);
-        // An APC cut by this read has all replies before it taken.
-        self.apc = self.apc.map(|_| 0);
-        let (mut now, mut from) = (Vec::new(), 0);
-        for (at, query, ours) in std::mem::take(&mut self.began) {
-            self.queue(&filter(&replies[from..at]), &mut now);
-            from = at;
-            let first = self.owed.is_empty();
-            self.owed.push_back(Owed::Answer { query, ours, given: false });
-            if first {
-                self.begin_wait();
-            }
-        }
-        self.queue(&filter(&replies[from..]), &mut now);
-        (now, self.take_wait())
-    }
-
-    fn begin_wait(&mut self) {
-        self.wait += 1;
-        self.wait_started = true;
-        self.wait_for = self.query;
-    }
-
-    /// A wait that began since the last call.
-    pub(crate) fn take_wait(&mut self) -> Option<u64> {
-        std::mem::take(&mut self.wait_started).then_some(self.wait)
-    }
-
-    /// Replies that must not overtake an answer wait behind it; the rest goes `now`.
-    fn queue(&mut self, replies: &[u8], now: &mut Vec<u8>) {
-        let mut i = 0;
-        while i < replies.len() {
-            if let Some(n) = waiting_reply_len(&replies[i..]).filter(|_| !self.owed.is_empty()) {
-                self.owed.push_back(Owed::Reply(replies[i..i + n].to_vec()));
-                i += n;
-            } else {
-                now.push(replies[i]);
-                i += 1;
-            }
-        }
-    }
-
     /// The image commands fed since the last call.
     pub(crate) fn take_asked(&mut self) -> Vec<Asked> {
         std::mem::take(&mut self.asked)
-    }
-
-    /// Only complete, correlated answers count. Returns the replies behind them.
-    pub(crate) fn answered(&mut self, queries: &[(usize, u64)]) -> Vec<u8> {
-        for owed in &mut self.owed {
-            if let Owed::Answer { query, given, .. } = owed {
-                *given |= queries.iter().any(|(_, number)| *number == query.number);
-            }
-        }
-        self.release()
-    }
-
-    /// Gives the screen's answer to each image that no viewer is `expected` to answer any more.
-    pub(crate) fn give_up(&mut self, expected: impl Fn(u64) -> bool) -> Vec<u8> {
-        for owed in &mut self.owed {
-            if let Owed::Answer { query, ours, given: false } = owed
-                && !expected(query.number)
-                && !query.replied.swap(true, Ordering::Relaxed)
-            // or `answered` is about to be told
-            {
-                *owed = Owed::Reply(std::mem::take(ours));
-            }
-        }
-        self.release()
-    }
-
-    fn release(&mut self) -> Vec<u8> {
-        let mut now = Vec::new();
-        while let Some(owed) = self.owed.pop_front_if(|owed| !matches!(owed, Owed::Answer { given: false, .. })) {
-            if let Owed::Reply(reply) = owed {
-                now.extend(reply);
-            }
-        }
-        now
-    }
-
-    /// Ends `wait` if it is still going: no viewer answered in time. Images that
-    /// came later get another wait.
-    pub fn expire(&mut self, wait: u64) -> Vec<u8> {
-        if self.wait != wait {
-            return Vec::new();
-        }
-        let last = self.wait_for;
-        let now = self.give_up(|number| number > last);
-        if !self.owed.is_empty() {
-            self.begin_wait();
-        }
-        now
-    }
-
-    pub(crate) fn end_wait(&mut self) -> Vec<u8> {
-        self.give_up(|_| false)
     }
 
     /// Feeds program output; returns what viewers should get. Replies the
@@ -219,9 +107,10 @@ impl Relay {
 
     /// `feed` for the rest of a read of which viewers already get `at` bytes.
     fn feed_after(&mut self, screen: &mut Screen, input: &[u8], at: usize) -> Vec<u8> {
-        let before = self.asked.len();
+        let (asked, uploaded) = (self.asked.len(), self.uploaded.is_some());
         let out = self.feed(screen, input);
-        self.asked[before..].iter_mut().for_each(|asked| asked.at += at);
+        self.asked[asked..].iter_mut().for_each(|asked| asked.at += at);
+        self.uploaded.iter_mut().filter(|_| !uploaded).for_each(|ground| ground.at += at);
         out
     }
 
@@ -245,9 +134,10 @@ impl Relay {
             self.held.push(b);
             if let Seq::Done { maybe_query } = self.judge() {
                 let seq = std::mem::take(&mut self.held);
+                let new = &seq[std::mem::take(&mut self.known)..];
                 if maybe_query {
                     let before = screen.pending_responses();
-                    screen.write(&seq);
+                    screen.write(new);
                     if conpty && seq == b"\x1b[?9001$p" {
                         // Ghostty doesn't track this mode. Keep the reply in its original position.
                         let reply = if self.win32_input { b"\x1b[?9001;1$y" } else { b"\x1b[?9001;2$y" };
@@ -263,6 +153,9 @@ impl Relay {
                     let begins = seq.starts_with(b"\x1b_");
                     if begins {
                         self.apc = Some(screen.pending_responses());
+                        if self.uploading {
+                            self.history = screen.history_rows();
+                        }
                         self.left_out = graphics::names_a_file(&seq);
                     } else if seq != b"\x1b\\" {
                         self.left_out = false; // any other sequence ends an APC too
@@ -274,12 +167,12 @@ impl Relay {
                         [_, _, _, .., ESC, _] | [_, _, ESC, _] => 2,
                         _ => 0,
                     };
+                    screen.write(new);
                     if self.left_out && next > 0 {
                         self.left_out = false;
-                        screen.write(&seq);
                         out.extend_from_slice(&seq[seq.len() - next..]);
-                    } else {
-                        self.pass(screen, &mut out, &seq);
+                    } else if !self.left_out {
+                        out.extend_from_slice(&seq);
                     }
                     if seq == b"\x1b\\" || begins && seq.ends_with(b"\x1b\\") {
                         self.image_ended(screen, image.as_deref(), out.len());
@@ -301,20 +194,36 @@ impl Relay {
         if std::mem::take(&mut self.left_out) {
             return;
         }
-        self.uploading = command.map_or(self.uploading, |command| graphics::uploading(command, self.uploading));
+        let before = self.uploading;
+        self.uploading = command.map_or(before, |command| graphics::uploading(command, before));
+        self.ask(screen, command, keep, at);
+        if before && !self.uploading && self.uploaded.is_none() && self.missed.forms.contains(&true) {
+            // The image can scroll rows away that a viewer without it still has on its screen.
+            // shortcut: a full history drops old rows for them, so they aren't counted then.
+            let scrolled = screen.history_rows().saturating_sub(self.history) as usize;
+            let screens = screens(screen, self.missed.forms, scrolled);
+            self.uploaded = Some(Ground { at, screens, uploading: false });
+            self.viewer_answers |= self.missed.answers;
+        }
+    }
+
+    fn ask(&mut self, screen: &mut Screen, command: Option<&[u8]>, keep: usize, at: usize) {
         let ours = screen.responses_after(keep).to_vec();
         // The answer names the image; the last command of a long upload doesn't.
         // Without one, a viewer may still have an error to tell.
         let silent = command.filter(|command| ours.is_empty() && graphics::only_errors(command));
         let Some(key) = graphics::key(silent.unwrap_or(&ours)) else { return };
-        let optional = silent.is_some() || command.is_some_and(graphics::is_feature_probe);
+        let probe = command.is_some_and(graphics::is_feature_probe);
+        let optional = silent.is_some() || probe;
         self.query += 1;
         let query = graphics::Query::new(self.query, !self.viewer_answers);
-        if self.viewer_answers {
+        if self.viewer_answers || probe {
             screen.drop_responses_after(keep);
-            if !optional {
-                self.began.push((keep, query.clone(), ours));
-            }
+        }
+        if self.viewer_answers {
+            // Core can't say for a viewer that it knows a feature, only stay silent.
+            let ours = if probe { Vec::new() } else { ours };
+            self.owed.began(keep, query.clone(), silent.is_none().then_some(ours));
         }
         self.asked.push(Asked { at, key, query, optional });
     }
@@ -326,9 +235,9 @@ impl Relay {
         }
     }
 
-    /// The start of an unfinished sequence, for a viewer that will get its end.
+    /// The start of an unfinished sequence, for a viewer that will get its end only.
     pub(crate) fn continuation(&self, screen: &Screen) -> Vec<u8> {
-        if self.left_out { Vec::new() } else { screen.continuation().unwrap_or_default() }
+        if self.left_out || self.known > 0 { Vec::new() } else { screen.continuation().unwrap_or_default() }
     }
 
     /// A viewer missed a sequence too large to replay. Consume just its tail,
@@ -341,6 +250,7 @@ impl Relay {
         forms: [bool; crate::viewers::FORMS],
         shows_images: bool,
     ) -> (Vec<u8>, Option<Ground>) {
+        debug_assert_eq!(self.known, 0, "a sequence kept from before a restart is short enough to replay");
         let mut bytes = std::mem::take(&mut self.held);
         bytes.extend_from_slice(input);
         let Some(n) = screen.write_until_ground(&bytes) else {
@@ -352,15 +262,19 @@ impl Relay {
         self.image_ended(screen, command.as_deref(), at);
         let uploading = self.uploading;
         self.viewer_answers |= shows_images && !uploading;
-        let screens =
-            std::array::from_fn(|form| forms[form].then(|| crate::viewers::bare_screen(screen, form, 0)).flatten());
+        if uploading {
+            let shows = |(form, missed): (usize, &mut bool)| *missed |= forms[form] && form >= crate::viewers::IMAGES;
+            self.missed.forms.iter_mut().enumerate().for_each(shows);
+            self.missed.answers |= shows_images;
+        }
+        let screens = screens(screen, forms, 0);
         out.extend(self.feed_after(screen, &bytes[n..], at));
         (out, Some(Ground { at, screens, uploading }))
     }
 
     /// Writes a half-received sequence to the screen (before a snapshot).
     pub fn flush(&mut self, screen: &mut Screen) {
-        screen.write(&std::mem::take(&mut self.held));
+        screen.write(&std::mem::take(&mut self.held)[std::mem::take(&mut self.known)..]);
     }
 
     /// Takes over a screen another relay fed: what viewers don't get of an
@@ -368,10 +282,20 @@ impl Relay {
     pub(crate) fn resume(&mut self, screen: &Screen) {
         self.asked.clear();
         let unfinished = screen.continuation().unwrap_or_default();
+        self.graphics = Default::default();
+        unfinished.iter().for_each(|b| drop(self.graphics.push(*b)));
+        if unfinished.first() != Some(&ESC) {
+            return;
+        }
+        self.held = unfinished;
+        if matches!(self.judge(), Seq::Pending) {
+            self.known = self.held.len();
+            return;
+        }
+        let unfinished = std::mem::take(&mut self.held);
         if unfinished.starts_with(b"\x1b_") {
             self.apc = Some(screen.pending_responses());
-            self.left_out |=
-                unfinished.starts_with(b"\x1b_G") && !unfinished.contains(&b';') || graphics::names_a_file(&unfinished);
+            self.left_out |= graphics::names_a_file(&unfinished);
         }
     }
 
@@ -414,20 +338,13 @@ impl Relay {
     }
 }
 
+fn screens(screen: &Screen, forms: [bool; crate::viewers::FORMS], history: usize) -> crate::viewers::Screens {
+    std::array::from_fn(|form| forms[form].then(|| crate::viewers::bare_screen(screen, form, history)).flatten())
+}
+
 /// CAN and SUB end any sequence.
 fn cancels(byte: u8) -> bool {
     matches!(byte, 0x18 | 0x1a)
-}
-
-/// Replies that must not overtake a viewer's answer to an earlier image.
-pub(crate) fn waiting_reply_len(bytes: &[u8]) -> Option<usize> {
-    let image = || bytes.strip_prefix(b"\x1b_G")?.windows(2).position(|w| w == b"\x1b\\").map(|at| at + 5);
-    end_marker_len(bytes).or_else(image)
-}
-
-/// The replies programs read up to after a query: DA1, or DSR's `0n`.
-fn end_marker_len(bytes: &[u8]) -> Option<usize> {
-    if bytes.starts_with(b"\x1b[0n") { Some(4) } else { da1_len(bytes) }
 }
 
 pub(crate) fn da1_len(bytes: &[u8]) -> Option<usize> {
@@ -481,6 +398,14 @@ fn win32_input(seq: &[u8]) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Relay {
+        /// Answers of which the text went another way.
+        fn answered(&mut self, queries: &[(usize, u64)]) -> Vec<u8> {
+            queries.iter().for_each(|(_, number)| self.answer(*number, Vec::new()));
+            self.release()
+        }
+    }
 
     /// What a core does after `feed`: these viewers were sent what it returned.
     fn ask<'a>(relay: &mut Relay, viewers: impl IntoIterator<Item = &'a mut Answers>) {
@@ -580,8 +505,8 @@ mod tests {
         relay.feed(&mut screen, probe);
         assert_eq!(
             relay.take_replies(&mut screen, false, false),
-            (b"\x1b[1;1R\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;EINVAL: dimensions required\x1b\\\x1b[?62;22c".to_vec(), None),
-            "no viewer"
+            (b"\x1b[1;1R\x1b_Gi=31;OK\x1b\\\x1b[?62;22c".to_vec(), None),
+            "no viewer: silence for what core can't know"
         );
         ask(&mut relay, []);
         relay.viewer_answers = true;
@@ -591,8 +516,8 @@ mod tests {
         assert_eq!(now, b"\x1b[1;1R");
         let mut answers = Answers::default();
         ask(&mut relay, [&mut answers]);
-        assert_eq!(relay.answered(&answers.feed(b"\x1b_Gi=31;OK\x1b\\")), b"\x1b[?62;22c");
-        assert!(relay.expire(wait.expect("a wait began")).is_empty(), "nothing left once answered");
+        assert_eq!(relay.answered(&answers.feed(b"\x1b_Gi=31;OK\x1b\\")), b"", "the feature query has its time");
+        assert_eq!(relay.expire(wait.expect("a wait began")), b"\x1b[?62;22c");
         // No answer in time: DA1 goes when the wait ends.
         relay.feed(&mut screen, probe);
         let (now, wait) = relay.take_replies(&mut screen, true, false);
@@ -604,7 +529,7 @@ mod tests {
         relay.feed(&mut screen, b"\x1b_Gi=9,s=1,v=1,a=q,f=24;AAAA\x1b\\");
         assert_eq!(relay.take_replies(&mut screen, true, false), (Vec::new(), None));
         assert_eq!(relay.expire(first.unwrap()), b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c");
-        assert_eq!(relay.expire(relay.wait), b"\x1b_Gi=9;OK\x1b\\");
+        assert_eq!(relay.expire(relay.owed.wait), b"\x1b_Gi=9;OK\x1b\\");
     }
 
     #[test]
@@ -701,6 +626,36 @@ mod tests {
     }
 
     #[test]
+    fn a_sequence_cut_by_a_restart_is_judged_when_the_rest_of_it_comes() {
+        let image = "\x1b_Ga=T,i=7,f=24,s=1,v=1,c=2,r=1,q=2;AAAA\x1b\\";
+        let file = "\x1b_Ga=T,i=7,t=f,f=100,q=2;L3NlY3JldA==\x1b\\";
+        for (sequence, shown, replies) in [
+            (image, image, ""),
+            (file, "", ""),
+            ("\x1b]2;title\x07", "\x1b]2;title\x07", ""),
+            ("\x1b[c", "", "\x1b[?62;22c"),
+        ] {
+            for cut in 1..sequence.find(';').unwrap_or(sequence.len()).min(sequence.len()) {
+                let mut screen = Screen::new(80, 24, 1 << 20);
+                let mut relay = Relay::default();
+                // What the core before had read, and what the program printed meanwhile.
+                screen.write(&sequence.as_bytes()[..1]);
+                relay.feed(&mut screen, &sequence.as_bytes()[1..cut]);
+                relay.flush(&mut screen);
+                relay.resume(&screen);
+                let early = relay.continuation(&screen);
+                let rest = relay.feed(&mut screen, format!("{}after", &sequence[cut..]).as_bytes());
+                let got = String::from_utf8([early, rest].concat()).unwrap();
+                assert_eq!(got, format!("{shown}after"), "{sequence:?} cut at {cut}");
+                assert_eq!(String::from_utf8(screen.take_responses()).unwrap(), replies, "{sequence:?} cut at {cut}");
+                assert_eq!(screen.images(false).len(), usize::from(sequence == image), "{sequence:?} cut at {cut}");
+                assert_eq!(screen.title(), if sequence.contains("title") { "title" } else { "" });
+                assert_eq!(screen.plain_text().trim(), "after");
+            }
+        }
+    }
+
+    #[test]
     fn no_viewer_preserves_reply_order_even_when_prompt_queries_follow_da1() {
         let mut screen = Screen::new(80, 24, 1 << 20);
         let mut relay = Relay::default();
@@ -712,7 +667,7 @@ mod tests {
     }
 
     #[test]
-    fn coalesced_queries_need_each_answer_but_skipped_feature_probes_do_not() {
+    fn coalesced_queries_need_each_answer_but_feature_probes_only_their_time() {
         let mut screen = Screen::new(80, 24, 1 << 20);
         let mut relay = Relay::default();
         let mut viewer = Answers::default();
@@ -721,8 +676,8 @@ mod tests {
         ask(&mut relay, [&mut viewer]);
         let (_, wait) = relay.take_replies(&mut screen, true, false);
         assert!(relay.answered(&viewer.feed(b"\x1b_Gi=31;OK\x1b\\")).is_empty());
-        assert_eq!(relay.answered(&viewer.feed(b"\x1b_Gi=32;ENOENT:no image\x1b\\")), b"\x1b[?62;22c");
-        assert!(relay.expire(wait.unwrap()).is_empty());
+        assert!(relay.answered(&viewer.feed(b"\x1b_Gi=32;ENOENT:no image\x1b\\")).is_empty());
+        assert_eq!(relay.expire(wait.unwrap()), b"\x1b[?62;22c");
     }
 
     #[test]
@@ -740,10 +695,10 @@ mod tests {
         let (now, wait) = relay.take_replies(&mut screen, true, false);
         assert!(now.is_empty() && wait.is_some());
         let reply = b"\x1b_Gi=31,r=2;OK\x1b\\";
-        let (forwarded, answered) = first.input(reply, true);
+        let (forwarded, answered) = first.input(reply, true, 0);
         assert_eq!(forwarded, reply);
         assert_eq!(relay.answered(&answered), b"\x1b[?62;22c");
-        assert_eq!(second.input(reply, true), (Vec::new(), Vec::new()));
+        assert_eq!(second.input(reply, true, 0), (Vec::new(), Vec::new()));
     }
 
     #[test]

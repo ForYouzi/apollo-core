@@ -13,6 +13,9 @@ pub(super) fn status(t: &Value) -> (String, &'static str) {
         };
         return (word, HOLLOW);
     }
+    if t["waiting"] == true {
+        return ("waiting".into(), HOLLOW);
+    }
     let Some(word) = crate::status::event_state(t) else { return ("running".into(), HOLLOW) };
     let dot = match word {
         "working" => "\x1b[33m\u{25cf}\x1b[39m",
@@ -151,6 +154,9 @@ pub(super) fn short(t: &Value) -> Value {
     if let Some(word) = crate::status::event_state(t) {
         out.insert("status".into(), word.into());
     }
+    if t["waiting"] == true {
+        out.insert("waiting".into(), true.into());
+    }
     // What and where, as a person's ls shows them: agents find each other this way.
     out.insert("agent".into(), agent(t).into());
     if let Some(place) = place(t) {
@@ -189,8 +195,15 @@ pub(super) fn describe_wait(r: &Value) -> String {
 
 pub(super) fn summary(t: &Value) -> String {
     match t["state"].as_str() {
+        Some("live") if t["waiting"] == true => {
+            format!("without a program ({}): apc recover starts it", t["reason"].as_str().unwrap_or("lost"))
+        }
         Some("live") => match crate::status::event_state(t) {
-            Some(word) => format!("live, {word} (turn {})", t["turn"]),
+            Some(word) => {
+                let suspended = if t["suspended"] == true { ", suspended" } else { "" };
+                format!("live, {word}{suspended} (turn {})", t["turn"])
+            }
+            None if t["suspended"] == true => "live, suspended".into(),
             None => "live".into(),
         },
         _ => {
@@ -260,6 +273,12 @@ pub(super) fn table(r: &Value) -> String {
     out
 }
 
+/// How far its update is: "updating: copying 42%".
+pub(super) fn updating(m: &Value) -> Option<String> {
+    let percent = m["percent"].as_u64().map(|p| format!(" {p}%")).unwrap_or_default();
+    m["updating"].as_str().map(|step| format!("updating: {step}{percent}"))
+}
+
 /// How a machine's line is: "connected", "unreachable since 14:02 (why)", ...
 pub(super) fn line_state(m: &Value) -> String {
     let since = m["since_ms"].as_u64().map(|ms| {
@@ -284,6 +303,9 @@ pub(super) fn line_state(m: &Value) -> String {
             let hint = crate::machines::update_hint(m["name"].as_str().unwrap_or("?"), m["network"] == true);
             format!("needs an apc update: {hint}")
         }
+        Some("disconnected") => {
+            format!("disconnected: apc machine connect {}", m["name"].as_str().unwrap_or("?"))
+        }
         Some(state) => format!("{state}{}{why}", since.unwrap_or_default()),
         None => "?".into(),
     }
@@ -307,6 +329,14 @@ pub(super) fn describe(t: &Value) -> String {
         t["pid"],
         if labels.is_empty() { "-".into() } else { labels.join(" ") },
     );
+    if let Some(state) = t["progress"]["state"].as_str().filter(|state| *state != "none") {
+        let shown = match (t["progress"]["percent"].as_u64(), state) {
+            (Some(percent), "normal") => format!("{percent}%"),
+            (Some(percent), _) => format!("{percent}% ({state})"),
+            (None, _) => state.into(),
+        };
+        description.push_str(&format!("\n  progress: {shown}"));
+    }
     if let Some(first) = t.get("first_message").filter(|f| f["sent"] == false) {
         description.push_str(&format!("\n  first message NOT sent: {}", first["reason"].as_str().unwrap_or("?")));
     }

@@ -94,7 +94,7 @@ jobs:
           CC_aarch64_unknown_linux_musl: ${{ github.workspace }}/scripts/zig-cc-cross.sh
       - name: Assemble macOS bundle
         if: runner.os == 'macOS'
-        run: sh scripts/mac-bundle target/${{ matrix.target }}/release/apc 'target/${{ matrix.target }}/release/Apollo Core.app'
+        run: sh scripts/mac-bundle target/${{ matrix.target }}/release/apollo-core 'target/${{ matrix.target }}/release/Apollo Core.app'
       # Ad hoc until there is a certificate (wiki/Development.md, macOS signing).
       - name: Sign for macOS
         if: runner.os == 'macOS'
@@ -105,39 +105,41 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
-          for it in 'Apollo Core.app' apc; do
+          for it in 'Apollo Core.app' apollo-core; do
             scripts/mac-sign "target/${{ matrix.target }}/release/$it"
             [ -z "$APPLE_CERTIFICATE_P12" ] || bash scripts/mac-notarize "target/${{ matrix.target }}/release/$it"
           done
       - name: Pack
         if: runner.os != 'Windows'
         run: |
-          bin=target/${{ matrix.target }}/release/apc
+          bin=target/${{ matrix.target }}/release/apollo-core
           "$bin" --version # it runs on its own platform
           if [ "${{ runner.os }}" = Linux ]; then [[ "$(file "$bin")" == *static* ]] || { file "$bin"; echo "not static"; exit 1; }; fi
           mkdir -p dist
           if [ "${{ runner.os }}" = macOS ]; then bin="$(dirname "$bin")/Apollo Core.app"; fi
           sh scripts/package "$bin" dist/apollo-core-${{ matrix.name }}.tar.gz
-      # Windows: a zip of the exe, Microsoft's ConPTY (Windows' own swallows
+      # Windows: a zip of the exe, a copy called apc.exe (v0.0.1 updates itself
+      # from that one; a zip has no links), Microsoft's ConPTY (Windows' own swallows
       # answers to programs) and its notices. Zipped by Windows' tar, which
       # is also what unpacks it.
       - name: Pack (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $bin = "target/${{ matrix.target }}/release/apc.exe"
+          $bin = "target/${{ matrix.target }}/release/apollo-core.exe"
           & $bin --version
           if ($LASTEXITCODE) { throw "it does not run" }
           # A clean Windows has no Visual C++ runtime.
           $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($bin)).ToLower()
-          foreach ($dll in "vcruntime140", "msvcp140", "api-ms-win-crt-") { if ($text.Contains($dll)) { throw "apc.exe imports $dll" } }
+          foreach ($dll in "vcruntime140", "msvcp140", "api-ms-win-crt-") { if ($text.Contains($dll)) { throw "apollo-core.exe imports $dll" } }
           New-Item -ItemType Directory -Force stage/THIRD-PARTY-NOTICES, dist | Out-Null
           Copy-Item $bin stage/
+          Copy-Item $bin stage/apc.exe
           Copy-Item LICENSE, NOTICE stage/
           Copy-Item crates/apollo-core/THIRD-PARTY-NOTICES stage/THIRD-PARTY-NOTICES/apollo-core.txt
           scripts/fetch-conpty.ps1 -Dest stage
           Copy-Item distribution/windows/* stage/THIRD-PARTY-NOTICES/
-          tar -a -cf dist/apollo-core-${{ matrix.name }}.zip -C stage apc.exe conpty LICENSE NOTICE THIRD-PARTY-NOTICES
+          tar -a -cf dist/apollo-core-${{ matrix.name }}.zip -C stage apollo-core.exe apc.exe conpty LICENSE NOTICE THIRD-PARTY-NOTICES
           if ($LASTEXITCODE) { throw "zip failed" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -186,12 +188,14 @@ jobs:
             gh issue list --state closed --search "milestone:v$VERSION reason:completed" --limit 200 --json number,title --jq 'sort_by(.number)[] | "- #\(.number) \(.title)"'
           } > notes.md
           cat notes.md
+      - run: cp scripts/try-upgrade.sh .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-files
           path: |
             dist
             notes.md
+            try-upgrade.sh
           if-no-files-found: error
           retention-days: 7
 
@@ -222,27 +226,43 @@ jobs:
       - if: runner.os != 'Windows'
         shell: bash
         run: |
+          bin=$HOME/.local/bin
+          both() { for name in apollo-core apc; do "$bin/$name" --version | grep -Fx "apollo-core $VERSION"; [ "$("$bin/$name" run echo "$1")" = "$1" ]; done; }
           sh dist/install.sh
-          "$HOME/.local/bin/apc" --version | grep -Fx "apollo-core $VERSION"
-          said=$("$HOME/.local/bin/apc" run echo it-works)
-          [ "$said" = it-works ]
-          "$HOME/.local/bin/apc" update --force
-          said=$("$HOME/.local/bin/apc" run echo still-works)
-          [ "$said" = still-works ]
+          both it-works
+          "$bin/apc" update --force
+          both still-works
+          "$bin/apollo-core" update --force
+          both by-the-other-name
+          rm "$bin/apc"
+          sh dist/install.sh
+          both repaired
+          "$bin/apollo-core" server stop
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File dist/install.ps1
           if ($LASTEXITCODE) { throw "install failed" }
-          $apc = "$env:LOCALAPPDATA\Programs\apollo-core\apc.exe"
-          $says = & $apc --version
-          if ($says -ne "apollo-core $env:VERSION") { throw "it says $says" }
-          & $apc server start
+          $names = "apollo-core", "apc" | ForEach-Object { "$env:LOCALAPPDATA\Programs\apollo-core\$_.exe" }
+          & $names[0] server start
           if ($LASTEXITCODE) { throw "the core does not start" }
-          $says = & $apc run cmd /c "echo it-works"
-          if ("$says".Trim() -ne "it-works") { throw "it ran: $says" }
-          & $apc update --force
-          if ($LASTEXITCODE) { throw "update failed" }
+          # Updated by each name in turn, both tried before and after.
+          foreach ($by in $names + $null) {
+            foreach ($name in $names) {
+              $says = & $name --version
+              if ($says -ne "apollo-core $env:VERSION") { throw "$name says $says" }
+              $says = & $name run cmd /c "echo it-works"
+              if ("$says".Trim() -ne "it-works") { throw "$name ran: $says" }
+            }
+            if ($by) {
+              & $by update --force
+              if ($LASTEXITCODE) { throw "update by $by failed" }
+            }
+          }
+          & $names[0] server stop
+      - name: From v0.0.1 and back
+        shell: bash
+        run: bash try-upgrade.sh dist "$VERSION"
 
   publish:
     needs: [check, collect, try]
@@ -288,16 +308,20 @@ jobs:
       - if: runner.os != 'Windows'
         run: |
           curl -fsSL --retry 5 --retry-all-errors "$FROM/install.sh" | sh
-          "$HOME/.local/bin/apc" --version | grep -Fx "apollo-core $VERSION"
-          [ "$("$HOME/.local/bin/apc" run echo it-works)" = it-works ]
-          "$HOME/.local/bin/apc" update
+          for name in apollo-core apc; do
+            "$HOME/.local/bin/$name" --version | grep -Fx "apollo-core $VERSION"
+            [ "$("$HOME/.local/bin/$name" run echo it-works)" = it-works ]
+          done
+          "$HOME/.local/bin/apollo-core" update
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
           powershell -c "irm $env:FROM/install.ps1 | iex"
           if ($LASTEXITCODE) { throw "install failed" }
-          $apc = "$env:LOCALAPPDATA\Programs\apollo-core\apc.exe"
-          $says = & $apc --version
-          if ($says -ne "apollo-core $env:VERSION") { throw "it says $says" }
-          & $apc update
+          foreach ($name in "apollo-core", "apc") {
+            $exe = "$env:LOCALAPPDATA\Programs\apollo-core\$name.exe"
+            $says = & $exe --version
+            if ($says -ne "apollo-core $env:VERSION") { throw "$name says $says" }
+          }
+          & $exe update
           if ($LASTEXITCODE) { throw "update failed" }

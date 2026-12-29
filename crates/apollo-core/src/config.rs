@@ -2,7 +2,6 @@
 
 use crate::rpc::RpcError;
 use serde::Deserialize;
-use std::io::{self, Write};
 use std::path::Path;
 use std::time::Duration;
 
@@ -37,6 +36,8 @@ pub struct Config {
     pub machine_timeout: Option<f64>,
     /// The cloud server `apc login` uses, unless it is given with `--cloud`.
     pub cloud_url: Option<String>,
+    /// What core and holders log: `error`, `info` (default) or `debug`. `APC_LOG` wins.
+    pub log: Option<String>,
 }
 
 fn seconds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
@@ -92,23 +93,64 @@ fn invalid(message: String) -> RpcError {
     RpcError::new("config", message, "fix ~/.config/apollo-core/config.toml")
 }
 
+/// Why a config can't be used: for whoever asks, and without quoting it, for the log.
+pub(crate) struct Wrong {
+    message: String,
+    pub known: String,
+}
+
 pub fn load(path: &Path) -> Result<Config, RpcError> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => toml::from_str(&text).map_err(|e| invalid(format!("{}: {e}", path.display()))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
-        Err(e) => Err(invalid(format!("{}: {e}", path.display()))),
+    read(path).map_err(|wrong| invalid(wrong.message))
+}
+
+pub(crate) fn read(path: &Path) -> Result<Config, Wrong> {
+    parse(path, &text(path))
+}
+
+/// None is as good as an empty one.
+pub(crate) fn text(path: &Path) -> std::io::Result<String> {
+    std::fs::read_to_string(path).or_else(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => Ok(String::new()),
+        _ => Err(e),
+    })
+}
+
+pub(crate) fn parse(path: &Path, text: &std::io::Result<String>) -> Result<Config, Wrong> {
+    let at = path.display();
+    match text {
+        Ok(text) => toml::from_str(text).map_err(|e| {
+            let before = e.span().and_then(|span| text.get(..span.start)).unwrap_or_default();
+            let (line, column) =
+                (before.split('\n').count(), before.chars().rev().take_while(|c| *c != '\n').count() + 1);
+            // Its text can hold a program's arguments.
+            Wrong { message: format!("{at}: {e}"), known: format!("{at}, line {line}, column {column}") }
+        }),
+        Err(e) => {
+            let message = format!("{at}: {e}");
+            Err(Wrong { known: message.clone(), message })
+        }
     }
 }
 
-/// Delivery must keep running even while the config is being fixed.
+/// Core must keep running even while the config is being fixed.
 pub fn delivery(path: &Path) -> Config {
-    load(path).unwrap_or_else(|error| {
-        static WARNED: std::sync::Once = std::sync::Once::new();
-        WARNED.call_once(|| {
-            let _ = writeln!(io::stderr(), "core: {}; using delivery defaults", error.message);
-        });
-        Config::default()
-    })
+    or_defaults(read(path))
+}
+
+/// Says once in the log that the config is wrong, and where.
+pub(crate) fn or_defaults(config: Result<Config, Wrong>) -> Config {
+    match config {
+        Ok(config) => {
+            crate::logs::ended("config");
+            config
+        }
+        Err(wrong) => {
+            if crate::logs::began("config") {
+                crate::logs::error!("the config is wrong, defaults count until it is fixed: {}", wrong.known);
+            }
+            Config::default()
+        }
+    }
 }
 
 /// A detach chord: the control byte it sends, and its key code for the

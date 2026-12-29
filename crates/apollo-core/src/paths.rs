@@ -2,6 +2,7 @@
 //! state files are read and written.
 
 use crate::rpc::RpcError;
+use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -40,6 +41,118 @@ pub(crate) struct Session {
     pub socket: PathBuf,
     /// The id of its core, unless only its socket is known.
     pub core: Option<String>,
+    pub state: PathBuf,
+    /// Surely core's own folder: it has an identity, or a core wrote where it listens.
+    pub marked: bool,
+}
+
+impl Session {
+    /// The session with this state folder, if a core ever ran for it.
+    fn saved(name: &str) -> Option<Session> {
+        if session(Some(name.into())).ok()? != name {
+            return None; // no session has this name: what a removal left, for one
+        }
+        let state = sessions_dir().join(name);
+        let lock = state.join("core.lock");
+        if !lock.is_file() {
+            return None;
+        }
+        // Where its core listens or last did. Empty if it never came that far.
+        let listens = std::fs::read_to_string(lock).unwrap_or_default();
+        let socket = match listens.is_empty() {
+            true => Paths::of(name, None).ok()?.socket,
+            false => listens.clone().into(),
+        };
+        let core = read_state::<serde_json::Value>(&state.join("core.json"));
+        let core = core.ok().and_then(|core| core["id"].as_str().map(String::from));
+        let id = |id: &String| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
+        let marked = core.as_ref().is_some_and(id) || (!listens.contains('\n') && Path::new(&listens).is_absolute());
+        Some(Session { name: name.into(), socket, core, state, marked })
+    }
+
+    /// What isn't this session's and lies in its folder: config, templates, this program, or where
+    /// another session listens, now or when it runs again.
+    pub fn others_inside(&self) -> Result<Option<PathBuf>, RpcError> {
+        let unreadable = |e: io::Error| RpcError::internal(format!("{}: {e}", self.state.display()));
+        let folder = self.state.canonicalize().map_err(unreadable)?;
+        // Not the file itself: a pipe would take that for a client.
+        let place = |path: &Path| Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?));
+        let config = config_path(crate::platform::data_dirs().1);
+        let templates = config.with_file_name("templates");
+        let mut files = [Some(config), Some(templates), crate::client::exe().ok()].into_iter().flatten();
+        let found = files.find(|path| {
+            let real = path.canonicalize().ok();
+            [place(path), real].into_iter().flatten().any(|path| path.starts_with(&folder))
+        });
+        if found.is_some() {
+            return Ok(found);
+        }
+        let _all = std::fs::read_dir(sessions_dir()).map_err(unreadable)?; // or some may be missing
+        let others = sessions()?.into_iter().filter(|o| o.state.canonicalize().ok().as_ref() != Some(&folder));
+        Ok(others.map(|o| o.socket).find(|socket| place(socket).is_some_and(|path| path.starts_with(&folder))))
+    }
+
+    /// Its start lock and its core's: while core's is held, no core of it starts. Makes neither.
+    /// Err: why one of them can't be had, so a core may be there.
+    pub fn locks(&self) -> Result<[Option<File>; 2], String> {
+        let mut held = [None, None];
+        let core = "its core has the lock but doesn't listen there: it is starting, stopping, or at another socket";
+        for (n, (name, busy)) in [("start.lock", "a core is starting"), ("core.lock", core)].into_iter().enumerate() {
+            let path = self.state.join(name);
+            match std::fs::OpenOptions::new().write(true).open(&path) {
+                Ok(file) if lock(&file, &path) => held[n] = Some(file),
+                Ok(_) => return Err(busy.into()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("no access to {}: {e}", path.display())),
+            }
+        }
+        Ok(held)
+    }
+}
+
+/// Whether `file` is locked now and still what is at `path`: a session that was removed leaves its
+/// lock to whoever had opened it, and there it locks nothing.
+pub(crate) fn lock(file: &File, path: &Path) -> bool {
+    let id = |found: io::Result<std::fs::Metadata>| found.ok().map(|m| crate::platform::file_identity(&m));
+    crate::platform::try_lock(file) && id(file.metadata()).is_some_and(|ours| id(path.metadata()) == Some(ours))
+}
+
+/// The named session. No name is not the default one here: `rm "$unset"` must find nothing.
+pub(crate) fn saved_session(name: &str) -> Result<Session, RpcError> {
+    let found = if name.trim().is_empty() { None } else { Session::saved(&session(Some(name.into()))?) };
+    found.ok_or_else(|| no_session(name))
+}
+
+/// What a session's folder is called while it is deleted. No session's name begins with a space.
+const REMOVING: &str = " removing ";
+/// The file that says core gave it that name. It goes in before, and is deleted last.
+pub(crate) const REMOVAL: &str = "removing";
+const BY_CORE: &str = "apc server rm";
+
+pub(crate) fn mark_removal(state: &Path) -> io::Result<()> {
+    write_atomic(&state.join(REMOVAL), BY_CORE.as_bytes())
+}
+
+/// Whether a removal that broke off left this folder, maybe with nothing in it.
+pub(crate) fn is_leftover(folder: &Path) -> bool {
+    folder.symlink_metadata().is_ok_and(|found| found.is_dir())
+        && (std::fs::read_to_string(folder.join(REMOVAL)).is_ok_and(|text| text == BY_CORE)
+            || std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_none()))
+}
+
+pub(crate) fn removing(name: &str) -> Result<PathBuf, RpcError> {
+    Ok(sessions_dir().join(format!("{REMOVING}{}", session(Some(name.into()))?)))
+}
+
+/// The sessions whose removal broke off.
+pub(crate) fn half_removed() -> Vec<String> {
+    let entries = std::fs::read_dir(sessions_dir()).into_iter().flatten().flatten();
+    let entries = entries.filter(|entry| is_leftover(&entry.path()));
+    entries.filter_map(|entry| entry.file_name().to_str()?.strip_prefix(REMOVING).map(String::from)).collect()
+}
+
+pub(crate) fn no_session(name: &str) -> RpcError {
+    RpcError::new("not_found", format!("no session {name:?}"), "apc server ls lists them")
 }
 
 /// Every session a core ever ran for, by name, and the one of a socket chosen by hand. Makes nothing.
@@ -48,29 +161,13 @@ pub(crate) fn sessions() -> Result<Vec<Session>, RpcError> {
     let own = Paths::from_env();
     let mut found = Vec::new();
     for entry in std::fs::read_dir(sessions_dir()).into_iter().flatten().flatten() {
-        let Some(name) = entry.file_name().to_str().map(String::from) else { continue };
-        let lock = entry.path().join("core.lock");
-        if !lock.is_file() {
-            continue;
-        }
-        // Where its core listens or last did. Empty if it never came that far.
-        let listens = std::fs::read_to_string(lock).unwrap_or_default();
-        let socket = match listens.is_empty() {
-            true => match Paths::of(&name, None) {
-                Ok(paths) => paths.socket,
-                Err(_) => continue,
-            },
-            false => listens.into(),
-        };
-        let core = read_state::<serde_json::Value>(&entry.path().join("core.json"));
-        let core = core.ok().and_then(|core| core["id"].as_str().map(String::from));
-        found.push(Session { name, socket, core });
+        found.extend(entry.file_name().to_str().and_then(Session::saved));
     }
     if let Ok(own) = own
         && chosen_socket(&own.config).is_some()
         && !found.iter().any(|s| s.socket == own.socket)
     {
-        found.push(Session { name: session_name()?, socket: own.socket, core: None });
+        found.push(Session { name: session_name()?, socket: own.socket, core: None, state: own.state, marked: false });
     }
     found.sort_by(|a, b| (&a.name, &a.socket).cmp(&(&b.name, &b.socket)));
     Ok(found)
@@ -89,7 +186,7 @@ impl Paths {
     }
 
     /// The paths of one session. Its socket is `chosen`, else in the runtime folder.
-    fn of(session: &str, chosen: Option<PathBuf>) -> Result<Paths, RpcError> {
+    pub(crate) fn of(session: &str, chosen: Option<PathBuf>) -> Result<Paths, RpcError> {
         let state = sessions_dir().join(session);
         let config = config_path(crate::platform::data_dirs().1);
         // Where sockets go (Windows: the named pipe namespace), and their name prefix.
@@ -120,6 +217,12 @@ impl Paths {
         Ok(Paths { socket, holder_socket, config, state })
     }
 
+    /// Holder sockets are `<session>.sock.h.<id>.sock`.
+    pub(crate) fn holder_prefix(&self) -> String {
+        let base = self.holder_socket.display().to_string();
+        format!("{}.", base.strip_suffix(".sock").unwrap_or(&base))
+    }
+
     /// Where programs find a forwarded SSH agent. Appended, so it is never another session's socket.
     pub(crate) fn ssh_agent(&self) -> PathBuf {
         beside(&self.socket, ".ssh-agent")
@@ -136,11 +239,10 @@ impl Paths {
 /// A state file, or the empty default only when it doesn't exist yet: an
 /// unreadable or broken one is an error, never silently replaced.
 pub fn read_state<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
-    let at = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| io::Error::other(at(&e))),
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| crate::logs::invalid(path.display(), &e)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
-        Err(e) => Err(io::Error::new(e.kind(), at(&e))),
+        Err(e) => Err(io::Error::new(e.kind(), crate::logs::Known(format!("{}: {e}", path.display())))),
     }
 }
 
@@ -156,12 +258,7 @@ pub(crate) fn write_secret_nosync(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_with(path, bytes, crate::platform::open_secret_temp, false)
 }
 
-fn write_with(
-    path: &Path,
-    bytes: &[u8],
-    open: impl FnOnce(&Path) -> io::Result<std::fs::File>,
-    sync: bool,
-) -> io::Result<()> {
+fn write_with(path: &Path, bytes: &[u8], open: impl FnOnce(&Path) -> io::Result<File>, sync: bool) -> io::Result<()> {
     let tmp = path.with_extension("tmp");
     let mut file = open(&tmp)?;
     file.write_all(bytes)?;

@@ -9,7 +9,7 @@ fn main() {
     std::fs::write(&path, plist).unwrap();
     // Separate arguments preserve paths containing spaces.
     for arg in ["-sectcreate", "__TEXT", "__info_plist"] {
-        println!("cargo:rustc-link-arg-bin=apc=-Wl,{arg}");
+        println!("cargo:rustc-link-arg-bin=apollo-core=-Wl,{arg}");
     }
-    println!("cargo:rustc-link-arg-bin=apc={}", path.display());
+    println!("cargo:rustc-link-arg-bin=apollo-core={}", path.display());
 }

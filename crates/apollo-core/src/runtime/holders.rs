@@ -1,5 +1,19 @@
 use super::*;
+use crate::logs::{Level, debug, error, failing, info, terminals};
 use std::io::{BufRead, BufReader};
+
+fn nobody_listens(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound)
+}
+
+/// `2 live terminals`
+fn live(ids: &[u32]) -> String {
+    format!("{} live terminal{}", ids.len(), if ids.len() == 1 { "" } else { "s" })
+}
+
+fn start_of(id: u32) -> String {
+    format!("start of {}", crate::terminals::address(id))
+}
 
 impl Core {
     /// A holder of our build for new terminals, started if there is none.
@@ -18,24 +32,18 @@ impl Core {
         }
         // 8 hex: unique enough among one session's holders, and socket paths are short (macOS: 104 bytes).
         let socket =
-            format!("{}{}.sock", self.holder_prefix(), &crate::platform::random_hex()[..crate::paths::HOLDER_ID]);
-        crate::client::spawn_detached(&self.paths, &["hold", "--socket", &socket], "holder.log")?;
+            format!("{}{}.sock", self.paths.holder_prefix(), &crate::platform::random_hex()[..crate::paths::HOLDER_ID]);
+        crate::client::spawn_detached(&self.paths, &["hold", "--socket", &socket], crate::logs::HOLDER)?;
         let stream = crate::client::wait_for_socket(socket.as_ref(), "holder").map_err(io::Error::other)?;
         self.take_over(stream, true, socket.as_ref(), None)?
             .ok_or_else(|| io::Error::other("holder socket is a core endpoint"))
             .map(drop)
     }
 
-    /// Holder sockets are `<session>.sock.h.<id>.sock`.
-    pub(super) fn holder_prefix(&self) -> String {
-        let base = self.paths.holder_socket.display().to_string();
-        format!("{}.", base.strip_suffix(".sock").unwrap_or(&base))
-    }
-
     /// At startup: adopt from every holder still running. Live records no holder
     /// runs any more ended with it (a reboot, a killed holder).
     pub(super) fn attach_all(self: &Arc<Self>) -> io::Result<()> {
-        let prefix = self.holder_prefix();
+        let prefix = self.paths.holder_prefix();
         let sockets = platform::holder_endpoints(&prefix)?;
         let mut adopted = HashSet::new();
         for socket in sockets {
@@ -54,18 +62,15 @@ impl Core {
                 }
                 other => other,
             };
+            let at = socket.display();
             match connected {
                 Ok(stream) => adopted.extend(self.take_over(stream, false, &socket, None)?.unwrap_or_default()),
-                Err(err)
-                    if matches!(
-                        err.kind(),
-                        io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound | io::ErrorKind::InvalidData
-                    ) =>
-                {
+                Err(err) if nobody_listens(&err) || err.kind() == io::ErrorKind::InvalidData => {
                     platform::remove_endpoint(&socket); // holder is gone or stale port reused
                 }
                 Err(err) => {
-                    eprintln!("core: kept holder endpoint {} after transient error: {err}", socket.display());
+                    error!("the holder at {at} doesn't answer: {err}");
+                    self.lock().unknown_holder = true;
                 }
             }
         }
@@ -81,20 +86,30 @@ impl Core {
             .filter(|t| t.is_live() && !(t.program_lost() && t.holder.is_none()) && !adopted.contains(&t.id()))
             .map(|t| t.id())
             .collect();
-        holder_log::startup(&st.reg, &lost);
+        let mut lost_by = std::collections::BTreeMap::new();
+        for id in &lost {
+            let pid = st.reg.terminals[id].holder.as_ref().and_then(|instance| st.reg.holder_pids.get(instance));
+            lost_by.entry(pid.copied()).or_insert_with(Vec::new).push(*id);
+        }
+        for (pid, lost) in lost_by {
+            let pid = pid.map_or("of an unknown pid".into(), |pid| pid.to_string());
+            let names = terminals(&st.reg, &lost);
+            error!("holder {pid} was lost with {} while no core ran: {names}", live(&lost));
+        }
         let State { reg, holders, disconnected, .. } = &mut *st;
         reg.holder_pids
             .retain(|id, _| disconnected.contains_key(id) || holders.iter().any(|link| &link.instance == id));
         for id in lost {
             self.record_finish(&mut st, id, Exit { code: None, signal: None }, "stopped_by_restart");
         }
+        // Before anybody can ask for something: what was parked until now comes back at this start.
+        for t in st.reg.terminals.values_mut().filter(|t| t.is_lost()) {
+            t.waiting = t.recovery == crate::terminals::Recovery::Manual;
+        }
+        st.unparking = st.reg.terminals.values().filter(|t| t.parking).map(|t| t.id()).collect();
         // Whatever lost holders left running, even if a crash cut an earlier
         // cleanup short: sweeping again is harmless.
-        let leftovers = st
-            .reg
-            .terminals
-            .values()
-            .filter(|t| matches!(t.reason.as_deref(), Some("holder_lost" | "stopped_by_restart")));
+        let leftovers = st.reg.terminals.values().filter(|t| t.leaves_programs());
         self.sweep_in_background(leftovers.filter_map(|t| t.scope.clone()).collect());
         crate::exec::sweep_leftovers(&self.paths.state);
         crate::put::sweep(&self.paths.state);
@@ -142,6 +157,7 @@ impl Core {
                 _ => return Err(io::Error::other("holder sent no tail")),
             };
         }
+        let again = answered.is_some();
         drop(answered);
         let (bye, bye_rx) = mpsc::channel();
         let build = crate::client::build_id();
@@ -152,19 +168,11 @@ impl Core {
             self.login_session,
             welcome.login_session,
         );
-        if welcome.build == build && self.login_session.is_some() && welcome.login_session.is_none() {
-            let _ = writeln!(
-                io::stderr(),
-                "core: holder {} login identity unavailable; retaining build eligibility",
-                welcome.pid
-            );
-        }
         if require_current && !current {
             io::Write::write_all(reader.get_mut(), &proto::frame(proto::DRAIN, 0, &[]))?;
-            return Err(io::Error::other(format!(
-                "holder build {} / login {:?} is not current for core build {build} / login {:?} (draining={})",
-                welcome.build, welcome.login_session, self.login_session, welcome.draining
-            )));
+            let (pid, theirs) = (welcome.pid, &welcome.build);
+            let why = format!("holder {pid} of build {theirs} takes no terminals of this core, of build {build}");
+            return Err(io::Error::other(why));
         }
         let (writer, frames) = mpsc::channel::<Vec<u8>>();
         let mut socket = reader.get_ref().try_clone()?;
@@ -175,21 +183,35 @@ impl Core {
                 }
             }
         });
-        let link =
-            Link { writer, pid: welcome.pid, instance: welcome.instance.clone(), current, bye, bye_rx: Some(bye_rx) };
+        let link = Link {
+            writer,
+            pid: welcome.pid,
+            instance: welcome.instance.clone(),
+            current,
+            follows_log: welcome.follows_log,
+            bye,
+            bye_rx: Some(bye_rx),
+        };
         if !current {
             // Another build/login or already draining: retain its programs, take no new work.
             link.send(&proto::frame(proto::DRAIN, 0, &[]));
         }
-        let (adopted, nudge) = {
+        let (adopted, nudge, names) = {
             let mut st = self.lock();
             st.disconnected.remove(&welcome.instance);
             st.reg.holder_pids.insert(welcome.instance.clone(), welcome.pid);
             st.holders.push(link);
-            let adopted = self.adopt(&mut st, &welcome, tails);
+            let (adopted, nudge) = self.adopt(&mut st, &welcome, tails);
             self.save(&st);
-            adopted
+            let names = terminals(&st.reg, &adopted);
+            (adopted, nudge, names)
         };
+        match welcome.pid {
+            pid if require_current => info!("holder {pid} started"),
+            pid if !again && adopted.is_empty() => info!("holder {pid} runs on without a terminal"),
+            pid if !again => info!("holder {pid} runs on with {}: {names}", live(&adopted)),
+            _ => {}
+        }
         for &id in &adopted {
             self.reconcile_resume(id);
         }
@@ -228,6 +250,7 @@ impl Core {
                 continue;
             }
             adopted.push(id);
+            st.foreground.remove(&id); // asked over a link that is gone
             if let Some(saved) = st.reg.drafts.remove(&id)
                 && handover
             {
@@ -247,12 +270,10 @@ impl Core {
                 self.resume_output(st, id, &tail, now_ms());
             }
             let history = self.history_bytes(st, id);
-            let saved = if handover {
-                self.take_saved_screen(id, history)
-            } else {
-                self.forget_saved_screen(id);
-                None
-            };
+            // One saved while it ran counts until it is replaced, which is asked for below.
+            let saved = if handover { self.take_saved_screen(id, history) } else { None };
+            let _ = self.forget_saved_screen(id);
+            st.reg.terminals.get_mut(&id).expect("adopted").screen_kept = false;
             let exact = saved.is_some();
             let mut screen = saved.unwrap_or_else(|| Screen::new(h.cols, h.rows, history));
             screen.set_xtversion(&st.reg.terminals[&id].identity);
@@ -262,11 +283,20 @@ impl Core {
             if let Some(dark) = st.reg.terminals[&id].dark {
                 screen.set_dark(dark);
             }
-            let replay_from =
-                if exact { h.saved_offset.saturating_sub(h.raw_offset).min(tail.len() as u64) as usize } else { 0 };
+            let within = |offset: u64| offset.saturating_sub(h.raw_offset).min(tail.len() as u64) as usize;
+            let mut replay_from = if exact { within(h.saved_offset) } else { 0 };
             // Through a relay, like live output, so requests the screen doesn't keep are seen.
             let mut relay = Relay::default();
             relay.win32_input = st.reg.terminals[&id].win32_input;
+            relay.received = h.raw_offset + tail.len() as u64;
+            // What was cleared leaves its modes, and no text.
+            let cleared = st.reg.terminals[&id].cleared_at.map_or(0, within);
+            if !exact && cleared > 0 {
+                relay.feed(&mut screen, &tail[..cleared]);
+                relay.flush(&mut screen);
+                screen.wipe();
+                replay_from = cleared;
+            }
             relay.feed(&mut screen, &tail[replay_from..]);
             relay.flush(&mut screen);
             // After a handover the tail is new output nobody answered yet; after a
@@ -276,6 +306,7 @@ impl Core {
                 link.input(id, &replies);
             }
             let reports = screen.take_status_reports();
+            let progress = screen.take_progress();
             let rec = st.reg.terminals.get_mut(&id).expect("live id");
             rec.title = screen.title();
             rec.win32_input = relay.win32_input;
@@ -284,17 +315,16 @@ impl Core {
             relay.resume(&st.screens[&id]);
             st.relays.insert(id, relay);
             rec.pid = Some(h.pid);
+            // v0.0.1 saved only what `foreground` told.
+            let front = rec.foreground.as_ref().map(|f| f.pid).filter(|pid| *pid as u32 != h.pid);
+            rec.front = rec.front.or(front);
             rec.cols = h.cols;
             rec.rows = h.rows;
             rec.screen = if exact { "exact" } else { "inexact" }.into();
             let spawning = rec.reason.is_some() || st.pending.contains_key(&id);
             if exact {
                 // Every handover report is fresh, including endpoints followed by idle.
-                for r in &reports {
-                    let rec = st.reg.terminals.get_mut(&id).expect("live id");
-                    let change = crate::status::apply(rec, r);
-                    self.status_changed(st, id, change);
-                }
+                self.report_status(st, id, &reports, None);
             } else {
                 // A crash tail repeats reports we already counted: take its final word,
                 // but count at most the one turn that may have ended while we were down.
@@ -303,8 +333,11 @@ impl Core {
                     (t.status.clone(), t.records.clone(), t.reported, t.status_by.clone())
                 };
                 let heard = facts(rec);
-                for r in &reports {
-                    crate::status::apply(rec, r);
+                // A suspended agent has said nothing since: what is new is of its shell or others.
+                if !crate::foreground::still_suspended(rec) {
+                    for r in &reports {
+                        crate::status::apply(rec, r);
+                    }
                 }
                 let now = rec.status.as_ref().map(|s| s.state.clone());
                 rec.turn = turn + (was.as_deref() == Some("working") && now.as_deref() != Some("working")) as u64;
@@ -318,6 +351,13 @@ impl Core {
                 let status = facts(rec) != heard;
                 self.status_changed(st, id, crate::status::Change { status, root_report, ..Default::default() });
             }
+            match progress {
+                Some(progress) if exact => self.progress_sent(st, id, progress),
+                // Nobody knows when it was sent.
+                Some(progress) => self.set_progress(st, id, crate::progress::Progress::sent(progress)),
+                None if !exact => self.set_progress(st, id, None), // it may have changed unheard
+                None => {}
+            }
             if spawning {
                 self.spawn_result(st, instance, id, Ok(h.pid));
             }
@@ -330,6 +370,7 @@ impl Core {
         for (id, exit) in exited {
             self.finish(st, id, exit);
         }
+        self.screens_due.notify_one();
         (adopted, nudge)
     }
 
@@ -371,9 +412,9 @@ impl Core {
         let current = link.current;
         let pid = link.pid;
         let cause = match &ended {
-            Ok(Ok(_)) => std::borrow::Cow::Borrowed("EOF"),
-            Ok(Err(error)) => format!("read error: {error}").into(),
-            Err(_) => "reader panic".into(),
+            Ok(Ok(_)) => std::borrow::Cow::Borrowed("its connection ended"),
+            Ok(Err(error)) => format!("its connection broke: {error}").into(),
+            Err(_) => "reading from it failed".into(),
         };
         if relink {
             drop(st);
@@ -381,10 +422,13 @@ impl Core {
             // writing to us only lets go when our end is gone, not just shut down.
             drop(link);
             drop(reader);
-            if let Ok(stream) = platform::connect(&socket) {
-                return self.relink(stream, &instance, &socket, pid, &cause);
-            }
+            let error = match platform::connect(&socket) {
+                Ok(stream) => return self.relink(stream, &instance, &socket, pid, &cause),
+                Err(error) => error,
+            };
             st = self.lock();
+            // One that nobody listens for is gone; any other may only have been too busy.
+            st.unknown_holder |= !nobody_listens(&error);
         }
         // The holder is gone (drained, or died), and with it every program it ran.
         let theirs: Vec<u32> = st
@@ -394,9 +438,14 @@ impl Core {
             .filter(|t| t.is_live() && t.holder.as_deref() == Some(instance.as_str()))
             .map(|t| t.id())
             .collect();
-        let expectation =
-            if !current && theirs.is_empty() && matches!(ended, Ok(Ok(_))) { "expected drain" } else { "unexpected" };
-        holder_log::ended(Some(pid), Some(&instance), cause, theirs.len(), expectation);
+        match theirs.len() {
+            0 if !current && matches!(ended, Ok(Ok(_))) => info!("holder {pid} ended: its last terminal is gone"),
+            0 => info!("holder {pid} lost, no terminal was live in it: {cause}"),
+            _ => {
+                let why = if matches!(ended, Ok(Ok(_))) { String::new() } else { format!("; {cause}") };
+                error!("holder {pid} lost with {}: {}{why}", live(&theirs), terminals(&st.reg, &theirs));
+            }
+        }
         st.reg.holder_pids.remove(&instance);
         // Its programs may have outlived it (closing the PTY is only a hangup).
         self.sweep_in_background(theirs.iter().filter_map(|id| st.reg.terminals[id].scope.clone()).collect());
@@ -405,7 +454,7 @@ impl Core {
         }
         if current {
             for (_, tx) in st.pending.drain() {
-                let _ = tx.send(Err("the holder exited".into()));
+                let _ = tx.send(Err(proto::SpawnFailed::uncertain("the holder exited")));
             }
         }
         self.save(&st);
@@ -440,16 +489,15 @@ impl Core {
                 Ok(Ok(Some(_)))
             );
         if taken {
-            holder_log::ended(Some(pid), Some(instance), format_args!("{cause}; reconnected"), 0, "unexpected");
+            info!("holder {pid} was lost for a moment and is back: {cause}");
             return;
         }
-        holder_log::ended(
-            Some(pid),
-            Some(instance),
-            format_args!("{cause}; relink failed; terminals wait for next core start"),
-            0,
-            "unexpected",
-        );
+        let names = {
+            let st = self.lock();
+            let theirs = |t: &&crate::terminals::Terminal| t.is_live() && t.holder.as_deref() == Some(instance);
+            crate::logs::several(st.reg.terminals.values().filter(theirs).map(crate::logs::terminal))
+        };
+        error!("holder {pid} doesn't answer, what it runs waits for the next core: {names}; {cause}");
         // Closed, so the holder sees us leave instead of waiting on a link nobody reads.
         if let Ok(ours) = ours {
             let _ = ours.shutdown(std::net::Shutdown::Both);
@@ -466,10 +514,11 @@ impl Core {
             match kind {
                 proto::OUTPUT => self.output(&mut st, id, &payload),
                 proto::SPAWNED | proto::SPAWN_FAILED => {
+                    let unread = |e: io::Error| proto::SpawnFailed::uncertain(e.to_string());
                     let result = if kind == proto::SPAWNED {
-                        proto::parse::<proto::Spawned>(&payload).map(|s| s.pid).map_err(|e| e.to_string())
+                        proto::parse::<proto::Spawned>(&payload).map(|s| s.pid).map_err(unread)
                     } else {
-                        Err(proto::parse::<proto::SpawnFailed>(&payload).map_or_else(|e| e.to_string(), |f| f.error))
+                        Err(proto::parse(&payload).unwrap_or_else(unread))
                     };
                     self.spawn_result(&mut st, instance, id, result);
                 }
@@ -480,9 +529,7 @@ impl Core {
                 }
                 proto::FOREGROUND_IS => {
                     let front = proto::parse(&payload).unwrap_or(proto::Foreground::UNKNOWN);
-                    for tx in st.foreground.remove(&id).unwrap_or_default() {
-                        let _ = tx.send(front.clone());
-                    }
+                    st.foreground_is(id, front);
                 }
                 proto::BYE => {
                     // It said goodbye: it takes no more work from us.
@@ -497,13 +544,20 @@ impl Core {
         Ok(false)
     }
 
-    fn spawn_result(&self, st: &mut State, instance: &str, id: u32, result: Result<u32, String>) {
+    pub(crate) fn spawn_result(
+        &self,
+        st: &mut State,
+        instance: &str,
+        id: u32,
+        result: Result<u32, proto::SpawnFailed>,
+    ) {
         // Recorded here, on the thread that also handles exits, so `created`
         // always comes before `finished`.
         let waiting = st.pending.get(&id).is_some_and(|tx| !tx.is_closed());
         let result = match (result, st.reg.terminals.get_mut(&id)) {
-            (Ok(pid), Some(t)) if t.is_live() => {
+            (Ok(pid), Some(t)) if t.is_live() && t.holder.as_deref() == Some(instance) => {
                 let restarted = t.reason.is_some();
+                let before = t.before.take();
                 t.pid = Some(pid);
                 if let Some(resume) = &mut t.resume {
                     resume.set_root(pid);
@@ -513,8 +567,30 @@ impl Core {
                 t.exit_code = None;
                 t.signal = None;
                 let created = t.clone();
+                if let Some(before) = before {
+                    // The new screen has the old one, or was asked to leave it out.
+                    st.set_aside.remove(&id);
+                    let _ = self.forget_saved_screen(id);
+                    st.live_screens.remove(&id);
+                    if before.screen_epoch != created.screen_epoch {
+                        st.stale_screens.insert(id);
+                    }
+                    self.screens_due.notify_one();
+                }
                 let public = serde_json::to_value(crate::terminals::Public(created.clone())).unwrap_or_default();
                 self.emit(st, if restarted { "restarted" } else { "created" }, id, public);
+                let named = crate::logs::terminal(&created);
+                // One lost again and again is said to be back once by each core, as is one that could not start.
+                let failed = crate::logs::ended(&start_of(id));
+                let first = restarted && crate::logs::began(&format!("return of {}", created.address));
+                if restarted && (first || failed || created.restart_delay_ms <= crate::terminals::KEEP_RETRY_MS) {
+                    info!("{named} is back: its program was started again");
+                } else if restarted {
+                    debug!("{named} is back once more: its programs don't last");
+                } else {
+                    let first = created.argv.first().map_or("", String::as_str);
+                    debug!("{named} started: {}", crate::logs::program(first));
+                }
                 self.save(st);
                 Ok(created)
             }
@@ -524,9 +600,16 @@ impl Core {
                     link.send(&proto::json_frame(proto::SIGNAL, id, &proto::Signal { signal: signal::KILL }));
                     link.send(&proto::frame(proto::RELEASE, id, &[]));
                 }
-                Err("removed while starting".into())
+                Err(proto::SpawnFailed::uncertain("removed while starting"))
             }
-            (Err(e), Some(t)) if t.is_live() && (t.reason.is_some() || !waiting) => {
+            (Err(e), Some(t))
+                if t.is_live() && t.holder.as_deref() == Some(instance) && (t.reason.is_some() || !waiting) =>
+            {
+                if t.reason.as_deref().is_some_and(|reason| reason != "spawn_pending") {
+                    let why = crate::logs::failed_start(&e.error);
+                    let text = format_args!("cannot bring {} back: {why}", crate::logs::terminal(t));
+                    failing(&start_of(id), Level::Error, text);
+                }
                 self.spawn_failed(st, id);
                 Err(e)
             }

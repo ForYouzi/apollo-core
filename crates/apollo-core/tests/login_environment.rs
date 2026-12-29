@@ -119,7 +119,7 @@ fn a_machine_connection_keeps_remote_settings_and_loads_login_exports() {
         root = remote.root.display(),
         bin = remote.bin.parent().unwrap().display(),
     );
-    client.json(&["machine", "add", "--via", &via, "--name", "box", "--session", "test", "--temp"]);
+    client.json(&["machine", "add", "--via", &via, "--name", "box", "--session", "test", "--hidden"]);
     for args in [
         &["run", "--on", "box", "--", "/bin/bash", "-lc", "env"][..],
         &["run", "--on", "box", "--", "/usr/bin/env"],
@@ -288,7 +288,7 @@ fn systemd_autostart_overlays_login_exports_on_the_user_manager_environment() {
     s.json(&["ls"]);
     let pid = s.json(&["server", "status"])["pid"].as_i64().unwrap();
     let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap();
-    assert!(cgroup.contains("/apc-serve-"), "{cgroup}");
+    assert!(cgroup.contains("/apollo-core-serve-"), "{cgroup}");
     let out = s.apc(&["exec", "env"]);
     assert!(out.status.success(), "{out:?}");
     let env = String::from_utf8(out.stdout).unwrap();

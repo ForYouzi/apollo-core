@@ -1,19 +1,20 @@
 #!/bin/sh
-# Installs apollo-core (apc), or updates it:
+# Installs apollo-core, or updates it:
 #
 #   curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh
 #
-# Into ~/.local/bin/apc. One that is already there is swapped the planned way
-# (apc update --from): running terminals keep running. Another program of that
-# name is left alone. APC_VERSION=0.0.1 picks a version;
-# APC_RELEASES_URL points at another server (tests, mirrors).
+# Into ~/.local/bin/apollo-core, with apc beside it, a link to it. One that is
+# already there is swapped the planned way (apc update --from): running
+# terminals keep running. Another program called apollo-core stops this; one
+# called apc stays, and then only apollo-core is installed. APC_VERSION=0.0.1
+# picks a version; APC_RELEASES_URL points at another server (tests, mirrors).
 set -eu
 
 releases=https://github.com/ForYouzi/apollo-core/releases
 bin=${APC_INSTALL_DIR:-$HOME/.local/bin}
 
 say() { printf '%s\n' "$*"; }
-fail() { say "apc: $*" >&2; exit 1; }
+fail() { say "apollo-core: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "needs $1"; }
 need curl
 need tar
@@ -21,7 +22,7 @@ need tar
 case "$(uname -s)" in
   Linux) os=linux ;;
   Darwin) os=macos ;;
-  *) fail "apc runs on Linux and macOS for now" ;;
+  *) fail "it runs on Linux and macOS for now" ;;
 esac
 case "$(uname -m)" in
   x86_64 | amd64) arch=x86_64 ;;
@@ -56,66 +57,87 @@ want=$(printf '%s' "$entry" | sed -n 's/.*"sha256":"\([^"]*\)".*/\1/p')
 version=$(printf '%s' "$flat" | sed -n 's/^{"version":"\([^"]*\)".*/\1/p')
 [ -n "$url" ] && [ -n "$want" ] || fail "no build for $target in $manifest"
 
-curl -fsSL "$url" -o "$tmp/apc.tar.gz" || fail "download failed: $url"
-[ "$(sha256 "$tmp/apc.tar.gz")" = "$want" ] || fail "the download is damaged (checksum mismatch); try again"
-tar -xzf "$tmp/apc.tar.gz" -C "$tmp"
-core=$tmp/apc
+curl -fsSL "$url" -o "$tmp/core.tar.gz" || fail "download failed: $url"
+[ "$(sha256 "$tmp/core.tar.gz")" = "$want" ] || fail "the download is damaged (checksum mismatch); try again"
+tar -xzf "$tmp/core.tar.gz" -C "$tmp"
+# A version before 0.0.2 is only called apc.
+name=apollo-core
+[ -e "$tmp/$name" ] || name=apc
+core=$tmp/$name
 if ! "$core" --version >/dev/null 2>&1; then
   # A noexec mount under the temp dir fails the check with EACCES, which is
   # not "cannot run here": stage on the destination filesystem and re-check.
   mkdir -p "$bin"
   staged=$(mktemp "$bin/.apc.XXXXXX") || fail "cannot write to $bin"
   core=$staged
-  cp "$tmp/apc" "$core" && chmod 755 "$core" || fail "cannot stage apc in $bin"
-  "$core" --version >/dev/null 2>&1 || fail "the downloaded apc does not run on this machine"
+  cp "$tmp/$name" "$core" && chmod 755 "$core" || fail "cannot stage it in $bin"
+  "$core" --version >/dev/null 2>&1 || fail "the downloaded program does not run on this machine"
 fi
 mkdir -p "$bin"
-# Never over someone else's program of that name.
-if [ -e "$bin/apc" ] || [ -L "$bin/apc" ]; then
-  case "$("$bin/apc" --version 2>/dev/null)" in
-    "apollo-core "*) ;;
-    *) fail "$bin/apc is another program; move it, or set APC_INSTALL_DIR" ;;
-  esac
-fi
+# What is in the place of a name: nothing, one of ours, or another program,
+# which is never replaced. Our own link that leads nowhere is nothing.
+place() {
+  if [ -e "$bin/$1" ]; then
+    case "$("$bin/$1" --version 2>/dev/null)" in "apollo-core "*) echo ours ;; *) echo taken ;; esac
+  elif [ -L "$bin/$1" ]; then
+    case "$(readlink "$bin/$1")" in apollo-core | apc) echo free ;; *) echo taken ;; esac
+  else
+    echo free
+  fi
+}
+short=$(place apc)
+[ "$(place $name)" != taken ] || fail "$bin/$name is another program; move it, or set APC_INSTALL_DIR"
+installed=
+[ "$short" != ours ] || installed=$bin/apc
+[ "$(place apollo-core)" != ours ] || installed=$bin/apollo-core
 
 bundle=0
 if [ "$os" = macos ] && [ "$(id -u)" != 0 ]; then
   case "$bin" in "$HOME"/*) bundle=1 ;; esac
 fi
-if [ "$bundle" = 1 ] && [ -x "$tmp/Apollo Core.app/Contents/MacOS/apc" ]; then
+bundled="$tmp/Apollo Core.app/Contents/MacOS/$name"
+if [ "$bundle" = 1 ] && [ -x "$bundled" ]; then
   action=installed
-  [ ! -x "$bin/apc" ] || action=updated
-  bundled="$tmp/Apollo Core.app/Contents/MacOS/apc"
-  if [ "$action" = updated ]; then
-    installed=$("$bin/apc" --version) candidate=$("$bundled" --version)
-    awk -v old="$installed" -v new="$candidate" 'BEGIN {
+  if [ -n "$installed" ]; then
+    action=updated
+    was=$("$installed" --version) candidate=$("$bundled" --version)
+    awk -v old="$was" -v new="$candidate" 'BEGIN {
       sub(/^apollo-core /, "", old); sub(/^apollo-core /, "", new)
       split(old, a, /[.-]/); split(new, b, /[.-]/)
       for (i=1; i<=3; i++) { if (a[i]+0 > b[i]+0) exit 1; if (a[i]+0 < b[i]+0) exit 0 }
-    }' || fail "$candidate is older than $installed; use apc update --from with --force to downgrade"
+    }' || fail "$candidate is older than $was; use apc update --from with --force to downgrade"
   fi
   # Signed ad hoc: the checksum above says the download is whole.
   /usr/bin/codesign --verify --strict -R '=identifier "io.github.foryouzi.apollo-core"' "$tmp/Apollo Core.app" || fail "the download's signature is damaged"
-  "$bundled" --apc-install-bundle "$bundled" "$bin/apc" || fail "installing Apollo Core.app failed"
+  "$bundled" --apc-install-bundle "$bundled" "$bin/$name" || fail "installing Apollo Core.app failed"
   # A fresh install must not start a core (especially not a system/root core).
   if [ "$action" = updated ]; then
-    "$bin/apc" server restart >/dev/null || fail "restarting the core failed"
+    "$bin/$name" server restart >/dev/null || fail "restarting the core failed"
   fi
-  say "apc $version $action as Apollo Core.app."
-elif [ -x "$bin/apc" ]; then
+  say "apollo-core $version $action as Apollo Core.app."
+elif [ -n "$installed" ]; then
   # Swapped the planned way, so its terminals keep running.
-  "$bin/apc" update --from "$core" >/dev/null || fail "updating $bin/apc failed (see above)"
-  say "apc updated to $version."
+  "$installed" update --from "$core" >/dev/null || fail "updating $installed failed (see above)"
+  say "apollo-core updated to $version."
 else
   [ -n "$staged" ] || staged=$(mktemp "$bin/.apc.XXXXXX") || fail "cannot write to $bin"
   [ "$core" = "$staged" ] || cp "$core" "$staged"
   chmod 755 "$staged"
-  mv -f "$staged" "$bin/apc"
-  say "apc $version installed into $bin/apc."
+  mv -f "$staged" "$bin/$name"
+  if [ "$name" = apollo-core ] && [ "$short" = free ]; then
+    ln -s apollo-core "$staged"
+    mv -f "$staged" "$bin/apc"
+  fi
+  say "apollo-core $version installed into $bin/$name."
+fi
+command=apc
+if [ "$short" = taken ]; then
+  command=apollo-core
+  say "$bin/apc is another program and stays: here the command is only apollo-core."
 fi
 
 case ":$PATH:" in
   *":$bin:"*) ;;
-  *) say "Add $bin to your PATH to use apc." ;;
+  *) say "Add $bin to your PATH to use it." ;;
 esac
-say "Agents: apc --skill. People: apc --help."
+say "Agents: $command --skill. People: $command --help."

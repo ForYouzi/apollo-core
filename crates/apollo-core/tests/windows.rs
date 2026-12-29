@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-const BIN: &str = env!("CARGO_BIN_EXE_apc");
+const BIN: &str = env!("CARGO_BIN_EXE_apollo-core");
 
 #[test]
 fn resume_helper_checks_the_account_profile_and_keeps_the_pane_environment() {
@@ -51,7 +51,7 @@ if ($request.method -ne 'hello') { exit 2 }
     assert_eq!(error["error"]["kind"], "probe", "{error}");
     assert_eq!(std::fs::read_to_string(s.root.join("via dir/console.txt")).unwrap(), "0");
     let line = std::fs::read_to_string(s.root.join("via dir/line.txt")).unwrap();
-    assert!(line.starts_with("sh -c 'p=$(command -v apc)") && line.ends_with("exec \"$p\" connect'"), "{line}");
+    assert!(line.starts_with("sh -c 'd=") && line.contains("exec \"$p\" connect"), "{line}");
 }
 
 static LIVE: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
@@ -259,8 +259,8 @@ if ($request.method -ne 'hello') { exit 2 }
     assert_eq!(std::fs::read_to_string(s.root.join("console-window.txt")).unwrap(), "0");
 }
 
-/// A release folder like the zip: apc.exe + conpty, the exe marked
-/// with `mark` at its end (a PE runs with bytes appended).
+/// A release folder like the zip: apollo-core.exe, a copy called apc.exe for v0.0.1, and conpty.
+/// The exe is marked with `mark` at its end (a PE runs with bytes appended).
 fn release(dir: &Path, mark: &str) -> PathBuf {
     let built = Path::new(BIN).parent().unwrap();
     for rel in [r"conpty\conpty.dll", r"conpty\x64\OpenConsole.exe"] {
@@ -269,17 +269,22 @@ fn release(dir: &Path, mark: &str) -> PathBuf {
     }
     let mut exe = std::fs::read(BIN).unwrap();
     exe.extend_from_slice(mark.as_bytes());
-    std::fs::write(dir.join("apc.exe"), exe).unwrap();
-    dir.join("apc.exe")
+    for name in ["apc.exe", "apollo-core.exe"] {
+        std::fs::write(dir.join(name), &exe).unwrap();
+    }
+    dir.join("apollo-core.exe")
 }
 
 fn marked(file: &Path, mark: &str) -> bool {
     std::fs::read(file).unwrap().ends_with(mark.as_bytes())
 }
 
-/// An installed apc.
+/// An installed core: both names are one file.
 fn installed(s: &Session) -> PathBuf {
-    release(&s.root.join("inst"), "old-build")
+    let exe = release(&s.root.join("inst"), "old-build");
+    std::fs::remove_file(exe.with_file_name("apc.exe")).unwrap();
+    std::fs::hard_link(&exe, exe.with_file_name("apc.exe")).unwrap();
+    exe
 }
 
 fn apc_at(s: &Session, exe: &Path, args: &[&str]) -> std::process::Output {
@@ -298,45 +303,25 @@ fn update_swaps_the_whole_release_while_its_terminals_run() {
     for f in &theirs {
         std::fs::write(f, "keep").unwrap();
     }
-    let leftover = s.root.join(r"inst\apc.exe.old-123-0123456789abcdef0123456789abcdef");
-    std::fs::write(&leftover, "old").unwrap();
-    let new = release(&s.root.join("new"), "new-build");
-    let out = apc_at(&s, &exe, &["update", "--from", new.to_str().unwrap()]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let leftovers = ["apc", "apollo-core"]
+        .map(|name| s.root.join(format!(r"inst\{name}.exe.old-123-0123456789abcdef0123456789abcdef")));
+    for f in &leftovers {
+        std::fs::write(f, "old").unwrap();
+    }
+    // By either name, from either name in the release.
+    for (called, from, mark) in
+        [("apc.exe", "apollo-core.exe", "new-build"), ("apollo-core.exe", "apc.exe", "3rd-build")]
+    {
+        let new = release(&s.root.join(mark), mark).with_file_name(from);
+        let out = apc_at(&s, &exe.with_file_name(called), &["update", "--from", new.to_str().unwrap()]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let updated: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(updated["path"].as_str().unwrap().ends_with("apollo-core.exe"), "{updated}");
+        names::both_names(exe.parent().unwrap(), mark);
+        assert_eq!(s.json(&["get", &t])["state"], "live", "its terminal kept running");
+    }
     assert!(theirs.iter().all(|f| f.is_file()), "update deleted a file that isn't apc's");
-    assert!(!leftover.exists(), "an old update's leftover stays");
-    assert!(marked(&exe, "new-build"), "apc.exe swapped");
-    assert_eq!(s.json(&["get", &t])["state"], "live", "its terminal kept running");
-}
-
-#[test]
-fn the_installer_leaves_another_program_called_apc_alone() {
-    let s = Session::new();
-    let release = release(&s.root.join("release"), "new");
-    let zip = s.root.join("apc.zip");
-    let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\tar.exe");
-    let mut pack = Command::new(&tar);
-    pack.args(["-a", "-cf"]).arg(&zip).arg("-C").arg(release.parent().unwrap()).args(["apc.exe", "conpty"]);
-    assert!(pack.status().unwrap().success());
-    // It answers `--version` with something else, and exits with 0.
-    let dir = s.root.join("theirs");
-    std::fs::create_dir(&dir).unwrap();
-    let other = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\hostname.exe");
-    std::fs::copy(&other, dir.join("apc.exe")).unwrap();
-    // The installer removes itself and the zip when done: a copy.
-    let script = s.root.join("install.ps1");
-    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../../distribution/install.ps1"), &script).unwrap();
-    let out = cmd_at(Path::new("powershell.exe"), &s.name, &s.root)
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(&script)
-        .arg(&zip)
-        .env("APC_INSTALL_DIR", &dir)
-        .output()
-        .unwrap();
-    assert!(!out.status.success(), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("another"), "{out:?}");
-    assert_eq!(std::fs::read(dir.join("apc.exe")).unwrap(), std::fs::read(other).unwrap());
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing added");
+    assert!(leftovers.iter().all(|f| !f.exists()), "an old update's leftover stays");
 }
 
 #[test]
@@ -351,7 +336,7 @@ fn an_update_that_cannot_finish_puts_everything_back() {
     let out = apc_at(&s, &exe, &["update", "--from", new.to_str().unwrap()]);
     drop(held);
     assert!(!out.status.success(), "the update should have failed");
-    assert!(marked(&exe, "old-build"), "apc.exe back");
+    names::both_names(exe.parent().unwrap(), "old-build");
     assert!(s.root.join(r"inst\conpty\conpty.dll").is_file());
     assert!(apc_at(&s, &exe, &["--version"]).status.success(), "apc still runs");
 }
@@ -389,18 +374,17 @@ fn the_exe_needs_no_visual_cpp_runtime_installed() {
     // Imported DLL names sit in the exe as plain text.
     let exe = String::from_utf8_lossy(&std::fs::read(BIN).unwrap()).to_ascii_lowercase();
     for dll in ["vcruntime140", "msvcp140", "api-ms-win-crt-"] {
-        assert!(!exe.contains(dll), "apc.exe imports {dll}: a clean Windows can't run it");
+        assert!(!exe.contains(dll), "apollo-core.exe imports {dll}: a clean Windows can't run it");
     }
 }
 
-#[test]
-fn only_this_account_may_open_the_cores_pipe() {
-    let s = Session::new();
-    s.out(&["server", "start"]);
+/// Who may open the core's pipe, as Windows says it.
+fn pipe_access(s: &Session) -> String {
     let user: String = std::env::var("USERNAME").unwrap().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     let pipe = format!(r"\\.\pipe\apollo-core-{user}-{}.sock", s.name);
     // From Windows itself: Get-Acl sometimes answers for the pipe root instead.
-    let sddl = unsafe {
+    unsafe {
+        use windows_sys::Win32::Foundation::LocalFree;
         use windows_sys::Win32::Security::Authorization::*;
         use windows_sys::Win32::Security::*;
         let name: Vec<u16> = pipe.encode_utf16().chain(Some(0)).collect();
@@ -428,8 +412,19 @@ fn only_this_account_may_open_the_cores_pipe() {
             ),
             0
         );
-        String::from_utf16_lossy(std::slice::from_raw_parts(text, (0..).take_while(|&i| *text.add(i) != 0).count()))
-    };
+        let length = (0..).take_while(|&i| *text.add(i) != 0).count();
+        let access = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+        LocalFree(text.cast());
+        LocalFree(sd);
+        access
+    }
+}
+
+#[test]
+fn only_this_account_may_open_the_cores_pipe() {
+    let s = Session::new();
+    s.out(&["server", "start"]);
+    let sddl = pipe_access(&s);
     // SYSTEM and exactly one account: this one (a SID, or an alias such as
     // LA when running as the built-in Administrator, as CI does).
     let account = sddl
@@ -535,14 +530,25 @@ fn server_ls_finds_a_running_core_on_a_pipe_of_its_own() {
     };
     let started = ask(&s.name, true, &["server", "start"]);
     let listed = ask("elsewhere", false, &["--json", "server", "ls"]);
+    let running = ask("elsewhere", false, &["server", "rm", &s.name]);
     ask(&s.name, true, &["server", "stop"]);
+    let stopped = ask("elsewhere", false, &["--json", "server", "ls"]);
+    let removed = ask("elsewhere", false, &["server", "rm", &s.name]);
+    let left = ask("elsewhere", false, &["--json", "server", "ls"]);
     let started: Value = serde_json::from_slice(&started.stdout).unwrap_or_else(|e| panic!("{e}: {started:?}"));
     let listed: Value = serde_json::from_slice(&listed.stdout).unwrap_or_else(|e| panic!("{e}: {listed:?}"));
     assert_eq!(
         listed,
-        json!({"sessions": [{"session": s.name, "running": true, "socket": pipe, "pid": started["pid"],
-            "version": started["version"], "terminals": 0}]})
+        json!({"sessions": [{"session": s.name, "running": true, "state": "running", "socket": pipe,
+            "pid": started["pid"], "version": started["version"], "terminals": 0}]})
     );
+    // And it can be removed, but only once it has stopped.
+    assert!(String::from_utf8_lossy(&running.stderr).contains("is running"), "{running:?}");
+    let stopped: Value = serde_json::from_slice(&stopped.stdout).unwrap_or_else(|e| panic!("{e}: {stopped:?}"));
+    assert_eq!(stopped["sessions"][0]["state"], "stopped", "{stopped}");
+    assert!(removed.status.success(), "{removed:?}");
+    let left: Value = serde_json::from_slice(&left.stdout).unwrap_or_else(|e| panic!("{e}: {left:?}"));
+    assert_eq!(left, json!({"sessions": []}));
 }
 
 #[test]
@@ -786,8 +792,21 @@ fn interrupt_is_ctrl_c_the_program_takes() {
     wait_until("ping stopped", || s.json(&["get", &t])["state"] == "finished");
 }
 
+#[path = "windows/names.rs"]
+mod names;
+#[path = "windows/start.rs"]
+mod start;
+
 #[path = "windows/restart.rs"]
 mod restart;
+#[path = "windows/state.rs"]
+mod state;
+
+#[path = "windows/recover.rs"]
+mod recover;
+
+#[path = "windows/elevated.rs"]
+mod elevated;
 
 #[test]
 fn what_a_shell_runs_is_in_front_until_it_ends() {

@@ -48,6 +48,10 @@ case "$1" in
             report clear=1
             touch "$RESUME_CLEARED"
         fi
+        if [ "$1" = clear-when-asked ]; then
+            trap 'report clear=1; touch "$RESUME_CLEARED"; exit 0' HUP
+            while :; do sleep 0.03; done
+        fi
         if [ "$1" = survive ]; then
             exec env -u APC_SCOPE sh -c 'trap "" HUP; touch "$RESUME_TRIGGER"; while [ ! -f "$RESUME_CLEARED" ]; do sleep 0.03; done' </dev/null >/dev/null 2>&1
         fi
@@ -226,7 +230,7 @@ fn a_shared_state_directory_disables_resume_without_changing_its_mode() {
         assert!(f.reg_record(&t)["resume"].is_null());
     }
     let log = fs::read_to_string(state.join("core.log")).unwrap();
-    assert_eq!(log.matches("OSC 7577 resume disabled").count(), 1, "{log}");
+    assert_eq!(log.matches("not resumed (OSC 7577)").count(), 1, "{log}");
 }
 
 #[test]
@@ -294,6 +298,30 @@ fn a_first_process_resume_survives_shutdown_signals_only() {
             });
         }
     });
+}
+
+#[test]
+fn parking_and_a_stop_keep_the_command_of_a_manual_program_that_clears_it_when_it_is_asked_to_end() {
+    if !can_resume() {
+        return;
+    }
+    for stop in [false, true] {
+        let f = Fixture::new(bash());
+        let s = &f.session;
+        let t = f.start("clear-when-asked", true);
+        wait_until("saved command", || f.has_word(&t));
+        s.json(&["keep", &t, "--recovery", "manual"]);
+        if stop {
+            s.json(&["server", "stop"]);
+            s.json(&["server", "start"]);
+        } else {
+            let parked = s.connect().call(1, "terminal.park", json!({"terminals": [t]}));
+            assert_eq!(parked["result"]["terminals"][0]["waiting"], true, "{parked}");
+        }
+        assert!(s.root.join("cleared").exists());
+        assert_eq!(s.json(&["recover", &t])["waiting"], false);
+        f.verify_resume(&t);
+    }
 }
 
 #[test]
@@ -498,6 +526,27 @@ fn a_command_set_for_a_process_is_forgotten_once_that_process_ended() {
 }
 
 #[test]
+fn a_suspended_owner_keeps_its_command() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let s = &f.session;
+    s.json(&["server", "start"]);
+    let t = run(s, &["--keep", "--cwd", s.root.to_str().unwrap(), "--", "/bin/sh", "-i"]);
+    s.json(&["send", &t, &format!("{} normal", f.reporter.display())]);
+    wait_until("the report", || text(s, &t).contains("REPORT_WRITTEN") && f.has_word(&t));
+    wait_until("core saw it in front", || f.reg_record(&t)["front"].is_i64());
+    s.json(&["keys", &t, "ctrl+z"]);
+    wait_until("suspended", || get(s, &t)["suspended"] == true);
+    std::thread::sleep(std::time::Duration::from_millis(2500)); // longer than the grace of one that ended
+    assert!(f.has_word(&t));
+    f.holder_loss(&t);
+    f.verify_resume(&t);
+    assert_eq!(get(s, &t)["suspended"], false);
+}
+
+#[test]
 fn a_command_that_osc_7577_would_not_take_is_refused() {
     if !can_resume() {
         return;
@@ -563,7 +612,7 @@ fn a_command_set_by_api_waits_out_a_shell_that_cannot_start() {
     fs::write(&config, "shell = ['/nonexistent/bash']\n").unwrap();
     let holder = s.json(&["server", "status"])["holder"]["pid"].as_i64().unwrap();
     assert_eq!(unsafe { libc::kill(holder as i32, libc::SIGKILL) }, 0);
-    let log = f.state().join("holder.log");
+    let log = f.state().join("core.log");
     wait_until("a failed try", || {
         f.reg_record(&t)["restart_delay_ms"] == 3000
             || fs::read_to_string(&log).is_ok_and(|l| l.contains("nonexistent"))

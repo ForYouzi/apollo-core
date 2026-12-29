@@ -283,7 +283,7 @@ pub(super) async fn terminal_put_abort(core: Ctx<'_>, p: PutTransferParams) -> R
     if early > put::MAX_EARLY_ABORTS {
         c.gone.store(true, std::sync::atomic::Ordering::SeqCst);
         c.end.notify_one();
-        let _ = writeln!(std::io::stderr(), "core: a connection aborted too many puts it never began: disconnected");
+        crate::logs::debug!("a client aborted too many files it never began to send: disconnected");
         return Err(RpcError::new("unavailable", "too many aborts of puts never begun: disconnected", ""));
     }
     Ok(Empty {})

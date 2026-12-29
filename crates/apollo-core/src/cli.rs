@@ -1,8 +1,8 @@
-//! `apc`: one API call per command. Tables for people, JSON when piped or `--json`.
+//! The command: one API call each. Tables for people, JSON when piped or `--json`.
 
 use crate::api::{
     AttachParams, Emit, ExecParams, InterruptParams, KeysParams, LabelParams, ListParams, PutParams, ReadFormat,
-    ReadParams, ReportParams, RunParams, SendParams, SubscribeParams, TerminalParams, WaitParams,
+    ReadParams, ReadScroll, ReportParams, RunParams, SendParams, SubscribeParams, TerminalParams, WaitParams,
 };
 use crate::client;
 use crate::paths::Paths;
@@ -29,12 +29,7 @@ use server::*;
 use update::*;
 
 #[derive(Parser)]
-#[command(
-    name = "apc",
-    display_name = "apollo-core",
-    version,
-    about = "apollo-core: a terminal runtime for coding agents"
-)]
+#[command(name = "apollo-core", version, about = "apollo-core: a terminal runtime for coding agents")]
 struct Cli {
     /// JSON output even in a terminal.
     #[arg(long, global = true)]
@@ -67,6 +62,8 @@ enum Cmd {
     Label(LabelParams),
     /// Keep a live terminal after loss (--off disables).
     Keep(crate::api::KeepParams),
+    /// Start a terminal that waits for it: lost with --recovery manual, or parked by an app.
+    Recover(crate::api::RecoverParams),
     /// Paste text into a terminal and press Enter (waits for a person's unfinished draft).
     Send(SendParams),
     /// Wait for your children (--children any) or one terminal; a message to you also ends it.
@@ -167,7 +164,10 @@ enum Cmd {
         session: Option<String>,
     },
     #[command(hide = true)]
-    Serve,
+    Serve {
+        #[arg(long)]
+        allow_unelevated_clients: bool,
+    },
     #[command(hide = true)]
     Hold {
         #[arg(long)]
@@ -177,14 +177,14 @@ enum Cmd {
 
 const HELP: &str = include_str!("help.txt");
 const SKILL: &str = include_str!("SKILL.md");
-/// Every command a person or agent can type (for checking the help names them all).
-pub fn command_names() -> Vec<String> {
-    use clap::CommandFactory;
-    Cli::command()
-        .get_subcommands()
-        .filter(|c| !c.is_hide_set() && c.get_name() != "help")
-        .map(|c| c.get_name().to_string())
-        .collect()
+
+/// The help, with the name it was called by in its usage lines.
+fn help() -> String {
+    let called = std::path::PathBuf::from(std::env::args_os().next().unwrap_or_default());
+    let called = called.file_stem().unwrap_or_default().to_string_lossy();
+    let start = |name: &str| (format!("Usage: {name} "), format!("       {name:<17} "));
+    let ((usage, bare), (called, called_bare)) = (start("apc"), start(&called));
+    HELP.replacen(&usage, &called, 1).replacen(&bare, &called_bare, 1)
 }
 
 pub fn main() -> i32 {
@@ -196,7 +196,7 @@ pub fn main() -> i32 {
     let args: Vec<_> = if daemon { vec!["serve".into()] } else { std::env::args_os().skip(1).collect() };
     match args.iter().map(|a| a.to_str()).collect::<Vec<_>>().as_slice() {
         [Some("--help" | "-h" | "help")] => {
-            print!("{HELP}");
+            print!("{}", help());
             return 0;
         }
         [Some("--skill")] => {
@@ -272,10 +272,13 @@ fn print(out: &Out, json: bool) {
 }
 
 fn fail(err: &RpcError, json: bool) -> i32 {
-    if err.kind == "cancelled" && err.message.is_empty() {
+    if crate::logs::is_ours() && err.kind != "usage" {
+        crate::logs::error!("ended: {}", err.message);
+    } else if err.kind == "cancelled" && err.message.is_empty() {
         // Esc in the picker: nothing to report.
     } else if json {
-        let body = json!({"error": {"kind": err.kind, "message": err.message, "hint": err.hint}});
+        let mut body = json!({"error": err.to_json()["data"]});
+        body["error"]["message"] = err.message.clone().into();
         eprintln!("{body}");
     } else {
         eprintln!("error: {}", err.message);
@@ -293,6 +296,18 @@ fn interactive(json: bool) -> bool {
 fn call(paths: &Paths, method: &str, params: Value) -> Result<Value, RpcError> {
     let stream = client::connect_or_start(paths)?;
     client::call(&stream, method, params).map_err(|e| client::explain_closed(paths, e))
+}
+
+/// A call with something a core of v0.0.1 would leave out without a word: that one isn't asked.
+fn call_with_recovery(paths: &Paths, method: &str, params: Value) -> Result<Value, RpcError> {
+    let stream = client::connect_or_start(paths)?;
+    let ask =
+        |method: &str, params| client::call(&stream, method, params).map_err(|e| client::explain_closed(paths, e));
+    if !ask("hello", json!({}))?["features"].as_array().is_some_and(|all| all.contains(&json!("recovery"))) {
+        let message = "the running core is older than this apc and doesn't know recovery by hand";
+        return Err(RpcError::new("needs_update", message, "apc server restart; terminals keep running"));
+    }
+    ask(method, params)
 }
 
 /// The given target, else a picker in a terminal, else an error naming the
@@ -388,8 +403,11 @@ fn bare(paths: &Paths, json: bool) -> Result<Option<Out>, RpcError> {
 /// `json`: print JSON (asked, or piped). `asked`: `--json` itself, not a
 /// program's argument that happens to read `--json`.
 fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcError> {
-    if matches!(cmd, Some(Cmd::Server { action: ServerCmd::Ls })) {
-        return Ok(Some(sessions()?)); // even where this shell's own session could not be
+    // These two even where this shell's own session could not be.
+    match &cmd {
+        Some(Cmd::Server { action: ServerCmd::Ls }) => return Ok(Some(sessions()?)),
+        Some(Cmd::Server { action: ServerCmd::Rm { session, force } }) => return Ok(Some(remove(session, *force)?)),
+        _ => {}
     }
     let paths = Paths::from_env()?;
     let Some(cmd) = cmd else {
@@ -408,7 +426,10 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
         }
         Cmd::Join(args) => join(&paths, args)?,
         Cmd::Network { action } => network(&paths, action, call)?,
-        Cmd::Serve => {
+        Cmd::Serve { allow_unelevated_clients } => {
+            if allow_unelevated_clients {
+                crate::platform::allow_unelevated_clients()?;
+            }
             // Serving starts single-threaded. Never pass this core's parent pane token on.
             unsafe { std::env::remove_var(crate::resume::TOKEN) };
             crate::platform::prepare_core();
@@ -470,7 +491,10 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                 (p.line, p.argv) = (Some(line), Vec::new());
             }
             p.wait = !p.bg;
-            let r = call("terminal.run", to(&p))?;
+            let r = match p.recovery {
+                Some(_) => call_with_recovery(&paths, "terminal.run", to(&p))?,
+                None => call("terminal.run", to(&p))?,
+            };
             if p.wait && !asked {
                 return ran(&r);
             }
@@ -532,8 +556,23 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             let human = format!("removed {}", r["removed"].as_str().unwrap_or("?"));
             Out { json: r, human }
         }
-        Cmd::Keep(p) => {
-            let r = call("terminal.keep", to(&p))?;
+        Cmd::Keep(mut p) => {
+            p.keep = Some(!p.off);
+            let r = match p.recovery {
+                Some(_) => call_with_recovery(&paths, "terminal.keep", to(&p))?,
+                None => call("terminal.keep", to(&p))?,
+            };
+            let human = describe(&r);
+            Out { json: r, human }
+        }
+        Cmd::Recover(mut p) => {
+            if !p.terminal.contains('/') {
+                p.cwd = p.cwd.and_then(|cwd| from_here(Some(cwd)));
+            }
+            if let Some(line) = shell_line(&p.argv) {
+                (p.line, p.argv) = (Some(line), Vec::new());
+            }
+            let r = call("terminal.recover", to(&p))?;
             let human = describe(&r);
             Out { json: r, human }
         }
@@ -561,6 +600,19 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             if p.ansi {
                 p.format = ReadFormat::Ansi;
             }
+            // An older core would ignore these, and scroll all the same.
+            let stream = client::connect_or_start(&paths)?;
+            let call =
+                |method, params| client::call(&stream, method, params).map_err(|e| client::explain_closed(&paths, e));
+            if (p.rows || p.scroll != ReadScroll::Auto)
+                && !call("hello", json!({}))?["features"].as_array().is_some_and(|f| f.contains(&json!("read_modes")))
+            {
+                return Err(RpcError::new(
+                    "needs_update",
+                    "the core that runs here is older: it can't read rows, nor leave a program unscrolled",
+                    "apc server restart (programs keep running), or read without --rows and --scroll",
+                ));
+            }
             let r = call("terminal.read", to(&p))?;
             let mut human = r["text"].as_str().unwrap_or_default().to_string();
             if r["why"] == "working" {
@@ -569,6 +621,10 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                 human.push_str(&format!(
                     "\n[apc] only its screen: it is {state}; history is not scrolled in this state"
                 ));
+            } else if r["why"] == "no_status" {
+                human.push_str("\n[apc] only its screen: it reports no status, so nobody knows whether it is idle");
+            } else if r["why"] == "changed" {
+                human.push_str("\n[apc] only its screen: it did something while its history was read; read again");
             } else if r["why"] == "gap" {
                 human.push_str(
                     "\n[apc] incomplete: it scrolled past blank rows (like a picture); rows there may be missing",
@@ -602,8 +658,8 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             let human = r["path"].as_str().unwrap_or_default().to_string();
             Out { json: r, human }
         }
-        Cmd::Stream { on, cwd, argv } => streams::run(streams::command(paths, on, cwd, argv)),
-        Cmd::Forward { machine, ports } => streams::run(streams::forward(paths, machine, ports)),
+        Cmd::Stream { on, cwd, argv } => streams::run(asked, streams::command(paths, on, cwd, argv)),
+        Cmd::Forward { machine, ports } => streams::run(asked, streams::forward(paths, machine, ports)),
         Cmd::Exec(mut p) => {
             if p.on.is_none() {
                 p.cwd = from_here(p.cwd);
@@ -666,28 +722,39 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             let human = serde_json::to_string_pretty(&r).unwrap_or_default();
             Out { json: r, human }
         }
-        Cmd::Server { action: action @ (ServerCmd::Start | ServerCmd::Status | ServerCmd::Restart { .. }) } => {
-            if let ServerCmd::Restart { fresh } = action {
-                restart(&paths, fresh)?;
-            }
+        Cmd::Server { action: action @ (ServerCmd::Start { .. } | ServerCmd::Status | ServerCmd::Restart { .. }) } => {
+            let restarted = if let ServerCmd::Restart { fresh } = action { restart(&paths, fresh)? } else { false };
             let stream = match action {
-                ServerCmd::Start | ServerCmd::Restart { fresh: true } => client::connect_or_start_explicit(&paths)?,
+                ServerCmd::Start { allow_unelevated_clients } => start(&paths, allow_unelevated_clients)?,
+                ServerCmd::Restart { fresh: true } => client::connect_or_start_explicit(&paths, false)?,
                 ServerCmd::Status if !crate::platform::status_may_start_core() => client::require_existing(&paths)?,
+                _ if restarted => client::connect_restarted(&paths)?,
                 _ => client::connect_or_start(&paths)?,
             };
             let r = client::call(&stream, "server.status", json!({})).map_err(|e| client::explain_closed(&paths, e))?;
             let id = r["core"]["id"].as_str().unwrap_or("?");
-            let human = format!(
+            let mut human = format!(
                 "core {} ({}) running, pid {}, up {}s",
                 r["core"]["name"].as_str().unwrap_or("?"),
                 id.get(..8).unwrap_or(id),
                 r["pid"],
                 r["uptime_ms"].as_u64().unwrap_or(0) / 1000
             );
+            if r["unelevated_clients"] == true {
+                let warning = "every program of this account has the rights of this elevated core";
+                human.push_str(&format!("\n{warning}"));
+                // Also where nobody sees the text: a script, or SSH without a terminal.
+                if json && matches!(action, ServerCmd::Start { .. }) {
+                    eprintln!("apc: {warning}");
+                }
+            }
+            if let Some(why) = r["documents_why"].as_str() {
+                human.push_str(&format!("\ndocuments {}: {why}", r["documents"].as_str().unwrap_or("?")));
+            }
             Out { json: r, human }
         }
         Cmd::Server { action: ServerCmd::Stop } => stop(&paths)?,
-        Cmd::Server { action: ServerCmd::Ls } => unreachable!("done above"),
+        Cmd::Server { action: ServerCmd::Ls | ServerCmd::Rm { .. } } => unreachable!("done above"),
         Cmd::Update { from: None, version, force } => {
             let this = format!("apollo-core {}", env!("CARGO_PKG_VERSION"));
             if let Some(v) = &version
@@ -780,13 +847,14 @@ fn caller() -> String {
 fn follow_events(paths: &Paths, params: Value, json: bool) -> Result<(), RpcError> {
     use std::io::BufRead;
     let stream = client::connect_or_start(paths)?;
-    let snapshot = client::call(&stream, "events.subscribe", params)?;
+    let mut stream = std::io::BufReader::new(&stream);
+    let snapshot = client::call_on(&mut stream, "events.subscribe", params)?;
     if json {
         println!("{snapshot}");
     } else {
-        println!("{}", table(&json!({"terminals": snapshot["terminals"]})));
+        println!("{}", table(&json!({"terminals": snapshot["terminals"], "machines": snapshot["machines"]})));
     }
-    for line in std::io::BufReader::new(&stream).lines() {
+    for line in stream.lines() {
         let Ok(line) = line else { break };
         if json {
             println!("{line}");
@@ -802,6 +870,12 @@ fn follow_events(paths: &Paths, params: Value, json: bool) -> Result<(), RpcErro
             }
             Some("event") if p["type"] == "topic" => {
                 println!("{}  topic  {}", p["data"]["topic"].as_str().unwrap_or("?"), p["data"]["data"]);
+            }
+            Some("event") if p["type"] == "machine" => {
+                let (name, m) = (p["data"]["name"].as_str().unwrap_or("?"), &p["data"]);
+                let now = if m["removed"] == true { "removed".into() } else { line_state(m) };
+                let updating = updating(m).map(|step| format!(", {step}")).unwrap_or_default();
+                println!("{name}  machine  {now}{updating}");
             }
             Some("event") => println!(
                 "{:<6} {:<10} {}",
@@ -921,75 +995,6 @@ fn pump(from: &mut impl Read, to: &mut impl std::io::Write) {
         }
     }
 }
-
-/// Which API method each command calls. Methods missing here are API-only.
-pub const COMMANDS: &[(&str, &str)] = &[
-    ("run", "terminal.run"),
-    ("ls", "terminal.list"),
-    ("get", "terminal.get"),
-    ("ps", "terminal.processes"),
-    ("kill", "terminal.kill"),
-    ("rm", "terminal.rm"),
-    ("label", "terminal.label"),
-    ("keep", "terminal.keep"),
-    ("send", "terminal.send"),
-    ("wait", "terminal.wait"),
-    ("keys", "terminal.keys"),
-    ("interrupt", "terminal.interrupt"),
-    ("report", "terminal.report"),
-    ("attach", "terminal.attach"),
-    ("read", "terminal.read"),
-    ("clear", "terminal.clear"),
-    ("put", "terminal.put"),
-    ("exec", "machine.exec"),
-    ("stream", "stream.open"),
-    ("forward", "stream.check"),
-    ("forward", "stream.open"),
-    ("file read", "file.read"),
-    ("file write", "file.write"),
-    ("file edit", "file.edit"),
-    ("events", "events.subscribe"),
-    ("emit", "events.emit"),
-    ("templates", "templates.list"),
-    ("schema", "rpc.discover"),
-    ("server start", "server.status"),
-    ("server status", "server.status"),
-    ("server ls", "server.status"),
-    ("server stop", "server.stop"),
-    ("server restart", "server.restart"),
-    ("invite", "network.invite.create"),
-    ("invite", "network.invite.list"),
-    ("invite", "network.invite.cancel"),
-    ("network login start", "network.login.start"),
-    ("network login wait", "network.login.wait"),
-    ("network login cancel", "network.login.cancel"),
-    ("network status", "network.status"),
-    ("network leave", "network.leave"),
-    ("network relays", "network.relays"),
-    ("machine add", "machine.add"),
-    ("machine ls", "machine.list"),
-    ("machine login", "machine.connect"),
-    ("machine rename", "machine.rename"),
-    ("machine rm", "machine.rm"),
-    ("machine access", "machine.access"),
-    ("machine block", "machine.block"),
-];
-/// Methods without a command: handshake, exact input (a person has send and
-/// keys), opaque document storage, what a client has recovery start, and the
-/// pieces of a put between cores.
-pub const API_ONLY: &[&str] = &[
-    "hello",
-    "terminal.write",
-    "doc.get",
-    "doc.set",
-    "doc.list",
-    "terminal.resume",
-    "ssh_agent.register",
-    "terminal.put_begin",
-    "terminal.put_chunk",
-    "terminal.put_finish",
-    "terminal.put_abort",
-];
 
 #[cfg(test)]
 mod tests;

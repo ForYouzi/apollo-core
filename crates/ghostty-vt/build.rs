@@ -108,6 +108,8 @@ fn patched_source(src: &Path, out: &Path) -> PathBuf {
     for (patch, text) in [
         ("kitty-upload.patch", include_str!("kitty-upload.patch")),
         ("kitty-images.patch", include_str!("kitty-images.patch")),
+        ("progress-raw.patch", include_str!("progress-raw.patch")),
+        ("kitty-clipboard.patch", include_str!("kitty-clipboard.patch")),
     ] {
         println!("cargo:rerun-if-changed={patch}");
         fs::write(out.join(patch), text.replace("\r\n", "\n")).unwrap();

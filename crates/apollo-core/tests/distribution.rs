@@ -56,12 +56,11 @@ impl Releases {
         r.url = format!("http://127.0.0.1:{}", port.unwrap());
         let dir = r.root.join("core").join(version);
         std::fs::create_dir_all(&dir).unwrap();
-        let bin_dir = Path::new(BIN).parent().unwrap();
         for t in targets {
             let tar = dir.join(format!("apollo-core-{t}.tar.gz"));
             if cfg!(target_os = "macos") && t.starts_with("macos-") {
                 let app = s.root.join("Apollo Core.app");
-                let standalone = s.root.join("apc");
+                let standalone = s.root.join("apollo-core");
                 std::fs::copy(BIN, &standalone).unwrap();
                 for (script, args) in [
                     ("mac-bundle", vec![PathBuf::from(BIN), app.clone()]),
@@ -80,9 +79,8 @@ impl Releases {
                 }
                 continue;
             }
-            assert!(
-                Command::new("tar").arg("-czf").arg(&tar).arg("-C").arg(bin_dir).arg("apc").status().unwrap().success()
-            );
+            let pack = format!("{ROOT}/../../scripts/package");
+            assert!(Command::new("sh").arg(pack).arg(BIN).arg(tar).status().unwrap().success());
         }
         let out = Command::new(format!("{ROOT}/../../scripts/manifest"))
             .arg(&dir)
@@ -113,6 +111,16 @@ fn here() -> String {
     format!("{}-{arch}", std::env::consts::OS)
 }
 
+/// Both are there, are one program, and `apollo-core` is it: a file, or a link into the macOS bundle.
+fn both_names(bin: &Path) {
+    let [name, short] = ["apollo-core", "apc"].map(|name| bin.join(name));
+    assert_eq!(name.canonicalize().unwrap(), short.canonicalize().unwrap());
+    assert_eq!(name.canonicalize().unwrap().file_name().unwrap(), "apollo-core");
+    assert!(short.is_symlink());
+    let names: Vec<_> = std::fs::read_dir(bin).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names.len(), 2, "nothing left: {names:?}");
+}
+
 #[test]
 fn the_install_script_installs_and_then_updates_without_stopping_anything() {
     let mut s = Session::new();
@@ -131,11 +139,20 @@ fn the_install_script_installs_and_then_updates_without_stopping_anything() {
         String::from_utf8(out.stdout).unwrap()
     };
     assert!(install(&s).contains("installed"));
-    assert!(bin.join("apc").is_file());
+    both_names(&bin);
     if cfg!(target_os = "macos") {
         let bundle = s.root.join(".local/share/apollo-core/active/Apollo Core.app");
         assert!(bundle.join("Contents/Info.plist").is_file());
-        assert_eq!(bin.join("apc").canonicalize().unwrap(), bundle.join("Contents/MacOS/apc").canonicalize().unwrap());
+        let program = bundle.join("Contents/MacOS/apollo-core").canonicalize().unwrap();
+        assert_eq!(bin.join("apc").canonicalize().unwrap(), program);
+    }
+    // Again, with a link gone: it comes back.
+    for name in ["apc", "apollo-core"] {
+        if name == "apc" || cfg!(target_os = "macos") {
+            std::fs::remove_file(bin.join(name)).unwrap();
+            assert!(install(&s).contains("updated"));
+            both_names(&bin);
+        }
     }
 
     s.bin = bin.join("apc");
@@ -164,7 +181,7 @@ fn the_install_script_installs_and_then_updates_without_stopping_anything() {
             .unwrap()
             .map(|e| e.unwrap().path())
             .filter(|slot| {
-                std::fs::metadata(slot.join("Apollo Core.app/Contents/MacOS/apc"))
+                std::fs::metadata(slot.join("Apollo Core.app/Contents/MacOS/apollo-core"))
                     .is_ok_and(|m| m.ino() == holder_inode)
             })
             .collect();
@@ -218,8 +235,8 @@ fn a_macos_system_install_uses_the_standalone_release() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
-    assert!(s.root.join("system-bin/apc").is_file());
-    assert!(!s.root.join("system-bin/apc").is_symlink());
+    both_names(&s.root.join("system-bin"));
+    assert!(!s.root.join("system-bin/apollo-core").is_symlink());
     assert!(!s.root.join(".local/share/apollo-core/current").exists());
 }
 
@@ -269,8 +286,7 @@ fn the_install_script_installs_when_the_temp_dir_cannot_execute() {
     assert!(out.status.success(), "{stdout}{stderr}");
     assert!(stdout.contains("installed"));
     assert!(stdout.contains("updated"));
-    assert!(bin.join("apc").is_file());
-    assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 1, "the stage is cleaned up");
+    both_names(&bin); // and the stage is cleaned up
 }
 
 #[cfg(target_os = "macos")]
@@ -318,7 +334,8 @@ fn machine_installs_keep_the_complete_bundle() {
         if !cross_arch {
             let bundled = remote.bin.canonicalize().unwrap();
             let before = std::fs::read(&bundled).unwrap();
-            local.bin = local.root.join("apc");
+            local.bin = local.root.join("apollo-core");
+            local.json(&["server", "restart"]); // core sends the build it runs
             let (_, error) = local.err(&["--json", "machine", "update", "bare"]);
             assert_eq!(error["error"]["kind"], "install_failed");
             assert!(error["error"]["message"].as_str().unwrap().contains("complete bundle"), "{error}");
@@ -334,7 +351,7 @@ fn machine_installs_keep_the_complete_bundle() {
 fn a_root_remote_gets_the_independently_signed_standalone_release() {
     use std::os::unix::fs::PermissionsExt;
     let mut remote = Session::new();
-    remote.bin = remote.root.join(".local/bin/apc");
+    remote.bin = remote.root.join(".local/bin/apollo-core");
     let tools = remote.root.join("fakebin");
     std::fs::create_dir(&tools).unwrap();
     std::fs::write(tools.join("id"), "#!/bin/sh\necho 0\n").unwrap();
@@ -452,27 +469,37 @@ fn a_bundle_installer_never_replaces_a_host_application() {
 }
 
 #[test]
-fn an_install_never_replaces_another_program_called_apc_or_other_files() {
+fn an_install_never_replaces_another_program_of_either_name_or_other_files() {
     use std::os::unix::fs::PermissionsExt;
-    let s = Session::new();
-    let r = Releases::new(&s, THIS, &[&here()]);
-    let bin = s.root.join("bin");
-    std::fs::create_dir_all(bin.join("apc.staged/keep")).unwrap();
     // Even one that says `apc 0.0.0`, as another tool of that name would.
-    for body in ["#!/bin/sh\nexit 0\n", "#!/bin/sh\necho apc 0.0.0\n"] {
-        std::fs::write(bin.join("apc"), body).unwrap();
-        std::fs::set_permissions(bin.join("apc"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let out = s
-            .program("sh")
-            .arg(format!("{ROOT}/../../distribution/install.sh"))
-            .env("PATH", "/usr/bin:/bin")
-            .env("APC_RELEASES_URL", &r.url)
-            .env("APC_INSTALL_DIR", &bin)
-            .output()
-            .unwrap();
-        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("another program"), "{out:?}");
-        assert_eq!(std::fs::read_to_string(bin.join("apc")).unwrap(), body);
-        assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 2, "nothing added or removed");
+    for (name, body) in
+        [("apollo-core", "#!/bin/sh\nexit 0\n"), ("apc", "#!/bin/sh\nexit 0\n"), ("apc", "#!/bin/sh\necho apc 0.0.0\n")]
+    {
+        let mut s = Session::new();
+        let r = Releases::new(&s, THIS, &[&here()]);
+        let bin = s.root.join("bin");
+        std::fs::create_dir_all(bin.join("apc.staged/keep")).unwrap();
+        std::fs::write(bin.join(name), body).unwrap();
+        std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        for again in [false, true] {
+            let mut cmd = s.program("sh");
+            cmd.arg(format!("{ROOT}/../../distribution/install.sh")).env("PATH", "/usr/bin:/bin");
+            let out = output(cmd.env("APC_RELEASES_URL", &r.url).env("APC_INSTALL_DIR", &bin)).unwrap();
+            assert_eq!(std::fs::read_to_string(bin.join(name)).unwrap(), body);
+            let (said, failed) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            if name == "apollo-core" {
+                assert!(!out.status.success() && failed.contains("another program"), "{out:?}");
+                assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 2, "nothing added or removed");
+                break;
+            }
+            // Then core is there by its own name, and one line says so.
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(said.lines().filter(|l| l.contains("another program")).count(), 1, "{said}");
+            assert!(said.contains(if again { "updated" } else { "installed" }), "{said}");
+            assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 3, "only apollo-core was added");
+            s.bin = bin.join("apollo-core");
+            assert_eq!(String::from_utf8_lossy(&s.apc(&["--version"]).stdout), format!("apollo-core {THIS}\n"));
+        }
     }
 }
 

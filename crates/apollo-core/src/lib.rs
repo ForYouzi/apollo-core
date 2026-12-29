@@ -4,6 +4,8 @@ pub mod attach;
 pub mod cli;
 pub mod client;
 pub mod config;
+pub mod documents;
+pub mod effects;
 pub mod events;
 pub mod exec;
 pub mod files;
@@ -15,12 +17,15 @@ pub mod input;
 mod kept;
 pub mod keys;
 pub mod locale;
+mod logs;
 pub mod machines;
+mod names;
 pub mod network;
 pub mod notes;
 pub mod paths;
 pub mod picker;
 pub mod platform;
+pub mod progress;
 pub mod put;
 pub mod relay;
 pub mod releases;
@@ -40,9 +45,8 @@ pub mod viewers;
 pub mod wait;
 pub mod wire;
 
-/// The folder tests put their scratch data in: `APC_TEST_TMPDIR` if set, else
-/// /var/tmp, whose short path keeps socket paths under the macOS limit.
+/// The folder tests put their scratch data in: its short path keeps socket paths under the macOS limit.
 #[cfg(test)]
 pub(crate) fn test_tmp() -> std::path::PathBuf {
-    std::env::var_os("APC_TEST_TMPDIR").map_or_else(|| "/var/tmp".into(), Into::into)
+    "/var/tmp".into()
 }

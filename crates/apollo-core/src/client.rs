@@ -14,16 +14,20 @@ static EXE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new()
 /// asking the OS again would name the deleted old binary.
 pub fn remember_exe() {
     if let Ok(exe) = std::env::current_exe() {
-        let _ = EXE.set(exe);
+        let _ = EXE.set(crate::names::own(exe));
     }
     build_id();
+}
+
+/// The file this process was started from, as it was called then: `apollo-core` also when by its link.
+pub(crate) fn exe() -> io::Result<std::path::PathBuf> {
+    EXE.get().cloned().map_or_else(std::env::current_exe, Ok).map(crate::names::present)
 }
 
 /// The package manager this apc came from, or "system package manager" as a
 /// compatibility marker when its folder isn't writable. None for a replaceable install.
 pub fn installed_by() -> Option<&'static str> {
-    let exe = EXE.get().cloned().or_else(|| std::env::current_exe().ok())?;
-    installed_by_path(&exe)
+    installed_by_path(&exe().ok()?)
 }
 
 pub(crate) fn installed_by_path(exe: &std::path::Path) -> Option<&'static str> {
@@ -56,13 +60,25 @@ pub fn build_id() -> String {
     BUILD
         .get_or_init(|| {
             #[cfg(target_os = "linux")]
-            if let Some(id) = running_build_id() {
+            if let Some(id) = file_build_id("/proc/self/exe".as_ref()) {
                 return format!("elf:{id}");
             }
-            let exe = EXE.get().cloned().or_else(|| std::env::current_exe().ok());
-            exe.and_then(|e| std::fs::metadata(e).ok()).map(|m| platform::file_identity(&m)).unwrap_or_default()
+            exe().ok().and_then(|exe| file_build(&exe)).unwrap_or_default()
         })
         .clone()
+}
+
+fn file_build(exe: &std::path::Path) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    if let Some(id) = file_build_id(exe) {
+        return Some(format!("elf:{id}"));
+    }
+    std::fs::metadata(exe).ok().map(|m| platform::file_identity(&m))
+}
+
+/// Whether our file is still the build this process runs: an update swaps it under a core.
+pub(crate) fn exe_unchanged() -> bool {
+    exe().ok().and_then(|exe| file_build(&exe)) == Some(build_id())
 }
 
 fn unavailable(message: String) -> RpcError {
@@ -75,14 +91,23 @@ pub fn connect_existing(paths: &Paths) -> Option<Stream> {
 
 /// Connects to this session's core, starting it if nobody is listening.
 pub fn connect_or_start(paths: &Paths) -> Result<Stream, RpcError> {
-    connect_starting(paths, false)
+    connect_starting(paths, false, false)
 }
 
-pub fn connect_or_start_explicit(paths: &Paths) -> Result<Stream, RpcError> {
-    connect_starting(paths, true)
+/// The next core after a restart. Where this process may not start one (over SSH), someone else can:
+/// the core that ended, or its holders.
+pub fn connect_restarted(paths: &Paths) -> Result<Stream, RpcError> {
+    match platform::may_autostart(false) {
+        Ok(()) => connect_or_start(paths),
+        Err(refused) => wait_for_socket(&paths.socket, "core").map_err(|_| refused),
+    }
 }
 
-fn connect_starting(paths: &Paths, explicit: bool) -> Result<Stream, RpcError> {
+pub fn connect_or_start_explicit(paths: &Paths, unelevated_clients: bool) -> Result<Stream, RpcError> {
+    connect_starting(paths, true, unelevated_clients)
+}
+
+fn connect_starting(paths: &Paths, explicit: bool, unelevated_clients: bool) -> Result<Stream, RpcError> {
     match platform::connect(&paths.socket) {
         Ok(stream) => return Ok(stream),
         Err(e) => {
@@ -95,17 +120,40 @@ fn connect_starting(paths: &Paths, explicit: bool) -> Result<Stream, RpcError> {
         return Err(err);
     }
     platform::may_autostart(explicit)?;
-    spawn_core(paths, explicit)
+    spawn_core(paths, explicit, unelevated_clients, None)
+}
+
+/// Whoever has it locked is the only one to start a core.
+fn start_lock(paths: &Paths) -> io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(paths.state.join("start.lock"))
+}
+
+/// For a core about to start the next one itself: from now on everyone else waits for that one.
+/// None if another start doesn't end.
+pub(crate) async fn hold_starts(paths: &Paths) -> Option<std::fs::File> {
+    let lock = start_lock(paths).ok()?;
+    let start = Instant::now();
+    while !platform::try_lock(&lock) {
+        if start.elapsed() > START_WAIT {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    Some(lock)
 }
 
 /// Serialize client and holder starts so login hooks run once per core.
-pub(crate) fn spawn_core(paths: &Paths, explicit: bool) -> Result<Stream, RpcError> {
+/// `held`: the start lock, by a caller that has it already.
+pub(crate) fn spawn_core(
+    paths: &Paths,
+    explicit: bool,
+    unelevated_clients: bool,
+    held: Option<std::fs::File>,
+) -> Result<Stream, RpcError> {
     paths.create_dirs().map_err(|e| unavailable(format!("cannot start core: {e}")))?;
-    let start_lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(paths.state.join("start.lock"))
+    let mut starting = held.is_some();
+    let start_lock = held
+        .map_or_else(|| start_lock(paths), Ok)
         .map_err(|e| unavailable(format!("cannot open core start lock: {e}")))?;
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -114,10 +162,11 @@ pub(crate) fn spawn_core(paths: &Paths, explicit: bool) -> Result<Stream, RpcErr
         .open(paths.state.join("core.lock"))
         .map_err(|e| unavailable(format!("cannot open core lock: {e}")))?;
     let start = Instant::now();
-    let mut starting = false;
     loop {
-        if let Ok(stream) = platform::connect(&paths.socket) {
-            return Ok(stream);
+        match platform::connect(&paths.socket) {
+            Ok(stream) => return Ok(stream),
+            // Someone started one that doesn't let us in.
+            Err(e) => platform::connect_error(&e, false).map_or(Ok(()), Err)?,
         }
         if !starting {
             starting = platform::try_lock(&start_lock);
@@ -136,7 +185,10 @@ pub(crate) fn spawn_core(paths: &Paths, explicit: bool) -> Result<Stream, RpcErr
         std::thread::sleep(Duration::from_millis(10));
     }
     drop(lock);
-    spawn_with_environment(paths, &["serve"], "core.log", explicit)
+    // Only ever an argument, from one elevated process to the next: normal programs can write to
+    // the state directory, so a file there must not turn it on.
+    let args: &[&str] = if unelevated_clients { &["serve", "--allow-unelevated-clients"] } else { &["serve"] };
+    spawn_with_environment(paths, args, crate::logs::CORE, explicit)
         .map_err(|e| unavailable(format!("cannot start core: {e}")))?;
     wait_for_socket(&paths.socket, "core").map_err(unavailable)
 }
@@ -173,10 +225,10 @@ fn listening_elsewhere(paths: &Paths) -> Option<RpcError> {
 }
 
 #[cfg(target_os = "linux")]
-fn running_build_id() -> Option<String> {
+fn file_build_id(exe: &std::path::Path) -> Option<String> {
     use std::io::Read;
     let mut head = Vec::new();
-    std::fs::File::open("/proc/self/exe").ok()?.take(64 << 10).read_to_end(&mut head).ok()?;
+    std::fs::File::open(exe).ok()?.take(64 << 10).read_to_end(&mut head).ok()?;
     elf_build_id(&head)
 }
 
@@ -231,7 +283,7 @@ pub fn spawn_detached(paths: &Paths, args: &[&str], log: &str) -> std::io::Resul
 fn spawn_with_environment(paths: &Paths, args: &[&str], log: &str, explicit: bool) -> std::io::Result<()> {
     paths.create_dirs()?;
     let log = paths.state.join(log);
-    let exe = EXE.get().cloned().map_or_else(std::env::current_exe, Ok)?;
+    let exe = exe()?;
     let core = args.first() == Some(&"serve");
     let exe = if core { platform::core_executable(&exe) } else { exe };
     let mut cmd = Command::new(exe);
@@ -240,6 +292,9 @@ fn spawn_with_environment(paths: &Paths, args: &[&str], log: &str, explicit: boo
     let clean = core
         && (crate::restart::apply_handoff(paths, &mut cmd)
             || platform::core_environment(&mut cmd, &paths.state, !explicit));
+    if core && crate::logs::core_failed_before() {
+        cmd.env(crate::logs::AGAIN, "1");
+    }
     cmd.args(args);
     spawn_service(cmd, &log, clean)
 }
@@ -320,11 +375,17 @@ pub fn explain_closed(paths: &Paths, err: RpcError) -> RpcError {
 
 /// One plain-mode call. Returns the result, the core's error, or `unavailable`.
 pub fn call(stream: &Stream, method: &str, params: Value) -> Result<Value, RpcError> {
+    call_on(&mut BufReader::new(stream), method, params)
+}
+
+/// `call` for whoever reads on after the reply: more can come with it.
+pub fn call_on(stream: &mut BufReader<&Stream>, method: &str, params: Value) -> Result<Value, RpcError> {
     let lost = |e: std::io::Error| unavailable(format!("lost the core: {e}"));
     let req = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-    (&*stream).write_all(format!("{req}\n").as_bytes()).map_err(lost)?;
+    let mut to: &Stream = stream.get_ref();
+    to.write_all(format!("{req}\n").as_bytes()).map_err(lost)?;
     let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line).map_err(lost)?;
+    stream.read_line(&mut line).map_err(lost)?;
     if line.is_empty() {
         return Err(unavailable(CLOSED.into()));
     }

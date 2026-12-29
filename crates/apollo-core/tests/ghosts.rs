@@ -181,7 +181,13 @@ else:
 #[test]
 fn detached_programs_survive_a_normal_exit() {
     let s = Session::new();
-    let script = format!("{} {} sleep 0.3", stubborn(&s, "same", false), stubborn(&s, "detached", true));
+    // Ends only once both ignore the hangup, however slow the machine is.
+    let script = format!(
+        "{} {} until [ -s {root}/same ] && [ -s {root}/detached ]; do sleep 0.05; done",
+        stubborn(&s, "same", false),
+        stubborn(&s, "detached", true),
+        root = s.root.display()
+    );
     let t = run(&s, &script);
     let pids = started(&s, &["same", "detached"]);
     let survivors = Survivors(pids);
@@ -277,18 +283,10 @@ fn a_lost_holder_takes_its_programs_with_it() {
     let pids = started(&s, &["leader", "detached"]);
     let holder = s.json(&["server", "status"])["holder"].clone();
     let pid = holder["pid"].as_i64().unwrap();
-    let instance = holder["instance"].as_str().unwrap();
     unsafe { libc::kill(pid as i32, libc::SIGKILL) };
     wait_until("holder lost", || s.json(&["get", &t])["reason"] == "holder_lost");
     let log = std::fs::read_to_string(s.root.join("state/apollo-core/test/core.log")).unwrap();
-    let prefix = format!("core: holder pid={pid} instance={instance}: ");
-    assert_eq!(
-        log.lines()
-            .filter(|line| line.starts_with(&prefix) && line.ends_with(", live terminals lost=1, unexpected"))
-            .count(),
-        1,
-        "{log}"
-    );
+    assert_eq!(log.matches(&format!("holder {pid} lost with 1 live terminal:")).count(), 1, "{log}");
     gone(&pids);
 }
 

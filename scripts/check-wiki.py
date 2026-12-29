@@ -8,7 +8,7 @@ import pathlib, re, sys
 
 ZH = "-zh-CN"
 ORDER = ["Home", "Install", "Usage", "Commands", "Machines", "Templates", "Security", "API", "Development"]
-root = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else pathlib.Path(__file__).resolve().parent.parent) / "wiki"
+root = pathlib.Path(__file__).resolve().parent.parent / "wiki"
 pages = {p.stem: p.read_text(encoding="utf-8") for p in root.glob("*.md") if p.stem != "_Sidebar"}
 errors = []
 

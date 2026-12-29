@@ -11,8 +11,11 @@ apc ls                             # see live terminals
 apc attach web                     # take over; Ctrl+\ detaches
 apc read web --lines 100            # read without attaching
 apc read web --ansi                 # the same with colors and links
+apc read web --rows                 # wrapped lines as rows, as on the screen
 apc clear web                      # empty its screen and history
 ```
+
+`apc read --lines` 会滚动全屏程序来读取历史，然后恢复原位。`--scroll never` 不会滚动它。`--scroll idle` 只滚动报告自己为 idle 或 done 的程序。
 
 `apc clear` 会保留光标所在的行，因此输入到一半的命令不会丢失。它不会改动全屏程序。
 
@@ -22,7 +25,19 @@ apc clear web                      # empty its screen and history
 
 如果希望即使程序意外丢失也保留终端，请使用 `apc run --keep`。恢复时会优先使用程序或其应用提供的继续命令，若没有则启动一个新的 shell，绝不会重新执行原任务。正常退出或显式终止仍会结束该终端。
 
-若想在新 shell 上方显示已丢失的保留程序最后保存的屏幕内容，可在下文提到的 config.toml 中设置 `restore_screen = true`。该选项默认为 false。修改在下一次恢复时生效。一条分隔线会标出旧程序结束的位置；在 Windows 上，旧屏幕内容位于历史记录中。`apc read` 包含这部分旧输出，因此读取输出的脚本可以匹配到已丢失程序的文本。每份已保存的屏幕只会被使用或丢弃一次，即使该选项处于关闭状态也是如此。若因断电未能保存任何内容，恢复后将从空白屏幕开始。
+若想自己决定它何时恢复，请添加 `--recovery manual`，或之后再设置：
+
+```sh
+apc keep web --recovery manual      # after a loss it waits, without a program
+apc recover web                     # its resume command, else a shell
+apc recover web --cwd /srv/app bun dev
+```
+
+`apc ls` 将其显示为 `waiting`。重启后它会继续等待。详情参阅 [API 文档](API-zh-CN#手动恢复)。
+
+若想在新 shell 上方显示已丢失的保留程序最后保存的屏幕内容，可在下文提到的 config.toml 中设置 `restore_screen = true`。该选项默认为 false。修改在下一次恢复时生效。一条分隔线会标出旧程序结束的位置；在 Windows 上，旧屏幕内容位于历史记录中。`apc read` 包含这部分旧输出，因此读取输出的脚本可以匹配到已丢失程序的文本。每份已保存的屏幕只会被使用或丢弃一次，即使该选项处于关闭状态也是如此。
+
+启用该选项后，core 还会大约每分钟保存一次每个仍在运行、且有新输出的保留终端的屏幕和历史，因此断电大约只会丢失最后一分钟的内容。图像不会保存；占用内存超过 110 MB 的终端在运行期间也不会保存。如果在下一次保存之前再次断电，会再次显示同一份屏幕。执行 `apc clear` 或 `apc keep --off`、程序结束，或 core 发现该选项已关闭之后，之前保存的屏幕不再有效。
 
 ## 查看终端中运行的程序
 
@@ -53,7 +68,7 @@ shell = ["nu"]
 # shell = ['C:\Program Files\Git\bin\bash.exe', '--login', '-i']
 ```
 
-列表第一项是可执行文件，后面依次是独立参数，无需对路径额外加引号。可执行文件不能为空。修改会在下一次新建 shell 或 `keep` 恢复时生效，包括重启后的恢复；无需重启。正在运行的终端、显式指定的程序以及带引号的命令行行为不变。无效配置会报告配置错误；无法启动的 shell 会报告 `spawn_failed`。恢复会保持待处理状态并重试，错误记录在 `core.log`（配置错误）或 `holder.log`（启动失败）中，绝不会静默回退到其他 shell。
+列表第一项是可执行文件，后面依次是独立参数，无需对路径额外加引号。可执行文件不能为空。修改会在下一次新建 shell 或 `keep` 恢复时生效，包括重启后的恢复；无需重启。正在运行的终端、显式指定的程序以及带引号的命令行行为不变。无效配置会报告配置错误；无法启动的 shell 会报告 `spawn_failed`。恢复会保持待处理状态并重试，错误在 `core.log` 中记录一次，绝不会静默回退到其他 shell。
 
 ## 草稿等待
 
@@ -65,6 +80,54 @@ draft_wait = 60 # seconds a draft holds sends and notes; 0 keeps only the quiet 
 ```
 
 两项设置均在下一次投递时生效，无需重启 core。数值必须是可表示为时间段的有限秒数（负值表示 0）。如果配置无效，投递会使用默认值，并在 `core.log` 中记录一次配置错误。反向发送至少允许默认的 60 秒草稿等待。如果父终端配置的时长超过 60 秒，仍可能比配置低于该父终端上限的子终端等待更久，从而导致子终端的反向发送超时。
+
+## 其他设置
+
+在同一个 config.toml 中设置，以下为默认值：
+
+```toml
+detach_key = 'ctrl+\' # detaches apc attach: ctrl and one key
+headless = "200x120" # columns x rows of a terminal started without a size
+machine_timeout = 30 # seconds another machine gets to answer before its line is dialed again
+```
+
+## 日志
+
+core 写入 `core.log`，它的 holder 写入 `holder.log`，两者都在[状态目录](Security-zh-CN#状态与端点)中。每条记录占一行：UTC 时间、级别、写入者及其进程 ID，以及发生的事情。`core.log` 中由 `apc` 写入的行来自当时正在启动 core 的命令。
+
+```text
+2026-12-29T17:30:12.123Z info  core[4242]: started, apollo-core 0.0.2, session default
+2026-12-29T17:31:40.007Z error core[4242]: cannot save terminals: No space left on device
+2026-12-29T17:31:41.950Z debug holder[4250]: core connected
+2026-12-29T17:32:08.310Z error core[4242]: holder 4250 lost with 2 live terminals: t7 (web, agent "Fix login", pane "server", space "storefront"), t9
+```
+
+`core.log` 用地址指明终端，并在括号中写出你对它的称呼：先是它自己的名称（`--name`），然后是智能体、窗格和空间的[名称](#名称)，没有的则省略。名称以写入该行时为准。超过 60 个字符的名称会被截断，并以 `…` 结尾。涉及十个以上终端的行只写出十个，其余只计数。
+`holder.log` 只知道地址。
+
+在同一个 config.toml 中选择记录多少内容：
+
+```toml
+log = "info" # error, info or debug
+```
+
+| 级别 | 增加的内容 |
+| --- | --- |
+| `error` | 某件事没有成功，你失去了某些内容，或可能需要处理 |
+| `info` | core 的运行过程：启动、停止、重启、holder、恢复的保留终端、机器和网络。这是默认级别 |
+| `debug` | 有助于查找故障的内容，例如每次重新尝试连接某台机器，以及每个终端何时启动、结束或丢失 |
+
+修改在几秒内生效，无需重启。其他任何词都会记录一行 `error`，并按 `info` 处理。
+`APC_LOG=debug apc server start` 只设置由它启动的这一个 core 的级别，优先于配置。它的 holder 和下一个 core 仍按配置执行。
+
+反复失败的事情只在开始失败时记录一行，之后的每次尝试都是 `debug`。当机器或网络恢复，或终端又能保存时，会再记录一行。
+无法启动的 core 只说明一次原因，不会每次尝试都重复。
+记录中的换行符和控制字符会被转义。
+
+日志绝不包含程序的输出或你输入的内容、程序的参数和环境变量、文档、剪贴板文本、通知、密钥，以及邀请码和登录码。标签中只包含为终端命名的那三个。
+ssh、服务器或损坏的文件给出的信息可能引用这些内容。因此日志只记录错误的种类、退出码或 HTTP 状态，或者所在的行和列。`apc machine ls` 会显示 ssh 的完整信息。
+日志会包含终端地址和名称、机器名、路径和程序名。
+v0.0.1 的 holder 写入的行没有时间和级别。
 
 ## 智能体运行智能体
 
@@ -85,12 +148,14 @@ apc read review --lines 100
 
 `--name` 为终端指定地址：先运行 `apc run --bg --name review ...`，再运行 `apc send review ...`。名称长度为 1 到 32 个字符，允许 `a-z 0-9 - _ .`，以字母或数字开头，不能形似地址（`t7`），在存活终端中唯一且不可更改。
 
-人用来称呼智能体的名字是另一回事，应用会以两个标签的形式保存在终端上：
+人用来称呼智能体、窗格或空间的名字是另一回事，应用会以标签的形式保存在终端上：
 
 | 标签 | 含义 |
 | --- | --- |
 | `apollo.name` | 按用户输入原样保存的名称，支持任意语言 |
 | `apollo.name-kind` | 该名称对应的智能体类型，例如 `claude` |
+| `apollo.pane-name` | 显示该终端的窗格的名称 |
+| `apollo.space-name` | 该终端所在空间的名称 |
 
 核心会将标签随终端一同保存。重启、更新、系统重启或保留终端恢复后，标签依然存在，且每个客户端都可以读取：
 
@@ -99,7 +164,8 @@ apc label t7 "apollo.name=Fix Login" apollo.name-kind=claude
 apc get t7
 ```
 
-仅在对应类型的智能体运行于该终端时才显示此名称。请在一次调用中同时写入两个标签；要移除名称，则将两个标签均设为空。
+仅在对应类型的智能体运行于该终端时才显示智能体的名称。请在一次调用中同时写入 `apollo.name` 和 `apollo.name-kind`；要移除名称，则将两者均设为空。
+core 读取这三个名称只是为了写入[日志](#日志)。窗格或空间改名后，请重新写入相应标签。
 
 ## 程序看到的终端类型
 
@@ -130,7 +196,7 @@ apc attach box/t3
 
 ## 状态由程序上报
 
-智能体可以通过 OSC 7501（Program Status Protocol）上报自己处于工作中、已完成、受阻或出错状态。核心只保存程序上报的内容，不会根据屏幕文本猜测，也不会识别智能体品牌。不上报状态的程序就没有状态。
+智能体可以通过 OSC 7501（Program Status Protocol）上报自己处于工作中、已完成、受阻或出错状态。核心只保存程序上报的内容，不会根据屏幕文本猜测，也不会识别智能体品牌。不上报状态的程序就没有状态。用 Ctrl+Z 挂起的智能体会保留其状态，并标记为 `suspended`，直到它结束或转到后台运行。在你用 `fg` 恢复它之前，消息和通知都不会送达：`apc send` 会被拒绝，通知会等待。程序用 OSC 9;4 上报的进度条在 `apc get` 中显示为 `progress`，它不是状态。
 
 智能体的钩子运行时往往没有终端。它可以用命令上报，针对的是智能体所在的终端：
 

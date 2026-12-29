@@ -40,6 +40,9 @@ pub fn via_add_hint(target: &str) -> String {
     format!("apc machine add --via '{}' --name <name>", target.replace('\'', r"'\''"))
 }
 
+/// Only Windows gives a program a window for its console.
+pub fn no_window(_: &mut Command) {}
+
 pub fn via_command(target: &str, line: &str) -> io::Result<Command> {
     let mut cmd = Command::new("sh");
     cmd.arg("-c").arg(format!("{target} \"$1\"")).arg("sh").arg(line);
@@ -52,7 +55,7 @@ mod ipc;
 mod tcp;
 
 pub use ipc::{
-    AsyncListener, AsyncRead, AsyncWrite, BoundListener, Listener, Stream, connect, listen, remove_endpoint,
+    AsyncListener, AsyncRead, AsyncWrite, Stream, connect, is_endpoint, listen, remove_dead_endpoint, remove_endpoint,
     reply_closed,
 };
 
@@ -66,18 +69,42 @@ pub fn can_replace(path: &Path) -> bool {
     unsafe { libc::access(dir.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
 }
 
-/// This session's holders (`<prefix><id>.sock`), sorted.
+/// This session's holders (`<prefix><id>.sock`), sorted. Where the folder can't be listed, a core
+/// starts all the same: without them.
 pub(crate) fn holder_endpoints(prefix: &str) -> io::Result<Vec<PathBuf>> {
-    let dir = Path::new(prefix).parent().expect("socket has a dir");
-    let mut sockets: Vec<PathBuf> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|path| crate::paths::is_holder_socket(path, prefix))
-        .collect();
-    sockets.sort();
+    let (sockets, failed) = search_holders(prefix);
+    if let Some(e) = failed {
+        crate::logs::error!("cannot look for running programs: {e}");
+    }
     Ok(sockets)
+}
+
+/// The same, or an error if some may be missing.
+pub(crate) fn all_holder_endpoints(prefix: &str) -> io::Result<Vec<PathBuf>> {
+    let (sockets, failed) = search_holders(prefix);
+    failed.map_or(Ok(sockets), Err)
+}
+
+fn search_holders(prefix: &str) -> (Vec<PathBuf>, Option<io::Error>) {
+    let dir = Path::new(prefix).parent().expect("socket has a dir");
+    let mut failed = None;
+    let mut fail = |e: io::Error| {
+        failed = Some(io::Error::new(e.kind(), format!("{} can't be searched: {e}", dir.display())));
+    };
+    let mut sockets = Vec::new();
+    match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => fail(e),
+        Ok(entries) => entries.for_each(|entry| entry.map_or_else(&mut fail, |entry| sockets.push(entry.path()))),
+    }
+    sockets.retain(|path| crate::paths::is_holder_socket(path, prefix));
+    sockets.sort();
+    (sockets, failed)
+}
+
+/// Takes a stopped session's folder out of the way. Its locks are held until it is.
+pub(crate) fn move_session(from: &Path, to: &Path, _locks: [Option<File>; 2]) -> io::Result<()> {
+    std::fs::rename(from, to)
 }
 
 /// Any socket path that fits can keep its holders beside it.
@@ -91,6 +118,15 @@ pub fn may_autostart(_explicit: bool) -> Result<(), crate::rpc::RpcError> {
 
 pub fn status_may_start_core() -> bool {
     true
+}
+
+pub fn allow_unelevated_clients() -> Result<(), crate::rpc::RpcError> {
+    let message = "--allow-unelevated-clients is only for an elevated core on Windows";
+    Err(crate::rpc::RpcError::new("usage", message, "leave it out"))
+}
+
+pub fn unelevated_clients() -> bool {
+    false
 }
 
 pub fn connect_error(_error: &io::Error, _existing_only: bool) -> Option<crate::rpc::RpcError> {
@@ -137,25 +173,6 @@ pub(crate) fn open_secret_temp(path: &Path) -> io::Result<File> {
 pub fn private_dir(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
-}
-
-/// A directory only this user can enter, tightening an existing directory back to 0700 and refusing symlinks.
-pub fn tighten_private_dir(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-    if let Ok(meta) = std::fs::symlink_metadata(path)
-        && meta.file_type().is_symlink()
-    {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "refusing symlink state directory"));
-    }
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
-    let meta = std::fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a directory"));
-    }
-    if meta.mode() & 0o7777 != 0o700 {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
 }
 
 /// A new file only this user can read or write, even in an existing directory.
@@ -246,7 +263,7 @@ pub fn try_lock(file: &File) -> bool {
     unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
 }
 
-pub fn make_executable(path: &Path) -> io::Result<()> {
+fn make_executable(path: &Path) -> io::Result<()> {
     std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
 }
 
@@ -290,23 +307,6 @@ mod nofile_tests {
         assert_eq!(nofile_soft_limit(16384, 32768), 16384);
         assert_eq!(nofile_soft_limit(256, 256), 256);
     }
-
-    #[test]
-    fn tighten_private_dir_tightens_existing_dir_and_refuses_symlink() {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let root = std::env::temp_dir().join(format!("apollo-private-dir-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let loose = root.join("state");
-        std::fs::create_dir_all(&loose).unwrap();
-        std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o755)).unwrap();
-        tighten_private_dir(&loose).unwrap();
-        assert_eq!(std::fs::symlink_metadata(&loose).unwrap().mode() & 0o7777, 0o700);
-
-        let link = root.join("link");
-        std::os::unix::fs::symlink(&loose, &link).unwrap();
-        assert!(tighten_private_dir(&link).is_err());
-        let _ = std::fs::remove_dir_all(&root);
-    }
 }
 
 /// Starts `cmd` in its own session (ending the terminal it was started from
@@ -334,9 +334,47 @@ pub fn spawn_detached(mut cmd: Command, log: std::fs::File, clean: bool) -> io::
     Ok(())
 }
 
-/// Puts the apc at `from` where `dest` is: a copy beside it that `works`,
-/// then renamed over it (InvalidData: the copy doesn't run).
-pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::Result<()> {
+/// The names in a folder reach the disk: a rename or removal in it survives a power loss.
+pub(crate) fn sync_folder(path: &Path) -> io::Result<()> {
+    match File::open(path)?.sync_all() {
+        // A file system that has no such thing for folders.
+        Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOTSUP)) => Ok(()),
+        done => done,
+    }
+}
+
+/// Whether this process's stderr is the file at `path`.
+pub(crate) fn stderr_is(path: &Path) -> bool {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::MetadataExt;
+    let own = io::stderr().as_fd().try_clone_to_owned().and_then(|fd| File::from(fd).metadata());
+    let same = |own: std::fs::Metadata, named: std::fs::Metadata| (own.dev(), own.ino()) == (named.dev(), named.ino());
+    own.ok().zip(std::fs::metadata(path).ok()).is_some_and(|(own, named)| same(own, named))
+}
+
+/// What this process writes to stderr goes to `file` from now on, and a line begun is finished first.
+pub(crate) fn set_stderr(file: File) -> io::Result<()> {
+    let _whole_lines = io::stderr().lock();
+    if unsafe { libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Whether both names lead to one file.
+pub(crate) fn same_program(a: &Path, b: &Path) -> bool {
+    a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(a, b)| a == b)
+}
+
+/// Makes `at` a link to the program at `to`, unless something is there.
+pub(crate) fn link_program(to: &Path, at: &Path) -> io::Result<()> {
+    let beside = to.parent() == at.parent();
+    std::os::unix::fs::symlink(to.file_name().filter(|_| beside).map_or(to, Path::new), at)
+}
+
+/// Puts the build at `from` in the place of the one at `dest`: a copy beside it that `works`, then
+/// renamed over it (InvalidData: the copy doesn't run), and its other name with it. Where it is now.
+pub fn swap_in(from: &Path, dest: &Path, short_only: bool, works: impl Fn(&Path) -> bool) -> io::Result<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         if super::macos_bundle::source_is_bundle(from) {
@@ -349,6 +387,7 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
             ));
         }
     }
+    let plan = crate::names::plan(dest, short_only, crate::names::look)?;
     let tmp = dest.with_file_name(format!(".apc.new.{}", std::process::id()));
     let staged = std::fs::copy(from, &tmp).and_then(|_| make_executable(&tmp));
     if staged.is_err() || !works(&tmp) {
@@ -356,7 +395,15 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
         staged?;
         return Err(io::ErrorKind::InvalidData.into());
     }
-    std::fs::rename(&tmp, dest)
+    std::fs::rename(&tmp, &plan.file)?;
+    if let Some(link) = plan.link
+        && std::fs::read_link(&link).ok().as_deref() != Some(Path::new(crate::names::NAME))
+    {
+        link_program(&plan.file, &tmp)?;
+        std::fs::rename(&tmp, link)?;
+    }
+    plan.remove.map_or(Ok(()), std::fs::remove_file)?;
+    Ok(plan.file)
 }
 
 pub fn parent_pid() -> u32 {
@@ -782,7 +829,7 @@ pub fn process_exe(pid: u32) -> Option<PathBuf> {
 pub fn default_install_candidates() -> Vec<PathBuf> {
     let Some(home) = std::env::var_os("HOME") else { return Vec::new() };
     let dir = PathBuf::from(home).join(".local/bin");
-    vec![dir.join("apc")]
+    [crate::names::NAME, crate::names::SHORT].map(|name| dir.join(name)).into()
 }
 
 // --- Terminals -------------------------------------------------------------

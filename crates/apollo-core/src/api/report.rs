@@ -50,11 +50,19 @@ pub(super) async fn terminal_report(core: Ctx<'_>, p: ReportParams) -> Result<Re
     })?;
     let source = crate::status::Source { name: p.source, seq: p.seq, weak: p.weak };
     let id = resolve(core, &p.terminal)?;
-    let applied = {
-        let mut st = core.lock();
-        let t = st.reg.terminals.get(&id).expect("resolved");
+    let known = |st: &crate::runtime::State| {
+        let t = st.reg.terminals.get(&id).ok_or_else(|| RpcError::new("not_found", "terminal removed", ""))?;
         live(t)?;
         t.check_program()?;
+        Ok::<_, RpcError>(crate::foreground::unsure(t))
+    };
+    let unsure = known(&core.lock())?;
+    if unsure {
+        core.look_in_front(id).await;
+    }
+    let applied = {
+        let mut st = core.lock();
+        known(&st)?;
         core.report_status(&mut st, id, &[report], Some(&source))
     };
     let result = record(core, id).map(|t| ReportResult { applied, terminal: Public(t) });
@@ -69,14 +77,12 @@ pub(super) async fn terminal_resume(core: Ctx<'_>, p: ResumeParams) -> Result<Pu
         let t = st.reg.terminals.get_mut(&id).expect("resolved");
         live(t)?;
         let private = crate::platform::secure_state_dir(&core.paths.state).is_ok();
-        match (&mut t.resume, p.argv) {
+        let asked = match (&t.resume, p.argv) {
             (Some(resume), Some(argv)) if private => {
                 let direct = p.how == ResumeHow::Direct;
-                let command = resume.command(argv, p.cwd, direct, p.pid).map_err(RpcError::invalid_params)?;
-                resume.ask(Some(command));
+                Some(resume.command(argv, p.cwd, direct, p.pid).map_err(RpcError::invalid_params)?)
             }
-            (Some(resume), None) => resume.ask(None),
-            (None, None) => {}
+            (_, None) => None,
             _ => {
                 return Err(RpcError::new(
                     "unavailable",
@@ -84,7 +90,8 @@ pub(super) async fn terminal_resume(core: Ctx<'_>, p: ResumeParams) -> Result<Pu
                     "it must run as an ordinary user whose state folder nobody else can open; see core.log",
                 ));
             }
-        }
+        };
+        t.resumes().flatten().for_each(|resume| resume.ask(asked.clone()));
         core.save(&st);
     }
     let result = record(core, id).map(Public);

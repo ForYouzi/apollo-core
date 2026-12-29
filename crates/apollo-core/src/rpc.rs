@@ -9,14 +9,25 @@ pub struct RpcError {
     pub kind: String,
     pub message: String,
     pub hint: String,
+    /// What else `data` has for this kind (`cause`), kept when it comes from another core.
+    pub more: Map<String, Value>,
+}
+
+/// So an `io::Error` can carry it whole.
+impl std::error::Error for RpcError {}
+
+impl std::fmt::Display for RpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
 }
 
 impl RpcError {
     pub fn new(kind: &str, message: impl Into<String>, hint: impl Into<String>) -> Self {
-        RpcError { code: -32000, kind: kind.into(), message: message.into(), hint: hint.into() }
+        RpcError { code: -32000, kind: kind.into(), message: message.into(), hint: hint.into(), more: Map::new() }
     }
     fn protocol(code: i64, kind: &str, message: impl Into<String>) -> Self {
-        RpcError { code, kind: kind.into(), message: message.into(), hint: "see `apc schema`".into() }
+        RpcError { code, ..Self::new(kind, message, "see `apc schema`") }
     }
     pub fn parse_error(message: impl Into<String>) -> Self {
         Self::protocol(-32700, "parse_error", message)
@@ -34,20 +45,29 @@ impl RpcError {
         self.hint = hint.into();
         self
     }
+    pub fn with(mut self, key: &str, value: impl Into<Value>) -> Self {
+        self.more.insert(key.into(), value.into());
+        self
+    }
     pub fn internal(message: impl Into<String>) -> Self {
-        RpcError { code: -32603, kind: "internal".into(), message: message.into(), hint: String::new() }
+        RpcError { code: -32603, ..Self::new("internal", message, "") }
     }
 
     pub fn to_json(&self) -> Value {
-        json!({"code": self.code, "message": self.message, "data": {"kind": self.kind, "hint": self.hint}})
+        let mut data = self.more.clone();
+        data.extend([("kind".into(), self.kind.clone().into()), ("hint".into(), self.hint.clone().into())]);
+        json!({"code": self.code, "message": self.message, "data": data})
     }
 
     pub fn from_json(v: &Value) -> RpcError {
+        let mut more = v["data"].as_object().cloned().unwrap_or_default();
+        more.retain(|key, _| key != "kind" && key != "hint");
         RpcError {
             code: v["code"].as_i64().unwrap_or(-32603),
             kind: v["data"]["kind"].as_str().unwrap_or("internal").into(),
             message: v["message"].as_str().unwrap_or_default().into(),
             hint: v["data"]["hint"].as_str().unwrap_or_default().into(),
+            more,
         }
     }
 
@@ -119,7 +139,18 @@ pub fn openrpc(methods: Vec<Value>, defs: Map<String, Value>, version: &str, gen
                         "internal" => -32603,
                         _ => -32000,
                     };
-                    json!({"code": code, "message": kind, "data": {"kind": kind}})
+                    let mut data = json!({"kind": kind});
+                    if kind == "spawn_failed" {
+                        data["cause"] = "no_program, no_folder, denied or unknown".into();
+                        if m["name"] == "terminal.run" {
+                            data["started"] = "unknown, only when core can't tell whether it started".into();
+                            data["terminal"] = "its address, only when it stays although the run failed (keep)".into();
+                        }
+                    }
+                    if m["name"] == "terminal.write" && matches!(kind, "refused" | "finished" | "unavailable") {
+                        data["steps"] = "how many steps went in; without it nobody knows".into();
+                    }
+                    json!({"code": code, "message": kind, "data": data})
                 })
                 .collect();
             let result = match m["name"].as_str() {
@@ -203,3 +234,22 @@ macro_rules! methods {
     };
 }
 pub(crate) use methods;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_keeps_what_else_its_data_has_through_another_core() {
+        let sent = json!({"code": -32000, "message": "m",
+            "data": {"kind": "spawn_failed", "hint": "h", "cause": "denied", "later": {"a": [1]}}});
+        let error = RpcError::from_json(&sent);
+        assert_eq!(
+            (error.kind.as_str(), error.hint.as_str(), &error.more["cause"]),
+            ("spawn_failed", "h", &json!("denied"))
+        );
+        assert_eq!(error.with_hint("h").to_json(), sent);
+        let plain = json!({"code": -32603, "message": "", "data": {"kind": "internal", "hint": ""}});
+        assert_eq!(RpcError::from_json(&json!({})).to_json(), plain, "an error without data");
+    }
+}

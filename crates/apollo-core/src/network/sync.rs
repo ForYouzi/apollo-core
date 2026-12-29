@@ -6,8 +6,10 @@ pub use super::invites::PendingInviteSummary;
 pub(crate) use super::invites::{InviteRequest, PendingInvite};
 use super::net::{self, NET_SYNC_ALPN};
 use super::store;
+use super::supervisor::NOT_SAVED;
 use super::{Network, SyncState, View};
 use crate::api::CoreInfo;
+use crate::logs;
 use crate::runtime::Core;
 use iroh::endpoint::{Connection, WeakConnectionHandle};
 use iroh::{EndpointAddr, EndpointId, Signature};
@@ -33,8 +35,8 @@ const PUSH_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_BACKGROUND_PUSHES: usize = 32;
 const MAX_SYNC_CONNS_PER_PEER: usize = 4;
 
-pub(super) fn bad_data(msg: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, msg.into())
+pub(super) fn bad_data(msg: impl Into<std::borrow::Cow<'static, str>>) -> io::Error {
+    logs::said_by_us(io::ErrorKind::InvalidData, msg.into())
 }
 
 pub(super) fn denied(msg: impl Into<String>) -> io::Error {
@@ -291,12 +293,25 @@ impl Network {
         Ok(view.state.is_live_member(remote, now))
     }
 
+    /// Writes what is current, after every write that began before: none can come later with
+    /// something older. What it wrote, or nothing if this network is no longer the one here.
+    pub(super) async fn save_view(&self, core: &Arc<Core>) -> io::Result<Option<store::LocalNetwork>> {
+        // It goes with the write, which goes on when whoever asked is gone.
+        let turn = core.network_enrollment.saves().lock_owned().await;
+        if core.network().is_some_and(|now| !std::ptr::eq(&*now, self)) {
+            return Ok(None);
+        }
+        let (core, snapshot) = (core.clone(), self.lock_view().local.clone());
+        let write = move || {
+            let _turn = turn;
+            store::save_matching_network(&core.paths, &snapshot).map(|saved| saved.then_some(snapshot))
+        };
+        tokio::task::spawn_blocking(write).await.map_err(io::Error::other)?
+    }
+
     pub(super) async fn persist_view(&self, core: &Arc<Core>) -> io::Result<()> {
-        let core = core.clone();
-        let snapshot = self.lock_view().local.clone();
-        tokio::task::spawn_blocking(move || store::save_matching_network(&core.paths, &snapshot))
-            .await
-            .map_err(io::Error::other)??;
+        // A block saves by itself, and this may just have written over it.
+        while self.save_view(core).await?.is_some_and(|saved| saved != self.lock_view().local) {}
         Ok(())
     }
 
@@ -590,6 +605,11 @@ impl Network {
                 }
                 ApplyOutcome::Equivocated { proof, union_revoked } => {
                     view.local.seen_removed.extend(union_revoked);
+                    if view.local.equivocation.is_none() {
+                        logs::error!(
+                            "the network is frozen: one of its admins signed two changes that exclude each other"
+                        );
+                    }
                     view.local.equivocation.get_or_insert(proof);
                     self.set_sync(SyncState::Equivocated);
                     self.reconcile(core, view);
@@ -600,6 +620,7 @@ impl Network {
                     view.local.seen_removed = seen_removed;
                     view.state = next_state;
                     let view_mut = &mut *view;
+                    view_mut.local.paused.retain(|k| view_mut.state.members.contains_key(k));
                     view_mut.peer_cores.retain(|k, _| view_mut.state.members.contains_key(k));
                     view_mut.hints.retain(|k, _| view_mut.state.members.contains_key(k));
                     view_mut.peer_relays.retain(|k, _| view_mut.state.members.contains_key(k));
@@ -613,8 +634,11 @@ impl Network {
             }
         };
         let Some(result) = outcome else { return Ok(false) };
-        if let Err(err) = self.persist_view(core).await {
-            eprintln!("core: failed to persist network chain update: {err}");
+        match self.persist_view(core).await {
+            Ok(_) => drop(logs::ended("network file")),
+            Err(err) => {
+                logs::failing("network file", logs::Level::Error, format_args!("{NOT_SAVED}: {}", super::known(&err)))
+            }
         }
         result
     }
@@ -793,7 +817,7 @@ impl Network {
         Ok(())
     }
 
-    pub(super) async fn sync_peer(&self, core: &Arc<Core>, peer_key: EndpointId, allow_fallback: bool) {
+    pub(super) async fn sync_peer(&self, core: &Arc<Core>, peer_key: EndpointId) {
         let me = self.endpoint.id();
         if peer_key == me {
             return;
@@ -810,12 +834,13 @@ impl Network {
             Some(conn) => conn,
             None => {
                 let dial = self
-                    .connect_with_fallback(peer_key, allow_fallback, SYNC_TIMEOUT, |addr| async move {
+                    .connect_with_fallback(peer_key, true, SYNC_TIMEOUT, |addr| async move {
                         self.endpoint.connect(addr, NET_SYNC_ALPN).await.map_err(io::Error::other)
                     })
                     .await;
                 match dial {
                     Ok(Ok(conn)) => {
+                        net::keys_exchanged(peer_key);
                         let mut view = self.lock_view();
                         if !view.can_sync_peer(me, peer_key) {
                             conn.close(2u32.into(), b"network access denied");
@@ -826,7 +851,7 @@ impl Network {
                     }
                     Ok(Err(err)) => {
                         if net::dial_kx_mismatch(&err) {
-                            net::log_kx_mismatch();
+                            net::log_kx_mismatch(Some(peer_key));
                             self.set_sync(SyncState::KxMismatch);
                         }
                         return;

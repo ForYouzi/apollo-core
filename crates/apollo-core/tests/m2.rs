@@ -392,18 +392,18 @@ fn mode_2048_reports_once_after_enabling_with_no_viewers() {
     let mut first = phone(true);
     first.shows("subscribed");
     assert_eq!(first.leads, Some(true));
-    first.conn.send(first.channel, wire::AUTOMATIC_INPUT, b"first");
+    first.conn.send(first.channel, wire::AUTOMATIC_INPUT, b"\x1b[0nfirst");
     let replies = || std::fs::read(&received).unwrap_or_default();
     wait_until("first viewer's input", || replies().ends_with(b"first"));
-    assert_eq!(replies(), b"\x1b[48;38;52;608;416tfirst");
+    assert_eq!(replies(), b"\x1b[48;38;52;608;416t\x1b[0nfirst");
     close(&mut first);
 
     let mut second = phone(true);
     second.shows("subscribed");
     assert_eq!(second.leads, Some(true));
-    second.conn.send(second.channel, wire::AUTOMATIC_INPUT, b"second");
+    second.conn.send(second.channel, wire::AUTOMATIC_INPUT, b"\x1b[0nsecond");
     wait_until("second viewer's input", || replies().ends_with(b"second"));
-    assert_eq!(replies(), b"\x1b[48;38;52;608;416tfirstsecond");
+    assert_eq!(replies(), b"\x1b[48;38;52;608;416t\x1b[0nfirst\x1b[0nsecond");
 }
 
 #[test]

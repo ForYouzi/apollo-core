@@ -4,22 +4,22 @@
 use crate::api::CoreInfo;
 use crate::holder_proto::{self as proto, Exit, Goodbye};
 use crate::paths::Paths;
-use crate::paths::{read_state, write_atomic};
+use crate::paths::{read_state, write_secret};
 use crate::platform::{self, Stream as UnixStream, signal};
 use crate::relay::Relay;
-use crate::terminals::Registry;
+use crate::terminals::{Recovery, Registry};
 use crate::viewers::Viewer;
 use ghostty_vt::Terminal as Screen;
-use std::collections::{HashMap, HashSet};
-use std::io::{self, Write};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{Notify, oneshot};
 
-mod holder_log;
 mod holders;
 mod persistence;
+pub(crate) mod screens;
 use persistence::RegistryWriter;
 
 pub struct Core {
@@ -32,6 +32,8 @@ pub struct Core {
     pub stop: Notify,
     /// Set by `server.restart`: on stop, hand over instead of ending programs.
     pub restart: std::sync::atomic::AtomicBool,
+    /// That restart takes a new environment: what this core's start allowed ends with it.
+    pub restart_fresh: std::sync::atomic::AtomicBool,
     pub paths: Paths,
     pub state: Mutex<State>,
     /// Woken on every lifecycle change; waiters re-check what they need.
@@ -42,11 +44,14 @@ pub struct Core {
     /// Sweeps of lost terminals in flight: stop and restart wait for them.
     pub(crate) sweeps: Arc<std::sync::atomic::AtomicUsize>,
     /// Holder startup and goodbye cannot cross, or a stop could leave a new holder behind.
-    holder_start: Mutex<()>,
+    pub(crate) holder_start: Mutex<()>,
     /// The registry changed in a way a crash may lose: `save_soon` writes it shortly.
     dirty: std::sync::atomic::AtomicBool,
     save_due: Notify,
+    /// A screen was restored or cleared: remove what counts no more and save it, without waiting a minute.
+    pub(crate) screens_due: Notify,
     pub(crate) image_due: Notify,
+    pub(crate) progress_due: Notify,
     registry_writer: RegistryWriter,
     pub(crate) ssh_agents: platform::SshAgents,
 }
@@ -54,7 +59,8 @@ pub struct Core {
 #[derive(Default)]
 pub struct State {
     pub reg: Registry,
-    pub docs: std::collections::BTreeMap<String, crate::api::DocGetResult>,
+    pub docs: crate::documents::Docs,
+    pub documents: crate::documents::Documents,
     /// Documents that must never reach the disk or another machine: apart from
     /// `docs`, so nothing that saves those can take them along.
     pub ephemeral_docs: std::collections::BTreeMap<String, crate::api::DocGetResult>,
@@ -62,12 +68,20 @@ pub struct State {
     pub relays: HashMap<u32, Relay>,
     /// One deadline per terminal; image streams replace it instead of spawning timers.
     pub image_deadlines: HashMap<u32, (u64, tokio::time::Instant)>,
+    /// How many times each terminal's program sent its progress: now, and at the last look at what is in front.
+    pub progress_sent: HashMap<u32, (u64, u64)>,
+    /// Terminals whose last `progress` event is recent.
+    pub progress_told: HashMap<u32, crate::progress::Told>,
     pub viewers: HashMap<u32, Vec<Viewer>>,
     pub events: crate::events::Events,
+    pub effects_told: HashMap<String, crate::effects::Told>,
     pub gates: HashMap<u32, crate::input::Gate>,
     pub queues: HashMap<u32, Arc<tokio::sync::Mutex<()>>>,
     pub sends: HashMap<u32, Arc<tokio::sync::Mutex<()>>>,
-    pub foreground: HashMap<u32, Vec<oneshot::Sender<proto::Foreground>>>,
+    /// Who asked a holder what is in front, in the order it answers, also those that gave up.
+    pub foreground: HashMap<u32, VecDeque<oneshot::Sender<proto::Foreground>>>,
+    /// Terminals with a `Job::Look` under way.
+    pub looks: HashSet<u32>,
     /// Waits matching output: they get every byte viewers get.
     pub output_watch: HashMap<u32, Vec<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>,
     /// The turn of each caller's last send to a terminal, until a bare wait reports it.
@@ -84,6 +98,15 @@ pub struct State {
     /// When each terminal last printed anything, and how many times.
     pub last_output: HashMap<u32, Instant>,
     pub output_seq: HashMap<u32, u64>,
+    /// The `output_seq` a live kept terminal's screen was last saved at.
+    pub live_screens: HashMap<u32, Option<u64>>,
+    /// Terminals whose file from then counts no more and is still to be removed.
+    pub stale_screens: HashSet<u32>,
+    /// What the last core was still parking when this one started: ended now, and then not parked
+    /// any more, unless a client parks it again.
+    pub unparking: HashSet<u32>,
+    /// During a `terminal.recover`: the screen in memory it replaced, if there was one. Back when it fails.
+    pub set_aside: HashMap<u32, Option<Screen>>,
     /// Terminals a read is scrolling right now (viewers paused).
     pub stitching: HashSet<u32>,
     /// The last stitched read per terminal, good while it prints nothing:
@@ -91,12 +114,16 @@ pub struct State {
     pub stitched: HashMap<u32, (u64, crate::stitch::Capture)>,
     /// Every holder we talk to: one of our build takes new terminals, older ones drain.
     pub holders: Vec<Link>,
-    pub pending: HashMap<u32, oneshot::Sender<Result<crate::terminals::Terminal, String>>>,
+    pub pending: HashMap<u32, oneshot::Sender<Result<crate::terminals::Terminal, proto::SpawnFailed>>>,
     pub killing: HashSet<u32>,
     pub stopping: bool,
-    pub machines: Vec<crate::machines::Machine>,
+    pub machines: Tracked<Vec<crate::machines::Machine>>,
+    /// Each machine's update that runs now, by its core id.
+    pub updating: Tracked<HashMap<String, crate::remote::Update>>,
+    /// What the network adds to the list of machines.
+    pub(crate) members: Tracked<Option<crate::network::Members>>,
     /// The line to each machine, by its core id, and the task keeping it up.
-    pub lines: HashMap<String, crate::remote::LineState>,
+    pub lines: Tracked<HashMap<String, crate::remote::LineState>>,
     pub line_tasks: HashMap<String, tokio::task::AbortHandle>,
     /// Viewers here on terminals there, by (connection, channel here).
     pub relayed: HashMap<(usize, u32), crate::remote::Relayed>,
@@ -117,6 +144,8 @@ pub struct State {
     pub relinked: HashMap<String, Instant>,
     /// Failed relinks still own programs; explicit stop must tell them to exit.
     pub disconnected: HashMap<String, PathBuf>,
+    /// One may run that didn't answer when the core started.
+    pub unknown_holder: bool,
     /// Each connected machine's terminals as seen from here, kept current by
     /// its events: machine id -> address (`rohan/t7`) -> record.
     pub mirrors: HashMap<String, std::collections::BTreeMap<String, serde_json::Value>>,
@@ -124,6 +153,28 @@ pub struct State {
     pub mirror_bytes: HashMap<String, usize>,
     /// Puts arriving in pieces from other cores, by transfer handle.
     pub puts: HashMap<String, crate::put::Transfer>,
+}
+
+/// What the records of machines are made of. Whatever may have changed it leaves a mark,
+/// and the lock tells subscribers when it is let go: no change can be forgotten.
+#[derive(Default)]
+pub struct Tracked<T> {
+    value: T,
+    touched: bool,
+}
+
+impl<T> std::ops::Deref for Tracked<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T> std::ops::DerefMut for Tracked<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.touched = true;
+        &mut self.value
+    }
 }
 
 pub struct Link {
@@ -135,15 +186,34 @@ pub struct Link {
     pub instance: String,
     /// Same build as this core: new terminals go here.
     pub current: bool,
+    pub follows_log: bool,
     bye: mpsc::Sender<()>,
     bye_rx: Option<mpsc::Receiver<()>>,
 }
 
 impl State {
+    /// Whether a machine's record may differ from when this was last asked.
+    pub(crate) fn machines_touched(&mut self) -> bool {
+        let marks = [
+            &mut self.machines.touched,
+            &mut self.updating.touched,
+            &mut self.members.touched,
+            &mut self.lines.touched,
+        ];
+        marks.map(std::mem::take).contains(&true)
+    }
+
     /// The holder that runs terminal `id`.
     pub fn link(&self, id: u32) -> Option<&Link> {
         let instance = self.reg.terminals.get(&id)?.holder.as_deref()?;
         self.holders.iter().find(|l| l.instance == instance)
+    }
+
+    /// The holder's next answer about terminal `id`: for the oldest request.
+    pub(crate) fn foreground_is(&mut self, id: u32, front: proto::Foreground) {
+        if let Some(asked) = self.foreground.get_mut(&id).and_then(VecDeque::pop_front) {
+            let _ = asked.send(front);
+        }
     }
 
     /// The holder new terminals go to.
@@ -158,7 +228,8 @@ impl Link {
     pub(crate) fn fake(instance: &str) -> (Link, mpsc::Receiver<Vec<u8>>) {
         let (writer, frames) = mpsc::channel();
         let (bye, _) = mpsc::channel();
-        (Link { writer, pid: 0, instance: instance.into(), current: true, bye, bye_rx: None }, frames)
+        let instance = instance.into();
+        (Link { writer, pid: 0, instance, current: true, follows_log: true, bye, bye_rx: None }, frames)
     }
 
     pub fn send(&self, frame: &[u8]) {
@@ -190,8 +261,9 @@ pub(crate) fn holding_state_lock() -> bool {
     }
 }
 
-/// Guard for `Core.state` that tracks lock nesting in debug builds to catch lock-order inversions.
-pub struct StateGuard<'a>(MutexGuard<'a, State>);
+/// Guard for `Core.state`: tells of changed machines when let go, and tracks lock nesting in
+/// debug builds to catch lock-order inversions.
+pub struct StateGuard<'a>(MutexGuard<'a, State>, &'a Core);
 
 impl std::ops::Deref for StateGuard<'_> {
     type Target = State;
@@ -206,9 +278,12 @@ impl std::ops::DerefMut for StateGuard<'_> {
     }
 }
 
-#[cfg(debug_assertions)]
 impl Drop for StateGuard<'_> {
     fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.1.tell_machines(&mut self.0);
+        }
+        #[cfg(debug_assertions)]
         STATE_LOCK_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
     }
 }
@@ -235,18 +310,29 @@ fn finish_reason(killed: bool, stopping: bool, host_shutdown: bool) -> &'static 
     }
 }
 
+/// For whoever follows one terminal in the log.
+fn log_end(t: &crate::terminals::Terminal, exit: Exit, reason: &str) {
+    let lost = t.is_live() || crate::terminals::leaves_programs(reason);
+    let how = match (exit.code, exit.signal, reason) {
+        (Some(code), ..) => format!("exit code {code}"),
+        (_, Some(signal), _) => format!("signal {signal}"),
+        (.., "holder_lost") => "its holder is gone".into(),
+        (.., "stopped_by_restart") => "its holder went while no core ran".into(),
+        (.., "server_stop") => "core stopped".into(),
+        (.., "host_shutdown") => "this machine shuts down".into(),
+        (.., other) => other.into(),
+    };
+    crate::logs::debug!("{} {}: {how}", crate::logs::terminal(t), if lost { "is lost" } else { "ended" });
+}
+
 impl Core {
     pub fn start(paths: Paths, info: CoreInfo) -> io::Result<Arc<Core>> {
         let mut reg: Registry = read_state(&paths.state.join("terminals.json"))?;
         crate::resume::prepare_state(&paths.state, &mut reg);
-        let docs_path = paths.state.join("docs.json");
-        let docs = read_state(&docs_path).unwrap_or_else(|e| {
-            let _ = writeln!(io::stderr(), "core: cannot load documents, starting empty: {e}");
-            if let Err(e) = std::fs::rename(&docs_path, paths.state.join("docs.json.bad")) {
-                let _ = writeln!(io::stderr(), "core: cannot quarantine documents: {e}");
-            }
-            Default::default()
-        });
+        let (docs, documents) = crate::documents::load(&paths.state);
+        if let Some(trouble) = documents.state.trouble() {
+            crate::logs::error!("{trouble}");
+        }
         std::fs::create_dir_all(paths.state.join("screens"))?;
         let mut machines: Vec<crate::machines::Machine> = read_state(&paths.state.join("machines.json"))?;
         machines.retain(|machine| !machine.is_network());
@@ -261,10 +347,18 @@ impl Core {
             started: Instant::now(),
             stop: Notify::new(),
             restart: Default::default(),
+            restart_fresh: Default::default(),
             registry_writer: RegistryWriter::new(paths.state.join("terminals.json"))?,
             ssh_agents: platform::SshAgents::new(paths.ssh_agent()),
             paths,
-            state: Mutex::new(State { reg, docs, machines, peers, ..Default::default() }),
+            state: Mutex::new(State {
+                reg,
+                docs,
+                documents,
+                machines: Tracked { value: machines, touched: false },
+                peers,
+                ..Default::default()
+            }),
             changed: Notify::new(),
             jobs,
             jobs_rx: Mutex::new(Some(jobs_rx)),
@@ -272,7 +366,9 @@ impl Core {
             holder_start: Default::default(),
             dirty: Default::default(),
             save_due: Notify::new(),
+            screens_due: Notify::new(),
             image_due: Notify::new(),
+            progress_due: Notify::new(),
         });
         core.attach_all()?;
         Ok(core)
@@ -294,7 +390,7 @@ impl Core {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         #[cfg(debug_assertions)]
         STATE_LOCK_DEPTH.with(|depth| depth.set(depth.get() + 1));
-        StateGuard(guard)
+        StateGuard(guard, self)
     }
 
     /// What a program starts with, before what its run asks for.
@@ -314,28 +410,36 @@ impl Core {
     }
 
     /// Before a planned restart. A half-received upload is lost: Ghostty can't give it out.
-    fn save_screen(&self, id: u32, screen: &Screen) {
-        let Some(snapshot) = screen.snapshot() else { return };
+    fn save_screen(&self, id: u32, st: &mut State) {
+        let Some((screen, snapshot)) = st.screens.get(&id).and_then(|s| Some((s, s.snapshot()?))) else { return };
         let images = screen.saved_images();
         if !images.is_empty() {
-            let _ = write_atomic(&self.saved_images_path(id), &images);
+            let _ = write_secret(&self.saved_images_path(id), &images);
         }
-        let _ = write_atomic(&self.snapshot_path(id), &snapshot);
+        let saved = write_secret(&self.snapshot_path(id), &snapshot).is_ok();
+        if let Some(t) = st.reg.terminals.get_mut(&id) {
+            t.screen_kept = saved;
+        }
     }
 
     /// A live terminal's saved screen, read once: a later loss must not bring back an older one.
     pub(crate) fn take_saved_screen(&self, id: u32, history: usize) -> Option<Screen> {
         let [bytes, images] = [self.snapshot_path(id), self.saved_images_path(id)].map(|p| std::fs::read(p).ok());
-        self.forget_saved_screen(id);
+        let _ = self.forget_saved_screen(id);
         let mut screen = Screen::restore(&bytes?, history)?;
         screen.restore_images(&images.unwrap_or_default());
         Some(screen)
     }
 
-    pub(crate) fn forget_saved_screen(&self, id: u32) {
-        for path in [self.snapshot_path(id), self.saved_images_path(id)] {
-            let _ = std::fs::remove_file(path);
-        }
+    /// Both are tried, whatever comes of the first.
+    pub(crate) fn forget_saved_screen(&self, id: u32) -> io::Result<()> {
+        let gone = |path| {
+            std::fs::remove_file(path).or_else(|e| match e.kind() {
+                io::ErrorKind::NotFound => Ok(()),
+                _ => Err(e),
+            })
+        };
+        [self.snapshot_path(id), self.saved_images_path(id)].map(gone).into_iter().collect()
     }
 
     pub fn save(&self, st: &State) {
@@ -411,8 +515,16 @@ impl Core {
         if !st.reg.terminals.get(&id).is_some_and(|t| t.is_live()) {
             return;
         }
+        if self.unclaim(st, id, true) {
+            return; // no program ended
+        }
+        let parking = std::mem::take(&mut st.reg.terminals.get_mut(&id).expect("live").parking);
+        let t = &st.reg.terminals[&id];
+        let abandoned = parking && (t.leaves_programs() || crate::terminals::leaves_programs(reason));
         let reason = if st.killing.remove(&id) {
             "killed"
+        } else if parking {
+            "parked"
         } else if reason == "exited" && st.reg.terminals[&id].keep && exit.code.is_none() && exit.signal.is_some() {
             "signaled"
         } else {
@@ -427,10 +539,22 @@ impl Core {
             self.status_changed(st, id, change);
         }
         st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
+        st.reg.terminals.get_mut(&id).expect("just finished").abandoned = abandoned;
+        if st.unparking.remove(&id)
+            && let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.recovery == Recovery::Auto)
+        {
+            t.waiting = false;
+        }
+        st.progress_sent.remove(&id);
+        st.progress_told.remove(&id); // nothing of it is due any more
+        st.foreground.remove(&id); // the holder forgets it, and what it was asked
         let finished_ms = st.reg.terminals.get(&id).and_then(|t| t.finished_ms);
         let end = serde_json::json!({"reason": reason, "exit_code": exit.code, "signal": exit.signal, "finished_ms": finished_ms});
         let pending = st.reg.terminals[&id].is_live();
-        self.emit(st, if pending { "lost" } else { "finished" }, id, end.clone());
+        let mut told = end.clone();
+        told["waiting"] = st.reg.terminals[&id].waiting.into();
+        self.emit(st, if pending { "lost" } else { "finished" }, id, told);
+        log_end(&st.reg.terminals[&id], exit, reason);
         if pending {
             let t = st.reg.terminals.get_mut(&id).expect("lost");
             t.news += 1;
@@ -451,10 +575,16 @@ impl Core {
         if let Some(gate) = st.gates.get_mut(&id) {
             gate.forget_replies();
         }
-        if let Some(snapshot) = st.screens.remove(&id).and_then(|s| s.snapshot())
-            && let Err(e) = write_atomic(&self.snapshot_path(id), &snapshot)
-        {
-            let _ = writeln!(io::stderr(), "core: cannot save screen of {}: {e}", crate::terminals::address(id));
+        if let Some(snapshot) = st.screens.remove(&id).and_then(|s| s.snapshot()) {
+            let saved = write_secret(&self.snapshot_path(id), &snapshot);
+            st.reg.terminals.get_mut(&id).expect("just finished").screen_kept = saved.is_ok();
+            if let Err(e) = saved {
+                crate::logs::error!("cannot save the last screen of {}: {e}", crate::logs::terminals(&st.reg, &[id]));
+            }
+        }
+        if !pending {
+            self.forget_live_screen(st, id);
+            self.screens_due.notify_one();
         }
         // `--rm`: gone now, unless a run or its parent is waiting for the result.
         let rm = st.reg.terminals.get(&id).is_some_and(|t| {
@@ -482,13 +612,15 @@ impl Core {
         }
     }
 
-    /// Looks at the screen of a live or finished terminal.
-    pub fn with_screen<T>(&self, st: &State, id: u32, look: impl FnOnce(&Screen) -> T) -> Option<T> {
+    /// Looks at the screen of a live or finished terminal, which is its last one (true) unless what
+    /// is left was saved while its program ran, or may be made of that.
+    pub fn with_screen<T>(&self, st: &State, id: u32, look: impl FnOnce(&Screen, bool) -> T) -> Option<T> {
         match st.screens.get(&id) {
-            Some(screen) => Some(look(screen)),
+            Some(screen) => Some(look(screen, !st.reg.terminals.get(&id)?.is_lost())),
             None => {
-                let bytes = std::fs::read(self.snapshot_path(id)).ok()?;
-                Screen::restore(&bytes, self.history_bytes(st, id)).map(|screen| look(&screen))
+                let t = st.reg.terminals.get(&id)?;
+                let last = self.last_saved(id, screens::mark(t), self.history_bytes(st, id));
+                last.map(|(screen, live)| look(&screen, !live))
             }
         }
     }
@@ -498,7 +630,7 @@ impl Core {
         // fell behind must not bring it back.
         let Some(was) = st.reg.terminals.remove(&id) else { return };
         self.emit_from(st, "removed", id, serde_json::json!({}), Some(&was));
-        self.forget_saved_screen(id);
+        let _ = self.forget_saved_screen(id);
         st.foreground.remove(&id);
         crate::api::forget_puts(st, |t| matches!(t.to, crate::put::Target::Here(terminal) if terminal == id));
         let _ = std::fs::remove_dir_all(crate::put::dir(&self.paths.state, id));
@@ -529,10 +661,8 @@ impl Core {
 
     /// Hang up, then escalate. Returns once the program ended or KILL timed out.
     pub async fn kill(&self, ids: &[u32]) {
-        let all_done = |st: &State| {
-            ids.iter().all(|id| !st.reg.terminals.get(id).is_some_and(|t| t.is_live() && t.holder.is_some()))
-        };
-        {
+        // By scope: a terminal whose program ended may have a new one before the last of these ends.
+        let programs: Vec<(u32, Option<String>)> = {
             let mut st = self.lock();
             for &id in ids {
                 if st.killing.contains(&id)
@@ -555,15 +685,19 @@ impl Core {
                 }
             }
             self.save(&st);
-        }
+            ids.iter().filter_map(|id| Some((*id, st.reg.terminals.get(id)?.scope.clone()))).collect()
+        };
+        let runs = |st: &State, (id, scope): &(u32, Option<String>)| {
+            st.reg.terminals.get(id).is_some_and(|t| t.is_live() && t.holder.is_some() && t.scope == *scope)
+        };
         for (signal, wait) in [(signal::HUP, 500), (signal::TERM, 500), (signal::KILL, 2000)] {
             {
                 let st = self.lock();
-                for &id in ids {
-                    self.signal(&st, id, signal);
+                for program in programs.iter().filter(|program| runs(&st, program)) {
+                    self.signal(&st, program.0, signal);
                 }
             }
-            if self.wait_for(Duration::from_millis(wait), all_done).await {
+            if self.wait_for(Duration::from_millis(wait), |st| !programs.iter().any(|p| runs(st, p))).await {
                 return;
             }
         }
@@ -613,7 +747,7 @@ impl Core {
 
     /// Crash-only cleanup after losing a holder, never a normal terminal end.
     /// Stop and restart wait for it. Tokens avoid signaling reused session IDs.
-    fn sweep_in_background(&self, scopes: Vec<String>) {
+    pub(crate) fn sweep_in_background(&self, scopes: Vec<String>) {
         if scopes.is_empty() {
             return;
         }
@@ -661,7 +795,9 @@ impl Core {
                 if let Some(relay) = relays.get_mut(id) {
                     relay.flush(screen);
                 }
-                self.save_screen(*id, screen);
+            }
+            for id in st.screens.keys().copied().collect::<Vec<_>>() {
+                self.save_screen(id, &mut st);
             }
             self.save(&st);
         }
@@ -670,10 +806,12 @@ impl Core {
 
     /// Server stop: end every program, then let the holder exit.
     pub async fn shutdown(&self) -> Result<(), crate::rpc::RpcError> {
+        crate::logs::info!("stopping: a client asked for it, every program ends");
         let live: Vec<u32> = {
             let mut st = self.lock();
             st.stopping = true;
-            st.reg.terminals.values().filter(|t| t.is_live()).map(|t| t.id()).collect()
+            // One that waits has no program, and why it lost it stays.
+            st.reg.terminals.values().filter(|t| t.is_live() && !t.waiting).map(|t| t.id()).collect()
         };
         self.changed.notify_waiters(); // execs end
         self.kill(&live).await;
@@ -684,7 +822,13 @@ impl Core {
         {
             let mut st = self.lock();
             for id in live {
-                self.record_finish(&mut st, id, Exit { code: None, signal: None }, "server_stop");
+                if !st.reg.terminals.get(&id).is_some_and(|t| t.waiting) {
+                    self.record_finish(&mut st, id, Exit { code: None, signal: None }, "server_stop");
+                }
+            }
+            // Only a waiting one still has its screen here: a start that failed left it.
+            for id in st.screens.keys().copied().collect::<Vec<_>>() {
+                self.save_screen(id, &mut st);
             }
             self.save(&st);
         }
@@ -693,4 +837,4 @@ impl Core {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

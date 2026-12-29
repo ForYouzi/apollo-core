@@ -101,7 +101,7 @@ pub(crate) fn helper(path: &Path, first: bool) -> i32 {
     {
         return code;
     }
-    eprintln!("apc: could not resume the program");
+    crate::logs::error!("could not resume the program");
     if !first {
         return 1;
     }

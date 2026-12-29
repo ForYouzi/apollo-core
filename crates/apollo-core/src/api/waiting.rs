@@ -13,6 +13,9 @@ pub(super) fn wait_timeout(core: &Core, given: Option<f64>) -> Result<Duration, 
 
 pub(super) async fn terminal_wait(core: Ctx<'_>, p: WaitParams) -> Result<WaitResult, RpcError> {
     let timeout = wait_timeout(core, p.timeout)?;
+    if p.after_turn.is_some() && (p.children.is_some() || p.output.is_some()) {
+        return Err(RpcError::invalid_params("after_turn waits for one terminal's turn: no children, no output"));
+    }
     if let Some(mode) = p.children {
         let result = wait_children_everywhere(core, &p, &word(&mode), timeout).await;
         core.flush_observed().await?;
@@ -24,8 +27,8 @@ pub(super) async fn terminal_wait(core: Ctx<'_>, p: WaitParams) -> Result<WaitRe
     // The turn the caller's last send started: kept through timeouts (a retry
     // still waits for it), dropped once a wait ends unless a newer send replaced it.
     let key = p.caller.clone().filter(|_| bare).map(|c| (c, id));
-    let after_turn = key.as_ref().and_then(|k| core.lock().last_send.get(k).copied());
-    let spec = WaitSpec { output: p.output, timeout, after_turn };
+    let after_turn = p.after_turn.or_else(|| core.lock().last_send.get(key.as_ref()?).copied());
+    let spec = WaitSpec { output: p.output, timeout, after_turn, only_turn: p.after_turn.is_some() };
     let r = watched(core, p.caller.clone(), id, spec).await;
     if r.ended
         && let Some(k) = key
@@ -161,6 +164,7 @@ pub(super) async fn wait_children_everywhere(
         children: p.children,
         output: None,
         timeout: p.timeout,
+        after_turn: None,
         caller: p.caller.clone(),
     };
     let (c, m) = (core.clone(), mode.to_string());

@@ -8,6 +8,7 @@ pub struct LoginSession {
 }
 
 impl LoginSession {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn replaces(self, core: Option<Self>) -> bool {
         self.gui == Some(true)
             && core.is_some_and(|old| old.gui == Some(true) && old.user == self.user && old.id != self.id)

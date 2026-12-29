@@ -8,7 +8,7 @@ use crate::rpc::RpcError;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 const HOME: &str = "https://github.com/ForYouzi/apollo-core/releases";
 
@@ -41,11 +41,15 @@ fn unavailable(why: String) -> RpcError {
 
 fn curl(url: &str, to: &Path) -> Result<(), RpcError> {
     // Quiet: our error says what failed, and piped stderr is one JSON error.
-    let ok = Command::new("curl")
-        .args(["-fsL", "--retry", "2", "--connect-timeout", "10", "-o"])
+    let mut curl = Command::new("curl");
+    crate::platform::no_window(&mut curl);
+    let ok = curl
+        .args(["-fsL", "--retry", "2", "--connect-timeout", "10"])
+        // Neither a download that stopped nor one that crawls is waited for, for good.
+        .args(["--speed-limit", "1000", "--speed-time", "30", "--max-time", "1800", "-o"])
         .arg(to)
         .arg(url)
-        .stderr(std::process::Stdio::null())
+        .stderr(Stdio::null())
         .status();
     match ok {
         Ok(s) if s.success() => Ok(()),
@@ -83,21 +87,45 @@ fn sha256(file: &Path) -> Option<String> {
     String::from_utf8_lossy(&out.stdout).split_whitespace().next().map(String::from)
 }
 
+/// Whether it did its work, or what it said: for the caller, since core's own stderr is its log.
+pub(crate) fn succeeded(program: &str, done: std::io::Result<std::process::Output>) -> Result<(), String> {
+    match done {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => {
+            let said = String::from_utf8_lossy(&out.stderr);
+            Err(format!("{program} ended with {}: {}", out.status, said.trim()))
+        }
+        Err(e) => Err(format!("cannot run {program}: {e}")),
+    }
+}
+
 /// Downloads `m`'s build for `target` (`linux-x86_64`) into `scratch`,
-/// checks it against the list, unpacks it: the path of its apc.
-/// Windows builds are a zip (the exe and its ConPTY); Windows' own tar
-/// unpacks it.
+/// checks it against the list, unpacks it: the path of the program in it, which
+/// before v0.0.2 is only called `apc`. Windows builds are a zip (the exe and
+/// its ConPTY); Windows' own tar unpacks it.
 pub fn download(m: &Manifest, target: &str, scratch: &Path, bundle: bool) -> Result<PathBuf, RpcError> {
     let tar = fetch(m, target, scratch)?;
-    let exe = if target.starts_with("windows") { "apc.exe" } else { "apc" };
-    let ok =
-        Command::new(tar_program()).arg("-xf").arg(&tar).arg("-C").arg(scratch).status().is_ok_and(|s| s.success());
+    let mut unpack = Command::new(tar_program());
+    crate::platform::no_window(&mut unpack);
+    let done = unpack.arg("-xf").arg(&tar).arg("-C").arg(scratch).output();
+    succeeded("tar", done).map_err(|why| {
+        RpcError::new("refused", format!("cannot unpack v{}'s download for {target}: {why}", m.version), "")
+    })?;
     // macOS archives hold the signed bundle, and a bare executable for installs that take no bundle.
-    let bundled = scratch.join("Apollo Core.app/Contents/MacOS/apc");
-    let bin = if bundle && target.starts_with("macos-") && bundled.is_file() { bundled } else { scratch.join(exe) };
-    if !ok || !bin.is_file() {
-        return Err(RpcError::new("refused", format!("v{}'s download for {target} holds no apc", m.version), ""));
-    }
+    let suffix = if target.starts_with("windows") { ".exe" } else { "" };
+    let in_dir = |dir: &str| {
+        let files =
+            [crate::names::NAME, crate::names::SHORT].map(|name| scratch.join(dir).join(format!("{name}{suffix}")));
+        files.into_iter().find(|file| file.is_file())
+    };
+    let bundled = (bundle && target.starts_with("macos-")).then(|| in_dir("Apollo Core.app/Contents/MacOS")).flatten();
+    let Some(bin) = bundled.or_else(|| in_dir("")) else {
+        return Err(RpcError::new(
+            "refused",
+            format!("v{}'s download for {target} holds no apollo-core", m.version),
+            "",
+        ));
+    };
     crate::platform::verify_release_bundle(&bin)
         .map_err(|e| RpcError::new("refused", format!("invalid release signature: {e}"), ""))?;
     Ok(bin)

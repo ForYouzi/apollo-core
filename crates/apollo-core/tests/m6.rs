@@ -67,8 +67,8 @@ fn invalid_config_keeps_pending_parent_notes_responsive_and_uses_the_default_hol
         wait_until("note with invalid config", || text(&s, &p).contains(&format!("<apc>{kid} exited")));
         assert!(start.elapsed() >= Duration::from_millis(2400), "default draft hold was skipped");
         let log = std::fs::read_to_string(s.root.join("state/apollo-core/test/core.log")).unwrap();
-        assert_eq!(log.matches("using delivery defaults").count(), 1, "{log}");
-        assert!(log.contains(setting), "{log}");
+        assert_eq!(log.matches("the config is wrong").count(), 1, "{log}");
+        assert!(log.contains("config.toml, line 1, column"), "{log}");
     }
 }
 
@@ -508,4 +508,20 @@ fn rm_children_go_once_a_waiting_parent_has_the_exit_code() {
     touch(&s, "a");
     assert_eq!(waiting.join().unwrap()["exit_code"], 5);
     wait_until("removed after the wait", || s.apc(&["get", &kid]).status.code() == Some(3));
+}
+
+#[test]
+fn a_note_that_waits_for_its_parent_outlasts_a_planned_restart() {
+    let s = session();
+    let p = run(&s, &[], "r state=blocked; w go; r state=idle; while read -r line; do echo \"parent-got:$line\"; done");
+    wait_until("blocked", || s.json(&["get", &p])["status"]["state"] == "blocked");
+    let kid = apc_in(&s, &p, &["--json", "run", "--bg", "true"])["address"].as_str().unwrap().to_string();
+    wait_until("the child's end", || s.json(&["get", &kid])["state"] == "finished");
+    s.json(&["server", "restart"]);
+    touch(&s, "go");
+    let got = || text(&s, &p).matches(&format!("parent-got:<apc>{kid} exited")).count();
+    wait_until("the note", || got() > 0);
+    s.json(&["server", "restart"]);
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(got(), 1, "told once");
 }

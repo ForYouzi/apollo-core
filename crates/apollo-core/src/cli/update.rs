@@ -1,13 +1,7 @@
 //! `apc update`: swap this apc for another build, keep the terminals running.
 
 use super::*;
-
-/// What a binary says it is (`apollo-core 0.2.0`), if it is a working apc and no other program of that name.
-pub(super) fn version_of(path: &std::path::Path) -> Option<String> {
-    let out = std::process::Command::new(path).arg("--version").stdin(std::process::Stdio::null()).output().ok()?;
-    let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (out.status.success() && v.starts_with("apollo-core ")).then_some(v)
-}
+use crate::names::version_of;
 
 /// A release name for `--version`: `0.1.4` (it goes into a URL).
 pub(super) fn release_version(s: &str) -> Result<String, String> {
@@ -45,7 +39,7 @@ pub(super) fn up_to_date(paths: &Paths, release: &str, human: String) -> Result<
     Ok(out)
 }
 
-/// Finds a working installed `apc` when `--from` is the running binary itself:
+/// Finds a working installed core when `--from` is the running binary itself:
 /// first the binary running this session's core, then the default user install
 /// directory (never grabbing unrelated binaries from PATH).
 fn find_installed_other_than(paths: &Paths, exclude: &std::path::Path) -> Option<(std::path::PathBuf, String)> {
@@ -111,13 +105,17 @@ pub(super) fn update(paths: &Paths, from: &std::path::Path, force: bool) -> Resu
         return Err(refused(format!("{now} is older than this {was}"), "--force to go back anyway"));
     }
     // Staged beside it, checked, then swapped in: never a half-written apc.
-    crate::platform::swap_in(from, &dest, |staged| version_of(staged).as_deref() == Some(now.as_str())).map_err(
-        |e| match (e.kind(), crate::platform::bundle_update_hint()) {
+    let short_only = older(&now, &format!("apollo-core {}", crate::names::SINCE));
+    let works = |staged: &std::path::Path| version_of(staged).as_deref() == Some(now.as_str());
+    let placed = crate::platform::swap_in(from, &dest, short_only, works).map_err(|e| {
+        match (e.kind(), crate::platform::bundle_update_hint()) {
             (std::io::ErrorKind::InvalidData, _) => refused(format!("the copy of {} does not run", from.display()), ""),
+            (std::io::ErrorKind::AlreadyExists, _) => refused(e.to_string(), "move it first"),
             (std::io::ErrorKind::InvalidInput, Some(hint)) => refused(e.to_string(), hint),
             _ => RpcError::internal(format!("cannot replace {shown}: {e}")),
-        },
-    )?;
+        }
+    })?;
+    let shown = placed.display().to_string();
     let restarted = match client::connect_existing(paths) {
         Some(stream) => {
             client::call(&stream, "server.restart", json!({}))?;
@@ -127,7 +125,7 @@ pub(super) fn update(paths: &Paths, from: &std::path::Path, force: bool) -> Resu
         None => false,
     };
     let status = if dest != exe {
-        let out = std::process::Command::new(&dest)
+        let out = std::process::Command::new(&placed)
             .args(["--json", "server", "restart"])
             .stdin(std::process::Stdio::null())
             .output()
@@ -137,7 +135,8 @@ pub(super) fn update(paths: &Paths, from: &std::path::Path, force: bool) -> Resu
         }
         serde_json::from_slice(&out.stdout).map_err(|e| RpcError::internal(e.to_string()))?
     } else {
-        call(paths, "server.status", json!({}))?
+        let stream = if restarted { client::connect_restarted(paths)? } else { client::connect_or_start(paths)? };
+        client::call(&stream, "server.status", json!({})).map_err(|e| client::explain_closed(paths, e))?
     };
     let human = format!("{shown}: {was} -> {now}; core running again (pid {}), terminals kept", status["pid"]);
     let json = json!({"path": shown, "was": was, "now": now, "restarted": restarted, "pid": status["pid"]});

@@ -223,3 +223,93 @@ fn the_shell_back_in_front_forgets_who_reported_and_how_far() {
     front("sh");
     wait_until("the next agent's hook starts over", || first() == true);
 }
+
+/// A shell script with `p <report>` to send OSC 9;4, and what [`script`] has.
+fn progressing(s: &Session, body: &str) -> String {
+    script(s, &format!("p(){{ printf '\\033]9;4;%s\\007' \"$1\"; }}; {body}"))
+}
+
+#[test]
+fn progress_is_in_the_record_and_in_events_until_its_program_is_over() {
+    let mut s = Session::new();
+    s.env.push(("APC_FOREGROUND_MS".into(), "30".into()));
+    let t = run(&s, &["sh", "-i"]);
+    assert_eq!(get(&s, &t).get("progress"), Some(&Value::Null));
+    let mut events = s.connect();
+    events.call(1, "events.subscribe", json!({"terminal": t}));
+    let mut event = || next_event(&mut events, |m| m["params"]["type"] == "progress")["params"]["data"].clone();
+
+    let body = "p '1;40'; w error; p '2;40'; w spin; p 3; w pause; printf '\\033]9;4;4;2'; w half; printf '50\\007'; \
+                w remove; p 0; w count; i=0; while [ $i -lt 99 ]; do i=$((i+1)); p \"1;$i\"; done; w end";
+    let program = executable(&s, &format!("#!/bin/sh\n{}", progressing(&s, body)));
+    s.json(&["send", &t, &program]);
+    let first = json!({"state": "normal", "percent": 40, "raw": "4;1;40"});
+    assert_eq!(event(), first);
+    let now = get(&s, &t);
+    assert_eq!(now["progress"], first);
+    assert_eq!((&now["status"], &now["reported"]), (&Value::Null, &json!(false)), "it is no status: {now}");
+    for (step, want) in [
+        ("error", json!({"state": "error", "percent": 40, "raw": "4;2;40"})),
+        ("spin", json!({"state": "indeterminate", "raw": "4;3"})),
+        ("pause", Value::Null),
+        ("half", json!({"state": "paused", "raw": "4;4;250"})),
+        ("remove", json!({"state": "none", "raw": "4;0"})),
+    ] {
+        touch(&s, step);
+        if step != "pause" {
+            assert_eq!(event(), want, "{step}");
+            assert_eq!(get(&s, &t)["progress"], want, "{step}");
+        }
+    }
+    touch(&s, "count");
+    while event() != json!({"state": "normal", "percent": 99, "raw": "4;1;99"}) {}
+    touch(&s, "end");
+    assert_eq!(event(), json!({"state": "none", "raw": ""}), "the shell is in front again");
+    assert_eq!(get(&s, &t)["progress"], Value::Null);
+
+    let t = run(&s, &["sh", "-c", &progressing(&s, "p '1;5'; w exit")]);
+    wait_until("progress", || get(&s, &t)["progress"]["percent"] == 5);
+    // A planned restart loses nothing of it.
+    s.json(&["server", "restart"]);
+    assert_eq!(get(&s, &t)["progress"], json!({"state": "normal", "percent": 5, "raw": "4;1;5"}));
+    touch(&s, "exit");
+    wait_until("the end", || get(&s, &t)["state"] == "finished");
+    assert_eq!(get(&s, &t)["progress"], Value::Null);
+}
+
+#[test]
+fn progress_on_another_machine_shows_here() {
+    let rohan = Session::new();
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
+    s.json(&["machine", "add", "rohan"]);
+    let t = run(
+        &s,
+        &[
+            "--on",
+            "rohan",
+            "sh",
+            "-c",
+            &progressing(&rohan, "w go; p '1;-1'; w stop; p '0;0'; w reset; printf '\\033c'; w exit"),
+        ],
+    );
+    let mut events = s.connect();
+    let here = |s: &Session| {
+        let snapshot = s.connect().call(1, "events.subscribe", json!({"terminal": t}));
+        snapshot["result"]["terminals"][0]["progress"].clone()
+    };
+    events.call(1, "events.subscribe", json!({"terminal": t}));
+    let mut event = || next_event(&mut events, |m| m["params"]["type"] == "progress")["params"]["data"].clone();
+    let sentinel = json!({"state": "normal", "raw": "4;1;-1"});
+    let removed = json!({"state": "none", "raw": "4;0;0"});
+    for (step, want, record) in [
+        ("go", &sentinel, &sentinel),
+        ("stop", &removed, &removed),
+        ("reset", &json!({"state": "none", "raw": ""}), &Value::Null),
+    ] {
+        touch(&rohan, step);
+        assert_eq!(event(), *want);
+        assert_eq!(here(&s), *record, "the record here");
+        assert_eq!(get(&s, &t)["progress"], *record, "and there");
+    }
+}

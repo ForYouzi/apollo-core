@@ -1,20 +1,40 @@
 //! What clients share: documents, topics, and the events that carry both.
 
 use super::*;
-use crate::paths::write_atomic;
+use crate::documents::DocumentsState;
 use crate::runtime::State;
 
 /// A topic or an ephemeral document is only for this core's own clients.
-fn own_clients_only(what: &str) -> RpcError {
+pub(super) fn own_clients_only(what: &str) -> RpcError {
     RpcError::new("denied", format!("{what} only for this core's own clients"), "ask on the machine itself")
+}
+
+fn unreadable(why: String) -> RpcError {
+    RpcError::new("unavailable", format!("the documents can't be read: {why}"), "nothing was changed")
+}
+
+/// Looks again whether the saved documents can be read. While they can't, nobody knows what is
+/// saved, and nothing may be written over it.
+pub(super) fn readable(core: &Core, st: &mut State) -> Result<(), RpcError> {
+    if st.documents.state != DocumentsState::Unreadable {
+        return Ok(());
+    }
+    let (docs, documents) = crate::documents::load(&core.paths.state);
+    if documents.state == DocumentsState::Unreadable {
+        return Err(unreadable(documents.why.unwrap_or_default()));
+    }
+    (st.docs, st.documents) = (docs, documents);
+    core.documents_missed(st);
+    Ok(())
 }
 
 pub(super) async fn doc_get(core: Ctx<'_>, p: DocGetParams) -> Result<DocGetResult, RpcError> {
     crate::addr::check_doc_name(&p.name)?;
-    let st = core.lock();
+    let mut st = core.lock();
     if let Some(doc) = st.ephemeral_docs.get(&p.name) {
         return if from_afar(core) { Err(own_clients_only("this document is")) } else { Ok(doc.clone()) };
     }
+    readable(core, &mut st)?;
     Ok(st.docs.get(&p.name).cloned().unwrap_or_default())
 }
 
@@ -35,6 +55,7 @@ pub(super) async fn doc_set(core: Ctx<'_>, p: DocSetParams) -> Result<DocSetResu
             return Err(own_clients_only("topics are"));
         }
     }
+    readable(core, st)?; // also for an ephemeral one: its name may be taken
     let name = p.name;
     if p.ephemeral != in_memory && (in_memory || st.docs.contains_key(&name)) {
         let is = if in_memory { "ephemeral" } else { "saved" };
@@ -54,20 +75,23 @@ pub(super) async fn doc_set(core: Ctx<'_>, p: DocSetParams) -> Result<DocSetResu
         ));
     }
     let version = current.checked_add(1).ok_or_else(|| RpcError::internal("document version exhausted"))?;
-    let previous = docs.insert(name.clone(), DocGetResult { value: p.value, version });
     if !p.ephemeral {
-        let bytes = serde_json::to_vec(docs).expect("documents serialize");
-        if let Err(e) = write_atomic(&core.paths.state.join("docs.json"), &bytes) {
-            match previous {
-                Some(doc) => {
-                    docs.insert(name, doc);
-                }
-                None => {
-                    docs.remove(&name);
-                }
+        crate::documents::readable(&core.paths.state).map_err(unreadable)?;
+    }
+    let before = (!p.ephemeral && !docs.is_empty()).then(|| crate::documents::serialized(docs));
+    let previous = docs.insert(name.clone(), DocGetResult { value: p.value, version });
+    if !p.ephemeral
+        && let Err(e) = crate::documents::save(&core.paths.state, before.as_deref(), docs)
+    {
+        match previous {
+            Some(doc) => {
+                docs.insert(name, doc);
             }
-            return Err(RpcError::internal(format!("cannot save document: {e}")));
+            None => {
+                docs.remove(&name);
+            }
         }
+        return Err(RpcError::internal(format!("cannot save document: {e}")));
     }
     core.doc_event(st, &name, json!({"name": name, "version": version}), None);
     for Emit { topic, data } in &p.emit {
@@ -78,7 +102,9 @@ pub(super) async fn doc_set(core: Ctx<'_>, p: DocSetParams) -> Result<DocSetResu
 
 pub(super) async fn doc_list(core: Ctx<'_>, p: DocListParams) -> Result<DocListResult, RpcError> {
     let prefix = p.prefix.unwrap_or_default();
-    Ok(DocListResult { docs: versions(&core.lock(), from_afar(core), |name| name.starts_with(&prefix)) })
+    let mut st = core.lock();
+    readable(core, &mut st)?;
+    Ok(DocListResult { docs: versions(&st, from_afar(core), |name| name.starts_with(&prefix)) })
 }
 
 /// Documents by name, without deleted ones; `afar` sees no ephemeral ones.
@@ -120,6 +146,9 @@ pub(super) async fn events_subscribe(core: Ctx<'_>, p: SubscribeParams) -> Resul
     if here_only && !p.topics.is_empty() {
         return Err(own_clients_only("topics are"));
     }
+    if here_only && p.machines {
+        return Err(own_clients_only("changes of machines are"));
+    }
     // A terminal on a machine is named as it is here; one here, by its id.
     let address = |t: &str| match t.split_once('/').filter(|(m, _)| core.lock().machines.iter().any(|x| x.name == *m)) {
         Some(_) => Ok(t.to_string()),
@@ -127,7 +156,20 @@ pub(super) async fn events_subscribe(core: Ctx<'_>, p: SubscribeParams) -> Resul
     };
     let terminal = p.terminal.as_deref().map(address).transpose()?;
     let children_of = p.children_of.as_deref().map(address).transpose()?;
-    let filter = Filter { terminal, children_of, labels: labels(&p.labels), docs: p.docs, topics: p.topics, here_only };
+    let filter = Filter {
+        terminal,
+        children_of,
+        labels: labels(&p.labels),
+        docs: p.docs,
+        topics: p.topics,
+        machines: p.machines,
+        effects: p.effects,
+        effects_of: None,
+        here_only,
+    };
+    if filter.machines {
+        crate::network::refresh_members(core);
+    }
     let (sink, channel) = match (core.conn, core.plain) {
         (Some(conn), _) => {
             let channel = conn.new_channel();
@@ -143,16 +185,21 @@ pub(super) async fn events_subscribe(core: Ctx<'_>, p: SubscribeParams) -> Resul
         }
         (None, None) => return Err(RpcError::internal("no connection to deliver events on")),
     };
-    let (seq, terminals, docs) = {
+    let (seq, terminals, docs, machines) = {
         let mut st = core.lock();
+        // It ended before this call ran: nothing would ever take the subscription away.
+        if core.conn.is_some_and(|conn| conn.gone.load(std::sync::atomic::Ordering::SeqCst)) {
+            return Err(RpcError::new("unavailable", "the connection has ended", ""));
+        }
         let (terminals, docs) = (core.matching(&st, &filter), core.named_docs(&st, &filter));
+        let machines = filter.machines.then(|| crate::remote::records(&st));
         core.subscribe(&mut st, filter, sink);
-        (st.events.seq, terminals, docs)
+        (st.events.seq, terminals, docs, machines)
     };
     if let (Some(channel), Some(conn)) = (channel, core.conn)
         && !conn.network
     {
         crate::server::heartbeat(core.core.clone(), conn.clone(), channel);
     }
-    Ok(SubscribeResult { seq, terminals, docs, channel })
+    Ok(SubscribeResult { seq, terminals, docs, machines, channel })
 }

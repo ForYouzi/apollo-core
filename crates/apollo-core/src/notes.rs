@@ -16,6 +16,8 @@ pub enum Job {
     Orphaned(u32),
     /// News for a parent on a core that dialed in (`desktop/t3`).
     NotesAfar(String),
+    /// See what is in front there.
+    Look(u32),
 }
 
 fn parent_id(t: &Terminal) -> Option<u32> {
@@ -52,10 +54,10 @@ fn last_lines(text: &str) -> Vec<String> {
 }
 
 /// A parent can take a note: a live agent with current status, not on a dialog
-/// (typing could answer it), with a program to type into. Never relies on the
+/// (typing could answer it) nor suspended (its shell would run it), with a program to type into. Never relies on the
 /// sticky `reported` flag, which stays true after an agent exits back to a shell.
 pub(crate) fn can_take_note(t: &Terminal) -> bool {
-    t.is_live() && t.status.is_some() && !blocked(t) && t.check_program().is_ok()
+    t.is_live() && t.status.is_some() && !t.suspended && !blocked(t) && t.check_program().is_ok()
 }
 
 /// A queued remote note for a local parent terminal.
@@ -154,7 +156,7 @@ impl Core {
         // Any end the parent hasn't seen is news, a success too: a background
         // build that worked is what it waits to hear. A plain program's shows its last lines.
         let last = match !t.is_live() && !t.reported {
-            true => last_lines(&self.with_screen(st, id, |s| s.plain_text()).unwrap_or_default()),
+            true => last_lines(&self.with_screen(st, id, |s, _| s.plain_text()).unwrap_or_default()),
             false => Vec::new(),
         };
         note(t, address, &last, max_bytes)
@@ -202,7 +204,7 @@ impl Core {
         }
         let st = self.lock();
         let sender = from.and_then(parse_id).filter(|f| *f != to).and_then(|f| st.reg.terminals.get(&f));
-        let target = st.reg.terminals.get(&to);
+        let target = st.reg.terminals.get(&to).filter(|t| !t.suspended); // else its shell gets it
         // A child on another machine calling back (`rohan/t7`), not a shell there (`rohan/ppid:12`).
         if let Some(afar) = from.filter(|f| f.rsplit_once('/').is_some_and(|(_, local)| parse_id(local).is_some()))
             && target.is_some_and(|t| t.status.is_some())
@@ -235,6 +237,17 @@ impl Core {
 
     /// Runs jobs for as long as the core runs.
     pub async fn run_jobs(self: Arc<Self>, mut jobs: tokio::sync::mpsc::UnboundedReceiver<Job>) {
+        // What a parent here was not told before core restarted.
+        {
+            let st = self.lock();
+            let parents: std::collections::BTreeSet<u32> =
+                st.reg.terminals.values().filter(|t| t.news > t.seen.max(t.noted)).filter_map(parent_id).collect();
+            for parent in parents {
+                if !self.unseen(&st, &crate::terminals::address(parent)).is_empty() {
+                    let _ = self.jobs.send(Job::Notes(parent));
+                }
+            }
+        }
         while let Some(job) = jobs.recv().await {
             match job {
                 Job::Notes(parent) => {
@@ -242,6 +255,13 @@ impl Core {
                     if start {
                         tokio::spawn(self.clone().deliver_notes(parent));
                     }
+                }
+                Job::Look(id) => {
+                    let core = self.clone();
+                    tokio::spawn(async move {
+                        core.lock().looks.remove(&id);
+                        core.look_in_front(id).await;
+                    });
                 }
                 Job::NotesAfar(parent) => {
                     let mut st = self.lock();
@@ -323,10 +343,11 @@ impl Core {
     /// One batch of notes, built at typing time so stale news is dropped.
     /// Keeps pending remote notes in `State.afar_notes` until delivered so the per-parent
     /// cap covers in-flight retries, and drops notes whose sender peer has ended.
-    async fn type_note(&self, parent: u32) -> Result<bool, RpcError> {
+    pub(crate) async fn type_note(&self, parent: u32) -> Result<bool, RpcError> {
         let quiet = crate::config::delivery(&self.paths.config).notes_quiet.unwrap_or_else(crate::input::quiet);
+        let to = self.meant(parent).await;
         let typed = self
-            .type_in(parent, quiet, true, |st, t| {
+            .type_in(parent, quiet, true, to, |st, t| {
                 if !can_take_note(t) {
                     return Err(RpcError::new("busy", "the parent got busy", ""));
                 }
@@ -355,7 +376,7 @@ impl Core {
                 let steps = vec![
                     Step::Write(paste(bracketed, &text.join("\n"))),
                     Step::Pause(crate::input::PASTE_GAP),
-                    Step::Write(b"\r".to_vec()),
+                    Step::Submit(b"\r".to_vec()),
                 ];
                 Ok(((told, delivered_seqs, stale_seqs), steps))
             })
@@ -378,7 +399,7 @@ impl Core {
                         }
                     }
                 }
-                if e.kind == "busy" {
+                if matches!(e.kind.as_str(), "busy" | "refused") {
                     tokio::time::sleep(Duration::from_millis(250)).await;
                 }
                 return Err(e);

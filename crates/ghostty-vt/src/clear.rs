@@ -57,6 +57,14 @@ impl Terminal {
         true
     }
 
+    /// No text, history or image of the main screen stays, whatever the program was in the middle
+    /// of; its modes and title do. The cursor goes to the top left.
+    pub fn wipe(&mut self) {
+        // Scrolled out rather than erased: programs can protect text from being erased.
+        let out = format!("\x18\x1b[?1049l\x1b[?6l\x1b[?69l\x1b[0m\x1b[r\x1b[{}S\x1b[3J\x1b[H", self.size().1);
+        self.write(out.as_bytes());
+    }
+
     /// The bytes that bring the cursor back to where it is, with its colors and a wrap
     /// that waits for the next character. For the margins and the origin mode set now.
     pub fn cursor_state(&self) -> String {
@@ -64,7 +72,21 @@ impl Terminal {
         // Rows count from the margins in origin mode, which the formatter only heeds with both.
         let before = self.state(around(Default::default())).len();
         let mut all = self.state(around(ffi::ScreenExtra { cursor: true, style: true, ..Default::default() }));
-        all.split_off(before)
+        let state = all.split_off(before);
+        // A wrap that waits comes back by writing the last cell again, which the formatter does
+        // without the cell's link: under the one for what comes next.
+        let (x, y, waits) = self.cursor();
+        let Some((place, rest)) = state.split_once('H').filter(|_| waits) else { return state };
+        let link = self.grid_ref(ffi::POINT_ACTIVE, x, y.into()).and_then(|cell| styled::link(&cell));
+        let link = link.unwrap_or_default();
+        let next = self.state(ffi::TerminalExtra {
+            screen: ffi::ScreenExtra { hyperlink: true, ..Default::default() },
+            ..Default::default()
+        });
+        if next.is_empty() && link.is_empty() || next.ends_with(&format!(";{link}\x1b\\")) {
+            return state;
+        }
+        format!("{place}H\x1b]8;;{link}\x1b\\{rest}\x1b]8;;\x1b\\{next}")
     }
 
     /// The bytes that restore this state, without any screen content.

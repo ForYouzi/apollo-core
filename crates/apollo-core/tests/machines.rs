@@ -449,6 +449,7 @@ fn a_box_without_apc_gets_this_one_when_you_say_yes() {
     wait_until("connected again", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
 
     // Another program took the name there since: it stays.
+    bare.bin = bare.root.join(".local/bin/apollo-core");
     let ours = bare.root.join("ours");
     std::fs::rename(&bare.bin, &ours).unwrap();
     std::fs::write(&bare.bin, "#!/bin/sh\necho apc 9.9.9\necho of another kind\n").unwrap();
@@ -478,7 +479,7 @@ fn a_machine_reached_through_any_command_works_like_one_over_ssh() {
     let (_, nameless) = s.err(&["--json", "machine", "add", "--via", &via]);
     assert_eq!(nameless["error"]["kind"], "invalid_params", "{nameless}");
 
-    let added = s.json(&["machine", "add", "--via", &via, "--name", "box", "--temp"]);
+    let added = s.json(&["machine", "add", "--via", &via, "--name", "box", "--hidden"]);
     let reach = |m: &serde_json::Value| (m["target"].clone(), m["via"].clone(), m["temporary"].clone());
     assert_eq!(reach(&added), (json!(via), json!(true), json!(true)), "{added}");
     let out = s.apc(&["exec", "--on", "box", "echo", "hi there"]);
@@ -557,4 +558,200 @@ fn a_machine_whose_core_was_newer_when_last_seen_is_not_set_back() {
     let (_, e) = s.err(&["--json", "machine", "update", "box"]);
     assert_eq!(e["error"]["kind"], "refused", "{e}");
     assert!(e["error"]["message"].as_str().unwrap().contains("99.0.0"), "{e}");
+}
+
+/// Pauses rohan while a call that takes it waits: what both answer.
+fn pause_while(s: &Session, method: &str, params: serde_json::Value) -> (serde_json::Value, serde_json::Value) {
+    let mut c = framed::Framed::open(s);
+    let call = json!({"id": "waits", "method": method, "params": params});
+    c.send(0, apollo_core::wire::DATA, call.to_string().as_bytes());
+    let paused = c.call("machine.disconnect", json!({"machine": "rohan"}));
+    let answer = c.stash.pop_front().or_else(|| c.read(std::time::Duration::from_secs(10)));
+    let (_, _, answer) = answer.expect("an answer to the call that waits");
+    (paused["result"].clone(), serde_json::from_slice(&answer).unwrap())
+}
+
+#[test]
+fn a_paused_machine_is_left_alone_until_it_is_connected_again() {
+    let rohan = Session::new();
+    let mut s = Session::new();
+    s.env.push(gated_ssh(&s, &[("rohan", &rohan)], "never"));
+    s.env.push(("APC_RECONNECT_MS".into(), "50".into()));
+    let added = s.json(&["machine", "add", "rohan"]);
+    let t = run(&s, &["--on", "rohan", "cat"]);
+    let pid = get(&s, &t)["pid"].clone();
+    let mut viewer = framed::Viewer::attach(&s, &t, 80, 24, json!({}));
+
+    // A pause that can't be saved is none.
+    let saved = s.root.join("state/apollo-core/test/machines.json");
+    std::fs::rename(&saved, s.root.join("saved")).unwrap();
+    std::fs::create_dir_all(saved.join("in-the-way")).unwrap();
+    let (_, error) = s.err(&["--json", "machine", "disconnect", "rohan"]);
+    assert_eq!((&error["error"]["kind"], machine_state(&s)), (&json!("internal"), json!("connected")), "{error}");
+    std::fs::remove_dir_all(&saved).unwrap();
+    std::fs::rename(s.root.join("saved"), &saved).unwrap();
+
+    let there = json!({"terminal": t, "timeout": 100});
+    let (paused, wait) = pause_while(&s, "terminal.wait", there);
+    assert_eq!(wait["error"]["data"]["kind"], "unavailable", "now and not at its timeout: {wait}");
+    assert_eq!((&paused["state"], &paused["id"]), (&json!("disconnected"), &added["id"]), "{paused}");
+    viewer.until("the viewer's end", |v| v.closed.is_some());
+    assert_eq!(viewer.closed, Some(json!({"reason": "disconnected"})));
+    assert_eq!(s.json(&["ls"])["terminals"], json!([]));
+    let (_, error) = s.err(&["--json", "get", &t]);
+    assert_eq!(error["error"]["kind"], "unavailable", "{error}");
+    assert_eq!(error["error"]["hint"], "apc machine connect rohan", "{error}");
+    assert_eq!(s.json(&["machine", "disconnect", "rohan"])["state"], "disconnected", "twice is fine");
+
+    s.apc(&["server", "restart"]);
+    let before = dials(&s).len();
+    assert_eq!(machine_state(&s), "disconnected");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(dials(&s).len(), before, "not dialed after a restart of core");
+
+    s.json(&["machine", "rename", "rohan", "vps"]);
+    assert_eq!(s.json(&["machine", "connect", "vps"])["state"], "connected");
+    assert_eq!(get(&s, &t.replace("rohan", "vps"))["pid"], pid, "it kept running there");
+    s.apc(&["server", "restart"]);
+    wait_until("the end of the pause is kept too", || machine_state(&s) == "connected");
+
+    s.json(&["machine", "disconnect", "vps"]);
+    s.json(&["machine", "rm", "vps"]);
+    assert_eq!(s.json(&["machine", "ls"])["machines"], json!([]));
+    assert_eq!(s.err(&["--json", "machine", "disconnect", "vps"]).1["error"]["kind"], "machine_unknown");
+}
+
+#[test]
+fn a_pause_while_a_dial_is_on_its_way_leaves_no_line() {
+    let rohan = Session::new();
+    let mut s = Session::new();
+    s.env.push(gated_ssh(&s, &[("rohan", &rohan)], "*"));
+    s.json(&["machine", "add", "rohan"]);
+    wait_until("connected", || machine_state(&s) == "connected");
+    touch(&s, "hold");
+    rohan.apc(&["server", "stop"]);
+    wait_until("dialing", || s.root.join("held").exists());
+    let (paused, exec) = pause_while(&s, "machine.exec", json!({"on": "rohan", "argv": ["true"]}));
+    assert_eq!(paused["state"], "disconnected", "{paused}");
+    assert_eq!(exec["error"]["data"]["kind"], "unavailable", "who waits for the line hears of it: {exec}");
+    wait_until("the dial's end", || dials(&s).iter().all(|pid| !pid_alive(*pid)));
+    std::fs::remove_file(s.root.join("hold")).unwrap();
+    assert_eq!(machine_state(&s), "disconnected");
+}
+
+#[test]
+fn a_subscriber_that_asks_hears_every_change_of_a_machine() {
+    let rohan = Session::new();
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
+    s.env.push(("APC_RECONNECT_MS".into(), "50".into()));
+    s.json(&["server", "status"]);
+    let (mut asked, mut others) = (s.connect(), s.connect());
+    let snapshot = asked.call(1, "events.subscribe", json!({"machines": true}))["result"].clone();
+    assert_eq!(snapshot["machines"], json!([]), "{snapshot}");
+    let snapshot = others.call(1, "events.subscribe", json!({}))["result"].clone();
+    assert!(snapshot.get("machines").is_none(), "{snapshot}");
+
+    let id = s.json(&["machine", "add", "rohan"])["id"].clone();
+    let mut heard = machine_events(&mut asked, |m| m["state"] == "connected");
+    touch(&s, "down");
+    rohan.apc(&["server", "stop"]);
+    heard.extend(machine_events(&mut asked, |m| m["state"] == "unreachable"));
+    std::fs::remove_file(s.root.join("down")).unwrap();
+    heard.extend(machine_events(&mut asked, |m| m["state"] == "connected"));
+    s.json(&["machine", "disconnect", "rohan"]);
+    let now = s.connect().call(1, "events.subscribe", json!({"machines": true}))["result"]["machines"].clone();
+    assert_eq!(now, s.json(&["machine", "ls"])["machines"], "as machine.list gives them");
+    s.json(&["machine", "rename", "rohan", "vps"]);
+    s.json(&["machine", "rm", "vps"]);
+    heard.extend(machine_events(&mut asked, |m| m["removed"] == true));
+
+    let states = ["connecting", "connected", "connecting", "unreachable", "connected", "disconnected"];
+    let mut expected: Vec<_> = states.iter().map(|s| json!(s)).collect();
+    expected.push(json!(null));
+    assert_eq!(changes(&heard, "state"), expected, "{heard:?}");
+    assert_eq!(changes(&heard, "name"), [json!("rohan"), json!("vps")]);
+    assert_eq!(heard[heard.len() - 2]["data"]["state"], "disconnected", "renamed while paused: {heard:?}");
+    assert_eq!(heard[heard.len() - 1]["data"], json!({"name": "vps", "id": id, "removed": true}));
+
+    run(&s, &["cat"]);
+    next_event(&mut others, |m| {
+        assert_ne!(m["params"]["type"], "machine", "{m}");
+        m["params"]["type"] == "created"
+    });
+}
+
+/// `fake_ssh` that keeps what core sends over it.
+fn listening_ssh(s: &Session, hosts: &[(&str, &Session)]) -> (String, String) {
+    let (_, ssh) = fake_ssh(s, hosts);
+    ("APC_SSH".into(), executable(s, &format!("#!/bin/sh\ntee -a {}/sent | {ssh} \"$@\"\n", s.root.display())))
+}
+
+/// How many calls of `method` went over it.
+fn passed(s: &Session, method: &str) -> usize {
+    let sent = std::fs::read(s.root.join("sent")).unwrap_or_default();
+    String::from_utf8_lossy(&sent).matches(&format!("\"{method}\"")).count()
+}
+
+#[test]
+fn a_wait_asked_again_after_a_reconnect_still_knows_its_output() {
+    let rohan = Session::new();
+    let mut s = Session::new();
+    s.env.push(listening_ssh(&s, &[("rohan", &rohan)]));
+    s.env.push(("APC_RECONNECT_MS".into(), "50".into()));
+    s.json(&["machine", "add", "rohan"]);
+    let t = run(&s, &["--on", "rohan", "sh", "-c", &script(&rohan, "w go; echo READY; cat")]);
+    let mut c = framed::Framed::open(&s);
+    let wait =
+        json!({"id": "waits", "method": "terminal.wait", "params": {"terminal": t, "output": "READY", "timeout": 100}});
+    c.send(0, apollo_core::wire::DATA, wait.to_string().as_bytes());
+    wait_until("the wait is there", || passed(&s, "terminal.wait") == 1);
+    rohan.apc(&["server", "restart"]);
+    wait_until("it is asked again", || passed(&s, "terminal.wait") == 2);
+    get(&s, &t); // answered after it on the same line
+    touch(&rohan, "go");
+    let (_, _, answer) = c.read(std::time::Duration::from_secs(10)).expect("the output ends it");
+    let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+    assert_eq!((&answer["result"]["ended"], &answer["result"]["reason"]), (&json!(true), &json!("output")), "{answer}");
+}
+
+#[test]
+fn a_pause_in_the_middle_of_a_chain_ends_the_wait() {
+    let sea = Session::new();
+    let mut mid = Session::new();
+    mid.env.push(listening_ssh(&mid, &[("sea", &sea)]));
+    mid.json(&["machine", "add", "sea"]);
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("mid", &mid)]));
+    s.json(&["machine", "add", "mid"]);
+    // The same number on both: one goes on, the other is done.
+    assert_eq!((run(&sea, &["cat"]), run(&mid, &["true"])), ("t1".into(), "t1".into()));
+    let mut c = framed::Framed::open(&s);
+    let wait = json!({"id": "waits", "method": "terminal.wait", "params": {"terminal": "mid/sea/t1", "timeout": 100}});
+    c.send(0, apollo_core::wire::DATA, wait.to_string().as_bytes());
+    wait_until("the wait is there", || passed(&mid, "terminal.wait") == 1);
+    mid.json(&["machine", "disconnect", "sea"]);
+    let (_, _, answer) = c.read(std::time::Duration::from_secs(10)).expect("an answer");
+    let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(answer["error"]["data"]["kind"], "unavailable", "not another terminal's end: {answer}");
+}
+
+#[test]
+fn events_shows_what_came_with_the_snapshot() {
+    use std::io::{BufRead, Write};
+    let s = Session::new();
+    std::fs::create_dir_all(s.socket().parent().unwrap()).unwrap();
+    let core = std::os::unix::net::UnixListener::bind(s.socket()).unwrap();
+    let answers = std::thread::spawn(move || {
+        let (mut stream, _) = core.accept().unwrap();
+        std::io::BufReader::new(stream.try_clone().unwrap()).read_line(&mut String::new()).unwrap();
+        let snapshot = json!({"jsonrpc": "2.0", "id": 1, "result": {"seq": 1, "terminals": [], "machines": []}});
+        let event = json!({"jsonrpc": "2.0", "method": "event", "params": {"seq": 2, "type": "machine"}});
+        stream.write_all(format!("{snapshot}\n{event}\n").as_bytes()).unwrap();
+    });
+    let out = s.apc(&["--json", "events", "--machines"]);
+    answers.join().unwrap();
+    std::fs::remove_file(s.socket()).unwrap();
+    let out = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.lines().count(), 2, "{out}");
 }
