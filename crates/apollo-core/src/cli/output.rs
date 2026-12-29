@@ -83,9 +83,12 @@ pub(super) fn place(t: &Value) -> Option<String> {
     t["labels"]["where"].as_str().filter(|w| !w.is_empty()).map(Into::into)
 }
 
-/// What a person called the agent there, as their client keeps it.
-fn called(t: &Value) -> Option<&str> {
-    t["labels"]["apollo.name"].as_str().filter(|name| !name.trim().is_empty())
+/// The names clients keep in labels: what a person called the agent there, and its pane's name.
+const AGENT_NAME: &str = "apollo.name";
+const PANE_NAME: &str = "apollo.pane-name";
+
+fn called<'a>(t: &'a Value, label: &str) -> Option<&'a str> {
+    t["labels"][label].as_str().filter(|name| !name.trim().is_empty())
 }
 
 /// One row per terminal, children under their parent: a status dot, the
@@ -100,7 +103,12 @@ pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
             let place = place(t).unwrap_or_else(|| folder(t));
             [
                 t["name"].as_str().unwrap_or_default().into(),
-                called(t).unwrap_or_default().chars().filter(|c| !c.is_control()).collect(),
+                called(t, AGENT_NAME)
+                    .or(called(t, PANE_NAME))
+                    .unwrap_or_default()
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .collect(),
                 agent(t),
                 t["template"].as_str().unwrap_or_default().into(),
                 place,
@@ -168,8 +176,10 @@ pub(super) fn short(t: &Value) -> Value {
     }
     // What and where, as a person's ls shows them: agents find each other this way.
     out.insert("agent".into(), agent(t).into());
-    if let Some(name) = called(t) {
-        out.insert("agent_name".into(), name.into());
+    for (key, label) in [("agent_name", AGENT_NAME), ("pane_name", PANE_NAME)] {
+        if let Some(name) = called(t, label) {
+            out.insert(key.into(), name.into());
+        }
     }
     if let Some(place) = place(t) {
         out.insert("where".into(), place.into());

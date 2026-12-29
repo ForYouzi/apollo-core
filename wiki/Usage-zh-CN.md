@@ -164,8 +164,8 @@ apc label t7 "apollo.name=Fix Login" apollo.name-kind=claude
 apc get t7
 ```
 
-仅在对应类型的智能体运行于该终端时才显示智能体的名称。请在一次调用中同时写入 `apollo.name` 和 `apollo.name-kind`；要移除名称，则将两者均设为空。`apc ls` 会以 `agent_name` 显示该名称，并在旁边用 `agent` 显示当前运行的程序，不论其类型。
-core 读取这三个名称只是为了写入[日志](#日志)。窗格或空间改名后，请重新写入相应标签。
+仅在对应类型的智能体运行于该终端时才显示智能体的名称。请在一次调用中同时写入 `apollo.name` 和 `apollo.name-kind`；要移除名称，则将两者均设为空。`apc ls` 会以 `agent_name` 显示该名称，并在旁边用 `agent` 显示当前运行的程序，不论其类型；`apollo.pane-name` 则显示为 `pane_name`。
+core 读取这三个名称只是为了写入[日志](#日志)和用于 `apc ls`。窗格或空间改名后，请重新写入相应标签。
 
 ## 程序看到的终端类型
 

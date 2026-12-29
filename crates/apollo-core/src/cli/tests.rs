@@ -143,6 +143,12 @@ fn a_list_says_what_a_person_called_an_agent() {
     assert!(
         !items(&[odd], false)[0].rest.contains("\n") && !items(&[t("\u{1b}[2J")], false)[0].rest.contains("\u{1b}[2J")
     );
+    let mut both = t("Fix login");
+    both["labels"]["apollo.pane-name"] = json!("shop #1");
+    assert_eq!((&short(&both)["agent_name"], &short(&both)["pane_name"]), (&json!("Fix login"), &json!("shop #1")));
+    assert!(!items(&[both.clone()], false)[0].rest.contains("shop #1"), "the agent's name comes first");
+    both["labels"]["apollo.name"] = json!("");
+    assert!(items(&[both], false)[0].rest.contains("shop #1"));
     let unnamed = json!({"address": "t1", "argv": ["pi"], "cwd": "/a"});
     assert!(!picker::plain(&items(&[unnamed], true)[0].rest).contains("CALLED"));
 }

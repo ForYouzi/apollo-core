@@ -207,8 +207,8 @@ apc label t7 "apollo.name=Fix Login" apollo.name-kind=claude
 apc get t7
 ```
 
-Show the agent's name only while that kind of agent runs there. Write `apollo.name` and `apollo.name-kind` in one call, and both empty to remove the name. `apc ls` prints it as `agent_name`, beside the `agent` that runs now, whatever its kind.
-Core reads the three names only to write them into [its log](#logs). When a pane or a space gets another name, write the label again.
+Show the agent's name only while that kind of agent runs there. Write `apollo.name` and `apollo.name-kind` in one call, and both empty to remove the name. `apc ls` prints it as `agent_name`, beside the `agent` that runs now, whatever its kind, and `apollo.pane-name` as `pane_name`.
+Core reads the three names only for [its log](#logs) and for `apc ls`. When a pane or a space gets another name, write the label again.
 
 ## The terminal type programs see
 
