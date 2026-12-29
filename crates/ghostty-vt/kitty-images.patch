@@ -1,22 +1,43 @@
-What apc needs to keep images for viewers that attach later, and is not in the
-C API: PNG decoding, the images of the screen that isn't shown, where a
-placement is in the history, and one limit for both screens.
+What apc needs to keep images for viewers that attach later and over a planned
+restart, and is not in the C API: PNG decoding, the images of the screen that
+isn't shown, where a placement is in the history, one limit for both screens,
+and putting images back. Erased history takes its images along.
 
 --- a/src/lib_vt.zig
 +++ b/src/lib_vt.zig
-@@ -404,6 +404,9 @@ comptime {
+@@ -404,6 +404,11 @@ comptime {
              @export(&c.kitty_graphics_placement_viewport_pos, .{ .name = "ghostty_kitty_graphics_placement_viewport_pos" });
              @export(&c.kitty_graphics_placement_source_rect, .{ .name = "ghostty_kitty_graphics_placement_source_rect" });
              @export(&c.kitty_graphics_placement_render_info, .{ .name = "ghostty_kitty_graphics_placement_render_info" });
 +            @export(&c.kitty_graphics_on_screen, .{ .name = "apc_kitty_graphics_on_screen" });
 +            @export(&c.kitty_graphics_placement_on_screen, .{ .name = "apc_kitty_graphics_placement_on_screen" });
 +            @export(&c.kitty_graphics_trim, .{ .name = "apc_kitty_graphics_trim" });
++            @export(&c.kitty_graphics_restore_image, .{ .name = "apc_kitty_graphics_restore_image" });
++            @export(&c.kitty_graphics_restore_placement, .{ .name = "apc_kitty_graphics_restore_placement" });
          }
          if (features.grid_introspection) {
              @export(&c.grid_ref_cell, .{ .name = "ghostty_grid_ref_cell" });
+--- a/src/terminal/Terminal.zig
++++ b/src/terminal/Terminal.zig
+@@ -3739,7 +3739,14 @@ pub fn eraseDisplay(
+             assert(!self.screens.active.cursor.pending_wrap);
+         },
+ 
+-        .scrollback => self.screens.active.eraseHistory(null),
++        .scrollback => {
++            // apc: or images of the erased rows would move to the top left cell.
++            if (comptime build_options.kitty_graphics) {
++                const screen = self.screens.active;
++                screen.kitty_images.eraseHistory(self.io(), screen.alloc, screen);
++            }
++            self.screens.active.eraseHistory(null);
++        },
+     }
+ }
+ 
 --- a/src/terminal/c/kitty_graphics.zig
 +++ b/src/terminal/c/kitty_graphics.zig
-@@ -585,6 +585,92 @@ pub fn placement_render_info(
+@@ -585,6 +585,186 @@ pub fn placement_render_info(
      return .success;
  }
  
@@ -90,6 +111,100 @@ placement is in the history, and one limit for both screens.
 +    return .success;
 +}
 +
++/// apc: a saved image, and where to put it back.
++pub const SavedImage = extern struct {
++    id: u32,
++    number: u32,
++    width: u32,
++    height: u32,
++    /// Bits per pixel: 24 or 32.
++    depth: u32,
++};
++
++pub const SavedPlacement = extern struct {
++    image: u32,
++    /// Zero: the program gave none.
++    id: u32,
++    virtual: u32,
++    /// As in OnScreen.
++    col: i32,
++    row: i32,
++    x_offset: u32,
++    y_offset: u32,
++    source_x: u32,
++    source_y: u32,
++    source_width: u32,
++    source_height: u32,
++    columns: u32,
++    rows: u32,
++    z: i32,
++};
++
++/// apc: puts back an image as the newest one of a screen. Copies the pixels.
++pub fn restore_image(
++    terminal_: terminal_c.Terminal,
++    alternate: bool,
++    saved: *const SavedImage,
++    data: [*]const u8,
++    len: usize,
++) callconv(lib.calling_conv) Result {
++    if (comptime !build_options.kitty_graphics) return .no_value;
++    const t = (terminal_ orelse return .invalid_value).terminal;
++    const screen = t.screens.get(if (alternate) .alternate else .primary) orelse return .no_value;
++    if (saved.id == 0 or (saved.depth != 24 and saved.depth != 32)) return .invalid_value;
++    if (len != @as(u64, saved.width) * saved.height * (saved.depth / 8)) return .invalid_value;
++    const copy = screen.alloc.dupe(u8, data[0..len]) catch return .out_of_memory;
++    screen.kitty_images.addImage(t.io(), screen.alloc, screen, .{
++        .id = saved.id,
++        .number = saved.number,
++        .width = saved.width,
++        .height = saved.height,
++        .format = if (saved.depth == 24) .rgb else .rgba,
++        .data = .{ .complete = copy },
++    }) catch {
++        screen.alloc.free(copy);
++        return .out_of_memory;
++    };
++    return .success;
++}
++
++/// apc: places it again; the cursor and the VT stream stay as they are.
++pub fn restore_placement(
++    terminal_: terminal_c.Terminal,
++    alternate: bool,
++    saved: *const SavedPlacement,
++) callconv(lib.calling_conv) Result {
++    if (comptime !build_options.kitty_graphics) return .no_value;
++    const t = (terminal_ orelse return .invalid_value).terminal;
++    const screen = t.screens.get(if (alternate) .alternate else .primary) orelse return .no_value;
++    if (!screen.kitty_images.images.contains(saved.image)) return .invalid_value;
++    var p: kitty_storage.ImageStorage.Placement = .{
++        .location = .virtual,
++        .x_offset = saved.x_offset,
++        .y_offset = saved.y_offset,
++        .source_x = saved.source_x,
++        .source_y = saved.source_y,
++        .source_width = saved.source_width,
++        .source_height = saved.source_height,
++        .columns = saved.columns,
++        .rows = saved.rows,
++        .z = saved.z,
++    };
++    if (saved.virtual == 0) {
++        const top = screen.pages.getTopLeft(.active);
++        const away: usize = @abs(saved.row);
++        var pin = (if (saved.row < 0) top.up(away) else top.down(away)) orelse return .no_value;
++        // One placed beside another can begin left or right of the screen.
++        pin.x = @intCast(std.math.clamp(saved.col, 0, @as(i32, t.cols) - 1));
++        p.location = .{ .pin = screen.pages.trackPin(pin) catch return .out_of_memory };
++    }
++    screen.kitty_images.addPlacement(t.io(), screen.alloc, screen, saved.image, saved.id, p) catch {
++        p.deinit(screen);
++        return .out_of_memory;
++    };
++    return .success;
++}
++
 +/// apc: both screens together keep at most `limit` bytes of images; those of
 +/// the screen that isn't shown go first.
 +pub fn trim(terminal_: terminal_c.Terminal, limit: usize) callconv(lib.calling_conv) void {
@@ -111,16 +226,46 @@ placement is in the history, and one limit for both screens.
  /// Converts the placement's internal pin to viewport-relative column
 --- a/src/terminal/c/main.zig
 +++ b/src/terminal/c/main.zig
-@@ -28,6 +28,9 @@ pub const kitty_graphics_placement_grid_size = kitty_graphics.placement_grid_siz
+@@ -28,6 +28,11 @@ pub const kitty_graphics_placement_grid_size = kitty_graphics.placement_grid_siz
  pub const kitty_graphics_placement_viewport_pos = kitty_graphics.placement_viewport_pos;
  pub const kitty_graphics_placement_source_rect = kitty_graphics.placement_source_rect;
  pub const kitty_graphics_placement_render_info = kitty_graphics.placement_render_info;
 +pub const kitty_graphics_on_screen = kitty_graphics.on_screen;
 +pub const kitty_graphics_placement_on_screen = kitty_graphics.placement_on_screen;
 +pub const kitty_graphics_trim = kitty_graphics.trim;
++pub const kitty_graphics_restore_image = kitty_graphics.restore_image;
++pub const kitty_graphics_restore_placement = kitty_graphics.restore_placement;
  pub const types = @import("types.zig");
  pub const modes = @import("modes.zig");
  pub const osc = @import("osc.zig");
+--- a/src/terminal/kitty/graphics_storage.zig
++++ b/src/terminal/kitty/graphics_storage.zig
+@@ -1411,6 +1411,25 @@ pub const ImageStorage = struct {
+     /// The protocol defines d=a/A in terms of visible placements, and an
+     /// uppercase delete only frees data for images selected by those
+     /// placements.
++    /// apc: placements anchored in the history go, before their rows do.
++    pub fn eraseHistory(self: *ImageStorage, io: std.Io, alloc: Allocator, s: *terminal.Screen) void {
++        const before = self.placements.count();
++        var it = self.placements.iterator();
++        while (it.next()) |entry| {
++            const pin = switch (entry.value_ptr.location) {
++                .pin => |pin| pin,
++                .virtual, .relative => continue,
++            };
++            if (s.pages.pointFromPin(.active, pin.*) != null) continue;
++            const image_id = entry.key_ptr.image_id;
++            self.removePlacement(s, entry);
++            self.deleteIfUnused(alloc, image_id);
++        }
++        if (self.placements.count() == before) return;
++        _ = self.removeOrphans(s, alloc);
++        self.markMutated(io);
++    }
++
+     fn deleteVisiblePlacements(
+         self: *ImageStorage,
+         alloc: Allocator,
 --- a/src/terminal/sys.zig
 +++ b/src/terminal/sys.zig
 @@ -16,7 +16,7 @@ const build_options = @import("terminal_options");

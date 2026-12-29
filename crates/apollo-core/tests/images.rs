@@ -341,8 +341,9 @@ fn a_planned_restart_keeps_the_images() {
     touch(&s, "back");
     wait_until("the end of the title", || get(&s, &t)["title"].as_str().is_some_and(|title| title.ends_with("TEND")));
     wait_until("the primary screen", || text(&s, &t).contains("back"));
-    for v in late_viewers(&s, &t) {
-        assert_eq!((sent(&v, 7), sent(&v, 8)), ((1, 1), (0, 0)));
+    // The snapshot also has the screen that is hidden now.
+    for (v, hidden) in late_viewers(&s, &t).into_iter().zip([(0, 0), (1, 1)]) {
+        assert_eq!((sent(&v, 7), sent(&v, 8)), ((1, 1), hidden));
         assert!(v.text().trim_end().ends_with("back"), "{:?}", v.text());
     }
 
@@ -360,4 +361,42 @@ fn a_planned_restart_keeps_the_images() {
     }
     wait_until("core's answer to it", || input().contains("EINVAL"));
     assert_eq!(input().matches("\x1b_G").count(), 1, "{:?}", input());
+}
+
+#[test]
+fn a_planned_restart_keeps_numbers_offsets_the_saved_cursor_and_the_colors() {
+    let s = Session::new();
+    let body = format!(
+        "printf '\\033[?2031h\\033_Ga=T,f=100,I=5,X=14,Y=30,q=2;{PNG}\\033\\\\'; \
+         printf '\\033[?47h\\033[2;3H\\033_Ga=T,f=100,i=8,q=2;{PNG}\\033\\\\\\033[?47l'; \
+         printf '\\033[4;7H\\0337\\033[9;1H%080d' 0; echo ready > {}/ready; \
+         w go; printf 'Z\\033[6n\\0338\\033[6n\\033_Ga=p,I=5,p=4\\033\\\\\\033]4;1;?\\007'; w other; printf '\\033[?47h\\033[c'",
+        s.root.display()
+    );
+    let (t, input) = program(&s, &format!("w start; {body}"));
+    let mut params = shows_images();
+    params["display"] = json!({"graphics": true, "cell": [20, 40], "bg": "#000000", "appearance": "light", "palette": {"1": "#010203"}});
+    let first = Viewer::attach(&s, &t, 80, 24, params.clone());
+    touch(&s, "start");
+    wait_until("the output", || s.root.join("ready").exists());
+    std::thread::sleep(Duration::from_millis(200));
+    s.json(&["server", "restart"]);
+    drop(first);
+    assert_eq!(input(), "", "a restart is nothing to tell the program");
+    // The same person's viewer is back: still nothing new.
+    let mut v = Viewer::attach(&s, &t, 80, 24, params);
+    v.drain(Duration::from_millis(300));
+    assert_eq!(input(), "");
+    let raw = String::from_utf8_lossy(&v.raw).into_owned();
+    assert!(raw.contains(",X=14,Y=30"), "{raw:?}");
+    v.conn.send(v.channel, wire::CLOSE, b"");
+    v.until("closed", |v| v.closed.is_some());
+    touch(&s, "go");
+    let expected = "\x1b[10;2R\x1b[4;7R\x1b_Gi=1,I=5,p=4;OK\x1b\\\x1b]4;1;rgb:0101/0202/0303\x07";
+    gets(&input, expected);
+    touch(&s, "other");
+    gets(&input, &format!("{expected}{DA1}"));
+    for v in late_viewers(&s, &t) {
+        assert_eq!(sent(&v, 8), (1, 1), "the image of the screen that was hidden");
+    }
 }

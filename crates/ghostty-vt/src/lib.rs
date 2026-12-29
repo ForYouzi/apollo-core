@@ -270,6 +270,7 @@ mod ffi {
             ptr: *const u8,
             len: usize,
         ) -> i32;
+        pub fn ghostty_snapshot_decoder_set(d: Decoder, opt: i32, value: *const c_void) -> i32;
         pub fn ghostty_snapshot_decoder_decode(d: Decoder, out: *mut Terminal) -> i32;
         pub fn ghostty_snapshot_decoder_free(d: Decoder);
         pub fn ghostty_key_encoder_new(alloc: *const c_void, out: *mut KeyEncoder) -> i32;
@@ -430,7 +431,10 @@ impl Terminal {
         let mut raw = ptr::null_mut();
         let rc = unsafe { ffi::ghostty_terminal_new(ptr::null(), &mut raw, cols.max(1), rows.max(1)) };
         assert_eq!(rc, ffi::SUCCESS, "ghostty_terminal_new failed");
-        Terminal::wrap(raw, scrollback_bytes)
+        let mut term = Terminal::wrap(raw, scrollback_bytes);
+        term.set_display(Some(DEFAULT_FG), Some(DEFAULT_BG), Some(DEFAULT_FG), &[], None);
+        term.set_pixels();
+        term
     }
 
     fn wrap(raw: ffi::Terminal, scrollback_bytes: usize) -> Terminal {
@@ -463,9 +467,6 @@ impl Terminal {
             set(ffi::OPT_PROGRAM_STATUS, on_program_status as *const c_void);
             set(ffi::OPT_TITLE_CHANGED, on_title_changed as *const c_void);
         }
-        let mut term = term;
-        term.set_display(Some(DEFAULT_FG), Some(DEFAULT_BG), Some(DEFAULT_FG), &[], None);
-        term.set_pixels();
         term
     }
 
@@ -632,6 +633,21 @@ impl Terminal {
         (rc == ffi::SUCCESS).then_some(rgb)
     }
 
+    fn background_is_dark(&self) -> bool {
+        let [r, g, b] = self.color(ffi::DATA_COLOR_BACKGROUND_DEFAULT).unwrap_or(DEFAULT_BG).map(u32::from);
+        (r * 299 + g * 587 + b * 114) / 1000 < 128
+    }
+
+    /// The color scheme programs are told, which a snapshot leaves out.
+    pub fn dark(&self) -> bool {
+        self.hooks.dark
+    }
+
+    /// Sets it without telling the program: it is as it was.
+    pub fn set_dark(&mut self, dark: bool) {
+        self.hooks.dark = dark;
+    }
+
     fn default_palette(&self) -> [Rgb; 256] {
         let mut palette = [[0; 3]; 256];
         unsafe { ffi::ghostty_terminal_get(self.raw, ffi::DATA_COLOR_PALETTE_DEFAULT, palette.as_mut_ptr().cast()) };
@@ -671,10 +687,7 @@ impl Terminal {
             unsafe { ffi::ghostty_terminal_set(self.raw, ffi::OPT_COLOR_PALETTE, colors.as_ptr().cast()) };
         }
         changed |= self.default_palette() != old;
-        let dark = dark.unwrap_or_else(|| {
-            let [r, g, b] = self.color(ffi::DATA_COLOR_BACKGROUND_DEFAULT).unwrap_or(DEFAULT_BG).map(u32::from);
-            (r * 299 + g * 587 + b * 114) / 1000 < 128
-        });
+        let dark = dark.unwrap_or_else(|| self.background_is_dark());
         changed |= std::mem::replace(&mut self.hooks.dark, dark) != dark;
         if changed && self.dec_mode(2031) {
             let mut buf = [0u8; 16];
@@ -981,13 +994,22 @@ impl Terminal {
         if rc != ffi::SUCCESS {
             return None;
         }
+        // An unfinished sequence must be there for the next snapshot and for viewers.
+        const RETAIN_CONTINUATION: i32 = 1;
+        let retain = true;
         let mut raw = ptr::null_mut();
-        let rc = unsafe { ffi::ghostty_snapshot_decoder_decode(d, &mut raw) };
+        let rc = unsafe {
+            ffi::ghostty_snapshot_decoder_set(d, RETAIN_CONTINUATION, (&raw const retain).cast());
+            ffi::ghostty_snapshot_decoder_decode(d, &mut raw)
+        };
         unsafe { ffi::ghostty_snapshot_decoder_free(d) };
         if rc != ffi::SUCCESS || raw.is_null() {
             return None;
         }
-        Some(Terminal::wrap(raw, scrollback_bytes))
+        // Its colors, palette and pixels came with it.
+        let mut term = Terminal::wrap(raw, scrollback_bytes);
+        term.hooks.dark = term.background_is_dark();
+        Some(term)
     }
 }
 

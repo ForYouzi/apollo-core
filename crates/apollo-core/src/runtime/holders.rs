@@ -259,6 +259,9 @@ impl Core {
             if let Some(cell) = st.reg.terminals[&id].cell {
                 screen.set_cell_size(cell.into());
             }
+            if let Some(dark) = st.reg.terminals[&id].dark {
+                screen.set_dark(dark);
+            }
             let replay_from =
                 if exact { h.saved_offset.saturating_sub(h.raw_offset).min(tail.len() as u64) as usize } else { 0 };
             // Through a relay, like live output, so requests the screen doesn't keep are seen.

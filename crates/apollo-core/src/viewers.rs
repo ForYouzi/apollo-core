@@ -625,6 +625,7 @@ impl Core {
         viewers[leader].display.apply(screen);
         let cell = viewers[leader].display.cell;
         let cell_changed = old_cell != screen.cell_size();
+        let dark = screen.dark();
         if resized {
             screen.resize(cols, rows);
         }
@@ -645,7 +646,7 @@ impl Core {
         let cell = cell.or(rec.cell);
         let pixels_changed = cell != rec.cell && !crate::platform::CONPTY;
         rec.cell = cell;
-        if pixels_changed {
+        if rec.dark.replace(dark) != Some(dark) || pixels_changed {
             self.save_soon();
         }
         if resized || pixels_changed {

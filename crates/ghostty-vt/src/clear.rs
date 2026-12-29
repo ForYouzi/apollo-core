@@ -30,10 +30,7 @@ impl Terminal {
             last += 1;
         }
         let margins = self.state(ffi::TerminalExtra { scrolling_region: true, ..Default::default() });
-        let place = self.state(ffi::TerminalExtra {
-            screen: ffi::ScreenExtra { cursor: true, style: true, ..Default::default() },
-            ..Default::default()
-        });
+        let place = self.cursor_state();
         // The new blank rows get the default background; margins would hold rows back.
         let mut out = String::from("\x1b[0m\x1b[r");
         if self.dec_mode(69) {
@@ -48,11 +45,21 @@ impl Terminal {
         out.push_str("\x1b[3J");
         out.push_str(&margins);
         // `CSI row;col H`, then what a pending wrap and the colors need: the row has moved.
-        let column = place.find(';').unwrap_or_default();
-        out.push_str(&format!("\x1b[{}", cursor - first + 1));
-        out.push_str(&place[column..]);
+        let (row, rest) = place.strip_prefix("\x1b[").and_then(|p| p.split_once(';')).unwrap_or(("1", "1H"));
+        let row = row.parse::<u16>().unwrap_or(1).saturating_sub(first).max(1);
+        out.push_str(&format!("\x1b[{row};{rest}"));
         self.write(out.as_bytes());
         true
+    }
+
+    /// The bytes that bring the cursor back to where it is, with its colors and a wrap
+    /// that waits for the next character. For the margins and the origin mode set now.
+    pub fn cursor_state(&self) -> String {
+        let around = |screen| ffi::TerminalExtra { modes: true, scrolling_region: true, screen, ..Default::default() };
+        // Rows count from the margins in origin mode, which the formatter only heeds with both.
+        let before = self.state(around(Default::default())).len();
+        let mut all = self.state(around(ffi::ScreenExtra { cursor: true, style: true, ..Default::default() }));
+        all.split_off(before)
     }
 
     /// The bytes that restore this state, without any screen content.

@@ -1,17 +1,13 @@
-//! Kept images as the kitty commands that show them again: on a viewer that
-//! attached later, and on our own screen after a restart. All say `q=2`, so
-//! nothing answers them.
-//!
-//! shortcut: an upload in pieces whose start a viewer missed is not among them,
-//! so it lacks that image until the next paint; repaint it once the upload ends
-//! if programs are seen to send large images while viewers attach.
+//! Kept images as the kitty commands that show them on a viewer that attached
+//! later. All say `q=2`, so nothing answers them.
 
 use base64::Engine;
-use ghostty_vt::{Image, Placement, Terminal};
+use ghostty_vt::{Placement, Terminal};
 use std::io::Write;
 
 /// A command can only place an image on the screen, not in the history above.
 /// Those are placed relative to an invisible pixel in the top left cell.
+/// The pixel has this id, or the next lower one that no image has.
 const ANCHOR: u32 = 1_095_779_122;
 /// The most a command may carry.
 const CHUNK: usize = 4096;
@@ -20,7 +16,7 @@ const CHUNK: usize = 4096;
 /// that viewer may have had other images, and half of another.
 pub fn below_text(screen: &Terminal, alternate: bool, history: usize) -> Vec<u8> {
     let mut out = b"\x1b_Ga=d,q=2\x1b\\".to_vec();
-    out.extend(show(&screen.images(alternate), -i64::try_from(history).unwrap_or(i64::MAX)));
+    out.extend(show(screen, alternate, -i64::try_from(history).unwrap_or(i64::MAX)));
     out.extend(b"\x1b[H");
     out
 }
@@ -28,36 +24,33 @@ pub fn below_text(screen: &Terminal, alternate: bool, history: usize) -> Vec<u8>
 /// For a terminal that already is as `screen` is, except for the images.
 pub fn over(screen: &Terminal) -> Vec<u8> {
     let alternate = screen.alt_screen();
-    let hidden = if alternate { show(&screen.images(false), i64::MIN) } else { Vec::new() };
-    let shown = show(&screen.images(alternate), i64::MIN);
+    let hidden = show(screen, !alternate, i64::MIN);
+    let shown = show(screen, alternate, i64::MIN);
     if hidden.is_empty() && shown.is_empty() {
         return Vec::new();
     }
-    let (col, row, wraps) = screen.cursor();
-    // Moving back would lose a wrap that waits for the next character, and
-    // counts from the margins in origin mode. shortcut: this overwrites the
-    // cursor the program saved; keep it when a program is seen to miss it.
-    let save = wraps || screen.dec_mode(6);
-    let mut out = if save { b"\x1b7\x1b[?6l".to_vec() } else { Vec::new() };
+    // In origin mode the cursor can't go everywhere.
+    let origin = screen.dec_mode(6);
+    let mut out = if origin { b"\x1b[?6l".to_vec() } else { Vec::new() };
     if !hidden.is_empty() {
-        out.extend(b"\x1b[?47l");
+        let [there, back] = if alternate { [b"\x1b[?47l", b"\x1b[?47h"] } else { [b"\x1b[?47h", b"\x1b[?47l"] };
+        out.extend(there);
         out.extend(hidden);
-        out.extend(b"\x1b[?47h");
+        out.extend(back);
     }
     out.extend(shown);
-    if save {
-        out.extend(b"\x1b8");
-    } else {
-        let _ = write!(out, "\x1b[{};{}H", row + 1, col + 1);
+    if origin {
+        out.extend(b"\x1b[?6h");
     }
+    out.extend(screen.cursor_state().as_bytes());
     out
 }
 
 /// Sends each image once and places it, unless all of it is above row `from`.
-fn show(images: &[Image], from: i64) -> Vec<u8> {
+fn show(screen: &Terminal, alternate: bool, from: i64) -> Vec<u8> {
     let mut out = Vec::new();
-    let mut anchored = false;
-    for image in images.iter().filter(|i| i.id != ANCHOR) {
+    let mut anchor = None;
+    for image in screen.images(alternate) {
         let seen = |p: &&Placement| {
             p.at.is_none_or(|(_, row)| i64::from(row) >= from || i64::from(row) + i64::from(p.rows) > 0)
         };
@@ -73,12 +66,14 @@ fn show(images: &[Image], from: i64) -> Vec<u8> {
                     keys.push_str(",C=1");
                 }
                 Some((col, row)) => {
-                    if !std::mem::replace(&mut anchored, true) {
+                    let anchor = *anchor.get_or_insert_with(|| {
+                        let id = screen.unused_image_id(ANCHOR);
                         out.extend(b"\x1b[H");
-                        transmit(&mut out, ANCHOR, 32, (1, 1), &[0; 4]);
-                        place(&mut out, ANCHOR, ",p=1,C=1");
-                    }
-                    keys.push_str(&format!(",P={ANCHOR},Q=1,H={col},V={row}"));
+                        transmit(&mut out, id, 32, (1, 1), &[0; 4]);
+                        place(&mut out, id, ",p=1,C=1");
+                        id
+                    });
+                    keys.push_str(&format!(",P={anchor},Q=1,H={col},V={row}"));
                 }
             }
             let [x, y, w, h] = p.crop;
@@ -125,19 +120,30 @@ mod tests {
         for (what, output) in [
             ("a plain cursor", format!("ab{image}cd")),
             ("a wrap that waits", format!("{image}\x1b[H{}", "x".repeat(20))),
+            ("a wide wrap that waits", format!("{image}\x1b[H{}\x1b[31m漢", "x".repeat(18))),
             ("origin mode", format!("{image}\x1b[2;4r\x1b[?6h\x1b[2;3H")),
+            ("a wrap in origin mode", format!("{image}\x1b[2;4r\x1b[?6h\x1b[3;1H{}", "x".repeat(20))),
             ("both screens", format!("one{image}\x1b[?1049h\x1b[2;2Htwo{image}\x1b[4;5H")),
+            ("a hidden alternate screen", format!("\x1b[?47h\x1b[2;2Htwo{image}\x1b[?47l\x1b[3;3Hone{image}")),
         ] {
+            let output = format!("\x1b[4;7H\x1b[35m\x1b7\x1b[0m\x1b[H{output}");
             let mut screen = Terminal::new(20, 5, 1 << 20);
             screen.write(output.as_bytes());
             let mut restored = Terminal::restore(&screen.snapshot().unwrap(), 1 << 20).unwrap();
             restored.set_cell_size(screen.cell_size());
             restored.write(&over(&screen));
             assert!(restored.take_responses().is_empty(), "{what}");
+            // Where the cursor is and was saved, and what the next characters look like.
             for t in [&mut screen, &mut restored] {
-                t.write(b"Z\x1b[6n");
+                t.write(b"Z\x1b[6n\x1b8\x1b[6nS");
             }
-            assert_eq!(restored.take_responses(), screen.take_responses(), "{what}");
+            assert_eq!(
+                String::from_utf8_lossy(&restored.take_responses()),
+                String::from_utf8_lossy(&screen.take_responses()),
+                "{what}"
+            );
+            let paint = |t: &Terminal| String::from_utf8_lossy(&t.paint(9)).into_owned();
+            assert_eq!(paint(&restored), paint(&screen), "{what}: text, colors, modes and cursor");
             assert_eq!(restored.screen_rows(), screen.screen_rows(), "{what}");
             for alternate in [false, true] {
                 let at = |t: &Terminal| t.images(alternate).iter().map(|i| i.placements.clone()).collect::<Vec<_>>();
@@ -150,5 +156,16 @@ mod tests {
                 assert_eq!(restored.screen_rows(), screen.screen_rows(), "{what}: the primary screen");
             }
         }
+    }
+
+    #[test]
+    fn an_image_with_the_anchors_id_is_shown_like_any_other() {
+        let mut screen = Terminal::new(20, 5, 1 << 20);
+        screen.write(format!("\x1b_Ga=T,f=24,s=1,v=1,i={ANCHOR},q=2;AAAA\x1b\\{}", "\r\n".repeat(9)).as_bytes());
+        let mut viewer = Terminal::restore(&screen.snapshot().unwrap(), 1 << 20).unwrap();
+        viewer.write(&over(&screen));
+        let images = viewer.images(false);
+        let image = images.iter().find(|i| i.id == ANCHOR).expect("the program's image");
+        assert_eq!((image.data, image.placements[0].at), (&[0u8; 3][..], Some((0, -5))));
     }
 }

@@ -520,3 +520,84 @@ fn both_screens_together_keep_the_newest_images_up_to_the_limit() {
     upload(&mut t, 8);
     assert_eq!((ids(&t, false), ids(&t, true)), (vec![4, 5, 6, 7], vec![8]));
 }
+
+#[test]
+fn an_image_goes_with_its_history() {
+    let erase: [fn(&mut Terminal); 2] = [|t| t.write(b"\x1b[3J"), |t| assert!(t.clear())];
+    for erase in erase {
+        let mut t = Terminal::new(20, 5, 1 << 20);
+        t.write(format!("\x1b_Ga=T,f=100,i=7,q=2;{PNG}\x1b\\{}", "\r\n".repeat(20)).as_bytes());
+        t.write(format!("\x1b_Ga=T,f=100,i=8,C=1,q=2;{PNG}\x1b\\here").as_bytes());
+        assert_eq!(kept(&t, false).len(), 2);
+        erase(&mut t);
+        let ids: Vec<_> = kept(&t, false).iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, [8], "{:?}", kept(&t, false));
+    }
+}
+
+#[test]
+fn saved_images_come_back_where_they_were_without_a_trace_in_the_stream() {
+    let mut t = Terminal::new(20, 5, 1 << 20);
+    t.set_cell_size((20, 40));
+    // A number instead of an id, offsets beyond a default cell, and one in the history.
+    t.write(format!("\x1b_Ga=T,f=100,I=5,p=3,X=14,Y=30,x=1,w=1,c=4,r=2,z=-2,q=2;{PNG}\x1b\\").as_bytes());
+    t.write(&b"\r\n".repeat(12));
+    t.write(format!("\x1b_Ga=T,U=1,f=100,i=9,p=2,c=2,r=1,q=2;{PNG}\x1b\\").as_bytes());
+    // The alternate screen keeps its image while the primary one is shown again.
+    t.write(format!("\x1b[?47h\x1b[2;3H\x1b_Ga=T,f=100,i=8,q=2;{PNG}\x1b\\\x1b[?47l").as_bytes());
+    t.write(b"\x1b[2;4H\x1b7\x1b[5;20Hx\x1b]2;half");
+    let all = |t: &Terminal| {
+        [false, true].map(|alternate| {
+            let image = |i: &Image| (i.id, i.number, i.width, i.height, i.depth, i.data.to_vec(), i.placements.clone());
+            t.images(alternate).iter().map(image).collect::<Vec<_>>()
+        })
+    };
+    let before = all(&t);
+    assert_eq!((before[0].len(), before[1].len(), before[0][0].6[0].offset), (2, 1, [14, 30]));
+    let mut back = Terminal::restore(&t.snapshot().unwrap(), 1 << 20).unwrap();
+    assert_eq!(back.continuation(), t.continuation(), "the unfinished title");
+    assert!(back.restore_images(&t.saved_images()));
+    assert_eq!(all(&back), before);
+    back.set_cell_size((20, 40));
+    for t in [&mut t, &mut back] {
+        assert!(t.take_responses().is_empty());
+        t.write(b" title\x07Z\x1b[6n\x1b8\x1b[6n\x1b_Ga=p,I=5,p=4\x1b\\");
+    }
+    assert_eq!(back.title(), "half title");
+    let replies = back.take_responses();
+    assert!(String::from_utf8_lossy(&replies).ends_with("_Gi=1,I=5,p=4;OK\x1b\\"), "{replies:?}");
+    assert_eq!(replies, t.take_responses(), "cursor, waiting wrap, saved cursor and image number");
+    assert_eq!(back.screen_rows(), t.screen_rows());
+    // Cut short, it brings back what is whole.
+    let saved = t.saved_images();
+    for length in [0, 3, 40, saved.len() - 1] {
+        let mut cut = Terminal::new(20, 5, 1 << 20);
+        assert_eq!(cut.restore_images(&saved[..length]), length == 0);
+    }
+}
+
+#[test]
+fn a_restored_terminal_keeps_its_colors_and_tells_nobody() {
+    let mut t = Terminal::new(20, 5, 0);
+    t.set_display(Some([1, 2, 3]), Some([9; 3]), Some([4, 5, 6]), &[(1, [7, 8, 9])], Some(false));
+    t.write(b"\x1b[?2031h");
+    t.take_responses();
+    let mut back = Terminal::restore(&t.snapshot().unwrap(), 0).unwrap();
+    assert!(back.take_responses().is_empty(), "nobody asked");
+    back.set_dark(t.dark());
+    let ask = b"\x1b]10;?\x07\x1b]11;?\x07\x1b]12;?\x07\x1b]4;1;?\x07\x1b[?996n";
+    t.write(ask);
+    back.write(ask);
+    let replies = back.take_responses();
+    assert_eq!(String::from_utf8_lossy(&replies), String::from_utf8_lossy(&t.take_responses()));
+    // The same viewer again changes nothing, so it says nothing.
+    back.set_display(Some([1, 2, 3]), Some([9; 3]), Some([4, 5, 6]), &[(1, [7, 8, 9])], Some(false));
+    assert!(back.take_responses().is_empty());
+}
+
+#[test]
+fn an_unused_image_id_is_used_by_no_image_shown_or_not() {
+    let mut t = Terminal::new(20, 5, 0);
+    t.write(format!("\x1b_Ga=t,f=100,i=50,q=2;{PNG}\x1b\\\x1b[?47h\x1b_Ga=t,f=100,i=49,q=2;{PNG}\x1b\\").as_bytes());
+    assert_eq!(t.unused_image_id(50), 48);
+}
