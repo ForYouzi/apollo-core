@@ -169,9 +169,17 @@ fn normal_programs_use_an_elevated_core_only_when_its_start_said_so() {
     shut(status);
     s.json(&["server", "stop"]);
 
-    assert_eq!(s.json(&SHARE)["unelevated_clients"], true);
+    let out = cmd(&s.name, &s.root).args(SHARE).output().unwrap();
+    let status: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    assert_eq!(status["unelevated_clients"], true);
+    let warning = String::from_utf8_lossy(&out.stderr);
+    assert!(warning.contains("every program of this account has the rights"), "{warning}");
     opens(NORMAL, &pipe).unwrap();
     refused(LOW, &pipe);
+    // Only this session's core: another one beside it stays closed.
+    let other = Session::new();
+    assert!(other.json(&["server", "start"]).get("unelevated_clients").is_none());
+    refused(NORMAL, &core_pipe(&other));
     // SYSTEM and this account, which may read and write but not change who has access.
     let access = pipe_access(&s);
     let account = access.strip_prefix("D:P(A;;FA;;;SY)(A;;0x12019f;;;").and_then(|rest| rest.strip_suffix(')'));
@@ -182,7 +190,7 @@ fn normal_programs_use_an_elevated_core_only_when_its_start_said_so() {
     let holders: Vec<PathBuf> = std::fs::read_dir(r"\\.\pipe\")
         .unwrap()
         .filter_map(|entry| Some(entry.ok()?.path()))
-        .filter(|path| path.to_string_lossy().contains(&format!("{}.holder.", s.name)))
+        .filter(|path| path.to_string_lossy().contains(&format!("{}.sock.h.", s.name)))
         .collect();
     assert!(!holders.is_empty(), "no holder pipe found");
     holders.iter().for_each(|holder| refused(NORMAL, holder));
@@ -216,6 +224,10 @@ fn restarts_and_updates_keep_normal_programs_in_whoever_asks() {
     };
     s.json(&["server", "restart"]);
     kept("an elevated restart");
+    // Over SSH apc may not start an elevated core itself: it waits for the one that comes.
+    let out = cmd(&s.name, &s.root).env("SSH_CONNECTION", "a b c d").args(["server", "restart"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    kept("a restart over SSH");
     // A core that a normal program started could not reach the elevated holder of the terminal.
     let (code, out) = as_normal(&s, &exe, &["server", "restart"]);
     assert_eq!(code, 0, "{out}");
@@ -224,6 +236,10 @@ fn restarts_and_updates_keep_normal_programs_in_whoever_asks() {
     assert_eq!(code, 0, "{out}");
     assert!(marked(&exe, "new-build"), "{out}");
     kept("a normal program's update");
+    // The core that runs now is the new build: to it, the holder of the old one is another.
+    let holders = s.json(&["server", "status"])["holders"].clone();
+    let old = holders.as_array().unwrap().iter().find(|h| h["terminals"] == 1).unwrap_or_else(|| panic!("{holders}"));
+    assert_eq!(old["current"], false, "the old build runs on: {holders}");
 }
 
 #[test]

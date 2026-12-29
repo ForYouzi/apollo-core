@@ -673,13 +673,12 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             Out { json: r, human }
         }
         Cmd::Server { action: action @ (ServerCmd::Start { .. } | ServerCmd::Status | ServerCmd::Restart { .. }) } => {
-            if let ServerCmd::Restart { fresh } = action {
-                restart(&paths, fresh)?;
-            }
+            let restarted = if let ServerCmd::Restart { fresh } = action { restart(&paths, fresh)? } else { false };
             let stream = match action {
                 ServerCmd::Start { allow_unelevated_clients } => start(&paths, allow_unelevated_clients)?,
                 ServerCmd::Restart { fresh: true } => client::connect_or_start_explicit(&paths, false)?,
                 ServerCmd::Status if !crate::platform::status_may_start_core() => client::require_existing(&paths)?,
+                _ if restarted => client::connect_restarted(&paths)?,
                 _ => client::connect_or_start(&paths)?,
             };
             let r = client::call(&stream, "server.status", json!({})).map_err(|e| client::explain_closed(&paths, e))?;
@@ -692,7 +691,12 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                 r["uptime_ms"].as_u64().unwrap_or(0) / 1000
             );
             if r["unelevated_clients"] == true {
-                human.push_str("\nevery program of this account has the rights of this elevated core");
+                let warning = "every program of this account has the rights of this elevated core";
+                human.push_str(&format!("\n{warning}"));
+                // Also where nobody sees the text: a script, or SSH without a terminal.
+                if json && matches!(action, ServerCmd::Start { .. }) {
+                    eprintln!("apc: {warning}");
+                }
             }
             Out { json: r, human }
         }

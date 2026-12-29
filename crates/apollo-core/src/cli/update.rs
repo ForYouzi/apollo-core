@@ -137,7 +137,8 @@ pub(super) fn update(paths: &Paths, from: &std::path::Path, force: bool) -> Resu
         }
         serde_json::from_slice(&out.stdout).map_err(|e| RpcError::internal(e.to_string()))?
     } else {
-        call(paths, "server.status", json!({}))?
+        let stream = if restarted { client::connect_restarted(paths)? } else { client::connect_or_start(paths)? };
+        client::call(&stream, "server.status", json!({})).map_err(|e| client::explain_closed(paths, e))?
     };
     let human = format!("{shown}: {was} -> {now}; core running again (pid {}), terminals kept", status["pid"]);
     let json = json!({"path": shown, "was": was, "now": now, "restarted": restarted, "pid": status["pid"]});

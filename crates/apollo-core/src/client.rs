@@ -78,6 +78,15 @@ pub fn connect_or_start(paths: &Paths) -> Result<Stream, RpcError> {
     connect_starting(paths, false, false)
 }
 
+/// The next core after a restart. Where this process may not start one (over SSH), someone else can:
+/// the core that ended, or its holders.
+pub fn connect_restarted(paths: &Paths) -> Result<Stream, RpcError> {
+    match platform::may_autostart(false) {
+        Ok(()) => connect_or_start(paths),
+        Err(refused) => wait_for_socket(&paths.socket, "core").map_err(|_| refused),
+    }
+}
+
 pub fn connect_or_start_explicit(paths: &Paths, unelevated_clients: bool) -> Result<Stream, RpcError> {
     connect_starting(paths, true, unelevated_clients)
 }
