@@ -1,0 +1,57 @@
+The C API reports the progress of OSC 9;4 only as it was understood: a value over
+100, a value that is no number and one left out can't be told apart. This adds the
+text as it was sent.
+
+--- a/include/ghostty/vt/terminal.h
++++ b/include/ghostty/vt/terminal.h
+@@ -1150,6 +1150,9 @@
+ 
+   /** Progress percentage from 0 through 100, or -1 when omitted. */
+   int8_t progress;
++
++  /** The text after `9;` as sent. Empty when a full reset removes the progress. */
++  GhosttyString raw;
+ } GhosttyTerminalProgressReport;
+ 
+ /**
+--- a/src/terminal/c/terminal.zig
++++ b/src/terminal/c/terminal.zig
+@@ -190,6 +190,7 @@
+     size: usize,
+     state: ProgressState,
+     progress: i8,
++    raw: lib.String,
+ };
+ 
+ /// C: GhosttyProgramStatusState
+@@ -728,6 +729,7 @@
+             .size = @sizeOf(ProgressReport),
+             .state = @enumFromInt(@intFromEnum(report.state)),
+             .progress = if (report.progress) |value| @intCast(value) else -1,
++            .raw = .init(report.raw),
+         };
+         func(@ptrCast(wrapper), wrapper.effects.userdata, &c_report);
+     }
+--- a/src/terminal/osc/parsers/osc9.zig
++++ b/src/terminal/osc/parsers/osc9.zig
+@@ -186,6 +186,7 @@
+                     },
+                     else => break :conemu,
+                 }
++                parser.command.conemu_progress_report.raw = data;
+                 switch (parser.command.conemu_progress_report.state) {
+                     .remove, .indeterminate => {},
+                     .set, .@"error", .pause => progress: {
+--- a/src/terminal/osc.zig
++++ b/src/terminal/osc.zig
+@@ -274,6 +274,10 @@
+         state: State,
+         progress: ?u8 = null,
+ 
++        /// The text after `9;` as the program sent it, owned by the parser.
++        /// Empty when a full reset removes the progress.
++        raw: []const u8 = "",
++
+         // sync with ghostty_action_progress_report_s
+         pub const C = extern struct {
+             state: c_int,

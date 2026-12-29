@@ -784,6 +784,100 @@ fn remove_root(root: impl AsRef<std::path::Path>) {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_thousand_progress_changes_give_few_events_and_the_last_one() {
+    let (core, root) = test_core();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let id = {
+        let mut st = core.lock();
+        let new = crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
+        let id = st.reg.create(new, 0).unwrap();
+        st.screens.insert(id, Screen::new(80, 24, 1 << 20));
+        core.subscribe(&mut st, Default::default(), crate::events::Sink::Waiter(tx));
+        id
+    };
+    let timer = tokio::spawn(core.clone().tell_progress_when_due());
+    for i in 0..1000u32 {
+        tokio::time::sleep(Duration::from_millis(u64::from(i > 0))).await;
+        let percent = (i % 100) as u8;
+        core.output(&mut core.lock(), id, format!("\x1b]9;4;1;{percent}\x07").as_bytes());
+        assert_eq!(core.lock().reg.terminals[&id].progress.as_ref().unwrap().percent, Some(percent), "at once");
+    }
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    assert!((2..=5).contains(&events.len()), "{events:?}");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    events.extend(rx.try_recv());
+    let last = events.last().unwrap();
+    assert_eq!(
+        (&last["type"], &last["data"]),
+        (&json!("progress"), &json!({"state": "normal", "percent": 99, "raw": "4;1;99"}))
+    );
+    core.output(&mut core.lock(), id, b"\x1b]9;4;1;99\x07");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(rx.try_recv().is_err(), "nothing new to say");
+    // One that waits for its turn is dropped with its program.
+    for percent in [1, 2] {
+        core.output(&mut core.lock(), id, format!("\x1b]9;4;1;{percent}\x07").as_bytes());
+    }
+    core.record_finish(&mut core.lock(), id, Exit { code: Some(0), signal: None }, "exited");
+    assert_eq!(core.lock().reg.terminals[&id].progress, None);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut said = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        said.push((event["type"].as_str().unwrap().to_owned(), event["data"]["percent"].clone()));
+    }
+    assert_eq!(said, [("progress".to_owned(), json!(1)), ("finished".to_owned(), Value::Null)]);
+    timer.abort();
+    let _ = timer.await;
+    drop(core);
+    remove_root(&root);
+}
+
+#[test]
+fn after_a_crash_only_the_holders_tail_says_how_far_a_program_is() {
+    for (tail, want) in [(&b"plain"[..], None), (b"\x1b]9;4;3\x07", Some("indeterminate"))] {
+        let (core, root) = test_core();
+        let new = crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
+        let mut st = core.lock();
+        let id = st.reg.create(new, now_ms()).unwrap();
+        let t = st.reg.terminals.get_mut(&id).unwrap();
+        t.holder = Some("fake".into());
+        t.progress =
+            Some(crate::progress::Progress { state: "normal".into(), percent: Some(40), raw: "4;1;40".into() });
+        core.adopt(&mut st, &crashed_with(id), HashMap::from([(id, tail.to_vec())]));
+        let progress = st.reg.terminals[&id].progress.clone();
+        drop(st);
+        drop(core);
+        remove_root(&root);
+        assert_eq!(progress.map(|p| p.state).as_deref(), want);
+    }
+}
+
+/// What a holder that runs terminal `id` says after core crashed.
+fn crashed_with(id: u32) -> proto::Welcome {
+    proto::Welcome {
+        version: proto::VERSION,
+        instance: "fake".into(),
+        pid: 0,
+        build: crate::client::build_id(),
+        login_session: None,
+        draining: false,
+        previous: "crash".into(),
+        terminals: vec![proto::HeldTerminal {
+            id,
+            pid: 1,
+            cols: 80,
+            rows: 24,
+            exit: None,
+            raw_offset: 0,
+            saved_offset: 0,
+        }],
+    }
+}
+
 /// What a subscriber hears when a holder whose program reported `tail` while
 /// unwatched is adopted after a crash or a failed read (not a handover).
 fn status_events_on_crash_adoption(tail: &[u8]) -> Vec<Value> {
@@ -810,24 +904,7 @@ fn status_events_on_crash_adoption(tail: &[u8]) -> Vec<Value> {
         core.subscribe(&mut st, Filter::default(), Sink::Plain { tx, behind: Arc::new(AtomicBool::new(false)) });
         id
     };
-    let welcome = proto::Welcome {
-        version: proto::VERSION,
-        instance: "fake".into(),
-        pid: 0,
-        build: crate::client::build_id(),
-        login_session: None,
-        draining: false,
-        previous: "crash".into(),
-        terminals: vec![proto::HeldTerminal {
-            id,
-            pid: 1,
-            cols: 80,
-            rows: 24,
-            exit: None,
-            raw_offset: 0,
-            saved_offset: 0,
-        }],
-    };
+    let welcome = crashed_with(id);
     {
         let mut st = core.lock();
         core.adopt(&mut st, &welcome, HashMap::from([(id, tail.to_vec())]));

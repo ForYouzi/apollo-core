@@ -87,6 +87,13 @@ pub struct Change {
     pub turn_ended: bool,
     /// It just got stuck: blocked on the user or errored (wasn't that before).
     pub stuck: bool,
+    /// `suspended` changed.
+    pub suspended: bool,
+}
+
+/// Whether it reported anything that still stands.
+pub fn stands(t: &Terminal) -> bool {
+    t.status.is_some() || !t.records.is_empty()
 }
 
 /// The terminal's active status record: the root record if present, otherwise a
@@ -149,6 +156,7 @@ fn changed(t: &mut Terminal, root_report: bool, change: impl FnOnce(&mut Termina
         root_report,
         turn_ended: end_turn(t, was_working),
         stuck: stuck(t).is_some() && stuck(t) != was.as_deref(),
+        suspended: false,
     }
 }
 
@@ -223,17 +231,19 @@ fn replace(t: &mut Terminal, r: &StatusReport) {
     }
 }
 
-/// The program ended: its status facts reset.
+/// The program ended, or another took its place: its status facts reset.
 pub fn reset(t: &mut Terminal) -> Change {
     let (was_working, was_word) = (working(t), word(t));
-    let had = t.status.is_some() || !t.records.is_empty();
+    let had = stands(t);
     t.status = None;
     t.records.clear();
     t.status_by = None;
     t.reporters.clear();
     t.report_seqs.clear();
+    t.job = None;
+    let suspended = std::mem::take(&mut t.suspended);
     stamp(t, was_word);
-    Change { status: had, turn_ended: end_turn(t, was_working), ..Default::default() }
+    Change { status: had, turn_ended: end_turn(t, was_working), suspended, ..Default::default() }
 }
 
 fn base64(bytes: &[u8]) -> String {

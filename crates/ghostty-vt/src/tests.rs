@@ -257,6 +257,43 @@ fn program_status_reports_and_title_changes_reach_us() {
 }
 
 #[test]
+fn progress_reports_reach_us_as_sent_and_the_last_one_counts() {
+    let said = |sequences: &[&str]| {
+        let mut t = Terminal::new(80, 24, 1 << 20);
+        sequences.iter().for_each(|text| t.write(text.as_bytes()));
+        let said = t.take_progress().map(|p| (p.state, p.percent, p.raw));
+        assert_eq!(t.take_progress(), None, "taken once");
+        said
+    };
+    for (sent, state, percent) in [
+        ("4;1;40", "normal", Some(40)),
+        ("4;2;40", "error", Some(40)),
+        ("4;3;40", "indeterminate", None),
+        ("4;4;40", "paused", Some(40)),
+        ("4;0;0", "none", None),
+        ("4;0", "none", None),
+        ("4;1;0", "normal", Some(0)),
+        ("4;1;100", "normal", Some(100)),
+        ("4;1;101", "normal", None),
+        ("4;1;99999999999999999999", "normal", None),
+        ("4;1;-1", "normal", None),
+        ("4;1;", "normal", None),
+        ("4;1", "normal", None),
+        ("4;2", "error", None),
+    ] {
+        assert_eq!(said(&[&format!("\x1b]9;{sent}\x07")]), Some((state, percent, sent.into())), "{sent}");
+    }
+    for no_progress in ["\x1b]9;4;7;40\x07", "\x1b]9;4\x07", "\x1b]9;a notification\x07", "plain"] {
+        assert_eq!(said(&[no_progress]), None, "{}", no_progress.escape_debug());
+    }
+    assert_eq!(said(&["\x1b]9;4;1;4", "0\x1b\\"]), Some(("normal", Some(40), "4;1;40".into())), "in two pieces");
+    assert_eq!(said(&["\x1b]9;4;1;40\x07\x1b]9;4;3\x07"]), Some(("indeterminate", None, "4;3".into())));
+    assert_eq!(said(&["\x1bc"]), Some(("none", None, String::new())), "a full reset: nobody sent it");
+    let long = format!("\x1b]9;4;1;\u{e9}{}\x07", "x".repeat(100));
+    assert_eq!(said(&[&long]), Some(("normal", None, format!("4;1;{}", "x".repeat(28)))), "32 plain characters");
+}
+
+#[test]
 fn wheel_notches_follow_the_programs_mouse_mode_and_rows_keep_their_width() {
     let mut t = Terminal::new(20, 4, 1 << 20);
     assert!(t.wheel(true).is_empty(), "no mouse reports asked for");

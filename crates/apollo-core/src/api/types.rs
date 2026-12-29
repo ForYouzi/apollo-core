@@ -856,7 +856,7 @@ pub struct SendParams {
     pub terminal: String,
     /// Pasted, then submitted with Enter.
     pub text: String,
-    /// Type even if the program is blocked (it may answer its dialog).
+    /// Type even if the program is blocked (it may answer its dialog) or suspended (its shell gets it).
     #[arg(long)]
     #[serde(default)]
     pub force: bool,

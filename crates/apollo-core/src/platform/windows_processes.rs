@@ -11,6 +11,11 @@ use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
 use windows_sys::Win32::System::Threading::*;
 
+/// Windows suspends no jobs.
+pub fn stopped_in_job(_root: u32, _group: i32) -> Vec<(u32, Option<u64>)> {
+    Vec::new()
+}
+
 /// The terminal's processes: its `job`, and what left it but carries `scope`.
 /// And how to read one: None once it is gone.
 pub fn terminal_processes(

@@ -315,12 +315,14 @@ Each event's `data`, and how to apply it to a snapshot:
 | type | data | apply |
 |---|---|---|
 | `created` | the whole `Terminal` record | add it |
-| `lost` | `{reason, exit_code, signal, finished_ms: null}` | kept terminal remains `live`; set these, clear `pid` and drop `foreground` |
+| `lost` | `{reason, exit_code, signal, finished_ms: null}` | kept terminal remains `live`; set these, clear `pid` and `progress`, and drop `foreground` |
 | `restarted` | the whole `Terminal` record | replace it; reattach to the new shell |
 | `keep` | `{keep}` | set `keep` |
-| `finished` | `{reason, exit_code, signal, finished_ms}` | set `state: "finished"` and these, and drop `foreground`; status is cleared just before (a `status` event) |
+| `finished` | `{reason, exit_code, signal, finished_ms}` | set `state: "finished"` and these, clear `progress`, and drop `foreground`; status is cleared just before (a `status` event) |
 | `removed` | `{}` | drop it |
 | `status` | `{status, records, reported, status_ms, status_by}`: the root status (null when cleared), every record by key, whether it ever reported, when the effective state last changed (epoch ms, or null), and who reported the root status (`terminal`, a source, or null) | replace all five |
+| `suspended` | `{suspended}`: whether the program whose status this is stands [stopped behind the shell](#status) | set `suspended` |
+| `progress` | `{state, percent?, raw}`: how far its program says it is, see [Progress](#progress) | set `progress`; to null when `raw` is empty |
 | `turn` | `{turn, state}`: the turn counter after a turn ended, and the word it ended on | set `turn` |
 | `title` | `{title}` | set `title` |
 | `labels` | `{labels}`: all labels now; plus `record` (the whole `Terminal`) when it newly matches your filter | replace `labels`; with `record`, add it; with a label filter, a terminal that no longer matches leaves your view (you still get this event) |
@@ -541,6 +543,26 @@ Program Status Protocol (`idle`, `working`,
 `done`, `blocked`, `error`, ...), or its hook through `terminal.report`, stored as reported. apc never infers status
 from the screen. Programs that do neither have no status.
 
+When the shell is in front again, its program is over and the status goes. But a
+program that was only suspended (Ctrl+Z) keeps its status, its records and its
+resume command, and the terminal's record has `suspended: true`. That ends:
+
+- when it is in front again (`fg`): the status is as before;
+- when it ends or runs on in the background: the status goes;
+- when another program in front reports a status: that one replaces it. Core knows
+  one program: when the new one ends, there is no status, also if the first is still stopped.
+
+A suspended program's status is a memory: the shell reads what is typed now. So, until the program runs again:
+
+- `terminal.send` and `terminal.interrupt` answer `refused` and type nothing. Core looks again
+  right before it types. `force` sends anyway, to the shell.
+- Notes about its children wait. They come when it runs again.
+- A wait for its turn goes on.
+- `terminal.keys`, `terminal.write` and what a person types in a viewer go to the shell.
+
+A program that never reported a status is no agent: sends reach its shell as always. Windows has
+no suspended programs, and an older core on another machine doesn't send the field: read it as false.
+
 `terminal.report {terminal, state, id?, app?, title?, message?, kind?, progress?, source?, seq?, weak?}`
 is the same as printing that report in the terminal: turns, waits, notes to the
 parent and events follow from it. It returns `{applied, terminal}`: whether it
@@ -571,3 +593,22 @@ report acts exactly like one the program printed.
 
 When nothing changed, the answer is `applied: false`. The end of the program, or the
 shell back in front, forgets sources and `seq` together with the status.
+
+### Progress
+
+A program can say how far it is with OSC 9;4, as a progress bar in the terminal's tab or
+in the taskbar. The terminal's `progress` is what it sent last: `{state, percent?, raw}`.
+
+- `state` is `normal`, `error`, `indeterminate`, `paused`, or `none` when the program took
+  its progress away (`OSC 9;4;0`).
+- `percent` is there for `normal`, `error` and `paused` when the program sent a number from 0 to 100.
+- `raw` is what it sent after `9;`, like `4;1;40` or `4;1;-1`: at most 32 plain characters.
+- `progress` is null when the program sent nothing or reset the terminal, when it ended, and when
+  the shell is in front again, also with the program suspended. Windows doesn't tell when the shell
+  is in front, so there it stays until one of the others.
+- It is not the status, and core draws no conclusion from it. The `progress` in a status
+  report is separate.
+- The record is always current. Events come at most five times a second for each terminal, and
+  the last value always comes, unless the program ends first. An event for null has `state: "none"` and an empty `raw`.
+- A planned restart of core keeps it. After a crash, it is what the output kept by the
+  terminal's holder says, or null.

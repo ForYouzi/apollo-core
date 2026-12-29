@@ -1447,6 +1447,33 @@
         ],
         "type": "object"
       },
+      "Progress": {
+        "properties": {
+          "percent": {
+            "description": "0..100, for normal, error and paused, when the program said so.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "raw": {
+            "description": "What it sent after `9;` (`4;1;40`), at most 32 plain characters.",
+            "type": "string"
+          },
+          "state": {
+            "description": "normal, error, indeterminate, paused, or none: the program took its progress away.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "raw"
+        ],
+        "type": "object"
+      },
       "PutBeginResult": {
         "properties": {
           "transfer": {
@@ -1762,6 +1789,18 @@
               "null"
             ]
           },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Progress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "How far its program says it is (OSC 9;4); null if it never said, or is over."
+          },
           "reason": {
             "description": "Why its program ended or is pending (`spawn_pending` means its initial\nspawn timed out, but the holder may still be starting it):\nexited, killed, server_stop, host_shutdown (Windows\nis ending the session, including logout), signaled (a kept program\ndied by signal without an exit code), holder_lost (its holder\ndied), stopped_by_restart (nothing ran it any more after a restart).",
             "type": [
@@ -1849,6 +1888,11 @@
               "string",
               "null"
             ]
+          },
+          "suspended": {
+            "default": false,
+            "description": "What was in front is stopped behind the shell (Ctrl+Z). `status` is still its own, as a\nmemory: the shell gets what is typed now.",
+            "type": "boolean"
           },
           "template": {
             "default": null,
@@ -2293,6 +2337,18 @@
               "null"
             ]
           },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Progress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "How far its program says it is (OSC 9;4); null if it never said, or is over."
+          },
           "reason": {
             "description": "Why its program ended or is pending (`spawn_pending` means its initial\nspawn timed out, but the holder may still be starting it):\nexited, killed, server_stop, host_shutdown (Windows\nis ending the session, including logout), signaled (a kept program\ndied by signal without an exit code), holder_lost (its holder\ndied), stopped_by_restart (nothing ran it any more after a restart).",
             "type": [
@@ -2380,6 +2436,11 @@
               "string",
               "null"
             ]
+          },
+          "suspended": {
+            "default": false,
+            "description": "What was in front is stopped behind the shell (Ctrl+Z). `status` is still its own, as a\nmemory: the shell gets what is typed now.",
+            "type": "boolean"
           },
           "template": {
             "default": null,
@@ -2499,7 +2560,7 @@
       "name": "Apache-2.0"
     },
     "title": "apollo-core",
-    "version": "0.0.1"
+    "version": "0.0.2"
   },
   "methods": [
     {
@@ -4272,7 +4333,7 @@
       }
     },
     {
-      "description": "Paste text and press Enter after a person sends or clears their draft (at most 60 s since their last key), otherwise after ~3 s of quiet. Keys pressed during delivery are held, then delivered. Refuses a blocked program unless `force`.",
+      "description": "Paste text and press Enter after a person sends or clears their draft (at most 60 s since their last key), otherwise after ~3 s of quiet. Keys pressed during delivery are held, then delivered. Refuses a blocked program, and a suspended one (its shell would get the text), unless `force`.",
       "errors": [
         {
           "code": -32000,
@@ -4308,6 +4369,13 @@
             "kind": "blocked"
           },
           "message": "blocked"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "refused"
+          },
+          "message": "refused"
         },
         {
           "code": -32000,
@@ -4361,12 +4429,12 @@
           }
         },
         {
-          "description": "Type even if the program is blocked (it may answer its dialog).",
+          "description": "Type even if the program is blocked (it may answer its dialog) or suspended (its shell gets it).",
           "name": "force",
           "required": false,
           "schema": {
             "default": false,
-            "description": "Type even if the program is blocked (it may answer its dialog).",
+            "description": "Type even if the program is blocked (it may answer its dialog) or suspended (its shell gets it).",
             "type": "boolean"
           }
         },
@@ -5032,7 +5100,7 @@
       }
     },
     {
-      "description": "Press the stop key (esc if it reports status, else ctrl+c), then report what was observed. Never escalates.",
+      "description": "Press the stop key (esc if it reports status, else ctrl+c), then report what was observed. Never escalates. Refuses a suspended program: its shell would get the key.",
       "errors": [
         {
           "code": -32000,
@@ -5061,6 +5129,13 @@
             "kind": "unavailable"
           },
           "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "refused"
+          },
+          "message": "refused"
         },
         {
           "code": -32602,

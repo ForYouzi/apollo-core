@@ -95,8 +95,10 @@ question and ask your user; don't answer permission prompts yourself.
 `apc keys <t> ...` presses keys, `apc interrupt <t>` stops its current turn.
 `apc read <t> --ansi` keeps colors and links. `apc clear <t>` empties its screen
 and history, except the line with the cursor.
-`apc get <t>` shows one terminal's state, `apc ps <t>` every process in it
-(what a wrapper started, what is suspended), `apc attach <t>` lets a person take
+`apc get <t>` shows one terminal's state: with `suspended: true` a person stopped
+the agent with Ctrl+Z, so its status stands still and `apc send` is refused until that
+person brings it back (don't `--force`: its shell would run your text); `progress` is how far a program says it is. `apc ps <t>` shows every process
+in it (what a wrapper started, what is suspended), `apc attach <t>` lets a person take
 it over, `apc put <t> <file>` sends a file of up to 16 MB next to it (on its machine),
 `apc label` tags terminals, and `apc keep <t>` brings a lost terminal back
 after a crash or reboot.

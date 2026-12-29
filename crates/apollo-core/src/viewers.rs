@@ -324,7 +324,7 @@ impl Core {
     }
 
     /// Program output: through the relay to the screen and every viewer,
-    /// then whatever status or title it reported.
+    /// then whatever status, progress or title it reported.
     pub fn output(self: &Arc<Self>, st: &mut State, id: u32, bytes: &[u8]) {
         self.resume_output(st, id, bytes, crate::runtime::now_ms());
         st.last_output.insert(id, Instant::now());
@@ -367,6 +367,7 @@ impl Core {
             self.image_due.notify_one();
         }
         let reports = screen.take_status_reports();
+        let progress = screen.take_progress();
         let title = screen.take_title_changed().then(|| screen.title());
         let full_screen = screen.alt_screen();
         // Before any repaint below, so it carries the mode this output just set.
@@ -379,6 +380,9 @@ impl Core {
         }
         if !reports.is_empty() {
             self.report_status(st, id, &reports, None);
+        }
+        if let Some(progress) = progress {
+            self.set_progress(st, id, crate::progress::Progress::sent(progress));
         }
         let (at, missed, recovered) = recovered.map_or((0, false, Paints::default()), |ground| {
             let mut form = 0..;
@@ -447,8 +451,18 @@ impl Core {
     ) -> bool {
         let word = |st: &State| crate::status::state(&st.reg.terminals[&id]).map(String::from);
         let (mut applied, mut word_changed) = (false, false);
+        let mut another = crate::foreground::from_another(&st.reg.terminals[&id], source);
         for r in reports {
             let was = word(st);
+            if another && r.state == "clear" {
+                // Its own reports are what a program takes back, also by a full reset: it has none.
+                if source.is_none() {
+                    continue;
+                }
+            } else if std::mem::take(&mut another) {
+                let change = crate::status::reset(st.reg.terminals.get_mut(&id).expect("live terminal"));
+                self.status_changed(st, id, change);
+            }
             let t = st.reg.terminals.get_mut(&id).expect("live terminal");
             let change = match source {
                 None => crate::status::apply(t, r),
@@ -491,6 +505,10 @@ impl Core {
                 id,
                 serde_json::json!({"status": status, "records": records, "reported": reported, "status_ms": status_ms, "status_by": status_by}),
             );
+        }
+        if change.suspended {
+            let suspended = st.reg.terminals[&id].suspended;
+            self.emit(st, "suspended", id, serde_json::json!({"suspended": suspended}));
         }
         if change.turn_ended {
             let state = status.map(|s| s.state);

@@ -47,6 +47,7 @@ pub struct Core {
     dirty: std::sync::atomic::AtomicBool,
     save_due: Notify,
     pub(crate) image_due: Notify,
+    pub(crate) progress_due: Notify,
     registry_writer: RegistryWriter,
     pub(crate) ssh_agents: platform::SshAgents,
 }
@@ -62,6 +63,8 @@ pub struct State {
     pub relays: HashMap<u32, Relay>,
     /// One deadline per terminal; image streams replace it instead of spawning timers.
     pub image_deadlines: HashMap<u32, (u64, tokio::time::Instant)>,
+    /// Terminals whose last `progress` event is recent.
+    pub progress_told: HashMap<u32, crate::progress::Told>,
     pub viewers: HashMap<u32, Vec<Viewer>>,
     pub events: crate::events::Events,
     pub gates: HashMap<u32, crate::input::Gate>,
@@ -273,6 +276,7 @@ impl Core {
             dirty: Default::default(),
             save_due: Notify::new(),
             image_due: Notify::new(),
+            progress_due: Notify::new(),
         });
         core.attach_all()?;
         Ok(core)
@@ -427,6 +431,7 @@ impl Core {
             self.status_changed(st, id, change);
         }
         st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
+        st.progress_told.remove(&id); // nothing of it is due any more
         let finished_ms = st.reg.terminals.get(&id).and_then(|t| t.finished_ms);
         let end = serde_json::json!({"reason": reason, "exit_code": exit.code, "signal": exit.signal, "finished_ms": finished_ms});
         let pending = st.reg.terminals[&id].is_live();

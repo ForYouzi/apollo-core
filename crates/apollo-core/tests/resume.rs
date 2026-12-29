@@ -498,6 +498,26 @@ fn a_command_set_for_a_process_is_forgotten_once_that_process_ended() {
 }
 
 #[test]
+fn a_suspended_owner_keeps_its_command() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let s = &f.session;
+    s.json(&["server", "start"]);
+    let t = run(s, &["--keep", "--cwd", s.root.to_str().unwrap(), "--", "/bin/sh", "-i"]);
+    s.json(&["send", &t, &format!("{} normal", f.reporter.display())]);
+    wait_until("the report", || text(s, &t).contains("REPORT_WRITTEN") && f.has_word(&t));
+    s.json(&["keys", &t, "ctrl+z"]);
+    wait_until("suspended", || get(s, &t)["suspended"] == true);
+    std::thread::sleep(std::time::Duration::from_millis(2500)); // longer than the grace of one that ended
+    assert!(f.has_word(&t));
+    f.holder_loss(&t);
+    f.verify_resume(&t);
+    assert_eq!(get(s, &t)["suspended"], false);
+}
+
+#[test]
 fn a_command_that_osc_7577_would_not_take_is_refused() {
     if !can_resume() {
         return;

@@ -167,12 +167,14 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 | type | data | 应用方式 |
 |---|---|---|
 | `created` | 完整的 `Terminal` 记录 | 添加该记录 |
-| `lost` | `{reason, exit_code, signal, finished_ms: null}` | 保留终端仍为 `live`；设置这些字段，清除 `pid` 并移除 `foreground` |
+| `lost` | `{reason, exit_code, signal, finished_ms: null}` | 保留终端仍为 `live`；设置这些字段，清除 `pid` 和 `progress`，并移除 `foreground` |
 | `restarted` | 完整的 `Terminal` 记录 | 替换该记录；重新附着到新的 shell |
 | `keep` | `{keep}` | 设置 `keep` |
-| `finished` | `{reason, exit_code, signal, finished_ms}` | 设置 `state: "finished"` 和这些字段，并移除 `foreground`；状态会在此前刚被清除（一条 `status` 事件） |
+| `finished` | `{reason, exit_code, signal, finished_ms}` | 设置 `state: "finished"` 和这些字段，清除 `progress`，并移除 `foreground`；状态会在此前刚被清除（一条 `status` 事件） |
 | `removed` | `{}` | 移除该记录 |
 | `status` | `{status, records, reported, status_ms, status_by}`：根状态（清除时为 null）、按键索引的全部记录、是否曾报告过状态、有效状态最后一次变更的时间（epoch 毫秒，或为 null），以及根状态由谁报告（`terminal`、某个来源，或为 null） | 替换全部五个字段 |
+| `suspended` | `{suspended}`：该状态所属的程序是否[停在 shell 后面](#状态) | 设置 `suspended` |
+| `progress` | `{state, percent?, raw}`：程序所说的进度，见[进度](#进度) | 设置 `progress`；`raw` 为空时设为 null |
 | `turn` | `{turn, state}`：回合结束后的回合计数，以及结束时的状态词 | 设置 `turn` |
 | `title` | `{title}` | 设置 `title` |
 | `labels` | `{labels}`：当前的全部标签；当终端新匹配你的过滤条件时，还会附带 `record`（完整的 `Terminal`） | 替换 `labels`；带有 `record` 时添加该记录；使用标签过滤器时，不再匹配的终端会离开你的视图（你仍会收到此事件） |
@@ -279,6 +281,21 @@ doc 事件上没有 `terminal` 字段。来自已添加机器的变更会在同�
 
 终端的状态就是其程序通过 OSC 7501，即程序状态协议（`idle`、`working`、`done`、`blocked`、`error` 等），或其钩子通过 `terminal.report` 所报告的内容，原样存储。apc 从不根据屏幕推断状态。两者都不使用的程序没有状态。
 
+shell 回到前台时，其中的程序已经结束，状态随之消失。但仅被挂起（Ctrl+Z）的程序会保留其状态、记录和继续命令，终端记录中会有 `suspended: true`。以下情况会结束挂起：
+
+- 它回到前台（`fg`）：状态与之前相同；
+- 它结束，或转到后台继续运行：状态消失；
+- 前台的另一个程序报告了状态：后者取而代之。core 只记住一个程序：新程序结束后，即使前一个仍处于停止状态，也没有状态。
+
+挂起的程序的状态只是一份记忆：此时读取输入的是 shell。因此，在该程序重新运行之前：
+
+- `terminal.send` 和 `terminal.interrupt` 返回 `refused`，不输入任何内容。core 会在输入前再确认一次。`force` 仍会发送，由 shell 接收。
+- 关于其子终端的通知会等待，在它重新运行时送达。
+- 对其回合的等待会继续。
+- `terminal.keys`、`terminal.write` 以及用户在查看端中输入的内容会交给 shell。
+
+从未报告过状态的程序不是智能体：发送的内容照常到达其 shell。Windows 没有挂起的程序；其他机器上较旧的 core 不发送该字段：请视为 false。
+
 `terminal.report {terminal, state, id?, app?, title?, message?, kind?, progress?, source?, seq?, weak?}` 等同于在终端中输出该报告：回合、等待、给父终端的通知和事件都由此产生。它返回 `{applied, terminal}`：是否有变更，以及终端记录。
 
 - `state` 为 `working`、`idle`、`done`、`blocked`、`error` 或 `clear`。
@@ -296,3 +313,15 @@ doc 事件上没有 `terminal` 字段。来自已添加机器的变更会在同�
 - 带 `source` 的 `clear` 只移除最后由该来源报告的记录。
 
 没有变更时，返回 `applied: false`。程序结束或 shell 回到前台时，来源和 `seq` 会随状态一起被忘记。
+
+### 进度
+
+程序可以用 OSC 9;4 说明自己的进度，即终端标签页或任务栏中的进度条。终端的 `progress` 是它最后一次发送的内容：`{state, percent?, raw}`。
+
+- `state` 为 `normal`、`error`、`indeterminate`、`paused`，或在程序撤回进度（`OSC 9;4;0`）时为 `none`。
+- 对于 `normal`、`error` 和 `paused`，程序发送了 0 到 100 的数字时才有 `percent`。
+- `raw` 是它在 `9;` 之后发送的内容，例如 `4;1;40` 或 `4;1;-1`：最多 32 个普通字符。
+- 以下情况 `progress` 为 null：程序什么都没发送或重置了终端；程序已结束；shell 回到前台，包括程序被挂起时。Windows 不会告知 shell 是否在前台，因此在那里进度会保留到出现其他情况为止。
+- 它不是状态，core 也不会由此得出任何结论。状态报告中的 `progress` 与它无关。
+- 记录始终是最新的。每个终端每秒最多发送五次事件，最后的值一定会发送，除非程序先结束。表示 null 的事件带有 `state: "none"` 和空的 `raw`。
+- 计划内的 core 重启会保留它。崩溃之后，以该终端的 holder 所保留的输出为准，否则为 null。

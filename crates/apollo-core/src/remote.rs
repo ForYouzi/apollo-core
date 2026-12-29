@@ -890,14 +890,17 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
             }
             set(record, &["reason", "exit_code", "signal", "finished_ms"]);
             record.as_object_mut().map(|r| r.remove("foreground"));
+            record["progress"] = Value::Null;
         }
         "status" => set(record, &["status", "records", "reported", "status_by", "status_ms"]),
+        "suspended" => set(record, &["suspended"]),
         "turn" => set(record, &["turn"]),
         "title" => set(record, &["title"]),
         "labels" => set(record, &["labels"]),
         "keep" => set(record, &["keep"]),
         "size" => set(record, &["cols", "rows"]),
         "foreground" => record["foreground"] = data.clone(),
+        "progress" => record["progress"] = crate::progress::told(data),
         _ => {}
     }
 }
