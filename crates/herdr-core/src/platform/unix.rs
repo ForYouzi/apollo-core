@@ -771,6 +771,15 @@ pub fn process_exe(pid: u32) -> Option<PathBuf> {
     }
 }
 
+pub(crate) const APC: &str = "apc";
+
+/// Makes `apc` in `dir` the link its `hc` is, if that leads to `exe`.
+pub(crate) fn link_like_hc(dir: &Path, exe: &Path) -> bool {
+    let hc = dir.join("hc");
+    let ours = hc.canonicalize().is_ok_and(|p| exe.canonicalize().is_ok_and(|exe| exe == p));
+    ours && std::fs::read_link(&hc).is_ok_and(|to| std::os::unix::fs::symlink(to, dir.join(APC)).is_ok())
+}
+
 /// Default user-level install locations (never PATH).
 pub fn default_install_candidates() -> Vec<PathBuf> {
     let Some(home) = std::env::var_os("HOME") else { return Vec::new() };

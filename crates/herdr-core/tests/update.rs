@@ -117,6 +117,11 @@ fn update_from_a_file_swaps_hc_and_keeps_everything_running() {
     assert_eq!(r["restarted"], true);
     assert_ne!(s.json(&["server", "status"])["pid"], pid, "a new core runs");
     assert!(dir.join("hc").is_symlink(), "the link stays a link");
+    assert_eq!(
+        std::fs::read_link(dir.join("apc")).unwrap(),
+        std::path::Path::new("herdr-core"),
+        "apc is added beside our hc"
+    );
     s.json(&["send", &t, "after"]);
     wait_until("the terminal still answers", || text(&s, &t).contains("got-after"));
     let probe = "printf 'ENV:%s|%s|%s\\n' \"${NO_COLOR-unset}\" \"$HC_SESSION_VALUE\" \"${HC_UPDATER_ONLY-unset}\"";

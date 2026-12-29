@@ -440,6 +440,7 @@ fn a_box_without_hc_gets_this_one_when_you_say_yes() {
     wait_until("added", || text(&s, &t).contains("added-0"));
     bare.bin = bare.root.join(".local/bin/herdr-core");
     assert!(bare.bin.exists() && bare.root.join(".local/bin/hc").exists(), "installed, with hc beside it");
+    assert!(bare.root.join(".local/bin/apc").exists(), "and apc, the same command");
     wait_until("connected", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
 
     let before = bare.json(&["server", "status"])["pid"].clone();

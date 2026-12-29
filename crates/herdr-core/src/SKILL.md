@@ -1,6 +1,6 @@
 # hc: agents and programs that stay alive
 
-hc (herdr-core) runs programs in terminals that keep running on their own:
+hc (herdr-core; "apc" and "hc" are the same command) runs programs in terminals that keep running on their own:
 an agent, a build, a dev server. You can start them, talk to them, wait for
 them, read them, and do the same on other machines. People can attach to any
 of them and take over. Exact flags: `hc <command> --help`.

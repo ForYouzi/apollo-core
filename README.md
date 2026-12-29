@@ -1,4 +1,7 @@
-# herdr-core (`hc`)
+# apollo-core (`apc`)
+
+A fork of [herdr-core](https://github.com/herdrdev/herdr-core). Its command is `apc`; `hc` is the same command,
+so everything below works with either name, and apps and agents that call `hc` keep working.
 
 `hc` runs programs and coding agents in terminals that stay alive after you leave.
 Agents can start other agents, send them work, and hear back; you can attach to any terminal and take over.

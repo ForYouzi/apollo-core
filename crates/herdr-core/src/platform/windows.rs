@@ -623,6 +623,17 @@ pub fn process_exe(pid: u32) -> Option<PathBuf> {
     }
 }
 
+pub(crate) const APC: &str = "apc.exe";
+
+/// Makes `apc.exe` in `dir` a link to `exe`, if its `hc.exe` is one.
+pub(crate) fn link_like_hc(dir: &Path, exe: &Path) -> bool {
+    linked(&dir.join("hc.exe"), exe) && std::fs::hard_link(exe, dir.join(APC)).is_ok()
+}
+
+fn linked(a: &Path, b: &Path) -> bool {
+    matches!((std::fs::metadata(a), std::fs::metadata(b)), (Ok(a), Ok(b)) if file_identity(&a) == file_identity(&b))
+}
+
 /// Default user-level install locations (never PATH).
 pub fn default_install_candidates() -> Vec<PathBuf> {
     let Some(local) = std::env::var_os("LOCALAPPDATA") else { return Vec::new() };
@@ -634,8 +645,8 @@ pub fn default_install_candidates() -> Vec<PathBuf> {
 /// is. Windows won't overwrite a running file but will rename one: every
 /// file is staged and checked first, then each old one is moved aside and
 /// the new one moved in; any failure moves everything back. Moved-aside
-/// files go on the next update. `hc.exe`, if it is a link to herdr-core.exe,
-/// is linked to the new one.
+/// files go on the next update. `hc.exe` and `apc.exe`, if they are links to
+/// herdr-core.exe, are linked to the new one.
 pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::Result<()> {
     let dir = dest.parent().ok_or_else(|| io::Error::other("no folder"))?;
     let src = from.parent().ok_or_else(|| io::Error::other("no folder"))?;
@@ -662,7 +673,7 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
                     && hex.bytes().all(|b| b.is_ascii_hexdigit())
             })
         };
-        let ours = ["herdr-core.exe", "conpty.dll", "openconsole.exe", "hc.exe"]
+        let ours = ["herdr-core.exe", "conpty.dll", "openconsole.exe", "hc.exe", APC]
             .iter()
             .flat_map(|f| ["old", "new", "failed"].map(|w| format!("{f}.{w}-")))
             .any(|prefix| name.strip_prefix(&prefix).is_some_and(tagged));
@@ -673,9 +684,7 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
     let tag = format!("{}-{}", std::process::id(), crate::platform::random_hex());
     let aside = |p: &Path, what: &str| PathBuf::from(format!("{}.{what}-{tag}", p.display()));
     let exe = dir.join(RELEASE[0]);
-    let hc = dir.join("hc.exe");
-    let linked = |a: &Path, b: &Path| matches!((std::fs::metadata(a), std::fs::metadata(b)), (Ok(a), Ok(b)) if file_identity(&a) == file_identity(&b));
-    let hc_ours = linked(&hc, &exe);
+    let ours: Vec<_> = ["hc.exe", APC].map(|name| dir.join(name)).into_iter().filter(|p| linked(p, &exe)).collect();
 
     // (staged, final) pairs, all staged before anything moves.
     let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
@@ -697,9 +706,9 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
         if !staged.first().is_some_and(|(s, _)| works(s)) {
             return Err(io::Error::from(io::ErrorKind::InvalidData));
         }
-        if hc_ours {
-            std::fs::hard_link(&staged[0].0, aside(&hc, "new"))?;
-            staged.push((aside(&hc, "new"), hc.clone()));
+        for link in ours {
+            std::fs::hard_link(&staged[0].0, aside(&link, "new"))?;
+            staged.push((aside(&link, "new"), link));
         }
         Ok(())
     })();

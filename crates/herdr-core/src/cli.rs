@@ -164,6 +164,34 @@ enum Cmd {
 
 const HELP: &str = include_str!("help.txt");
 const SKILL: &str = include_str!("SKILL.md");
+/// The command is `apc`, and `hc` as before.
+fn run_as_apc() -> bool {
+    let name = std::env::args_os().next().map(std::path::PathBuf::from);
+    name.as_deref().and_then(std::path::Path::file_stem).is_some_and(|n| n == "apc")
+}
+
+/// What it says of itself, by the name it was run as, so an agent can run what it reads.
+fn as_run(text: &str) -> String {
+    if run_as_apc() { as_apc(text) } else { text.into() }
+}
+
+/// `hc` as a word is the command. What core types (`<hc from=...>`, `reach="hc ..."`) stays, and so does
+/// what is meant for a helper: its machine may have only `hc`.
+fn as_apc(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 256);
+    let mut rest = text;
+    while let Some(at) = rest.find("hc") {
+        let after = &rest[at + 2..];
+        let starts = rest[..at].chars().next_back().is_none_or(|c| c.is_whitespace() || "`([|".contains(c));
+        let ends = !after.starts_with(|c: char| c.is_alphanumeric() || "_-/=".contains(c));
+        let for_a_helper = [" send $HC_TERMINAL_ID", " send <your address>"].iter().any(|s| after.starts_with(s));
+        out.push_str(&rest[..at]);
+        out.push_str(if starts && ends && !for_a_helper { "apc" } else { "hc" });
+        rest = after;
+    }
+    out + rest
+}
+
 /// Every command a person or agent can type (for checking the help names them all).
 pub fn command_names() -> Vec<String> {
     use clap::CommandFactory;
@@ -183,11 +211,11 @@ pub fn main() -> i32 {
     let args: Vec<_> = if daemon { vec!["serve".into()] } else { std::env::args_os().skip(1).collect() };
     match args.iter().map(|a| a.to_str()).collect::<Vec<_>>().as_slice() {
         [Some("--help" | "-h" | "help")] => {
-            print!("{HELP}");
+            print!("{}", as_run(HELP));
             return 0;
         }
         [Some("--skill")] => {
-            print!("{SKILL}");
+            print!("{}", as_run(SKILL));
             return 0;
         }
         [Some("--licenses")] => {
@@ -204,6 +232,13 @@ pub fn main() -> i32 {
     let piped = !std::io::stdout().is_terminal();
     let cli = match Cli::try_parse_from(std::env::args_os().take(1).chain(args.iter().cloned())) {
         Ok(cli) => cli,
+        Err(e) if !e.use_stderr() && run_as_apc() => {
+            use std::io::Write;
+            let text = e.render();
+            let text = if piped { text.to_string() } else { text.ansi().to_string() };
+            let _ = write!(std::io::stdout(), "{}", as_apc(&text)); // `| head` may stop reading early
+            return 0;
+        }
         Err(e) if !e.use_stderr() || !(piped || args.iter().any(|a| a == "--json")) => e.exit(),
         Err(e) => return fail(&RpcError::new("usage", usage_message(&e), "see `hc --help`"), true),
     };

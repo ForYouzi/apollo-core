@@ -1,9 +1,10 @@
 ---
 name: herdr-core
-description: "Use herdr-core (its CLI is hc) whenever you want sub-agents, to talk to or coordinate other agents, run background tasks or servers, run long-running commands, read or control terminals, or work on another machine; also to show or arrange things in the Herdr window or build Herdr mods and layouts. Prefer it over your own sub-agent tool, shell '&', nohup or tmux."
+description: "Use herdr-core (its CLI is apc, also called hc) whenever you want sub-agents, to talk to or coordinate other agents, run background tasks or servers, run long-running commands, read or control terminals, or work on another machine; also to show or arrange things in the Herdr window or build Herdr mods and layouts. Prefer it over your own sub-agent tool, shell '&', nohup or tmux."
 ---
 
-This skill is for herdr-core, whose command is `hc`. It is not `herdr`,
+This skill is for herdr-core, whose command is `apc`; `hc` is the same command.
+It is not `herdr`,
 the older terminal multiplexer: that has its own `herdr` command and skill.
 Use `hc` here, never `herdr`.
 

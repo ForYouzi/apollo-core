@@ -2,10 +2,11 @@
 
 use super::*;
 
-/// What a binary says it is (`hc 0.2.0`), if it is a working hc.
+/// What a binary says it is (`hc 0.2.0`, or `apc 0.2.0` when run as that), if it is a working hc.
 pub(super) fn version_of(path: &std::path::Path) -> Option<String> {
     let out = std::process::Command::new(path).arg("--version").stdin(std::process::Stdio::null()).output().ok()?;
     let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let v = v.strip_prefix("apc ").map(|v| format!("hc {v}")).unwrap_or(v);
     (out.status.success() && v.starts_with("hc ")).then_some(v)
 }
 
@@ -32,6 +33,9 @@ pub(super) fn older(a: &str, b: &str) -> bool {
 /// replaced is still running. Do not start a core just to check its version.
 pub(super) fn up_to_date(paths: &Paths, release: &str, human: String) -> Result<Out, RpcError> {
     let this = format!("hc {}", env!("CARGO_PKG_VERSION"));
+    if let Ok(exe) = std::env::current_exe().and_then(|exe| exe.canonicalize()) {
+        crate::platform::link_apc(&exe);
+    }
     let mut out = Out { json: json!({"release": release, "now": this, "updated": false}), human };
     if let Some(stream) = client::connect_existing(paths) {
         let status = client::call(&stream, "server.status", json!({}))?;
@@ -120,6 +124,7 @@ pub(super) fn update(paths: &Paths, from: &std::path::Path, force: bool) -> Resu
             _ => RpcError::internal(format!("cannot replace {shown}: {e}")),
         },
     )?;
+    crate::platform::link_apc(&dest);
     let restarted = match client::connect_existing(paths) {
         Some(stream) => {
             client::call(&stream, "server.restart", json!({}))?;

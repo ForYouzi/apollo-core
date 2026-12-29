@@ -119,9 +119,13 @@ fi
 if ! command -v hc >/dev/null 2>&1 && [ ! -e "$bin/hc" ]; then
   ln -s herdr-core "$bin/hc"
 fi
+# The same command: apc is what people type, hc what apps and agents already call.
+if ! command -v apc >/dev/null 2>&1 && [ ! -e "$bin/apc" ] && [ ! -L "$bin/apc" ]; then
+  ln -s herdr-core "$bin/apc"
+fi
 
 case ":$PATH:" in
   *":$bin:"*) ;;
   *) say "Add $bin to your PATH to use hc." ;;
 esac
-say "Agents: hc --skill. People: hc --help."
+say "Agents: hc --skill. People: apc --help (hc is the same command)."

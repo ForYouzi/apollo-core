@@ -141,6 +141,7 @@ fn the_install_script_installs_and_then_updates_without_stopping_anything() {
     };
     assert!(install(&s).contains("installed"));
     assert!(bin.join("herdr-core").is_file() && bin.join("hc").is_symlink());
+    assert_eq!(bin.join("apc").canonicalize().unwrap(), bin.join("herdr-core").canonicalize().unwrap());
     if cfg!(target_os = "macos") {
         let bundle = s.root.join(".local/share/herdr-core/active/Herdr Core.app");
         assert!(bundle.join("Contents/Info.plist").is_file());
@@ -164,7 +165,11 @@ fn the_install_script_installs_and_then_updates_without_stopping_anything() {
     let holder_path = s.bin.canonicalize().unwrap();
     let status = s.json(&["server", "status"]);
     let pid = status["pid"].clone();
+    // Someone else's file is never replaced, also when it leads nowhere.
+    std::fs::remove_file(bin.join("apc")).unwrap();
+    std::os::unix::fs::symlink("/nowhere/apc", bin.join("apc")).unwrap();
     assert!(install(&s).contains("updated"), "again: an update");
+    assert_eq!(std::fs::read_link(bin.join("apc")).unwrap(), Path::new("/nowhere/apc"));
     assert_ne!(s.json(&["server", "status"])["pid"], pid, "the planned restart");
     s.json(&["send", &t, "still"]);
     wait_until("the terminal kept running", || text(&s, &t).contains("got-still"));
@@ -389,7 +394,9 @@ fn a_root_remote_gets_the_independently_signed_standalone_release() {
         }
         assert!(!remote.bin.is_symlink());
         assert!(!remote.root.join(".local/share/herdr-core/current").exists());
-        assert_eq!(remote.bin.with_file_name("hc").canonicalize().unwrap(), remote.bin.canonicalize().unwrap());
+        for name in ["hc", "apc"] {
+            assert_eq!(remote.bin.with_file_name(name).canonicalize().unwrap(), remote.bin.canonicalize().unwrap());
+        }
         let out = Command::new("/usr/bin/codesign").args(["--verify", "--strict"]).arg(&remote.bin).output().unwrap();
         assert!(out.status.success(), "standalone signature: {out:?}");
     }

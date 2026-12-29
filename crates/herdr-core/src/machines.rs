@@ -559,6 +559,7 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
              head -c {n} > \"$t/core.tar\"; [ $(wc -c < \"$t/core.tar\") -eq {n} ]; \
              tar -xf \"$t/core.tar\" -C \"$t\"; b=\"$t/Herdr Core.app/Contents/MacOS/herdr-core\"; \
              \"$b\" --hc-install-bundle \"$b\" \"$d/herdr-core\"; \
+             command -v apc > /dev/null 2>&1 || [ -e \"$d/apc\" ] || [ -L \"$d/apc\" ] || ln -s herdr-core \"$d/apc\"; \
              {session}\"$d/herdr-core\" server restart > /dev/null; \"$d/herdr-core\" --version"
         );
         return run_there(paths, to, &format!("sh -c '{script}'"), &exe);
@@ -575,6 +576,7 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
          head -c {n} > $t; [ $(($(wc -c < $t))) -eq {n} ] || {{ rm -f $t; echo \"the copy arrived incomplete\" >&2; exit 3; }}; \
          chmod 755 $t; $t --version > /dev/null || {{ rm -f $t; echo \"this hc does not run there\" >&2; exit 4; }}; \
          mv -f $t $d/herdr-core; command -v hc > /dev/null 2>&1 || [ -e $d/hc ] || ln -s herdr-core $d/hc; \
+         command -v apc > /dev/null 2>&1 || [ -e $d/apc ] || [ -L $d/apc ] || ln -s herdr-core $d/apc; \
          {session}$d/herdr-core server restart > /dev/null; $d/herdr-core --version"
     );
     run_there(paths, to, &format!("sh -c '{script}'"), &exe)

@@ -83,6 +83,10 @@ try {
     if (-not (Get-Command hc -ErrorAction SilentlyContinue) -and -not (Test-Path (Join-Path $dir "hc.exe"))) {
         New-Item -ItemType HardLink -Path (Join-Path $dir "hc.exe") -Target $exe | Out-Null
     }
+    # The same command: apc is what people type, hc what apps and agents already call.
+    if (-not (Get-Command apc -ErrorAction SilentlyContinue) -and -not (Test-Path (Join-Path $dir "apc.exe"))) {
+        New-Item -ItemType HardLink -Path (Join-Path $dir "apc.exe") -Target $exe | Out-Null
+    }
 
     # The raw user PATH, so %VARIABLES% in it stay unexpanded and keep their type.
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $true)

@@ -25,6 +25,22 @@ mod windows_resume;
 #[cfg(windows)]
 pub(crate) use windows_resume::*;
 
+/// Links `apc` beside an `hc` that runs `exe`: the same command, and what people type. An install from
+/// before it gets it here. Best effort, and never over a file or a program on PATH.
+pub(crate) fn link_apc(exe: &std::path::Path) {
+    let path: Vec<_> = std::env::var_os("PATH").iter().flat_map(std::env::split_paths).collect();
+    if path.iter().any(|dir| dir.join(APC).exists()) {
+        return;
+    }
+    let usual = default_install_candidates().into_iter().filter_map(|p| Some(p.parent()?.to_path_buf()));
+    let chosen = std::env::var_os("HC_INSTALL_DIR").map(std::path::PathBuf::from);
+    for dir in usual.chain(chosen).chain(path) {
+        if dir.join(APC).symlink_metadata().is_err() && link_like_hc(&dir, exe) {
+            return;
+        }
+    }
+}
+
 pub(crate) struct ResumeProcess {
     pub identity: crate::resume::Identity,
     pub parent: u32,

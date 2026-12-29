@@ -309,6 +309,7 @@ fn update_swaps_the_whole_release_while_its_terminals_run() {
     assert!(!leftover.exists(), "an old update's leftover stays");
     assert!(marked(&exe, "new-build"), "herdr-core.exe swapped");
     assert!(marked(&s.root.join(r"inst\hc.exe"), "new-build"), "hc.exe follows it");
+    assert!(marked(&s.root.join(r"inst\apc.exe"), "new-build"), "apc.exe is added beside our hc.exe");
     assert_eq!(s.json(&["get", &t])["state"], "live", "its terminal kept running");
 }
 

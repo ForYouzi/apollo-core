@@ -18,4 +18,5 @@ else
   mv -f "$bin/herdr-core.new" "$bin/herdr-core"
 fi
 [ -e "$bin/hc" ] || [ -L "$bin/hc" ] || ln -s herdr-core "$bin/hc"
+[ -e "$bin/apc" ] || [ -L "$bin/apc" ] || ln -s herdr-core "$bin/apc"
 sh scripts/restart-core.sh "$bin/herdr-core"

@@ -10,7 +10,7 @@ Run `just docs` to refresh it and `just docs-check` to check it.
 ```text
 hc - run programs and coding agents in terminals that stay alive
 
-Usage: hc <command> [options]
+Usage: hc <command> [options]     ("apc" and "hc" are the same command)
        hc               pick a terminal and attach (new… on top)
 
 Terminals
