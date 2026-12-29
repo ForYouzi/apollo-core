@@ -40,5 +40,5 @@ manifest = manifest.replace('ghostty-vt = { path = "../ghostty-vt" }\n', "")
 manifest = manifest.replace("[dev-dependencies]", "[target.'cfg(all())'.dependencies]")
 (core / "Cargo.toml").write_text(manifest, encoding="utf-8")
 env = {**os.environ, "CARGO_TARGET_DIR": str(target), "GHOSTTY_VERSION": "0", "GHOSTTY_COMMIT": "0"}
-check = ["cargo", "check", "--locked", "--offline", "-q", "--bin", "apc", *sys.argv[1:]]
+check = ["cargo", "check", "--locked", "--offline", "-q", "--bins", *sys.argv[1:]]
 sys.exit(subprocess.run(check, cwd=work, env=env).returncode)
