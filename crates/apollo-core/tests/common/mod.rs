@@ -11,7 +11,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-pub const BIN: &str = env!("CARGO_BIN_EXE_apc");
+pub const BIN: &str = env!("CARGO_BIN_EXE_apollo-core");
 
 /// A program that prints every byte it receives as hex, one at a time
 /// (GNU and BSD alike; plain od waits for 16 bytes).
@@ -43,7 +43,7 @@ pub fn output(cmd: &mut Command) -> std::io::Result<Output> {
     Ok(Output { status, stdout: read(&mut out)?, stderr: read(&mut err)? })
 }
 
-/// Host PATH without any directory under the real user HOME that holds `apc`,
+/// Host PATH without any directory under the real user HOME that holds core,
 /// so isolated test sessions never discover the host's installed binary.
 fn isolated_path() -> std::ffi::OsString {
     let real_home = std::env::var_os("HOME").map(PathBuf::from);
@@ -52,7 +52,7 @@ fn isolated_path() -> std::ffi::OsString {
             std::env::split_paths(&p)
                 .filter(|dir| {
                     let under_home = real_home.as_ref().is_some_and(|h| dir.starts_with(h));
-                    !(under_home && dir.join("apc").exists())
+                    !(under_home && ["apollo-core", "apc"].iter().any(|name| dir.join(name).exists()))
                 })
                 .collect()
         })

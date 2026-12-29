@@ -13,8 +13,8 @@ if [ -z "$ref" ]; then
     mkdir -p "$(dirname "$bin")"
     trap 'rm -rf "$(dirname "$bin")"' EXIT
     # Other symbol names, so other bytes and another build id.
-    cargo rustc --locked -q -p apollo-core --bin apc -- -C metadata=second-build
-    cp "${CARGO_TARGET_DIR:-target}/debug/apc" "$bin"
+    cargo rustc --locked -q -p apollo-core --bin apollo-core -- -C metadata=second-build
+    cp "${CARGO_TARGET_DIR:-target}/debug/apollo-core" "$bin"
 else
     sha=$(git rev-parse --short "$ref")
     bin=/var/tmp/apc-upgrade/$sha/apc
@@ -29,9 +29,11 @@ if [ ! -x "$bin" ]; then
     else
         git -C "$src" submodule update --init --depth 1 vendor/ghostty
     fi
-    (cd "$src" && CARGO_TARGET_DIR=/var/tmp/apc-upgrade/target cargo build --locked -q --bin apc)
+    # v0.0.1 calls its program apc.
+    name=$(sed -n '/^\[\[bin\]\]/,/^name/s/^name = "\(.*\)"/\1/p' "$src/crates/apollo-core/Cargo.toml")
+    (cd "$src" && CARGO_TARGET_DIR=/var/tmp/apc-upgrade/target cargo build --locked -q --bin "$name")
     mkdir -p "$(dirname "$bin")"
-    cp /var/tmp/apc-upgrade/target/debug/apc "$bin"
+    cp "/var/tmp/apc-upgrade/target/debug/$name" "$bin"
     git worktree remove --force "$src"
 fi
 APC_OLD_BIN="$bin" cargo test --locked -q --test upgrade -- --include-ignored --nocapture

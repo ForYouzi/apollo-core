@@ -75,10 +75,15 @@ pub(crate) fn resume_executable() -> std::io::Result<std::path::PathBuf> {
         use std::os::unix::ffi::OsStrExt;
         if let Some(path) = exe.as_os_str().as_bytes().strip_suffix(b" (deleted)") {
             let path = std::path::Path::new(std::ffi::OsStr::from_bytes(path));
+            let path = crate::names::present(path.to_path_buf());
             if path.is_file() {
-                return Ok(path.to_path_buf());
+                return Ok(path);
             }
         }
+    }
+    let exe = crate::names::present(exe);
+    if exe.is_file() {
+        return Ok(exe);
     }
     Err(std::io::ErrorKind::NotFound.into())
 }
@@ -344,6 +349,15 @@ pub fn core_executable(exe: &std::path::Path) -> std::path::PathBuf {
     exe.to_path_buf()
 }
 
+/// The links called `apc` that lead right into the macOS bundle `exe` is in: where an install put them.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+pub(crate) fn links_to(exe: &std::path::Path) -> Vec<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    return macos_bundle::links_to(exe, crate::names::SHORT);
+    #[cfg(not(target_os = "macos"))]
+    Vec::new()
+}
+
 pub fn prefer_release_bundle() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -376,14 +390,14 @@ pub fn spawn_core_job(cmd: &mut std::process::Command, log: &std::path::Path, cl
 pub fn update_source(path: &std::path::Path) -> std::path::PathBuf {
     #[cfg(target_os = "macos")]
     if path.is_dir() {
-        return path.join(macos_bundle::EXECUTABLE);
+        return macos_bundle::executable(path);
     }
     path.to_path_buf()
 }
 
 pub fn bundle_update_hint() -> Option<&'static str> {
     cfg!(target_os = "macos")
-        .then_some("use apc update, or --from 'Apollo Core.app' (its Contents/MacOS/apc also works)")
+        .then_some("use apc update, or --from 'Apollo Core.app' (its Contents/MacOS/apollo-core also works)")
 }
 
 /// Keep the early shutdown watch alive for the core's lifetime.

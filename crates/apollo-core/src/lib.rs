@@ -19,6 +19,7 @@ pub mod keys;
 pub mod locale;
 mod logs;
 pub mod machines;
+mod names;
 pub mod network;
 pub mod notes;
 pub mod paths;

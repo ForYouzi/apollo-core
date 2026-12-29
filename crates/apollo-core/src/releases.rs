@@ -88,21 +88,29 @@ fn sha256(file: &Path) -> Option<String> {
 }
 
 /// Downloads `m`'s build for `target` (`linux-x86_64`) into `scratch`,
-/// checks it against the list, unpacks it: the path of its apc.
-/// Windows builds are a zip (the exe and its ConPTY); Windows' own tar
-/// unpacks it.
+/// checks it against the list, unpacks it: the path of the program in it, which
+/// before v0.0.2 is only called `apc`. Windows builds are a zip (the exe and
+/// its ConPTY); Windows' own tar unpacks it.
 pub fn download(m: &Manifest, target: &str, scratch: &Path, bundle: bool) -> Result<PathBuf, RpcError> {
     let tar = fetch(m, target, scratch)?;
-    let exe = if target.starts_with("windows") { "apc.exe" } else { "apc" };
     let mut unpack = Command::new(tar_program());
     crate::platform::no_window(&mut unpack);
     let ok = unpack.arg("-xf").arg(&tar).arg("-C").arg(scratch).status().is_ok_and(|s| s.success());
     // macOS archives hold the signed bundle, and a bare executable for installs that take no bundle.
-    let bundled = scratch.join("Apollo Core.app/Contents/MacOS/apc");
-    let bin = if bundle && target.starts_with("macos-") && bundled.is_file() { bundled } else { scratch.join(exe) };
-    if !ok || !bin.is_file() {
-        return Err(RpcError::new("refused", format!("v{}'s download for {target} holds no apc", m.version), ""));
-    }
+    let suffix = if target.starts_with("windows") { ".exe" } else { "" };
+    let in_dir = |dir: &str| {
+        let files =
+            [crate::names::NAME, crate::names::SHORT].map(|name| scratch.join(dir).join(format!("{name}{suffix}")));
+        files.into_iter().find(|file| file.is_file())
+    };
+    let bundled = (bundle && target.starts_with("macos-")).then(|| in_dir("Apollo Core.app/Contents/MacOS")).flatten();
+    let Some(bin) = bundled.or_else(|| in_dir("")).filter(|_| ok) else {
+        return Err(RpcError::new(
+            "refused",
+            format!("v{}'s download for {target} holds no apollo-core", m.version),
+            "",
+        ));
+    };
     crate::platform::verify_release_bundle(&bin)
         .map_err(|e| RpcError::new("refused", format!("invalid release signature: {e}"), ""))?;
     Ok(bin)

@@ -6,7 +6,7 @@ use std::process::Command;
 type Reference = BTreeMap<String, String>;
 
 fn read_help(words: &[&str]) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_apc"))
+    let output = Command::new(env!("CARGO_BIN_EXE_apollo-core"))
         .args(words)
         .env("NO_COLOR", "1")
         .env("COLUMNS", "100")

@@ -77,8 +77,11 @@ pub(super) fn machine(
                             return Err(e);
                         }
                     }
-                    let version = crate::machines::install(paths, reach, p.session.as_deref(), &|_, _| ())?;
-                    eprintln!("{target} now has {version}");
+                    let put = crate::machines::install(paths, reach, p.session.as_deref(), &|_, _| ())?;
+                    eprintln!("{target} now has {}", put.version);
+                    if put.apc_is_another {
+                        eprintln!("apc there is another program and stays: core there is only called apollo-core");
+                    }
                     call("machine.add", to(&p))?
                 }
                 other => other?,

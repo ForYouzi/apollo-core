@@ -1,4 +1,4 @@
-//! `apc`: one API call per command. Tables for people, JSON when piped or `--json`.
+//! The command: one API call each. Tables for people, JSON when piped or `--json`.
 
 use crate::api::{
     AttachParams, Emit, ExecParams, InterruptParams, KeysParams, LabelParams, ListParams, PutParams, ReadFormat,
@@ -29,12 +29,7 @@ use server::*;
 use update::*;
 
 #[derive(Parser)]
-#[command(
-    name = "apc",
-    display_name = "apollo-core",
-    version,
-    about = "apollo-core: a terminal runtime for coding agents"
-)]
+#[command(name = "apollo-core", version, about = "apollo-core: a terminal runtime for coding agents")]
 struct Cli {
     /// JSON output even in a terminal.
     #[arg(long, global = true)]
@@ -182,6 +177,16 @@ enum Cmd {
 
 const HELP: &str = include_str!("help.txt");
 const SKILL: &str = include_str!("SKILL.md");
+
+/// The help, with the name it was called by in its usage lines.
+fn help() -> String {
+    let called = std::path::PathBuf::from(std::env::args_os().next().unwrap_or_default());
+    let called = called.file_stem().unwrap_or_default().to_string_lossy();
+    let start = |name: &str| (format!("Usage: {name} "), format!("       {name:<17} "));
+    let ((usage, bare), (called, called_bare)) = (start("apc"), start(&called));
+    HELP.replacen(&usage, &called, 1).replacen(&bare, &called_bare, 1)
+}
+
 /// Every command a person or agent can type (for checking the help names them all).
 pub fn command_names() -> Vec<String> {
     use clap::CommandFactory;
@@ -201,7 +206,7 @@ pub fn main() -> i32 {
     let args: Vec<_> = if daemon { vec!["serve".into()] } else { std::env::args_os().skip(1).collect() };
     match args.iter().map(|a| a.to_str()).collect::<Vec<_>>().as_slice() {
         [Some("--help" | "-h" | "help")] => {
-            print!("{HELP}");
+            print!("{}", help());
             return 0;
         }
         [Some("--skill")] => {

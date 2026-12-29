@@ -18,10 +18,12 @@ const TRIES: u32 = 5;
 const RESTARTING: &str = "apollo-core-restarting";
 /// What it says when nothing there makes a SHA-256: it is asked again to use cksum.
 const NO_SHA: &str = "apollo-core-no-sha256";
-/// What it says when something else is in apc's place than at the start.
-const CHANGED: &str = "another program took the place of ~/.local/bin/apc meanwhile";
-/// Shell that puts in `$now` what is in apc's place, on one line whatever another program answers.
-const LOOK: &str = r#"p="$HOME/.local/bin/apc"; if [ -e "$p" ] || [ -L "$p" ]; then now="has $("$p" --version 2> /dev/null | head -n 1)"; else now=none; fi"#;
+/// What it says when something else is in core's place than at the start.
+const CHANGED: &str = "another program took the place of ~/.local/bin/apollo-core meanwhile";
+/// Shell that puts in `$now` which core is there, and in `$apc` what has the short name: none, or
+/// what it says it is, on one line whatever another program answers. Before v0.0.2 there is only the
+/// short name. Our own link that leads nowhere is nothing.
+const LOOK: &str = r#"has() { p="$HOME/.local/bin/$1"; if [ -e "$p" ]; then echo "has $("$p" --version 2> /dev/null < /dev/null | head -n 1)"; elif [ -L "$p" ] && [ "$(readlink "$p")" != "$2" ]; then echo "has "; else echo none; fi; }; now=$(has apollo-core apc); apc=$(has apc apollo-core); case "$now $apc" in "none has apollo-core "*) now=$apc;; esac"#;
 
 /// Hears what an install does now: `downloading`, `copying` (with how much is there, in
 /// percent), `restarting`.
@@ -219,16 +221,23 @@ fn line_broke(out: &Output) -> bool {
     matches!(out.status.code(), None | Some(255)) || last_line(&out.stderr).is_empty()
 }
 
-/// Copies this very apc to `target` (same OS and CPU only), swaps it in at
-/// ~/.local/bin/apc (adding `apc` beside it only if there is none),
-/// and restarts apc there in `session`, so terminals there keep running.
-/// Returns what the installed one says it is.
+/// What an install left there.
+pub struct Installed {
+    /// What it says it is.
+    pub version: String,
+    /// `apc` there is another program and stays, so core only has its own name.
+    pub apc_is_another: bool,
+}
+
+/// Copies this very core to `target` (same OS and CPU only), swaps it in at
+/// ~/.local/bin/apollo-core with `apc` as a link to it beside it, unless that is another program,
+/// and restarts core there in `session`, so terminals there keep running.
 pub fn install(
     paths: &crate::paths::Paths,
     to: Reach,
     session: Option<&str>,
     step: Step<'_>,
-) -> Result<String, RpcError> {
+) -> Result<Installed, RpcError> {
     check_target(to)?;
     // A core runs on after an update swapped its file: that build is not this one.
     let replaced =
@@ -255,14 +264,17 @@ pub fn install(
             return Err(install_failed(format!("{target} runs Windows"), "install apc there yourself"));
         }
         WINDOWS.lock().unwrap_or_else(|p| p.into_inner()).push(target.to_string());
-        return install_windows(there, session, step);
+        let version = install_windows(there, session, step)?;
+        return Ok(Installed { version, apc_is_another: false });
     }
     if !probe.status.success() {
         return Err(install_failed(there.why(&probe), "nothing was changed there"));
     }
     // No answer is no leave to go on.
-    let was = there.answer(&format!("sh -c '{LOOK}; echo \"$now\"'"))?;
-    refuse_over(target, &was)?;
+    let was = there.answer(&format!("sh -c '{LOOK}; echo \"$now|$apc\"'"))?;
+    let (was, apc) = was.split_once('|').unwrap_or((&was, ""));
+    refuse_over(target, was)?;
+    let apc_is_another = apc != "none" && !apc.starts_with("has apollo-core ");
     // Same OS and CPU: this very apc. Else this version's released build for it.
     let scratch = crate::releases::Scratch::new()?;
     let macos = system.starts_with("macos ");
@@ -270,7 +282,7 @@ pub fn install(
     let current = crate::client::exe()
         .and_then(|path| path.canonicalize())
         .map_err(|e| RpcError::internal(format!("cannot find this apc: {e}")))?;
-    let same = system == here && (bundle || !current.ends_with("Apollo Core.app/Contents/MacOS/apc"));
+    let same = system == here && (bundle || !in_bundle(&current));
     let bin = if same {
         current
     } else {
@@ -292,7 +304,7 @@ pub fn install(
     }
     if macos && !bundled {
         there.answer(
-            "sh -c 'case $(readlink \"$HOME/.local/bin/apc\" || true) in */Contents/MacOS/apc) \
+            "sh -c 'd=\"$HOME/.local/bin\"; case \"$(readlink \"$d/apollo-core\"; readlink \"$d/apc\")\" in */Contents/MacOS/*) \
              echo \"a bundled remote core needs a complete bundle; run apc update on that machine\" >&2; exit 5;; esac'",
         )?;
     }
@@ -302,7 +314,7 @@ pub fn install(
         hash: crate::network::chain::hex_encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &bytes).as_ref()),
         bytes: Arc::new(bytes),
         bundled,
-        was,
+        was: was.into(),
         session: session.map(|s| format!("APC_SESSION={s} ")).unwrap_or_default(),
         started: Instant::now(),
         step,
@@ -312,7 +324,12 @@ pub fn install(
         // Over a new connection: the one it was on may be gone, and its shell with it.
         let _ = there.ask(&format!("sh -c 'rm -f \"$HOME/.local/bin/{}\"'", copy.name));
     }
-    installed
+    installed.map(|version| Installed { version, apc_is_another })
+}
+
+/// Whether this is the program in a macOS bundle.
+fn in_bundle(exe: &Path) -> bool {
+    exe.parent().is_some_and(|dir| dir.ends_with("Apollo Core.app/Contents/MacOS"))
 }
 
 /// One copy, in a file that is its own: `~/.local/bin/.apc.new.<hex>`, for its owner only.
@@ -323,7 +340,7 @@ struct Copy<'a> {
     hash: String,
     /// It is a macOS bundle in a tar.
     bundled: bool,
-    /// What was in apc's place before.
+    /// Which core was there before.
     was: String,
     session: String,
     started: Instant,
@@ -514,19 +531,23 @@ impl Copy<'_> {
         let ours = if again { concat!("|\"has apollo-core ", env!("CARGO_PKG_VERSION"), "\"") } else { "" };
         let look = format!("{LOOK}; case \"$now\" in \"{was}\"{ours}) ;; *) echo \"{CHANGED}\" >&2; exit 6;; esac");
         let ready = if self.bundled {
-            "tar -xf \"$t\" -C \"$x\"; b=\"$x/Apollo Core.app/Contents/MacOS/apc\""
+            "tar -xf \"$t\" -C \"$x\"; b=\"$x/Apollo Core.app/Contents/MacOS/apollo-core\""
         } else {
             "chmod 755 \"$t\"; \"$t\" --version > /dev/null || { echo \"this apc does not run there\" >&2; exit 4; }"
         };
-        let put =
-            if self.bundled { "\"$b\" --apc-install-bundle \"$b\" \"$d/apc\"" } else { "mv -f \"$t\" \"$d/apc\"" };
+        let put = if self.bundled {
+            "\"$b\" --apc-install-bundle \"$b\" \"$d/apollo-core\""
+        } else {
+            "mv -f \"$t\" \"$d/apollo-core\"; \
+             case \"$apc\" in none|\"has apollo-core \"*) ln -s apollo-core \"$t\"; mv -f \"$t\" \"$d/apc\";; esac"
+        };
         let scratch = if self.bundled { "x=$(mktemp -d); " } else { "" };
         // From the restart on, a line that breaks stops nothing: caught, not ignored, or core and
         // its programs would inherit that.
         format!(
             "sh -c 'set -e; d=\"$HOME/.local/bin\"; t=\"$d/{name}\"; x=\"$t\"; trap \"rm -rf \\\"\\$t\\\" \\\"\\$x\\\"\" EXIT; \
              trap \"exit 1\" HUP INT TERM PIPE; {check}; {scratch}{ready}; {look}; {put}; trap : HUP PIPE; echo {RESTARTING} || :; \
-             {session}\"$d/apc\" server restart > /dev/null; \"$d/apc\" --version'"
+             {session}\"$d/apollo-core\" server restart > /dev/null; \"$d/apollo-core\" --version'"
         )
     }
 }
@@ -542,10 +563,12 @@ fn cksum(bytes: &[u8]) -> u32 {
 }
 
 fn restart_line(session: &str) -> String {
-    format!("sh -c 'a=\"$HOME/.local/bin/apc\"; {session}\"$a\" server restart > /dev/null && \"$a\" --version'")
+    format!(
+        "sh -c 'a=\"$HOME/.local/bin/apollo-core\"; {session}\"$a\" server restart > /dev/null && \"$a\" --version'"
+    )
 }
 
-/// Never over another program called apc, nor over a newer one of ours.
+/// Never over another program called apollo-core, nor over a newer one of ours.
 fn refuse_over(target: &str, installed: &str) -> Result<(), RpcError> {
     if installed == "none" {
         return Ok(());
@@ -554,7 +577,7 @@ fn refuse_over(target: &str, installed: &str) -> Result<(), RpcError> {
     // Only a plain version: it also goes into a line of shell.
     let plain = |v: &&str| v.bytes().all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b));
     let Some(theirs) = installed.strip_prefix("has apollo-core ").filter(plain) else {
-        let message = format!("~/.local/bin/apc on {target} is another program");
+        let message = format!("~/.local/bin/apollo-core on {target} is another program");
         return Err(RpcError::new("refused", message, "move it there first"));
     };
     if crate::releases::older(ours, theirs) {
@@ -565,7 +588,7 @@ fn refuse_over(target: &str, installed: &str) -> Result<(), RpcError> {
 }
 
 fn install_payload(bin: &Path, scratch: &Path) -> Result<(Vec<u8>, bool), RpcError> {
-    let bundled = bin.ends_with("Apollo Core.app/Contents/MacOS/apc");
+    let bundled = in_bundle(bin);
     let path = if bundled {
         let root = bin.parent().unwrap().parent().unwrap().parent().unwrap();
         let archive = scratch.join("core-bundle.tar");
@@ -635,7 +658,7 @@ fn install_windows(there: There, session: Option<&str>, step: Step<'_>) -> Resul
     if !out.status.success() {
         return Err(install_failed(there.why(&out), "apc there may have been replaced; try again"));
     }
-    there.answer(&format!("{WINDOWS_APC} --version"))
+    there.answer(&format!("{WINDOWS_EXE} --version"))
 }
 
 #[cfg(test)]
@@ -753,7 +776,8 @@ mod tests {
         let all = (Some(0), format!("{}\n", program.len()));
         assert_eq!(said(sh(&new.part_line(BLOCK), &program[BLOCK..])), all);
         assert_eq!(said(sh(&new.swap_line(true, false), b"")), (Some(0), format!("{RESTARTING}\napollo-core 9.9.9\n")));
-        assert_eq!(std::fs::read(bin.join("apc")).unwrap(), program);
+        assert_eq!(std::fs::read(bin.join("apollo-core")).unwrap(), program);
+        assert_eq!(std::fs::read_link(bin.join("apc")).unwrap(), Path::new("apollo-core"));
 
         // Another byte is another file.
         let mut other = program.clone();
@@ -773,11 +797,11 @@ mod tests {
         }
         unsafe { libc::kill(-(shell.id() as i32), libc::SIGHUP) };
         assert_ne!(said(shell).0, Some(0));
-        assert_eq!(std::fs::read(bin.join("apc")).unwrap(), program, "nothing swapped");
+        assert_eq!(std::fs::read(bin.join("apollo-core")).unwrap(), program, "nothing swapped");
         while bin.join(".apc.new.2").exists() {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 2, "nothing left, nothing else gone");
+        assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 3, "nothing left, nothing else gone");
         assert!(root.join("a").exists());
         std::fs::remove_dir_all(root).unwrap();
     }

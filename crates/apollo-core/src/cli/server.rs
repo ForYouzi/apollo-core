@@ -198,7 +198,7 @@ pub(super) fn remove(name: &str, force: bool) -> Result<Out, RpcError> {
         let live = r.terminals.values().filter(|t| t.is_live());
         live.filter_map(|t| t.holder.as_ref().map(|holder| r.holder_pids.get(holder).copied())).collect()
     };
-    let is_apc = |pid| crate::platform::process_exe(pid).is_some_and(|exe| exe.to_string_lossy().contains("apc"));
+    let is_apc = |pid| crate::platform::process_exe(pid).is_some_and(|exe| crate::names::is_ours(&exe));
     if registry.as_ref().is_ok_and(|r| held_by(r).into_iter().flatten().any(is_apc)) {
         return Err(run_on());
     }

@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 mod install;
-pub use install::install;
+pub use install::{Installed, install};
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone)]
 pub struct Machine {
@@ -256,9 +256,11 @@ fn is_windows(target: &str) -> bool {
     WINDOWS.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|t| t == target)
 }
 
-/// Where install.ps1 puts apc, from the home folder an ssh session starts in.
+/// Where install.ps1 puts core, from the home folder an ssh session starts in.
 /// Not PATH: sessions riding a shared login keep the PATH from before an
 /// install. `.\` reads the same in cmd and PowerShell.
+const WINDOWS_EXE: &str = r".\AppData\Local\Programs\apollo-core\apollo-core.exe";
+/// The same before v0.0.2.
 const WINDOWS_APC: &str = r".\AppData\Local\Programs\apollo-core\apc.exe";
 
 // A reserved scope, not a flag or variable of its own: a core strips APC_SCOPE
@@ -266,7 +268,8 @@ const WINDOWS_APC: &str = r".\AppData\Local\Programs\apollo-core\apc.exe";
 pub(crate) const REMOTE_SCOPE: &str = "remote-connect";
 
 /// The pipe to the core there: `apollo-core connect`, found on PATH, else in
-/// ~/.local/bin. On Windows, whose shell may be cmd or PowerShell, one line
+/// ~/.local/bin; else the same for `apc`, all there is before v0.0.2, when it is
+/// no other program of that name. On Windows, whose shell may be cmd or PowerShell, one line
 /// both read alike; the installer put apc on PATH. Never prompts: a login a
 /// person must type fails fast.
 fn pipe(
@@ -279,12 +282,15 @@ fn pipe(
     let remote = if windows {
         let session = session.map(|s| format!(" --session {s}")).unwrap_or_default();
         format!(
-            "cmd /d /c \"if exist {WINDOWS_APC} (set {scope}={REMOTE_SCOPE}& {WINDOWS_APC} connect{session}) else (echo {NOT_HERE} 1>&2 & exit /b 127)\""
+            "cmd /d /c \"if exist {WINDOWS_EXE} (set {scope}={REMOTE_SCOPE}& {WINDOWS_EXE} connect{session}) else if exist {WINDOWS_APC} (set {scope}={REMOTE_SCOPE}& {WINDOWS_APC} connect{session}) else (echo {NOT_HERE} 1>&2 & exit /b 127)\""
         )
     } else {
         let session = session.map(|s| format!("APC_SESSION={s} ")).unwrap_or_default();
         format!(
-            "sh -c 'p=$(command -v apc) || p=$HOME/.local/bin/apc; [ -x \"$p\" ] || {{ echo \"{NOT_HERE}\" >&2; exit 127; }}; {session}{scope}={REMOTE_SCOPE} exec \"$p\" connect'"
+            "sh -c 'd=\"$HOME/.local/bin\"; for p in \"$(command -v apollo-core)\" \"$d/apollo-core\" \"$(command -v apc)\" \"$d/apc\"; do \
+             [ -x \"$p\" ] || continue; \
+             case \"$p\" in */apc) case \"$(\"$p\" --version 2> /dev/null < /dev/null)\" in \"apollo-core \"*) ;; *) continue;; esac;; esac; \
+             {session}{scope}={REMOTE_SCOPE} exec \"$p\" connect; done; echo \"{NOT_HERE}\" >&2; exit 127'"
         )
     };
     let mut cmd = tokio::process::Command::from(to.command(paths, &OPTIONS, &remote)?);
@@ -504,7 +510,7 @@ mod tests {
         assert_eq!(
             line,
             format!(
-                "cmd /d /c \"if exist {WINDOWS_APC} (set APC_SCOPE=remote-connect& {WINDOWS_APC} connect --session s1) else (echo {NOT_HERE} 1>&2 & exit /b 127)\""
+                "cmd /d /c \"if exist {WINDOWS_EXE} (set APC_SCOPE=remote-connect& {WINDOWS_EXE} connect --session s1) else if exist {WINDOWS_APC} (set APC_SCOPE=remote-connect& {WINDOWS_APC} connect --session s1) else (echo {NOT_HERE} 1>&2 & exit /b 127)\""
             )
         );
     }

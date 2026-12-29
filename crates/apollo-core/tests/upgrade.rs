@@ -9,6 +9,7 @@ mod common;
 
 use common::*;
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 
 /// The build updates start from.
 fn old_build() -> std::path::PathBuf {
@@ -64,6 +65,133 @@ fn an_old_retained_holder_restores_the_new_cores_environment_after_raw_restart()
     assert_eq!(String::from_utf8_lossy(&out.stdout), "old-holder", "a restart keeps the core's environment");
     s.json(&["send", &terminal, "after"]);
     says(&s, &terminal, "got-after");
+}
+
+const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+fn done(cmd: &mut std::process::Command) -> std::process::Output {
+    let out = output(cmd).unwrap();
+    assert!(out.status.success(), "{cmd:?}: {out:?}");
+    out
+}
+
+/// The macOS bundle of `exe` as its own version packs it: v0.0.1 knows only `apc`.
+fn bundle(s: &Session, exe: &Path, name: &str) -> PathBuf {
+    let app = s.root.join(format!("{name} app/Apollo Core.app"));
+    let programs = app.join("Contents/MacOS");
+    std::fs::create_dir_all(&programs).unwrap();
+    if name == "apollo-core" {
+        done(s.program("sh").arg(format!("{ROOT}/scripts/mac-bundle")).args([exe, &app]));
+        done(s.program("bash").arg(format!("{ROOT}/scripts/mac-sign")).arg(&app));
+    } else {
+        std::fs::copy(exe, programs.join(name)).unwrap();
+        let plist = std::fs::read_to_string(format!("{ROOT}/distribution/macos-Info.plist")).unwrap();
+        let plist = plist.replace("<string>apollo-core</string>", &format!("<string>{name}</string>"));
+        std::fs::write(app.join("Contents/Info.plist"), plist).unwrap();
+        let sign = ["--force", "--sign", "-", "--identifier", "io.github.foryouzi.apollo-core"];
+        done(s.program("/usr/bin/codesign").args(sign).arg(&app));
+    }
+    app
+}
+
+/// A releases site in a folder: this build as the latest, and v0.0.1 as it was packed.
+fn releases(s: &mut Session, old: &Path, old_app: Option<&Path>, new_app: Option<&Path>) {
+    let site = s.root.join("site");
+    let archive = format!("apollo-core-{}-{}.tar.gz", std::env::consts::OS, std::env::consts::ARCH);
+    let new = env!("CARGO_PKG_VERSION");
+    for version in ["0.0.1", new] {
+        let dir = site.join("core").join(version);
+        std::fs::create_dir_all(&dir).unwrap();
+        if version == new {
+            if let Some(app) = new_app {
+                // The bare one is packed from beside it.
+                std::fs::copy(BIN, app.with_file_name("apollo-core")).unwrap();
+            }
+            let pack = format!("{ROOT}/scripts/package");
+            done(s.program("sh").arg(pack).arg(new_app.unwrap_or(Path::new(BIN))).arg(dir.join(&archive)));
+        } else {
+            let mut tar = s.program("tar");
+            tar.arg("-czf").arg(dir.join(&archive)).arg("-C").arg(old.parent().unwrap()).arg("apc");
+            if let Some(app) = old_app {
+                tar.arg("-C").arg(app.parent().unwrap()).arg("Apollo Core.app");
+            }
+            done(&mut tar);
+        }
+        let url = format!("file://{}", site.display());
+        let list = done(s.program(format!("{ROOT}/scripts/manifest")).arg(&dir).env("RELEASES_URL", &url));
+        let list = String::from_utf8(list.stdout).unwrap().replace(new, version);
+        std::fs::write(dir.join("manifest.json"), &list).unwrap();
+        std::fs::write(site.join("core/latest.json"), &list).unwrap();
+        s.env.push(("APC_RELEASES_URL".into(), url));
+    }
+}
+
+/// By what v0.0.1 itself does and by the installer, as a bare program and as a macOS bundle; then
+/// back to v0.0.1, and forward once more.
+#[test]
+#[ignore = "needs another build: scripts/upgrade-test.sh"]
+fn a_version_only_called_apc_becomes_apollo_core_and_can_come_back() {
+    let old = old_build();
+    if done(std::process::Command::new(&old).arg("--version")).stdout != b"apollo-core 0.0.1\n" {
+        println!("skipped: only v0.0.1 has no other name");
+        return;
+    }
+    let this = env!("CARGO_PKG_VERSION");
+    for (bundled, by_installer) in [(false, false), (false, true), (true, false), (true, true)] {
+        if bundled && !cfg!(target_os = "macos") {
+            continue;
+        }
+        let mut s = Session::new();
+        let dir = s.root.join(".local/bin");
+        std::fs::create_dir_all(&dir).unwrap();
+        let [name, short] = ["apollo-core", "apc"].map(|name| dir.join(name));
+        let apps = bundled.then(|| (bundle(&s, &old, "apc"), bundle(&s, Path::new(BIN), "apollo-core")));
+        releases(&mut s, &old, apps.as_ref().map(|a| a.0.as_path()), apps.as_ref().map(|a| a.1.as_path()));
+        s.env.push(("PATH".into(), "/usr/bin:/bin".into()));
+        if let Some((app, _)) = &apps {
+            let exe = app.join("Contents/MacOS/apc");
+            done(s.program(&exe).arg("--apc-install-bundle").args([&exe, &short]));
+        } else {
+            std::fs::copy(&old, &short).unwrap();
+        }
+        s.bin = short.clone();
+        let t = start(&s, &["sh", "-c", "while read l; do echo got-$l; done"]);
+        let answers = |s: &Session, word: &str, version: &str| {
+            assert_eq!(s.json(&["server", "status"])["version"], version, "{word}");
+            s.json(&["send", &t, word]);
+            says(s, &t, &format!("got-{word}"));
+        };
+        let both = |s: &Session| {
+            for name in [&name, &short] {
+                let says = done(s.program(name).arg("--version")).stdout;
+                assert_eq!(String::from_utf8(says).unwrap(), format!("apollo-core {this}\n"), "{}", name.display());
+            }
+        };
+
+        if by_installer {
+            done(s.program("sh").arg(format!("{ROOT}/distribution/install.sh")));
+        } else {
+            assert_eq!(s.json(&["update"])["now"], format!("apollo-core {this}"));
+        }
+        both(&s);
+        answers(&s, "updated", this);
+        // The next one puts them the right way round, by the name that was not there before.
+        s.bin = name.clone();
+        s.json(&["update", "--force"]);
+        both(&s);
+        assert_eq!(name.canonicalize().unwrap().file_name().unwrap(), "apollo-core");
+        assert_eq!(short.canonicalize().unwrap(), name.canonicalize().unwrap());
+        answers(&s, "again", this);
+
+        s.json(&["update", "--version", "0.0.1", "--force"]);
+        assert!(name.symlink_metadata().is_err(), "no name for a version that doesn't know it");
+        s.bin = short.clone();
+        assert_eq!(s.apc(&["--version"]).stdout, b"apollo-core 0.0.1\n");
+        answers(&s, "back", "0.0.1");
+        assert_eq!(s.json(&["update"])["now"], format!("apollo-core {this}"));
+        both(&s);
+        answers(&s, "forward", this);
+    }
 }
 
 /// Puts `bin` in place as this session's `apollo-core` (a rename, as an update does).
