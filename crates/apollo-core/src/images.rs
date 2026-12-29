@@ -21,10 +21,9 @@ const CHUNK: usize = 4096;
 /// alternate screen that `CSI ? 47 h` shows again come with the primary one.
 pub fn below_text(screen: &Terminal, alternate: bool, history: usize) -> Vec<u8> {
     const CLEAR: &[u8] = b"\x1b_Ga=d,q=2\x1b\\";
-    let hidden = if screen.alt_screen() { Vec::new() } else { show(screen, true, i64::MIN) };
     let mut out = Vec::new();
-    if !hidden.is_empty() {
-        out = [b"\x1b[?47h", CLEAR, &hidden, b"\x1b[?47l"].concat();
+    if !screen.alt_screen() {
+        out = [b"\x1b[?47h", CLEAR, &show(screen, true, i64::MIN), b"\x1b[?47l"].concat();
     }
     out.extend(CLEAR);
     out.extend(show(screen, alternate, -i64::try_from(history).unwrap_or(i64::MAX)));
@@ -198,20 +197,27 @@ mod tests {
     #[test]
     fn a_paint_has_the_images_of_the_hidden_alternate_screen() {
         let image = |id| format!("\x1b_Ga=T,f=24,s=1,v=1,c=2,r=1,i={id},q=2;AAAA\x1b\\");
-        let mut screen = Terminal::new(20, 5, 1 << 20);
         let (hidden, shown) = (image(8), image(7));
-        screen.write(format!("\x1b[?47h\x1b[2;3H{hidden}\x1b[?47l\x1b[4;5H\x1b[31mone{shown}").as_bytes());
-        for reflow in [false, true] {
-            let mut viewer = Terminal::new(20, 5, 1 << 20);
-            viewer.write(format!("\x1b[?47h{}\x1b[?47l", image(9)).as_bytes());
-            viewer.write(&screen.paint_over(0, reflow, [&below_text(&screen, false, 0), &[]]));
-            for alternate in [false, true] {
-                let at =
-                    |t: &Terminal| t.images(alternate).iter().map(|i| (i.id, i.placements.clone())).collect::<Vec<_>>();
-                assert_eq!(at(&viewer), at(&screen), "alternate: {alternate}");
+        // And none that the viewer has from before, when the program deleted them.
+        for hidden in [hidden, String::new()] {
+            let mut screen = Terminal::new(20, 5, 1 << 20);
+            screen.write(format!("\x1b[?47h\x1b[2;3H{hidden}\x1b[?47l\x1b[4;5H\x1b[31mone{shown}").as_bytes());
+            for reflow in [false, true] {
+                let mut viewer = Terminal::new(20, 5, 1 << 20);
+                viewer.write(format!("\x1b[?47h{}\x1b[?47l", image(9)).as_bytes());
+                viewer.write(&screen.paint_over(0, reflow, [&below_text(&screen, false, 0), &[]]));
+                for alternate in [false, true] {
+                    let at = |t: &Terminal| {
+                        t.images(alternate).iter().map(|i| (i.id, i.placements.clone())).collect::<Vec<_>>()
+                    };
+                    assert_eq!(at(&viewer), at(&screen), "alternate: {alternate}");
+                }
+                assert!(!viewer.alt_screen());
+                assert_eq!(
+                    (viewer.cursor_state(), viewer.screen_rows()),
+                    (screen.cursor_state(), screen.screen_rows())
+                );
             }
-            assert!(!viewer.alt_screen());
-            assert_eq!((viewer.cursor_state(), viewer.screen_rows()), (screen.cursor_state(), screen.screen_rows()));
         }
     }
 

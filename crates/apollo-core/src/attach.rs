@@ -63,8 +63,10 @@ fn sequence_len(input: &[u8]) -> Option<usize> {
     match rest.first()? {
         // CSI: parameters, then one final byte.
         b'[' => rest[1..].iter().position(|b| (0x40..=0x7e).contains(b)).map(|p| p + 3),
-        // OSC, DCS, APC: a runaway one is let through rather than held forever.
-        b']' | b'P' | b'_' => string_end(rest).map(|n| n + 1).or((rest.len() > 512).then_some(input.len())),
+        // OSC, DCS, APC: a runaway one is let through rather than held forever, but for what may end it.
+        b']' | b'P' | b'_' => string_end(rest)
+            .map(|n| n + 1)
+            .or((rest.len() > 512).then_some(input.len() - usize::from(rest.ends_with(b"\x1b")))),
         b'O' => (rest.len() >= 2).then_some(3),
         _ => Some(2),
     }
@@ -474,6 +476,8 @@ mod tests {
         let long = format!("\x1b]52;c;{}", "A".repeat(600));
         assert_eq!(sort(&mut sorter, &long), [("answer", long.clone())]);
         assert_eq!(sort(&mut sorter, "AA\x07b"), [("answer", "AA\x07".into()), ("keys", "b".into())]);
+        let cut = format!("{long}\x1b");
+        assert_eq!(incomplete_tail(cut.as_bytes()), long.len(), "its terminator stays whole");
     }
 
     #[test]
