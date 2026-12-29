@@ -22,6 +22,7 @@ It creates its state and socket directories with mode 0700.
 It does not repair permissions on directories that already exist.
 Its sockets, for clients and for holders, have mode 0600 from the moment they exist, whatever the umask or the directory.
 Core and holders also ask the system who connects. They hang up on everyone but your account and root, before reading anything.
+`apc` checks the same of the socket it connects to.
 Keep custom socket paths in directories only your account can enter: in an open one, others can still replace the socket.
 There is no separate API password or per-client permission check.
 Other programs running as your account are part of the trust boundary.
