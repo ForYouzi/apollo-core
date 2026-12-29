@@ -371,7 +371,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 名称为 1 到 128 个 `a-z 0-9 - _ .` 字符，以字母或数字开头。每个值的序列化 JSON 上限为 1 MiB。文档会以原子方式持久化在 core 状态中的 `docs.json` 里，在重启与交接后保留，并在清空该状态时消失。core 从不解释其内容。这些方法仅通过 API 提供，没有 CLI 子命令。
 
-每次保存都会将之前的文件保留为 `docs.json.bak`。core 启动时会读回文档，`server.status` 中的 `documents` 说明结果如何。不是 `ok` 时，`documents_why` 会给出供人阅读的原因。
+每次保存都会先把更改之前的文档写入 `docs.json.bak`。如果写入失败，保存也会失败。core 启动时会读回文档，`server.status` 中的 `documents` 说明结果如何。不是 `ok` 时，`documents_why` 会给出供人阅读的原因。
 
 | `documents` | 发生了什么 | 你会看到什么 |
 |---|---|---|
@@ -381,8 +381,10 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 | `unreadable` | 文件存在但读取失败，例如没有访问权限 | 在能够读取之前什么都没有 |
 
 - 损坏的文件绝不会被删除。它会被另存为 `docs.json.bad`，损坏的备份会被另存为 `docs.json.bak.bad`，`documents_why` 会列出它们。之后再出现的损坏文件会取代它们。
+- 使用的备份会立即重新成为 `docs.json`，因此较旧的 core 也能找到它。
 - `recovered` 和 `lost` 会一直保留，直到保存过文档后 core 再次启动。
-- 处于 `unreadable` 时，`doc.get`、`doc.list` 以及需要保存的 `doc.set` 会以 `unavailable` 失败，core 不会更改任何文件。每次执行这些调用或 `server.status` 时，它都会重新检查。一旦能够读取，文档订阅者会收到 `missed`。
+- 它们只说明本 core 自己的文档。其他机器的文档状态只在那台机器自己的 `server.status` 中。
+- 处于 `unreadable` 时，`doc.get`、`doc.list` 和 `doc.set`（包括临时文档）会以 `unavailable` 失败，core 不会更改任何文件。每次执行这些调用或 `server.status` 时，它都会重新检查。一旦能够读取，文档订阅者会收到 `missed`。
 - 对于不存在的名称，`doc.get` 会返回版本 0，文档丢失之后也是如此。因此在把它当作首次启动之前，请先查看 `documents`。
 
 `doc.set` 带 `ephemeral: true` 时，文档只保存在 core 的内存中，用于不得写入磁盘的内容，例如访问令牌。

@@ -100,8 +100,12 @@ fn a_broken_document_file_is_put_aside_and_the_one_before_it_is_used() {
         assert!(why.contains("docs.json.bad"), "{why}");
         assert_eq!(std::fs::read(state(&s).join("docs.json.bad")).unwrap(), broken);
         assert_eq!(doc(&s, "app"), json!({"value": "first", "version": 1}));
+        let file: Value = serde_json::from_slice(&std::fs::read(state(&s).join("docs.json")).unwrap()).unwrap();
+        assert_eq!(file["app"]["value"], "first", "for an older core, which reads no backup");
     }
-    assert_eq!(started(&s).0, "recovered", "until somebody has written, the next core says so too");
+    let (documents, why) = started(&s);
+    assert_eq!(documents, "recovered", "until somebody has written, the next core says so too");
+    assert!(why.contains("docs.json.bad"), "{why}");
     assert_eq!(set(&s, "app", json!("third"), 1)["result"]["version"], 2);
     assert_eq!(started(&s).0, "ok");
     assert_eq!(doc(&s, "app"), json!({"value": "third", "version": 2}));
@@ -153,7 +157,7 @@ fn documents_that_cannot_be_read_are_never_replaced() {
         assert_eq!(kind(&s.connect().call(1, method, params)), "unavailable", "{method}: nobody knows");
     }
     let secret = json!({"name": "key", "value": 1, "version": 0, "ephemeral": true});
-    assert_eq!(s.connect().call(1, "doc.set", secret)["result"]["version"], 1);
+    assert_eq!(kind(&s.connect().call(1, "doc.set", secret)), "unavailable", "nor whether that name is taken");
 
     // From when it can be read, it is as it was.
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -183,6 +187,29 @@ fn a_crash_between_the_backup_and_the_new_file_loses_nothing_that_was_saved() {
     std::fs::remove_file(state(&s).join("docs.json")).unwrap();
     assert_eq!(started(&s).0, "recovered");
     assert_eq!(doc(&s, "app"), json!({"value": "first", "version": 1}));
+}
+
+#[test]
+fn the_backup_is_what_core_saved_and_no_save_goes_without_one() {
+    let s = Session::new();
+    s.json(&["server", "start"]);
+    set(&s, "app", json!("first"), 0);
+    let (file, backup) = (state(&s).join("docs.json"), state(&s).join("docs.json.bak"));
+    std::fs::write(&file, "{broken").unwrap(); // by somebody else, while core runs
+    set(&s, "app", json!("second"), 1);
+    let saved: Value = serde_json::from_slice(&std::fs::read(&backup).unwrap()).unwrap();
+    assert_eq!(saved["app"], json!({"value": "first", "version": 1}));
+
+    std::fs::remove_file(&backup).unwrap();
+    std::fs::create_dir(&backup).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let refused = set(&s, "app", json!("third"), 2);
+    assert!(refused["error"]["message"].as_str().unwrap().contains("docs.json.bak"), "{refused}");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert_eq!(doc(&s, "app"), json!({"value": "second", "version": 2}));
+    std::fs::remove_dir(&backup).unwrap();
+    assert_eq!(set(&s, "app", json!("third"), 2)["result"]["version"], 3);
+    assert_eq!(started(&s), ("ok".into(), String::new()));
 }
 
 #[test]

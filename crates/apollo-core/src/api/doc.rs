@@ -52,9 +52,7 @@ pub(super) async fn doc_set(core: Ctx<'_>, p: DocSetParams) -> Result<DocSetResu
             return Err(own_clients_only("topics are"));
         }
     }
-    if !p.ephemeral {
-        readable(core, st)?;
-    }
+    readable(core, st)?; // also for an ephemeral one: its name may be taken
     let name = p.name;
     if p.ephemeral != in_memory && (in_memory || st.docs.contains_key(&name)) {
         let is = if in_memory { "ephemeral" } else { "saved" };
@@ -74,9 +72,10 @@ pub(super) async fn doc_set(core: Ctx<'_>, p: DocSetParams) -> Result<DocSetResu
         ));
     }
     let version = current.checked_add(1).ok_or_else(|| RpcError::internal("document version exhausted"))?;
+    let before = if p.ephemeral { Vec::new() } else { crate::documents::serialized(docs) };
     let previous = docs.insert(name.clone(), DocGetResult { value: p.value, version });
     if !p.ephemeral
-        && let Err(e) = crate::documents::save(&core.paths.state, docs)
+        && let Err(e) = crate::documents::save(&core.paths.state, &before, docs)
     {
         match previous {
             Some(doc) => {

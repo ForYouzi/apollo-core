@@ -688,7 +688,7 @@ serialized JSON. Documents persist atomically in `docs.json` in core state,
 survive restart and handover, and disappear when that state is wiped. Core
 never interprets their contents. These methods are API-only, with no CLI verb.
 
-Each save keeps the file before it as `docs.json.bak`. When core starts, it reads the
+Each save first writes the documents before the change to `docs.json.bak`. If that fails, the save fails. When core starts, it reads the
 documents back, and `documents` in `server.status` says how that went. When it isn't `ok`,
 `documents_why` has the reason, for a person.
 
@@ -701,8 +701,10 @@ documents back, and `documents` in `server.status` says how that went. When it i
 
 - A broken file is never deleted. It is put aside as `docs.json.bad`, a broken backup as
   `docs.json.bak.bad`, and `documents_why` names them. A later broken file takes their place.
+- A backup that is used becomes `docs.json` again at once, so an older core finds it too.
 - `recovered` and `lost` stay until core starts again after a document was saved.
-- While they are `unreadable`, `doc.get`, `doc.list` and a `doc.set` that saves fail with
+- They tell of this core's own documents. Those of another machine are in its own `server.status`, there.
+- While they are `unreadable`, `doc.get`, `doc.list` and `doc.set`, also of an ephemeral document, fail with
   `unavailable`, and core changes no file. It looks again at each of these calls and at
   `server.status`. Once it can read them, document subscribers get `missed`.
 - `doc.get` answers version 0 for a name that isn't there, also after documents were lost.

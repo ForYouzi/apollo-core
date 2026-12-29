@@ -53,8 +53,14 @@ fn files(state: &Path) -> [(PathBuf, PathBuf); 2] {
     ["docs.json", "docs.json.bak"].map(|name| (state.join(name), state.join(format!("{name}.bad"))))
 }
 
-/// Reads them back. A broken file is put aside. Until somebody saves again there is no new
-/// `docs.json`, so the next core that starts says the same of them.
+/// Why they were recovered. It counts while `docs.json` is as it was put back from the backup:
+/// until somebody saves, be it a core that doesn't know this file.
+fn mark(state: &Path) -> PathBuf {
+    state.join("docs.json.recovered")
+}
+
+/// Reads them back. A broken file is put aside, and the backup takes its place at once: an older
+/// core reads nothing else. After a loss there is no `docs.json` until somebody saves.
 pub fn load(state: &Path) -> (Docs, Documents) {
     let [(file, file_aside), (backup, backup_aside)] = files(state);
     let not_ok = |state, why| Documents { state, why: Some(why) };
@@ -68,7 +74,12 @@ pub fn load(state: &Path) -> (Docs, Documents) {
         _ => format!("{} is gone", file.display()),
     };
     let docs = match (found, before) {
-        (Found::Good(docs), _) => return (docs, Documents::default()),
+        (Found::Good(docs), _) => {
+            let marked = std::fs::read_to_string(mark(state)).ok();
+            let as_put_back = |_: &String| std::fs::read(&file).ok() == std::fs::read(&backup).ok();
+            let why = marked.filter(as_put_back);
+            return (docs, why.map_or_else(Documents::default, |why| not_ok(DocumentsState::Recovered, why)));
+        }
         (Found::Missing, Found::Missing) if !file_aside.exists() && !backup_aside.exists() => {
             return Default::default();
         }
@@ -92,26 +103,32 @@ pub fn load(state: &Path) -> (Docs, Documents) {
         why = format!("{why}; put aside: {}", aside.join(", "));
     }
     match docs {
-        Some(docs) => (docs, not_ok(DocumentsState::Recovered, why)),
+        Some(docs) => {
+            let put_back = std::fs::read(&backup).and_then(|bytes| {
+                write_atomic(&mark(state), why.as_bytes()).and_then(|()| write_atomic(&file, &bytes))
+            });
+            if let Err(e) = put_back {
+                eprintln!("core: cannot put the documents back in {}: {e}", file.display());
+            }
+            (docs, not_ok(DocumentsState::Recovered, why))
+        }
         None => (Docs::new(), not_ok(DocumentsState::Lost, why)),
     }
 }
 
-/// Saves them, keeping what was saved before as the backup.
-pub fn save(state: &Path, docs: &Docs) -> io::Result<()> {
+pub fn serialized(docs: &Docs) -> Vec<u8> {
+    serde_json::to_vec(docs).expect("documents serialize")
+}
+
+/// Saves them. `before`: what core last saved or read well, the backup from now on. What is on the
+/// disk may have been broken since, so it is never copied.
+pub fn save(state: &Path, before: &[u8], docs: &Docs) -> io::Result<()> {
     let [(file, _), (backup, _)] = files(state);
-    // It stays in place meanwhile: at no moment is there neither.
-    let old = state.join("docs.json.old");
-    let _ = std::fs::remove_file(&old);
-    let kept = std::fs::hard_link(&file, &old).or_else(|e| match e.kind() {
-        ErrorKind::NotFound => Err(e),
-        _ => std::fs::copy(&file, &old).map(drop), // a file system without links
-    });
-    match kept.and_then(|()| std::fs::rename(&old, &backup)) {
-        Err(e) if e.kind() != ErrorKind::NotFound => eprintln!("core: cannot keep a backup of the documents: {e}"),
-        _ => {}
-    }
-    write_atomic(&file, &serde_json::to_vec(docs).expect("documents serialize"))
+    write_atomic(&backup, before)
+        .map_err(|e| io::Error::new(e.kind(), format!("no backup in {}: {e}", backup.display())))?;
+    write_atomic(&file, &serialized(docs))?;
+    let _ = std::fs::remove_file(mark(state)); // it counts no more either way
+    Ok(())
 }
 
 #[cfg(test)]
@@ -133,6 +150,33 @@ mod tests {
         std::fs::remove_dir(&backup).unwrap();
         std::fs::remove_file(&file).unwrap();
         assert_eq!(load(&state).1.state, DocumentsState::Ok, "nothing was ever saved");
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn recovered_lasts_until_somebody_saves_whichever_core_that_is() {
+        let state = crate::test_tmp().join(format!("apc-documents-{}", crate::platform::random_hex()));
+        std::fs::create_dir_all(&state).unwrap();
+        let [(file, _), _] = files(&state);
+        let docs =
+            |version| Docs::from([("app".to_string(), DocGetResult { value: serde_json::Value::Null, version })]);
+        save(&state, &serialized(&docs(1)), &docs(2)).unwrap();
+        let recover = || {
+            std::fs::write(&file, "{broken").unwrap();
+            let (docs, documents) = load(&state);
+            assert_eq!((docs["app"].version, documents.state), (1, DocumentsState::Recovered));
+            assert_eq!(load(&state).1.state, DocumentsState::Recovered, "and the next core says so");
+        };
+        recover();
+        std::fs::write(&file, serialized(&docs(5))).unwrap(); // v0.0.1 saves, and knows no mark
+        let (docs5, documents) = load(&state);
+        assert_eq!((docs5["app"].version, documents.state), (5, DocumentsState::Ok));
+        recover();
+        save(&state, &serialized(&docs(1)), &docs(2)).unwrap();
+        assert_eq!(load(&state).1.state, DocumentsState::Ok);
+        // A save that ended after the backup leaves two files that are the same, and nothing was lost.
+        std::fs::copy(&file, files(&state)[1].0.clone()).unwrap();
+        assert_eq!(load(&state).1.state, DocumentsState::Ok);
         std::fs::remove_dir_all(state).unwrap();
     }
 }
