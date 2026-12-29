@@ -37,6 +37,7 @@ mod processes;
 mod put;
 mod report;
 mod run;
+mod ssh_agent;
 mod types;
 pub(crate) use doc::versions as doc_versions;
 use doc::*;
@@ -47,6 +48,8 @@ mod waiting;
 use report::*;
 use run::*;
 pub(crate) use run::{child_env, inherit_identity, not_stopping, tail, terminal_env, terminal_identity};
+pub(crate) use ssh_agent::plain_ended;
+use ssh_agent::*;
 pub use types::*;
 use waiting::*;
 
@@ -217,6 +220,9 @@ methods! { Ctx<'_>;
     "events.subscribe" => events_subscribe, SubscribeParams => SubscribeResult,
         "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, doc, and topic if named) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Naming only documents or topics gives empty terminal snapshots.",
         errors ["not_found", "machine_unknown", "denied"];
+    "ssh_agent.register" => ssh_agent_register, SshAgentParams => SshAgentResult,
+        "Lend this session's programs an SSH agent until this connection ends (not on Windows). The newest that answers is used. `apc connect` does this in an SSH login. Local only.",
+        errors ["denied", "invalid_params", "unavailable"];
     "machine.add" => machine_add, MachineAddParams => crate::machines::Machine,
         "Add another machine: dial it over ssh, check that apc answers there, and keep it under a name.",
         errors ["invalid_params", "name_taken", "already_added", "unreachable", "apc_missing", "incompatible", "denied"];

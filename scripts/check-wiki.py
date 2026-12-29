@@ -51,6 +51,8 @@ for name, (prose, blocks, unclosed) in sorted(parts.items()):
 
     chinese = name.endswith(ZH)
     other = name.removesuffix(ZH) if chinese else name + ZH
+    if re.search(r"^(<{7}|>{7}) ", pages[name], re.M):
+        bad("a merge conflict is left")
     if unclosed:
         bad("a code block is not closed")
     if name.removesuffix(ZH) not in ORDER:

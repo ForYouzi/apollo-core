@@ -4,7 +4,7 @@
       "AttachResult": {
         "properties": {
           "automatic_input": {
-            "description": "The entire attach path accepts AUTOMATIC_INPUT (kind 6). Absent means use DATA.",
+            "description": "Terminal-generated replies go as AUTOMATIC_INPUT (kind 6), not DATA.",
             "type": "boolean"
           },
           "channel": {
@@ -13,12 +13,8 @@
             "minimum": 0,
             "type": "integer"
           },
-          "resize_notifications": {
-            "description": "True only when the entire path sends RESIZE before replacement paints.\nFalse or absent means the observer must track size changes separately.",
-            "type": "boolean"
-          },
           "size_control": {
-            "description": "The entire attach path supports ordered SIZE_CONTROL (kind 7).",
+            "description": "SIZE_CONTROL (kind 7) announces the grid, in order with DATA.",
             "type": "boolean"
           },
           "terminal": {
@@ -28,7 +24,6 @@
         "required": [
           "channel",
           "terminal",
-          "resize_notifications",
           "automatic_input",
           "size_control"
         ],
@@ -611,7 +606,7 @@
           },
           "keeps_running_after_logout": {
             "default": null,
-            "description": "Last observed systemd logout protection; null for old or unsupported cores.",
+            "description": "Last observed systemd logout protection; null when unsupported or unknown.",
             "type": [
               "boolean",
               "null"
@@ -714,7 +709,7 @@
           },
           "keeps_running_after_logout": {
             "default": null,
-            "description": "Last observed systemd logout protection; null for old or unsupported cores.",
+            "description": "Last observed systemd logout protection; null when unsupported or unknown.",
             "type": [
               "boolean",
               "null"
@@ -1859,6 +1854,23 @@
         ],
         "type": "object"
       },
+      "SshAgentResult": {
+        "properties": {
+          "path": {
+            "description": "What programs started from now on get as `SSH_AUTH_SOCK`.",
+            "type": "string"
+          },
+          "used": {
+            "description": "Whether it leads to this agent now; false when that didn't answer.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "used"
+        ],
+        "type": "object"
+      },
       "Status": {
         "description": "One 7501 record. Words are the program's own; nothing is translated.",
         "properties": {
@@ -2447,12 +2459,12 @@
           }
         },
         {
-          "description": "Features supported by a core dialing in, including relaying size notifications.",
+          "description": "Features supported by a core dialing in.",
           "name": "features",
           "required": false,
           "schema": {
             "default": [],
-            "description": "Features supported by a core dialing in, including relaying size notifications.",
+            "description": "Features supported by a core dialing in.",
             "items": {
               "type": "string"
             },
@@ -2667,9 +2679,11 @@
       "paramStructure": "by-name",
       "params": [
         {
+          "description": "The cloud server (default: `cloud_url` in the config; there is no other).",
           "name": "cloud_url",
           "required": false,
           "schema": {
+            "description": "The cloud server (default: `cloud_url` in the config; there is no other).",
             "type": [
               "string",
               "null"
@@ -3110,16 +3124,6 @@
               "string",
               "null"
             ]
-          }
-        },
-        {
-          "description": "Ignored: children end with their parent unless `outlive_parent`.",
-          "name": "die_with_parent",
-          "required": false,
-          "schema": {
-            "default": false,
-            "description": "Ignored: children end with their parent unless `outlive_parent`.",
-            "type": "boolean"
           }
         },
         {
@@ -3981,16 +3985,6 @@
           }
         },
         {
-          "description": "Observer understands core-to-viewer RESIZE before replacement paints.",
-          "name": "resize_notifications",
-          "required": false,
-          "schema": {
-            "default": false,
-            "description": "Observer understands core-to-viewer RESIZE before replacement paints.",
-            "type": "boolean"
-          }
-        },
-        {
           "description": "Join passively. With no leader, take control only if the grid matches or has never been set.",
           "name": "resumed",
           "required": false,
@@ -4011,12 +4005,12 @@
           }
         },
         {
-          "description": "Understands ordered SIZE_CONTROL before paint and for live updates.",
+          "description": "An observer that applies the terminal's grid: it gets SIZE_CONTROL\nbefore the paint and at each change. Viewers that type always do.",
           "name": "size_control",
           "required": false,
           "schema": {
             "default": false,
-            "description": "Understands ordered SIZE_CONTROL before paint and for live updates.",
+            "description": "An observer that applies the terminal's grid: it gets SIZE_CONTROL\nbefore the paint and at each change. Viewers that type always do.",
             "type": "boolean"
           }
         },
@@ -6225,6 +6219,51 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/SubscribeResult"
+        }
+      }
+    },
+    {
+      "description": "Lend this session's programs an SSH agent until this connection ends (not on Windows). The newest that answers is used. `apc connect` does this in an SSH login. Local only.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "ssh_agent.register",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "The agent's socket: an absolute path, owned by core's user.",
+          "name": "path",
+          "required": true,
+          "schema": {
+            "description": "The agent's socket: an absolute path, owned by core's user.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SshAgentResult"
         }
       }
     },

@@ -48,6 +48,7 @@ pub struct Core {
     save_due: Notify,
     pub(crate) image_due: Notify,
     registry_writer: RegistryWriter,
+    pub(crate) ssh_agents: platform::SshAgents,
 }
 
 #[derive(Default)]
@@ -253,6 +254,7 @@ impl Core {
             stop: Notify::new(),
             restart: Default::default(),
             registry_writer: RegistryWriter::new(paths.state.join("terminals.json"))?,
+            ssh_agents: platform::SshAgents::new(paths.ssh_agent()),
             paths,
             state: Mutex::new(State { reg, docs, machines, peers, ..Default::default() }),
             changed: Notify::new(),
@@ -284,6 +286,13 @@ impl Core {
         #[cfg(debug_assertions)]
         STATE_LOCK_DEPTH.with(|depth| depth.set(depth.get() + 1));
         StateGuard(guard)
+    }
+
+    /// What a program starts with, before what its run asks for.
+    pub(crate) async fn program_env(&self) -> std::collections::BTreeMap<String, String> {
+        let mut env = platform::program_env().await;
+        self.ssh_agents.give(&mut env);
+        env
     }
 
     pub(crate) fn snapshot_path(&self, id: u32) -> PathBuf {

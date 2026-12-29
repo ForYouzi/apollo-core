@@ -260,6 +260,31 @@ record is only the leader of what is in front.
 A finished terminal answers `finished`. For a terminal on another machine, that
 machine answers. Core does not say which process is an agent.
 
+## SSH agent
+
+`ssh_agent.register {path}` lends the SSH agent at `path` to this session's
+programs until the connection that sent it ends. `apc connect` sends it by
+itself when it runs in an SSH login with `SSH_AUTH_SOCK`, so a client that uses
+`ssh box apc connect` has nothing to do.
+
+- `path` is an absolute path to a socket of core's user, with no other user's
+  folder on the way. Else the answer is `invalid_params`.
+- Only a local client can call it. A core that dialed in and a network device
+  get `denied`.
+- It answers `{path, used}`. `path` is what programs get as `SSH_AUTH_SOCK`.
+  `used` is false when the agent didn't answer: core tries it again when it
+  chooses the next time.
+- The newest agent that answers is used. When its connection ends, the next
+  newest is, then the agent core was started with. When none is left, `path`
+  is gone.
+- Core chooses when an agent is registered, when the one in use ends, and when
+  a program starts and the socket in use is gone. It doesn't check in between:
+  each check opens a channel to the person's machine.
+- On Windows, and when others can enter the folder of core's socket, it answers
+  `unavailable`.
+
+See [machines](Machines#use-your-ssh-keys-there) and [security](Security#forwarded-ssh-agent).
+
 ## Documents
 
 `doc.get {name, on?}` reads opaque JSON and its version. An unwritten name

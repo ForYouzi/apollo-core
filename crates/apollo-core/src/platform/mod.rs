@@ -36,6 +36,15 @@ mod windows_resume;
 #[cfg(windows)]
 pub(crate) use windows_resume::*;
 
+#[cfg(unix)]
+mod unix_ssh_agent;
+#[cfg(unix)]
+pub(crate) use unix_ssh_agent::*;
+#[cfg(windows)]
+mod windows_ssh_agent;
+#[cfg(windows)]
+pub(crate) use windows_ssh_agent::*;
+
 pub(crate) struct ResumeProcess {
     pub identity: crate::resume::Identity,
     pub parent: u32,

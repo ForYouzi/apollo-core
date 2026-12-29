@@ -135,6 +135,19 @@ API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API�
 
 已结束的终端会返回 `finished` 错误。对于另一台机器上的终端，由那台机器应答。core 不判断哪个进程是智能体。
 
+## SSH 代理
+
+`ssh_agent.register {path}` 将 `path` 处的 SSH 代理借给本会话的程序使用，直到发送该调用的连接结束。`apc connect` 在带有 `SSH_AUTH_SOCK` 的 SSH 登录中运行时会自动发送它，因此使用 `ssh box apc connect` 的客户端无需做任何事。
+
+- `path` 是一个绝对路径，指向属于 core 所在用户的套接字，途中不能经过其他用户的目录。否则返回 `invalid_params`。
+- 只有本地客户端可以调用。拨入的 core 和网络设备会得到 `denied`。
+- 它返回 `{path, used}`。`path` 是程序得到的 `SSH_AUTH_SOCK`。代理没有应答时 `used` 为 false：core 会在下次选择时再试。
+- 使用最新且能应答的代理。它的连接结束后，使用次新的，然后是 core 启动时自带的代理。一个都不剩时，`path` 会消失。
+- core 在以下时刻选择：注册代理时、正在使用的代理结束时，以及启动程序而正在使用的套接字已消失时。其间不做检查：每次检查都会打开一条通往用户机器的通道。
+- 在 Windows 上，或者其他用户可以进入 core 套接字所在的目录时，返回 `unavailable`。
+
+参阅[机器](Machines-zh-CN#在远端使用你的-ssh-密钥)和[安全](Security-zh-CN#转发的-ssh-代理)。
+
 ## 文档
 
 `doc.get {name, on?}` 读取不透明的 JSON 及其版本号。未写入过的名称会返回 `{value: null, version: 0}`。`doc.set {name, value, version, on?}` 仅在版本号匹配时写入，并返回新版本号。过期的写入会以 `conflict` 类型失败，并在消息中附带当前版本号；重试前请重新读取。写入 null 会删除值但保留版本号，使旧的写入方无法在无人察觉的情况下重新创建它。

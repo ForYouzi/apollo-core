@@ -92,6 +92,8 @@ impl Session {
             .env("HOME", &self.root)
             // Without it the core falls back to the account's login shell; zsh in an empty HOME waits in its new-user menu.
             .env("SHELL", "/bin/sh")
+            // Never this machine's own agent: launchd gives it to a core that brings none.
+            .env("SSH_AUTH_SOCK", self.root.join("no-agent"))
             .env("APC_SESSION", "test")
             .env("APC_TEST_ISOLATED", "1")
             .env("XDG_RUNTIME_DIR", self.root.join("run"))

@@ -54,6 +54,13 @@ impl Paths {
         Ok(Paths { socket, holder_socket, config, state })
     }
 
+    /// Where programs find a forwarded SSH agent. Appended, so it is never another session's socket.
+    pub(crate) fn ssh_agent(&self) -> PathBuf {
+        let mut path = self.socket.clone().into_os_string();
+        path.push(".ssh-agent");
+        path.into()
+    }
+
     pub fn create_dirs(&self) -> std::io::Result<()> {
         use crate::platform::private_dir;
         private_dir(&self.state)?;

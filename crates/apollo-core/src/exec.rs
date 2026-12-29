@@ -309,7 +309,7 @@ async fn spawn(
     allowed: impl FnOnce() -> bool,
 ) -> Result<Tree, RpcError> {
     crate::api::not_stopping(&core.lock())?;
-    let base = crate::platform::program_env().await;
+    let base = core.program_env().await;
     if !allowed() {
         return Err(RpcError::new("denied", "stream access lost", ""));
     }

@@ -56,6 +56,23 @@ Machine installation or update copies executable code there and restarts that se
 Forgetting a machine removes the connection here, not its remote programs or state. For a device of an Apollo Network, `apc machine rm` also revokes its membership; `--ssh` removes only an SSH entry.
 See [machines](Machines).
 
+## Forwarded SSH agent
+
+Forwarding your SSH agent lets programs on that machine use your keys while you are connected.
+They can't copy the keys, but they can log in and sign as you.
+Core never turns forwarding on: your SSH config does. Turn it on only for machines you trust.
+
+When an SSH login brings an agent, `apc connect` lends it to all programs of that core session, not only to yours.
+So everybody who can run programs there as that account can use it: other clients, agents, and network devices with access.
+It ends with your connection. Root on that machine can always use it.
+
+Core accepts only a socket of its own account, with no other user's folder on the way.
+Programs reach it through a link beside core's socket, `<session>.sock.ssh-agent`.
+Core uses no agent when others can enter that folder.
+A login from the same machine brings no agent, since the two could then lead to each other.
+It asks an agent only whether it answers, and closes that connection at once. It never sends it a request.
+See [machines](Machines#use-your-ssh-keys-there).
+
 ## State and endpoints
 
 | Item | Default |

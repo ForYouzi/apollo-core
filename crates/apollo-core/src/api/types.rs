@@ -590,6 +590,20 @@ pub struct ResumeParams {
     pub pid: Option<u32>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+pub struct SshAgentParams {
+    /// The agent's socket: an absolute path, owned by core's user.
+    pub path: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct SshAgentResult {
+    /// What programs started from now on get as `SSH_AUTH_SOCK`.
+    pub path: String,
+    /// Whether it leads to this agent now; false when that didn't answer.
+    pub used: bool,
+}
+
 #[derive(Serialize, JsonSchema)]
 pub struct ProcessesResult {
     /// By pid, at most 512.

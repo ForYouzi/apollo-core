@@ -131,6 +131,10 @@ pub fn serve() -> io::Result<()> {
             }
         }
         platform::remove_endpoint(&socket);
+        // Programs that outlive a restart still have it as their agent.
+        if !core.restart.load(std::sync::atomic::Ordering::SeqCst) {
+            platform::remove_endpoint(&core.paths.ssh_agent());
+        }
         finish(&core).await
     })
 }
@@ -199,12 +203,23 @@ pub(crate) fn hostname() -> String {
     crate::addr::clean_name(name.split('.').next().unwrap_or_default())
 }
 
+async fn connection(core: Arc<Core>, read: platform::AsyncRead, write: Writer) -> io::Result<()> {
+    let plain = std::sync::Mutex::new(None);
+    let result = messages(core.clone(), &plain, read, write).await;
+    api::plain_ended(&core, &plain);
+    result
+}
+
 /// A connection starts in plain mode (one JSON-RPC message per line);
 /// a successful `hello` with `framed: true` switches it to frames.
-async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Writer) -> io::Result<()> {
+async fn messages(
+    core: Arc<Core>,
+    plain: &std::sync::Mutex<Option<api::PlainSub>>,
+    read: platform::AsyncRead,
+    mut write: Writer,
+) -> io::Result<()> {
     let mut read = BufReader::new(read);
     let mut line = String::new();
-    let plain = std::sync::Mutex::new(None);
     let mut fresh = true;
     let mut stream_ready = false;
     let mut ahead = Vec::new(); // what came while an exec ran
@@ -222,7 +237,7 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Write
         if line.trim().is_empty() {
             continue;
         }
-        let handling = handle(&core, None, None, Some(&plain), line.as_bytes());
+        let handling = handle(&core, None, None, Some(plain), line.as_bytes());
         // An exec ends when its caller goes away.
         let request = serde_json::from_str::<Value>(&line).unwrap_or_default();
         if stream_ready && matches!(request["method"].as_str(), Some("stream.open" | "stream.check")) {
@@ -255,10 +270,13 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Write
                 None => handling.await,
             },
         };
-        stream_ready = fresh
-            && request["method"] == "hello"
-            && handled.reply.as_ref().is_some_and(|v| v["result"]["framed"] == false);
-        fresh = false;
+        // `apc connect` registers its agent before its caller's first message.
+        if request["method"] != "ssh_agent.register" {
+            stream_ready = fresh
+                && request["method"] == "hello"
+                && handled.reply.as_ref().is_some_and(|v| v["result"]["framed"] == false);
+            fresh = false;
+        }
         let wrote = match &handled.reply {
             Some(reply) => write.write_all(format!("{reply}\n").as_bytes()).await,
             None => Ok(()),
@@ -364,6 +382,7 @@ pub(crate) async fn framed_connection(
     conn.gone.store(true, std::sync::atomic::Ordering::SeqCst);
     let key = crate::remote::conn_key(&conn);
     crate::api::forget_puts(&mut core.lock(), |t| t.conn == key);
+    core.ssh_agents.ended(key);
     writer.abort();
     result
 }

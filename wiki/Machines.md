@@ -128,6 +128,26 @@ Ctrl+\ leaves an attached terminal without ending its program.
 Remote paths start at the remote user's home unless you set a working directory.
 Local paths start at your current folder. Prefer explicit remote paths.
 
+## Use your SSH keys there
+
+`git push` or `ssh` in a terminal on box can use the keys of your SSH agent here.
+Turn on agent forwarding for that machine in your SSH config. Core never turns it on:
+
+```text
+Host box
+  ForwardAgent yes
+```
+
+Programs on box then get an `SSH_AUTH_SOCK` that stays the same.
+It leads to your agent while you are connected. After a reconnect it works again, also in programs that ran on.
+With several connections, the newest one whose agent answers is used.
+When none is left, it leads to the agent core was started with on box, if there is one.
+
+A program that started before any agent was forwarded keeps what it had. Start it again.
+A value given for one program wins: `apc exec --env SSH_AUTH_SOCK=...`, or `env` in the API.
+This works between Linux and macOS machines, not on a Windows destination.
+Read [who can use your keys](Security#forwarded-ssh-agent) first.
+
 ## Commands and files without a terminal
 
 Use exec for a short command whose exact output you need:
