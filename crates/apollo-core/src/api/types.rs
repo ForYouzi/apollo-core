@@ -58,7 +58,6 @@ fn parse_on_off(s: &str) -> Result<bool, String> {
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct MachineAccessParams {
     /// Network device name or key prefix.
-    #[serde(alias = "member")]
     pub machine: String,
     /// Who may connect to this device: everyone, nobody, or comma-separated names/keys.
     #[arg(long)]
@@ -85,7 +84,6 @@ pub struct MachineAccessParams {
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct MachineBlockParams {
     /// Network device name or key prefix.
-    #[serde(alias = "member")]
     pub machine: String,
     /// Allow this device again under the network's access rules.
     #[serde(default)]
@@ -1242,8 +1240,8 @@ pub struct MachineAddParams {
     /// Hide from interactive pickers and client sidebars (e.g. short-lived
     /// sandboxes). apc treats it like any other machine; remove it with
     /// `apc machine rm`.
-    #[arg(long = "hidden", alias = "temp")]
-    #[serde(default, alias = "hidden")]
+    #[arg(long = "hidden")]
+    #[serde(default)]
     pub temporary: bool,
     /// Copy this apc there when it has none or one too old, without asking
     /// (for scripts; in a terminal you are asked).
