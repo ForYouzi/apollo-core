@@ -35,6 +35,15 @@ fn children(parent: i64) -> Vec<i64> {
     out.lines().filter_map(pair).filter(|(_, of)| *of == parent).map(|(pid, _)| pid).collect()
 }
 
+/// No Drop runs when the test binary is aborted: this then ends `pid` and its children.
+#[allow(clippy::zombie_processes)] // It ends within a second of `pid`, and then with this binary.
+fn end_with_this_binary(pid: u32) {
+    let watch = "while kill -0 $1 && kill -0 $2; do sleep 1; done; kill -0 $1 || { pkill -P $2; kill $2; }";
+    let mut sh = Command::new("sh");
+    sh.args(["-c", watch, "sh", &std::process::id().to_string(), &pid.to_string()]);
+    sh.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+}
+
 /// OpenSSH's own server on a free port of 127.0.0.1. Ends with its connections when dropped.
 struct Sshd {
     root: PathBuf,
@@ -45,7 +54,7 @@ struct Sshd {
 impl Sshd {
     /// `root/authorized_keys` may log in, and lands in the folders of the session at `root`.
     fn new(root: &Path) -> Result<Sshd, String> {
-        loop {
+        for _ in 0..20 {
             let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
             let r = root.display();
             // The environment sshd gives, before the account's own shell reads its files. No `~`: that is the
@@ -65,6 +74,7 @@ impl Sshd {
                 Err(why) => return Err(why),
             }
         }
+        Err("others took 20 free ports before sshd could".into())
     }
 
     fn spawn(root: &Path) -> Result<Child, String> {
@@ -74,6 +84,7 @@ impl Sshd {
         cmd.args(["-D", "-e", "-f"]).arg(root.join("sshd_config")).env_clear().stdin(Stdio::null());
         let mut child =
             cmd.stdout(Stdio::null()).stderr(log).spawn().map_err(|e| format!("sshd does not start: {e}"))?;
+        end_with_this_binary(child.id());
         let start = Instant::now();
         loop {
             let ended = child.try_wait().unwrap();
@@ -120,10 +131,15 @@ impl Sshd {
 
     /// Listens again, on the port it had.
     fn start(&mut self) {
+        let start = Instant::now();
         self.child = loop {
             match Sshd::spawn(&self.root) {
                 Ok(child) => break child,
-                Err(why) => assert!(why.contains("Address already in use"), "{why}"),
+                Err(why) => {
+                    let taken = why.contains("Address already in use") && start.elapsed() < Duration::from_secs(10);
+                    assert!(taken, "sshd can't have port {} again: {why}", self.port);
+                    std::thread::sleep(Duration::from_millis(100));
+                }
             }
         };
     }
@@ -132,10 +148,10 @@ impl Sshd {
 impl Drop for Sshd {
     fn drop(&mut self) {
         self.stop();
-        // An sshd that is cut off leaves the agents that were forwarded to it, each in a folder in /tmp.
+        // An sshd that is cut off leaves the sockets it made for forwarded agents: `login` notes only those.
         for agent in std::fs::read_to_string(self.root.join("forwarded")).unwrap_or_default().lines() {
             let _ = std::fs::remove_file(agent);
-            let _ = Path::new(agent).parent().map(std::fs::remove_dir); // only when it is empty
+            let _ = Path::new(agent).parent().map(std::fs::remove_dir); // made for this one socket
         }
     }
 }
@@ -156,7 +172,10 @@ impl Host {
             assert!(made.as_ref().is_ok_and(|out| out.status.success()), "{made:?}");
         }
         // sshd starts it in the account's home, whatever HOME is.
-        let login = "[ -z \"$SSH_AUTH_SOCK\" ] || echo \"$SSH_AUTH_SOCK\" >> \"$HOME/forwarded\"\n\
+        // The sshd that serves this login makes its agent's folder, and names the socket after itself.
+        // (From 10.1 on it is in the account's home, which is then a throwaway one: left there.)
+        let login = "case $SSH_AUTH_SOCK in /tmp/ssh-??????????/agent.$PPID)\n\
+                     echo \"$SSH_AUTH_SOCK\" >> \"$HOME/forwarded\";; esac\n\
                      cd \"$HOME\" || exit\nline=$SSH_ORIGINAL_COMMAND\nunset SSH_ORIGINAL_COMMAND OLDPWD\nexec sh -c \"$line\"\n";
         std::fs::write(s.root.join("login"), login).unwrap();
         std::fs::write(s.root.join("authorized_keys"), "").unwrap();
@@ -172,6 +191,14 @@ impl Host {
         std::fs::write(s.root.join(".profile"), format!("PATH={r}/bin:$PATH\n")).unwrap();
         s.env.push(("APC_RECONNECT_MS".into(), "100".into()));
         Ok(Host { sshd: Sshd::new(&s.root)?, s })
+    }
+
+    /// The `ssh` with a config of its own, which the core running here now finds too.
+    fn own_ssh(&self) -> String {
+        let ssh = self.s.root.join("bin/ssh").display().to_string();
+        let used = self.s.apc(&["exec", "command -v ssh"]);
+        assert_eq!(String::from_utf8_lossy(&used.stdout).trim(), ssh, "the core would use the person's SSH config");
+        ssh
     }
 
     /// Makes `ssh <name>` here lead to `there`, with more `options`.
@@ -191,9 +218,7 @@ impl Host {
                  UserKnownHostsFile {r}/known_hosts\nGlobalKnownHostsFile none\nStrictHostKeyChecking yes\n{options}\n"
             ),
         );
-        let ssh = self.s.root.join("bin/ssh").display().to_string();
-        let used = self.s.apc(&["exec", "command -v ssh"]);
-        assert_eq!(String::from_utf8_lossy(&used.stdout).trim(), ssh, "the core would use the person's SSH config");
+        let ssh = self.own_ssh();
         // Nor may anything else be the person's, on either side.
         let ask = "pwd; echo apc=$(command -v apc); env";
         let seen = output(self.s.program(&ssh).args([name, ask])).unwrap();
@@ -211,6 +236,9 @@ impl Host {
         ] {
             assert!(seen.contains(&own), "{own:?} is not in this login: {seen}");
         }
+        // The one thing that may be in the account's own home, and only in this folder.
+        let agents = format!("\nSSH_AUTH_SOCK={}/.ssh/agent/s.", std::env::var("HOME").unwrap());
+        let seen = if throwaway_account() { seen.replace(&agents, "\nSSH_AUTH_SOCK=") } else { seen };
         // Without PWD: it starts where the tests were started.
         let here = String::from_utf8_lossy(&self.s.apc(&["exec", "unset PWD; env"]).stdout).into_owned();
         for var in ["HOME", "SSH_AUTH_SOCK", "XDG_RUNTIME_DIR"] {
@@ -241,9 +269,15 @@ fn hosts<const N: usize>(forward: bool) -> Option<[Host; N]> {
     }
 }
 
-/// Set to 1 where all of this must run and the account's home is nobody's: in CI on Linux.
+/// Set to 1 where all of this must run: in CI on Linux.
 fn needed() -> bool {
     std::env::var("APC_TEST_NEEDS_SSHD").is_ok_and(|v| v == "1")
+}
+
+/// Set to 1 where the account that runs this is thrown away afterwards, so sshd may put sockets into
+/// its real home: in CI on Linux.
+fn throwaway_account() -> bool {
+    std::env::var("APC_TEST_THROWAWAY_ACCOUNT").is_ok_and(|v| v == "1")
 }
 
 fn skip(why: &str) {
@@ -253,7 +287,7 @@ fn skip(why: &str) {
 }
 
 /// From 10.1 on, sshd puts a forwarded agent's socket into `.ssh/agent` of the account's home,
-/// whatever HOME a login gets. In a person's home that is not ours to touch.
+/// whatever HOME a login gets. A person's is not ours to touch.
 fn can_forward() -> Result<(), String> {
     let out = output(Command::new(find("sshd")?).arg("-V")).map_err(|e| e.to_string())?;
     let said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
@@ -262,8 +296,7 @@ fn can_forward() -> Result<(), String> {
         Some((numbers.next()?.ok()?, numbers.next()?.ok()?))
     });
     match version {
-        _ if needed() => Ok(()),
-        Some(version) if version < (10, 1) => Ok(()),
+        Some(version) if version < (10, 1) || throwaway_account() => Ok(()),
         Some((major, minor)) => {
             Err(format!("sshd {major}.{minor} would put a forwarded agent into your own ~/.ssh/agent"))
         }
@@ -271,8 +304,8 @@ fn can_forward() -> Result<(), String> {
     }
 }
 
-/// The SSH options of a machine that forwards its agent from another address than the server's, as
-/// another machine does: core takes no agent from a login whose two addresses are the same.
+/// The SSH option for an address other than the server's, as another machine has: core takes no
+/// agent from a login whose two addresses are the same.
 fn from_another_machine() -> Option<String> {
     // Linux has all of 127/8. Elsewhere the address of a network, if there is one: this sends nothing.
     let of_a_network = std::net::UdpSocket::bind("0.0.0.0:0")
@@ -280,7 +313,7 @@ fn from_another_machine() -> Option<String> {
         .map(|address| address.ip().to_string());
     let usable = |ip: &String| ip != "127.0.0.1" && std::net::TcpListener::bind((ip.as_str(), 0)).is_ok();
     match ["127.0.0.2".to_string()].into_iter().chain(of_a_network).find(usable) {
-        Some(ip) => Some(format!("BindAddress {ip}\nForwardAgent yes")),
+        Some(ip) => Some(format!("BindAddress {ip}\n")),
         None => {
             skip("this machine has only one address, and an agent must come from another");
             None
@@ -309,9 +342,14 @@ impl Agent {
         cmd.arg("-D").arg("-a").arg(&socket).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         let public = std::fs::read_to_string(key.with_extension("pub")).unwrap().trim().to_string();
         let agent = Agent { child: cmd.spawn().unwrap(), socket, key: public };
-        let add = || output(s.program(find("ssh-add").unwrap()).arg(&key).env("SSH_AUTH_SOCK", &agent.socket));
-        wait_until("the agent to take a key", || add().is_ok_and(|out| out.status.success()));
+        end_with_this_binary(agent.child.id());
+        agent.takes(s, &key);
         agent
+    }
+
+    fn takes(&self, s: &Session, key: &Path) {
+        let add = || output(s.program(find("ssh-add").unwrap()).arg(key).env("SSH_AUTH_SOCK", &self.socket));
+        wait_until("the agent to take a key", || add().is_ok_and(|out| out.status.success()));
     }
 
     fn give(&self, s: &mut Session) {
@@ -389,11 +427,11 @@ fn a_machine_gets_apc_over_ssh_and_an_update_keeps_its_programs() {
 
 #[test]
 fn a_program_there_uses_the_agent_here_again_after_the_line_was_cut() {
-    let Some(forward) = from_another_machine() else { return };
+    let Some(from) = from_another_machine() else { return };
     let Some([mut here, mut there]) = hosts(true) else { return };
     let agent = Agent::new(&here.s);
     agent.give(&mut here.s);
-    here.reaches(&there, "box", &forward);
+    here.reaches(&there, "box", &(from + "ForwardAgent yes"));
     add_from_a_terminal(&here.s, "box");
     connected(&here.s);
     let listed = there.s.root.join("listed");
@@ -422,64 +460,91 @@ fn a_program_there_has_no_agent_unless_another_machine_forwards_one() {
         let agent = Agent::new(&here.s);
         agent.give(&mut here.s);
         here.reaches(&there, "box", if forward { "ForwardAgent yes" } else { "ForwardAgent no" });
-        here.s.json(&["machine", "add", "box"]);
+        // The core there is started by a login that stays, so an agent it brought would work.
+        add_from_a_terminal(&here.s, "box");
         connected(&here.s);
         let out = here.s.apc(&["exec", "--on", "box", "ssh-add -L; echo \"agent: $SSH_AUTH_SOCK\""]);
         let out = String::from_utf8_lossy(&out.stdout).into_owned();
-        assert!(!out.contains(&agent.key), "{out}");
-        assert!(forward || out == "agent: \n", "{out}");
+        assert_eq!(out, "agent: \n", "forwarded: {forward}");
     }
 }
 
 #[test]
 fn two_machines_that_forward_to_each_other_both_reach_the_persons_agent() {
-    let Some(forward) = from_another_machine() else { return };
-    let Some([mut one, mut two]) = hosts(true) else { return };
-    let agent = Agent::new(&one.s);
-    // Both cores were started from a terminal of their own, so the agent they have is their link.
-    for host in [&mut one, &mut two] {
-        let link = host.s.root.join("run/apollo-core/test.sock.ssh-agent");
-        host.s.env.push(("SSH_AUTH_SOCK".into(), link.display().to_string()));
-        host.s.json(&["server", "start"]);
-    }
-    // A person is connected to both.
-    let mut person = [one.s.connect(), two.s.connect()];
-    for conn in &mut person {
-        let reply = conn.call(1, "ssh_agent.register", json!({"path": agent.socket}));
-        assert_eq!(reply["result"]["used"], true, "{reply}");
-    }
-    one.reaches(&two, "two", &forward);
-    two.reaches(&one, "one", &forward);
-    for (host, to) in [(&one, "two"), (&two, "one")] {
-        host.s.json(&["machine", "add", to]);
-        connected(&host.s);
-    }
-    for (host, to) in [(&one, "two"), (&two, "one")] {
-        for on in [&[][..], &["--on", to]] {
-            let listed = host.s.root.join(format!("listed-{}", on.len()));
-            lists_keys(&host.s, on, &listed);
-            wait_until("the person's key", || keys(&listed).contains(&agent.key));
+    let Some(from) = from_another_machine() else { return };
+    for via in [false, true] {
+        let Some([mut one, mut two]) = hosts(true) else { return };
+        let agent = Agent::new(&one.s);
+        // Both cores were started from a terminal of their own, so the agent they have is their link.
+        for host in [&mut one, &mut two] {
+            let link = host.s.root.join("run/apollo-core/test.sock.ssh-agent");
+            host.s.env.push(("SSH_AUTH_SOCK".into(), link.display().to_string()));
+            host.s.json(&["server", "start"]);
+        }
+        // A person is connected to both.
+        let mut person = [one.s.connect(), two.s.connect()];
+        for conn in &mut person {
+            let reply = conn.call(1, "ssh_agent.register", json!({"path": agent.socket}));
+            assert_eq!(reply["result"]["used"], true, "{reply}");
+        }
+        let forward = format!("{from}ForwardAgent yes");
+        one.reaches(&two, "two", &forward);
+        two.reaches(&one, "one", &forward);
+        for (host, to) in [(&one, "two"), (&two, "one")] {
+            let command = format!("{} {to}", host.own_ssh());
+            let how = if via { vec!["--via", &command, "--name", to] } else { vec![to] };
+            host.s.json(&[&["machine", "add"], &how[..]].concat());
+            connected(&host.s);
+        }
+        for (host, to) in [(&one, "two"), (&two, "one")] {
+            for on in [&[][..], &["--on", to]] {
+                let listed = host.s.root.join(format!("listed-{}", on.len()));
+                lists_keys(&host.s, on, &listed);
+                wait_until("the person's key", || keys(&listed).contains(&agent.key));
+            }
         }
     }
 }
 
+/// `one` starts the core on `two` by a login that brings its agent, and `two` connects back. What
+/// `two` forwards is `one`'s to use even after that login.
 #[test]
-fn a_core_does_not_forward_the_agent_of_the_login_that_started_it() {
-    let Some(forward) = from_another_machine() else { return };
-    let Some([mut one, mut two]) = hosts(true) else { return };
-    let agent = Agent::new(&one.s);
-    agent.give(&mut one.s);
-    one.reaches(&two, "two", &forward);
-    two.reaches(&one, "one", &forward);
-    two.s.json(&["server", "stop"]);
-    add_from_a_terminal(&one.s, "two"); // starts the core there, with the agent of this login
-    connected(&one.s);
-    two.s.json(&["machine", "add", "one"]);
-    connected(&two.s);
+fn a_core_forwards_what_lasts_but_not_the_agent_of_the_login_that_started_it() {
+    let Some(from) = from_another_machine() else { return };
+    for case in ["only the login's agent", "an agent named in the SSH config", "an agent set by the profile"] {
+        let Some([mut one, mut two]) = hosts(true) else { return };
+        let (ones, twos) = (Agent::new(&one.s), Agent::new(&two.s));
+        ones.give(&mut one.s);
+        let named = format!("ForwardAgent {}", twos.socket.display());
+        one.reaches(&two, "two", &format!("{from}ForwardAgent yes"));
+        two.reaches(
+            &one,
+            "one",
+            &format!("{from}{}", if case.contains("config") { &named } else { "ForwardAgent yes" }),
+        );
+        let expected = if case.contains("only") {
+            // Signing in still takes that agent: nothing else has the key now.
+            ones.takes(&two.s, &two.s.root.join("key"));
+            std::fs::remove_file(two.s.root.join("key")).unwrap();
+            &ones.key
+        } else {
+            &twos.key
+        };
+        if case.contains("profile") {
+            let mut profile = std::fs::File::options().append(true).open(two.s.root.join(".profile")).unwrap();
+            writeln!(profile, "export SSH_AUTH_SOCK={}", twos.socket.display()).unwrap();
+        }
+        two.s.json(&["server", "stop"]);
+        add_from_a_terminal(&one.s, "two"); // starts the core there
+        connected(&one.s);
+        two.own_ssh(); // that is another core than the one asked before
+        two.s.json(&["machine", "add", "one"]);
+        connected(&two.s);
 
-    // That login ends, but not the one back: an agent it brought would still seem to answer.
-    two.sshd.stop();
-    let out = one.s.apc(&["exec", "ssh-add -L 2>&1"]);
-    let out = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert!(out.contains(&agent.key), "programs here lost the agent here: {out}");
+        // That login ends, but not the one back: an agent it brought would still seem to answer.
+        two.sshd.stop();
+        let out = one.s.apc(&["exec", "ssh-add -L 2>&1"]);
+        let out = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.contains(expected), "{case}: {out}");
+    }
 }

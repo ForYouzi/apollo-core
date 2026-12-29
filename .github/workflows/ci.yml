@@ -122,6 +122,8 @@ jobs:
         shell: bash
         env:
           APC_TEST_NEEDS_SSHD: ${{ matrix.os == 'linux' && '1' || '0' }}
+          # The runner is gone afterwards: a new sshd may put sockets into its ~/.ssh/agent.
+          APC_TEST_THROWAWAY_ACCOUNT: ${{ matrix.os == 'linux' && '1' || '0' }}
         run: |
           # Full-screen scrolling tests are disabled on macOS CI because runner timing is unreliable.
           only=()
