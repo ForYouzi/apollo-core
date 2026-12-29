@@ -91,6 +91,9 @@ pub struct Terminal {
     /// The color scheme its program was told last, for after a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) dark: Option<bool>,
+    /// Goes up when what was saved of its screen must never be shown any more (a clear, a new program).
+    #[serde(default)]
+    pub(crate) screen_epoch: u64,
     /// Which terminal the program believes it runs in (TERM_PROGRAM and
     /// version), fixed at start; XTVERSION answers with it.
     #[serde(default)]
@@ -115,6 +118,17 @@ pub struct Terminal {
     /// Other 7501 records by id (programs reporting on several things).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub records: BTreeMap<String, crate::status::Status>,
+    /// What was in front is stopped behind the shell (Ctrl+Z). `status` is still its own, as a
+    /// memory: the shell gets what is typed now.
+    #[serde(default)]
+    pub suspended: bool,
+    /// What was in front last, or is suspended (private).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) job: Option<crate::foreground::Job>,
+    /// How far its program says it is (OSC 9;4); null if it never said, or is over.
+    #[serde(default)]
+    pub progress: Option<crate::progress::Progress>,
     /// Goes up each time the status leaves `working`.
     #[serde(default)]
     pub turn: u64,
@@ -394,6 +408,7 @@ impl Registry {
                 sized: new.sized,
                 cell: None,
                 dark: None,
+                screen_epoch: 0,
                 identity: new.identity,
                 status: None,
                 status_ms: None,
@@ -401,6 +416,9 @@ impl Registry {
                 reporters: BTreeMap::new(),
                 report_seqs: BTreeMap::new(),
                 records: BTreeMap::new(),
+                suspended: false,
+                job: None,
+                progress: None,
                 turn: 0,
                 first_task_turn: None,
                 reported: false,
@@ -480,6 +498,7 @@ impl Registry {
             t.reason = Some(reason.into());
             t.finished_ms = (!pending).then_some(now_ms);
             t.foreground = None;
+            t.progress = None;
         }
     }
 
@@ -539,9 +558,11 @@ const PRIVATE: &[&str] = &[
     "sized",
     "cell",
     "dark",
+    "screen_epoch",
     "first_task_turn",
     "reporters",
     "report_seqs",
+    "job",
     "news",
     "seen",
     "noted",

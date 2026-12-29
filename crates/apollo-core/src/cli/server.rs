@@ -115,7 +115,8 @@ pub(super) fn start(paths: &Paths, unelevated_clients: bool) -> Result<crate::pl
     Ok(stream)
 }
 
-pub(super) fn restart(paths: &Paths, fresh: bool) -> Result<(), RpcError> {
+/// False: no core ran.
+pub(super) fn restart(paths: &Paths, fresh: bool) -> Result<bool, RpcError> {
     if fresh && std::env::var_os("APC_TERMINAL_ID").is_some() {
         eprintln!(
             "apc: this shell carries Apollo's environment; run --fresh from a terminal outside Apollo or unset unwanted variables first"
@@ -129,7 +130,7 @@ pub(super) fn restart(paths: &Paths, fresh: bool) -> Result<(), RpcError> {
                 RpcError::new("unavailable", e.to_string(), "retry apc server restart --fresh once the core is running")
             })?;
         }
-        return Ok(());
+        return Ok(false);
     };
     let params = if fresh {
         let hello = client::call(&stream, "hello", json!({}))?;
@@ -146,7 +147,7 @@ pub(super) fn restart(paths: &Paths, fresh: bool) -> Result<(), RpcError> {
     };
     client::call(&stream, "server.restart", params)?;
     wait_closed(&stream);
-    Ok(())
+    Ok(true)
 }
 
 /// Stops the core and returns once it has exited (its connection closes).

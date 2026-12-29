@@ -11,6 +11,10 @@ pub(crate) const CONPTY: bool = cfg!(windows);
 /// Windows core and holder endpoints can alias in the shared pipe namespace.
 pub(crate) const HOLDER_CAN_ALIAS_CORE: bool = cfg!(windows);
 
+/// Windows calls a folder a program may not enter "not a directory" when it starts one there.
+/// Elsewhere only a path through a file is.
+pub(crate) const NO_ENTRY_IS_NO_DIRECTORY: bool = cfg!(windows);
+
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
@@ -23,9 +27,9 @@ pub use unix_processes::*;
 #[cfg(windows)]
 mod windows_processes;
 #[cfg(windows)]
-pub use windows_processes::terminal_processes;
-#[cfg(windows)]
 pub(crate) use windows_processes::{environ, processes, startup};
+#[cfg(windows)]
+pub use windows_processes::{stopped_in_job, terminal_processes};
 
 #[cfg(unix)]
 mod unix_resume;
@@ -113,10 +117,12 @@ const CORE_INPUTS: &[&str] = &[
     "APC_HEARTBEAT_MS",
     "APC_HOLDER_GRACE_MS",
     "APC_IMAGE_ANSWER_MS",
+    "APC_LOGS_MS",
     "APC_QUIET_MS",
     "APC_READY_MS",
     "APC_RECONNECT_MS",
     "APC_RETAIN_MS",
+    "APC_SCREENS_MS",
     "APC_SETTLE_MS",
     "APC_SPAWN_MS",
     "APC_SSH",
@@ -421,6 +427,22 @@ pub fn host_shutdown_in_progress() -> bool {
 
 /// What marks a process as an ssh login's.
 pub const SSH_LOGIN: &[&str] = &["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"];
+
+/// This account's home folder: HOME, on Windows USERPROFILE, else what the system knows.
+/// Never core's own folder: the home folder it started in may have been replaced since.
+pub(crate) fn home() -> Result<String, crate::rpc::RpcError> {
+    known_home(std::env::home_dir())
+}
+
+fn known_home(home: Option<std::path::PathBuf>) -> Result<String, crate::rpc::RpcError> {
+    home.filter(|home| home.is_absolute()).map(|home| home.display().to_string()).ok_or_else(|| {
+        crate::rpc::RpcError::new(
+            "unavailable",
+            "this machine's core knows no home folder",
+            "give an absolute folder, or start its core with one set (HOME, on Windows USERPROFILE)",
+        )
+    })
+}
 
 /// This process's environment, without what isn't UTF-8.
 pub fn utf8_vars() -> impl Iterator<Item = (String, String)> {

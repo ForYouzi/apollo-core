@@ -18,8 +18,10 @@ screen, scrolled by the mouse wheel, with a status row at the bottom.
   --picture N      N blank rows mid-transcript, like an inline image
   --after K        K transcript lines after the picture (default: half)
   --still-status   a status row that never changes
+  --text PATH      the transcript from a file, long lines wrapped by the terminal
+  --busy-after N   report status working after N wheel-ups
 """
-import os, re, socket, sys, termios, time, tty, select
+import os, re, socket, sys, termios, time, tty, select, unicodedata
 
 args = sys.argv[1:]
 flag = lambda name: name in args
@@ -32,8 +34,22 @@ lines[cut:cut] = [""] * value("--picture", 0)
 slow = value("--slow", 0) / 1000
 cols, rows = os.get_terminal_size()
 view = rows - 1  # the last row is the status row
+goes_on = set()  # rows that go on with the one above
+if flag("--text"):
+    lines = []
+    for text in open(args[args.index("--text") + 1], encoding="utf-8").read().split("\n"):
+        row, used = "", 0
+        for c in text:
+            width = 0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in "WF" else 1
+            if used + width > cols:
+                lines.append(row)
+                goes_on.add(len(lines))
+                row, used = "", 0
+            row, used = row + c, used + width
+        lines.append(row)
 offset = 0  # rows scrolled up from the bottom
 wheels = 0
+ups = 0
 keys = ""
 blink = value("--blink", 0) / 1000
 last_blink = time.monotonic()
@@ -53,12 +69,15 @@ def frame():
             thumb = int((top / max(1, len(lines) - view)) * (view - 3))
             row += "┃" if thumb <= i < thumb + 3 else "│"
         body.append(row)
+    body = "\r\n".join(body)
+    if flag("--text"):  # the terminal wraps a row that goes on: only the others are ended
+        body = "".join(("" if i == 0 or top + i in goes_on else "\r\n") + text for i, text in enumerate(shown))
     status = "status" if flag("--still-status") else f"status wheels={wheels} keys={keys}"
     if flag("--blocked"):
         status += " approve shell? [Yes] No"
     if blink:
         status += f" clock={time.monotonic():.2f}"
-    return "\x1b[H\x1b[2J" + "\r\n".join(body) + f"\x1b[{rows};1H" + status
+    return "\x1b[H\x1b[2J" + body + f"\x1b[{rows};1H" + status
 
 def draw():
     if flag("--loading"):
@@ -107,6 +126,9 @@ try:
                         probe = None
                     wheels += 1
                     step = 1 if button == 64 else -1
+                    ups += button == 64
+                    if ups == value("--busy-after", 0) and button == 64:
+                        out("\x1b]7501;state=working\x1b\\")
                     if not flag("--fixed"):
                         offset = min(max(0, offset + step), max(0, len(lines) - view))
                     time.sleep(slow)

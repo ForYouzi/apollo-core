@@ -6,7 +6,7 @@ use std::ptr;
 mod clear;
 mod images;
 mod styled;
-pub use images::{Image, Placement};
+pub use images::{Image, Kept, Parent, Placement, PlacementKey};
 
 /// The version from the vendored Ghostty manifest.
 pub const VERSION: &str = env!("GHOSTTY_VERSION");
@@ -67,6 +67,7 @@ mod ffi {
     pub const OPT_COLOR_PALETTE: i32 = 14;
     pub const OPT_KITTY_IMAGE_STORAGE_LIMIT: i32 = 15;
     pub const OPT_SCROLLBACK_MAX_BYTES: i32 = 27;
+    pub const OPT_PROGRESS_REPORT: i32 = 30;
     pub const OPT_CONTINUATION_MAX_BYTES: i32 = 31;
     pub const OPT_MODE_DEFAULT: i32 = 33;
     pub const DATA_COLS: i32 = 1;
@@ -84,6 +85,7 @@ mod ffi {
     pub const DATA_COLOR_PALETTE_DEFAULT: i32 = 25;
     pub const DATA_MODE: i32 = 37;
     pub const DATA_VT_GROUND: i32 = 38;
+    pub const DATA_MEMORY_USAGE: i32 = 42;
     pub const ROW_WRAP: i32 = 1;
     pub const ROW_WRAP_CONTINUATION: i32 = 2;
     pub const ROW_HYPERLINK: i32 = 5;
@@ -174,6 +176,27 @@ mod ffi {
         pub len: u64,
     }
 
+    /// Of one screen.
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct ScreenMemory {
+        pub pages: u64,
+        pub virtual_bytes: u64,
+        pub resident_bytes: u64,
+        pub compressed_pages: u64,
+        pub compressed_bytes: u64,
+        pub image_bytes: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct MemoryUsage {
+        pub size: usize,
+        pub compression_supported: bool,
+        pub primary: ScreenMemory,
+        pub alternate: ScreenMemory,
+    }
+
     #[repr(C)]
     pub struct Str {
         pub ptr: *const u8,
@@ -209,6 +232,14 @@ mod ffi {
         pub app: Str,
         pub title: Str,
         pub message: Str,
+    }
+
+    #[repr(C)]
+    pub struct ProgressReport {
+        pub size: usize,
+        pub state: i32,
+        pub progress: i8,
+        pub raw: Str,
     }
 
     #[repr(C)]
@@ -336,10 +367,39 @@ pub struct StatusReport {
     pub message: String,
 }
 
+/// How far a program says it is (OSC 9;4).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Progress {
+    /// normal, error, indeterminate, paused, or none (it took its progress away).
+    pub state: &'static str,
+    /// 0..=100, for normal, error and paused when sent.
+    pub percent: Option<u8>,
+    /// What it sent after `9;` (`4;1;40`): the first 32 plain characters. Empty: a full reset took it away.
+    pub raw: String,
+}
+
+/// One row of the screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    /// Padded to the screen width.
+    pub text: String,
+    /// The bytes of `text` before the padding.
+    pub len: usize,
+    /// It goes on with the line of the row above: the terminal wrapped it.
+    pub wrapped: bool,
+}
+
+impl From<String> for Row {
+    fn from(text: String) -> Row {
+        Row { len: text.len(), text, wrapped: false }
+    }
+}
+
 /// What the terminal answers on the program's behalf, set by the core.
 struct Hooks {
     responses: Vec<u8>,
     statuses: Vec<StatusReport>,
+    progress: Option<Progress>,
     title_changed: bool,
     xtversion: String,
     cell: (u32, u32),
@@ -379,6 +439,20 @@ extern "C" fn on_program_status(_: ffi::Terminal, ud: *mut c_void, r: *const ffi
         app: string(&r.app),
         title: string(&r.title),
         message: string(&r.message),
+    });
+}
+
+extern "C" fn on_progress_report(_: ffi::Terminal, ud: *mut c_void, r: *const ffi::ProgressReport) {
+    let hooks = unsafe { &mut *ud.cast::<Hooks>() };
+    let r = unsafe { &*r };
+    let Some(state) = ["none", "normal", "error", "indeterminate", "paused"].get(r.state as usize) else { return };
+    let raw = string(&r.raw);
+    // Not `r.progress`: that makes 100 of more, and 0 of nothing.
+    let percent = raw.split(';').nth(2).and_then(|n| n.parse().ok()).filter(|n| *n <= 100);
+    hooks.progress = Some(Progress {
+        state,
+        percent: percent.filter(|_| !matches!(*state, "none" | "indeterminate")),
+        raw: raw.chars().filter(|c| matches!(c, ' '..='~')).take(32).collect(),
     });
 }
 
@@ -441,6 +515,7 @@ impl Terminal {
         let hooks = Box::new(Hooks {
             responses: Vec::new(),
             statuses: Vec::new(),
+            progress: None,
             title_changed: false,
             xtversion: String::new(),
             cell: DEFAULT_CELL,
@@ -465,6 +540,7 @@ impl Terminal {
             set(ffi::OPT_COLOR_SCHEME, on_color_scheme as *const c_void);
             set(ffi::OPT_DEVICE_ATTRIBUTES, on_device_attributes as *const c_void);
             set(ffi::OPT_PROGRAM_STATUS, on_program_status as *const c_void);
+            set(ffi::OPT_PROGRESS_REPORT, on_progress_report as *const c_void);
             set(ffi::OPT_TITLE_CHANGED, on_title_changed as *const c_void);
         }
         term
@@ -515,6 +591,11 @@ impl Terminal {
     /// OSC 7501 reports received since the last call, in order.
     pub fn take_status_reports(&mut self) -> Vec<StatusReport> {
         std::mem::take(&mut self.hooks.statuses)
+    }
+
+    /// The last progress reported since the last call.
+    pub fn take_progress(&mut self) -> Option<Progress> {
+        self.hooks.progress.take()
     }
 
     /// Whether the title changed since the last call.
@@ -596,14 +677,22 @@ impl Terminal {
 
     /// The visible screen as rows, each padded to the screen width.
     pub fn screen_rows(&self) -> Vec<String> {
+        self.rows().into_iter().map(|row| row.text).collect()
+    }
+
+    /// The visible screen.
+    pub fn rows(&self) -> Vec<Row> {
         let (cols, rows) = self.size();
         let last = (cols.saturating_sub(1), rows.saturating_sub(1) as u32);
         let Some(sel) = self.select(ffi::POINT_ACTIVE, (0, 0), last) else { return Vec::new() };
         let text = String::from_utf8_lossy(&self.format_with(ffi::FORMAT_PLAIN, Some(&sel), false, false)).into_owned();
-        let mut out: Vec<String> =
-            text.split('\n').take(rows as usize).map(|r| format!("{r:<w$}", w = cols as usize)).collect();
-        out.resize(rows as usize, " ".repeat(cols as usize));
-        out
+        let mut text = text.split('\n');
+        let row = |y| {
+            let cells = text.next().unwrap_or_default();
+            let wrapped = self.continues_wrap(ffi::POINT_ACTIVE, y);
+            Row { text: format!("{cells:<w$}", w = cols as usize), len: cells.len(), wrapped }
+        };
+        (0..u32::from(rows)).map(row).collect()
     }
 
     /// Bytes of replies waiting in `take_responses`.
@@ -723,6 +812,13 @@ impl Terminal {
         (cols, rows)
     }
 
+    /// Bytes both screens and the history take, without images: what a snapshot has to go through.
+    pub fn memory(&self) -> u64 {
+        let mut usage = ffi::MemoryUsage { size: size_of::<ffi::MemoryUsage>(), ..Default::default() };
+        unsafe { ffi::ghostty_terminal_get(self.raw, ffi::DATA_MEMORY_USAGE, (&raw mut usage).cast()) };
+        usage.primary.virtual_bytes + usage.alternate.virtual_bytes
+    }
+
     /// The cursor's column and row from 0, and whether the next character wraps first.
     pub fn cursor(&self) -> (u16, u16, bool) {
         let (mut x, mut y, mut wraps) = (0u16, 0u16, false);
@@ -772,6 +868,12 @@ impl Terminal {
         String::from_utf8_lossy(&self.format(ffi::FORMAT_PLAIN, None, false)).into_owned()
     }
 
+    /// The same, each row as it is on the screen, without the space at its end.
+    pub fn plain_rows(&self) -> String {
+        let text = self.format_with(ffi::FORMAT_PLAIN, None, false, false);
+        String::from_utf8_lossy(&text).split('\n').map(str::trim_end).collect::<Vec<_>>().join("\n")
+    }
+
     fn grid_ref(&self, tag: i32, x: u16, y: u32) -> Option<ffi::GridRef> {
         let point = ffi::Point { tag, value: ffi::PointValue { coord: ffi::Coord { x, y } } };
         let mut out = ffi::GridRef { size: size_of::<ffi::GridRef>(), node: ptr::null_mut(), x: 0, y: 0 };
@@ -782,7 +884,8 @@ impl Terminal {
         self.grid_ref(tag, 0, y).is_some_and(|grid| row_flag(&grid, ffi::ROW_WRAP_CONTINUATION))
     }
 
-    fn history_rows(&self) -> u32 {
+    /// Rows of the active screen's scrollback.
+    pub fn history_rows(&self) -> u32 {
         let mut bar = ffi::Scrollbar::default();
         unsafe { ffi::ghostty_terminal_get(self.raw, ffi::DATA_SCROLLBAR, (&raw mut bar).cast()) };
         bar.total.saturating_sub(self.size().1 as u64) as u32

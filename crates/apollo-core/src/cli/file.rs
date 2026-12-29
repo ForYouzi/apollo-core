@@ -1,7 +1,7 @@
-//! `apc file …`: read, write and edit files here or on a machine.
+//! `apc file …`: read, write, edit and look at files here or on a machine.
 
 use super::*;
-use crate::api::{Edit, FileAt, FileEditParams, FileReadParams, FileWriteParams};
+use crate::api::{Edit, FileAt, FileEditParams, FileListParams, FileReadParams, FileWriteParams};
 
 #[derive(Subcommand)]
 pub(super) enum FileCmd {
@@ -11,6 +11,21 @@ pub(super) enum FileCmd {
     Write(FileWriteParams),
     /// Replace exact text found once (--old X --new Y, repeatable); all or none.
     Edit(FileEditParams),
+    /// List a folder, folders first (JSON: with kinds, sizes and times).
+    Ls(FileListParams),
+    /// Say what a path is, or that it isn't there.
+    Stat(FileAt),
+}
+
+/// A name as a person can read it, whatever is in it.
+fn shown(name: &Value) -> String {
+    name.as_str().unwrap_or_default().replace(char::is_control, "?")
+}
+
+/// Where a link leads, or nothing.
+fn leads(entry: &Value) -> String {
+    let missing = if entry["to_kind"] == "missing" { " (missing)" } else { "" };
+    if entry["kind"] == "link" { format!(" -> {}{missing}", shown(&entry["to"])) } else { String::new() }
 }
 
 /// What is piped into apc, at most `max` bytes.
@@ -25,6 +40,13 @@ pub(super) fn piped(max: usize) -> Result<Vec<u8>, RpcError> {
         return Err(RpcError::invalid_params(format!("at most {} MB piped in", max >> 20)));
     }
     Ok(bytes)
+}
+
+/// Like `here_unless_on`, for the calls that know `~`.
+fn here_or_home_unless_on(at: &mut FileAt) {
+    if at.cwd.as_deref().and_then(crate::files::below_home).is_none() {
+        here_unless_on(at);
+    }
 }
 
 /// The caller's folder for a path here (the core's may be elsewhere).
@@ -71,6 +93,29 @@ pub(super) fn file(
             let r = call("file.edit", to(&p))?;
             let human = format!("edited {}", r["path"].as_str().unwrap_or_default());
             Out { json: r, human }
+        }
+        FileCmd::Ls(mut p) => {
+            here_or_home_unless_on(&mut p.at);
+            let r = call("file.list", to(&p))?;
+            let mut lines: Vec<String> = Vec::new();
+            for e in r["entries"].as_array().into_iter().flatten() {
+                let folder = if e["kind"] == "folder" { "/" } else { "" };
+                lines.push(format!("{}{folder}{}", shown(&e["name"]), leads(e)));
+            }
+            if r["truncated"] == true {
+                lines.push("[apc] there are more: --limit, at most 10000".into());
+            }
+            Out { human: lines.join("\n"), json: r }
+        }
+        FileCmd::Stat(mut p) => {
+            here_or_home_unless_on(&mut p);
+            let r = call("file.stat", to(&p))?;
+            let what = match r["kind"].as_str() {
+                Some("file") => format!("file, {} bytes", r["size"]),
+                Some(kind) => format!("{kind}{}", leads(&r)),
+                None => "not there".into(),
+            };
+            Out { human: format!("{}: {what}", shown(&r["path"])), json: r }
         }
     }))
 }

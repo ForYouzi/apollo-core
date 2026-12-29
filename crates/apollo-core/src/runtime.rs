@@ -20,6 +20,7 @@ use tokio::sync::{Notify, oneshot};
 mod holder_log;
 mod holders;
 mod persistence;
+mod screens;
 use persistence::RegistryWriter;
 
 pub struct Core {
@@ -48,7 +49,10 @@ pub struct Core {
     /// The registry changed in a way a crash may lose: `save_soon` writes it shortly.
     dirty: std::sync::atomic::AtomicBool,
     save_due: Notify,
+    /// A restored screen is on no disk: save it without waiting a minute.
+    pub(crate) screens_due: Notify,
     pub(crate) image_due: Notify,
+    pub(crate) progress_due: Notify,
     registry_writer: RegistryWriter,
     pub(crate) ssh_agents: platform::SshAgents,
 }
@@ -64,6 +68,8 @@ pub struct State {
     pub relays: HashMap<u32, Relay>,
     /// One deadline per terminal; image streams replace it instead of spawning timers.
     pub image_deadlines: HashMap<u32, (u64, tokio::time::Instant)>,
+    /// Terminals whose last `progress` event is recent.
+    pub progress_told: HashMap<u32, crate::progress::Told>,
     pub viewers: HashMap<u32, Vec<Viewer>>,
     pub events: crate::events::Events,
     pub gates: HashMap<u32, crate::input::Gate>,
@@ -86,6 +92,8 @@ pub struct State {
     /// When each terminal last printed anything, and how many times.
     pub last_output: HashMap<u32, Instant>,
     pub output_seq: HashMap<u32, u64>,
+    /// The `output_seq` a live kept terminal's screen was last saved at.
+    pub live_screens: HashMap<u32, Option<u64>>,
     /// Terminals a read is scrolling right now (viewers paused).
     pub stitching: HashSet<u32>,
     /// The last stitched read per terminal, good while it prints nothing:
@@ -93,12 +101,16 @@ pub struct State {
     pub stitched: HashMap<u32, (u64, crate::stitch::Capture)>,
     /// Every holder we talk to: one of our build takes new terminals, older ones drain.
     pub holders: Vec<Link>,
-    pub pending: HashMap<u32, oneshot::Sender<Result<crate::terminals::Terminal, String>>>,
+    pub pending: HashMap<u32, oneshot::Sender<Result<crate::terminals::Terminal, proto::SpawnFailed>>>,
     pub killing: HashSet<u32>,
     pub stopping: bool,
-    pub machines: Vec<crate::machines::Machine>,
+    pub machines: Tracked<Vec<crate::machines::Machine>>,
+    /// Each machine's update that runs now, by its core id.
+    pub updating: Tracked<HashMap<String, crate::remote::Update>>,
+    /// What the network adds to the list of machines.
+    pub(crate) members: Tracked<Option<crate::network::Members>>,
     /// The line to each machine, by its core id, and the task keeping it up.
-    pub lines: HashMap<String, crate::remote::LineState>,
+    pub lines: Tracked<HashMap<String, crate::remote::LineState>>,
     pub line_tasks: HashMap<String, tokio::task::AbortHandle>,
     /// Viewers here on terminals there, by (connection, channel here).
     pub relayed: HashMap<(usize, u32), crate::remote::Relayed>,
@@ -128,6 +140,28 @@ pub struct State {
     pub puts: HashMap<String, crate::put::Transfer>,
 }
 
+/// What the records of machines are made of. Whatever may have changed it leaves a mark,
+/// and the lock tells subscribers when it is let go: no change can be forgotten.
+#[derive(Default)]
+pub struct Tracked<T> {
+    value: T,
+    touched: bool,
+}
+
+impl<T> std::ops::Deref for Tracked<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T> std::ops::DerefMut for Tracked<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.touched = true;
+        &mut self.value
+    }
+}
+
 pub struct Link {
     /// Frames for the holder, written by their own thread: the core never
     /// blocks on the socket while holding its lock (the holder writes to us
@@ -137,11 +171,23 @@ pub struct Link {
     pub instance: String,
     /// Same build as this core: new terminals go here.
     pub current: bool,
+    pub follows_log: bool,
     bye: mpsc::Sender<()>,
     bye_rx: Option<mpsc::Receiver<()>>,
 }
 
 impl State {
+    /// Whether a machine's record may differ from when this was last asked.
+    pub(crate) fn machines_touched(&mut self) -> bool {
+        let marks = [
+            &mut self.machines.touched,
+            &mut self.updating.touched,
+            &mut self.members.touched,
+            &mut self.lines.touched,
+        ];
+        marks.map(std::mem::take).contains(&true)
+    }
+
     /// The holder that runs terminal `id`.
     pub fn link(&self, id: u32) -> Option<&Link> {
         let instance = self.reg.terminals.get(&id)?.holder.as_deref()?;
@@ -160,7 +206,8 @@ impl Link {
     pub(crate) fn fake(instance: &str) -> (Link, mpsc::Receiver<Vec<u8>>) {
         let (writer, frames) = mpsc::channel();
         let (bye, _) = mpsc::channel();
-        (Link { writer, pid: 0, instance: instance.into(), current: true, bye, bye_rx: None }, frames)
+        let instance = instance.into();
+        (Link { writer, pid: 0, instance, current: true, follows_log: true, bye, bye_rx: None }, frames)
     }
 
     pub fn send(&self, frame: &[u8]) {
@@ -192,8 +239,9 @@ pub(crate) fn holding_state_lock() -> bool {
     }
 }
 
-/// Guard for `Core.state` that tracks lock nesting in debug builds to catch lock-order inversions.
-pub struct StateGuard<'a>(MutexGuard<'a, State>);
+/// Guard for `Core.state`: tells of changed machines when let go, and tracks lock nesting in
+/// debug builds to catch lock-order inversions.
+pub struct StateGuard<'a>(MutexGuard<'a, State>, &'a Core);
 
 impl std::ops::Deref for StateGuard<'_> {
     type Target = State;
@@ -208,9 +256,12 @@ impl std::ops::DerefMut for StateGuard<'_> {
     }
 }
 
-#[cfg(debug_assertions)]
 impl Drop for StateGuard<'_> {
     fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.1.tell_machines(&mut self.0);
+        }
+        #[cfg(debug_assertions)]
         STATE_LOCK_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
     }
 }
@@ -267,7 +318,13 @@ impl Core {
             registry_writer: RegistryWriter::new(paths.state.join("terminals.json"))?,
             ssh_agents: platform::SshAgents::new(paths.ssh_agent()),
             paths,
-            state: Mutex::new(State { reg, docs, machines, peers, ..Default::default() }),
+            state: Mutex::new(State {
+                reg,
+                docs,
+                machines: Tracked { value: machines, touched: false },
+                peers,
+                ..Default::default()
+            }),
             changed: Notify::new(),
             jobs,
             jobs_rx: Mutex::new(Some(jobs_rx)),
@@ -275,7 +332,9 @@ impl Core {
             holder_start: Default::default(),
             dirty: Default::default(),
             save_due: Notify::new(),
+            screens_due: Notify::new(),
             image_due: Notify::new(),
+            progress_due: Notify::new(),
         });
         core.attach_all()?;
         Ok(core)
@@ -297,7 +356,7 @@ impl Core {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         #[cfg(debug_assertions)]
         STATE_LOCK_DEPTH.with(|depth| depth.set(depth.get() + 1));
-        StateGuard(guard)
+        StateGuard(guard, self)
     }
 
     /// What a program starts with, before what its run asks for.
@@ -436,6 +495,7 @@ impl Core {
             self.status_changed(st, id, change);
         }
         st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
+        st.progress_told.remove(&id); // nothing of it is due any more
         let finished_ms = st.reg.terminals.get(&id).and_then(|t| t.finished_ms);
         let end = serde_json::json!({"reason": reason, "exit_code": exit.code, "signal": exit.signal, "finished_ms": finished_ms});
         let pending = st.reg.terminals[&id].is_live();
@@ -466,6 +526,11 @@ impl Core {
             && let Err(e) = write_atomic(&self.snapshot_path(id), &snapshot)
         {
             let _ = writeln!(io::stderr(), "core: cannot save screen of {}: {e}", crate::terminals::address(id));
+        }
+        if !pending {
+            self.forget_live_screen(st, id);
+        } else if st.reg.terminals[&id].waiting {
+            self.rest(st, id);
         }
         // `--rm`: gone now, unless a run or its parent is waiting for the result.
         let rm = st.reg.terminals.get(&id).is_some_and(|t| {
@@ -510,6 +575,7 @@ impl Core {
         let Some(was) = st.reg.terminals.remove(&id) else { return };
         self.emit_from(st, "removed", id, serde_json::json!({}), Some(&was));
         self.forget_saved_screen(id);
+        self.forget_live_screen(st, id);
         st.foreground.remove(&id);
         crate::api::forget_puts(st, |t| matches!(t.to, crate::put::Target::Here(terminal) if terminal == id));
         let _ = std::fs::remove_dir_all(crate::put::dir(&self.paths.state, id));

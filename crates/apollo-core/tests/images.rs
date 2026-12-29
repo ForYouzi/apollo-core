@@ -75,6 +75,37 @@ fn a_query_is_answered_once_when_a_viewer_arrives_in_between() {
 }
 
 #[test]
+fn a_viewer_whose_line_was_lost_answers_only_what_it_is_asked_from_then_on() {
+    let mut rohan = Session::new();
+    rohan.env.push(("APC_IMAGE_ANSWER_MS".into(), "60000".into()));
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
+    s.env.push(("APC_RECONNECT_MS".into(), "200".into()));
+    s.json(&["machine", "add", "rohan"]);
+    let (there, input) = program(&rohan, &format!("w go; printf '{QUERY}\\033[c'; w again; printf '{QUERY}\\033[c'"));
+    let mut v = Viewer::attach(&s, &format!("rohan/{there}"), 80, 24, shows_images());
+    v.drain(Duration::from_millis(200));
+    touch(&rohan, "go");
+    let asked = |v: &Viewer, times| v.raw.windows(6).filter(|w| *w == b"AAAA\x1b\\").count() == times;
+    v.until("the query", |v| asked(v, 1));
+    std::fs::write(s.root.join("down"), "").unwrap();
+    rohan.json(&["server", "restart"]);
+    v.shows("[line to rohan lost; reconnecting...]");
+    let core = format!("{OK}{DA1}");
+    gets(&input, &core);
+    v.raw.clear();
+    std::fs::remove_file(s.root.join("down")).unwrap();
+    v.until("the new paint", |v| v.raw.windows(4).any(|w| w == b"\x1b[!p"));
+    v.conn.send(v.channel, wire::AUTOMATIC_INPUT, OK.as_bytes());
+    gets(&input, &core);
+    touch(&rohan, "again");
+    v.until("the next query", |v| asked(v, 1));
+    let mine = "\x1b_Gi=31;EPERM:mine\x1b\\";
+    v.conn.send(v.channel, wire::AUTOMATIC_INPUT, mine.as_bytes());
+    gets(&input, &format!("{core}{mine}{DA1}"));
+}
+
+#[test]
 fn a_file_on_the_programs_machine_is_never_named_to_a_viewer() {
     let rohan = Session::new();
     let mut s = Session::new();
@@ -110,17 +141,22 @@ fn a_file_on_the_programs_machine_is_never_named_to_a_viewer() {
     assert_eq!(input().matches("i=31;EINVAL").count(), 4, "{:?}", input());
 }
 
-#[test]
-fn apc_attach_says_whether_the_terminal_it_runs_in_shows_images() {
-    let s = Session::new();
-    let (t, input) = program(&s, &format!("w go; printf '{QUERY}\\033[c'; w again; printf '{QUERY}\\033[c'"));
-    let outside = Session::new();
+/// `apc attach` to a terminal of this session, for a shell that isn't in it.
+fn attach_from_outside(s: &Session, t: &str) -> String {
     let env: Vec<String> = ["run", "state", "config"]
         .iter()
         .zip(["XDG_RUNTIME_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME"])
         .map(|(dir, name)| format!("{name}={}", s.root.join(dir).display()))
         .collect();
-    let attach = format!("exec env -u APC_TERMINAL_ID {} APC_SESSION=test {BIN} attach {t}", env.join(" "));
+    format!("exec env -u APC_TERMINAL_ID {} APC_SESSION=test {BIN} attach {t}", env.join(" "))
+}
+
+#[test]
+fn apc_attach_says_whether_the_terminal_it_runs_in_shows_images() {
+    let s = Session::new();
+    let (t, input) = program(&s, &format!("w go; printf '{QUERY}\\033[c'; w again; printf '{QUERY}\\033[c'"));
+    let outside = Session::new();
+    let attach = attach_from_outside(&s, &t);
     let mine = "\x1b_Gi=31;EPERM:mine\x1b\\";
     for (shows, go, expected) in
         [(true, "go", format!("{mine}{DA1}")), (false, "again", format!("{mine}{DA1}{OK}{DA1}"))]
@@ -145,6 +181,38 @@ fn apc_attach_says_whether_the_terminal_it_runs_in_shows_images() {
         gets(&input, &expected);
         outside.json(&["kill", &console]);
     }
+}
+
+#[test]
+fn what_the_terminal_around_apc_attach_answers_is_not_typing() {
+    let mut s = Session::new();
+    s.env.push(("APC_IMAGE_ANSWER_MS".into(), "60000".into()));
+    // A question that only a terminal can answer, and one about images.
+    let (t, input) = program(&s, &format!("w go; printf '\\033P+q544e\\033\\\\{QUERY}\\033[c'"));
+    let outside = Session::new();
+    let attach = attach_from_outside(&s, &t);
+    let console = run(&outside, &["sh", "-c", &script(&outside, &format!("w go; {attach}"))]);
+    let mut v = Viewer::attach(&outside, &console, 80, 24, shows_images());
+    touch(&outside, "go");
+    v.until("its own questions", |v| v.raw.windows(6).any(|w| w == b"AAAA\x1b\\"));
+    let asked = String::from_utf8_lossy(&v.raw).into_owned();
+    let id = asked.split("_Gi=").nth(1).unwrap().split(',').next().unwrap();
+    v.conn.send(v.channel, wire::AUTOMATIC_INPUT, format!("\x1b_Gi={id};OK\x1b\\").as_bytes());
+    v.until("the attached screen", |v| v.raw.windows(4).any(|w| w == b"\x1b[!p"));
+    let mut leader = Viewer::attach(&s, &t, 100, 30, json!({}));
+    wait_until("the other viewer leads", || get(&s, &t)["cols"] == 100);
+    v.raw.clear();
+    touch(&s, "go");
+    v.until("the query", |v| v.raw.windows(6).any(|w| w == b"AAAA\x1b\\"));
+    // One too long to be kept whole on the way, one in the middle of typed keys.
+    let long = format!("\x1bP1+r544e={}\x1b\\", "78".repeat(400));
+    v.conn.send(v.channel, wire::DATA, format!("{long}{OK}").as_bytes());
+    gets(&input, &format!("{long}{OK}{DA1}"));
+    assert_eq!(get(&s, &t)["cols"], 100, "answers don't take the size");
+    v.typed(b"key");
+    gets(&input, &format!("{long}{OK}{DA1}key"));
+    assert_eq!(get(&s, &t)["cols"], 80, "keys do");
+    leader.drain(Duration::from_millis(50));
 }
 
 /// Red and green over blue and white, as a PNG.
@@ -327,7 +395,9 @@ fn a_planned_restart_keeps_the_images() {
         "w start; i=0; while [ $i -lt 30 ]; do printf 'line\\r\\n'; i=$((i+1)); [ $i = 5 ] && printf '\\033_Ga=T,f=100,i=7,p=3,c=4,r=2,z=-2,q=2;{PNG}\\033\\\\'; done; \
          printf '\\033[?1049h\\033[2;3Hfull\\033_Ga=T,f=100,i=8,q=2;{PNG}\\033\\\\'; printf '\\033]2;'; \
          head -c 600 /dev/zero | tr '\\0' T; touch {}/ready; w back; printf 'END\\007\\033[?1049lback'; \
-         w file; printf '\\033_Gi=31,a=q,t=f;L3Nl'; touch {}/half; w rest; printf 'Y3JldA==\\033\\\\over'",
+         w file; printf '\\033_Gi=31,a=q,t=f;L3Nl'; touch {}/half; w rest; printf 'Y3JldA==\\033\\\\over'; \
+         w header; printf '\\033_Ga=T,f=1'; touch {}/cut; w image; printf '00,i=9,q=2;{PNG}\\033\\\\end'",
+        s.root.display(),
         s.root.display(),
         s.root.display()
     );
@@ -358,9 +428,9 @@ fn a_planned_restart_keeps_the_images() {
     touch(&s, "back");
     wait_until("the end of the title", || get(&s, &t)["title"].as_str().is_some_and(|title| title.ends_with("TEND")));
     wait_until("the primary screen", || text(&s, &t).contains("back"));
-    // The snapshot also has the screen that is hidden now.
-    for (v, hidden) in late_viewers(&s, &t).into_iter().zip([(0, 0), (1, 1)]) {
-        assert_eq!((sent(&v, 7), sent(&v, 8)), ((1, 1), hidden));
+    // The screen that is hidden now keeps its image: `CSI ? 47 h` would show it again.
+    for v in late_viewers(&s, &t) {
+        assert_eq!((sent(&v, 7), sent(&v, 8)), ((1, 1), (1, 1)));
         assert!(v.text().trim_end().ends_with("back"), "{:?}", v.text());
     }
 
@@ -378,6 +448,22 @@ fn a_planned_restart_keeps_the_images() {
     }
     wait_until("core's answer to it", || input().contains("EINVAL"));
     assert_eq!(input().matches("\x1b_G").count(), 1, "{:?}", input());
+
+    // Any other image arrives, even when a restart cuts the part that says what it is.
+    touch(&s, "header");
+    wait_until("half a header", || s.root.join("cut").exists());
+    std::thread::sleep(Duration::from_millis(200));
+    s.json(&["server", "restart"]);
+    let mut viewers = late_viewers(&s, &t);
+    touch(&s, "image");
+    for v in &mut viewers {
+        v.shows("end");
+        let images = v.screen.images(false);
+        let image =
+            images.iter().find(|i| i.id == 9).unwrap_or_else(|| panic!("{:?}", String::from_utf8_lossy(&v.raw)));
+        // Behind "backover" in the last row.
+        assert_eq!((image.data, image.placements[0].at), (&PIXELS[..], Some((8, 23))));
+    }
 }
 
 #[test]

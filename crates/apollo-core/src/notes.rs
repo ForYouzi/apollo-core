@@ -52,10 +52,10 @@ fn last_lines(text: &str) -> Vec<String> {
 }
 
 /// A parent can take a note: a live agent with current status, not on a dialog
-/// (typing could answer it), with a program to type into. Never relies on the
+/// (typing could answer it) nor suspended (its shell would run it), with a program to type into. Never relies on the
 /// sticky `reported` flag, which stays true after an agent exits back to a shell.
 pub(crate) fn can_take_note(t: &Terminal) -> bool {
-    t.is_live() && t.status.is_some() && !blocked(t) && t.check_program().is_ok()
+    t.is_live() && t.status.is_some() && !t.suspended && !blocked(t) && t.check_program().is_ok()
 }
 
 /// A queued remote note for a local parent terminal.

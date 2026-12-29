@@ -316,3 +316,101 @@ fn viewers_never_see_the_scrolling_and_a_persons_key_wins() {
     v.shows("keys=x");
     assert!(v.text().contains("line 050"), "the view was restored first:\n{}", v.text());
 }
+
+/// The app with this transcript, whose long lines it leaves to the terminal (40 columns) to wrap.
+fn wrapping(s: &Session, transcript: &[String]) -> String {
+    let file = s.root.join("transcript");
+    std::fs::write(&file, transcript.join("\n")).unwrap();
+    app(s, &["--text", file.to_str().unwrap(), "--still-status"])
+}
+
+fn lines_of(answer: &Value) -> Vec<String> {
+    answer["text"].as_str().unwrap().lines().map(String::from).collect()
+}
+
+fn numbered(range: std::ops::RangeInclusive<usize>) -> impl Iterator<Item = String> {
+    range.map(|n| format!("line {n:03}"))
+}
+
+#[test]
+fn a_line_the_terminal_wrapped_comes_back_whole_however_many_pictures_it_goes_through() {
+    let s = session();
+    // Longer than a page, with a real space at the end of its first row.
+    let long = format!("{} {}", "a".repeat(39), (0..150).map(|n| format!("w{n:03}")).collect::<String>());
+    // A wide character that doesn't fit leaves a cell free, and a combined one takes no more than its letter.
+    let wide = format!("{}修{}", "b".repeat(39), "e\u{301}".repeat(30));
+    let transcript: Vec<String> = numbered(1..=9).chain([long.clone(), wide]).chain(numbered(10..=24)).collect();
+    let t = wrapping(&s, &transcript);
+    let whole = |mut lines: Vec<String>| {
+        lines.push("status".into());
+        lines
+    };
+    let r = read(&s, &t);
+    assert_eq!((r["how"].as_str(), r["complete"].as_bool()), (Some("stitched"), Some(true)), "{r}");
+    assert_eq!(lines_of(&r), whole(transcript.clone()));
+
+    // The rows as they are, from the same capture and from one of its own.
+    let mut rows: Vec<String> = numbered(1..=9).collect();
+    rows.push("a".repeat(39));
+    rows.extend(long.as_bytes()[40..].chunks(40).map(|row| String::from_utf8(row.to_vec()).unwrap()));
+    rows.extend(["b".repeat(39), format!("修{}", "e\u{301}".repeat(30))]);
+    rows.extend(numbered(10..=24));
+    assert_eq!(lines_of(&s.json(&["read", &t, "--lines", "200", "--rows"])), whole(rows.clone()));
+    let t = wrapping(&s, &transcript);
+    assert_eq!(lines_of(&s.json(&["read", &t, "--lines", "200", "--rows"])), whole(rows));
+    assert_eq!(lines_of(&read(&s, &t)), whole(transcript));
+}
+
+#[test]
+fn lines_counts_whole_lines_whether_read_anew_or_from_memory() {
+    let s = session();
+    let long = (0..100).map(|n| format!("w{n:03} ")).collect::<String>() + "end";
+    // Eleven rows above the status row: lines 14 to 24.
+    let transcript: Vec<String> = numbered(1..=9).chain([long.clone()]).chain(numbered(10..=24)).collect();
+    let read = |t: &str, lines: usize| s.json(&["read", t, "--lines", &lines.to_string()]);
+    let known = wrapping(&s, &transcript);
+    self::read(&s, &known);
+    for (lines, first) in [(4, "line 010"), (5, long.as_str()), (6, "line 009")] {
+        for t in [&wrapping(&s, &transcript), &known] {
+            let r = read(t, lines);
+            assert_eq!(r["complete"], true, "{lines}: {r}");
+            let got = lines_of(&r);
+            assert_eq!((got[0].as_str(), got.len()), (first, lines + 12), "{lines}: {got:?}");
+        }
+    }
+    // A line that begins above the screen is the screen's own.
+    let transcript: Vec<String> = numbered(1..=9).chain([long.clone()]).chain(numbered(10..=12)).collect();
+    let got = lines_of(&read(&wrapping(&s, &transcript), 1));
+    assert_eq!((got[0].as_str(), got[1].as_str(), got.len()), ("line 009", long.as_str(), 6), "{got:?}");
+}
+
+#[test]
+fn a_read_can_leave_the_wheel_alone_or_use_it_only_while_the_program_is_idle() {
+    let s = session();
+    let t = app(&s, &["--lines", "50"]);
+    let r = s.json(&["read", &t, "--lines", "200", "--scroll", "never"]);
+    assert_eq!(
+        (r["how"].as_str(), r["complete"].as_bool(), &r["why"]),
+        (Some("screen"), Some(false), &Value::Null),
+        "{r}"
+    );
+    assert!(r["text"].as_str().unwrap().contains("wheels=0"), "{r}");
+    assert!(screen(&s, &t).contains("wheels=0"));
+    let r = s.json(&["read", &t, "--lines", "200", "--scroll", "idle"]);
+    assert_eq!((r["how"].as_str(), r["complete"].as_bool()), (Some("stitched"), Some(true)), "{r}");
+
+    // It gets to work while it is read: no further, back to where it was, and the read says why.
+    let t = app(&s, &["--lines", "300", "--busy-after", "6"]);
+    let r = s.json(&["read", &t, "--lines", "1000", "--scroll", "idle"]);
+    assert_eq!((r["how"].as_str(), r["complete"].as_bool()), (Some("screen"), Some(false)), "{r}");
+    assert_eq!(r["why"], "working", "{r}");
+    let after = screen(&s, &t);
+    assert!(after.contains("line 300"), "not put back:\n{after}");
+
+    // One that reports nothing may be at work.
+    let t = app(&s, &["--lines", "50"]);
+    assert_eq!(s.json(&["report", "clear", "--terminal", &t])["applied"], true);
+    let r = s.json(&["read", &t, "--lines", "200", "--scroll", "idle"]);
+    assert_eq!((r["how"].as_str(), r["why"].as_str()), (Some("screen"), Some("no_status")), "{r}");
+    assert!(screen(&s, &t).contains("wheels=0"));
+}

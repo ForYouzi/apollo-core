@@ -192,11 +192,12 @@ pub(super) fn names_a_file(sequence: &[u8]) -> bool {
     })
 }
 
-/// An image command the program gets one answer to.
+/// An image command the program gets at most one answer to.
 pub(crate) struct Query {
     pub(super) number: u64,
-    /// It has it. A slow viewer keeps this decision until it consumes its own expectation.
-    pub(super) replied: AtomicBool,
+    /// It has it, or its turn is over.
+    replied: AtomicBool,
+    by_core: AtomicBool,
 }
 
 /// An answer that is to come from one viewer.
@@ -205,34 +206,68 @@ struct Expected {
     query: Arc<Query>,
     /// False: this viewer doesn't show images, so its answer is dropped.
     counts: bool,
-    /// It may never come, and then must not be taken for a later one.
+    /// It may never come.
     optional: bool,
+    /// The viewer has answered a later command, so this one it won't.
+    skipped: bool,
     /// Where the command ends in the viewer's stream.
     end: u64,
 }
 
 impl Query {
-    pub(super) fn new(number: u64, replied: bool) -> Arc<Self> {
-        Arc::new(Self { number, replied: replied.into() })
+    pub(super) fn new(number: u64, by_core: bool) -> Arc<Self> {
+        Arc::new(Self { number, replied: by_core.into(), by_core: by_core.into() })
+    }
+
+    /// No viewer's answer counts any more. False: one did already.
+    pub(super) fn closed_by_core(&self) -> bool {
+        let open = !self.replied.swap(true, Ordering::Relaxed);
+        self.by_core.fetch_or(open, Ordering::Relaxed);
+        open
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Answers {
-    parser: Parser,
-    pending: VecDeque<Expected>,
-    held: Vec<u8>,
+impl Expected {
+    fn is_for(&self, answer: &Key) -> bool {
+        self.key.0.iter().all(|id| answer.0.contains(id))
+    }
+
+    /// An answer that names no command of its own is rather for another one.
+    fn is_open(&self) -> bool {
+        !self.optional && !self.skipped && !self.query.by_core.load(Ordering::Relaxed)
+    }
 }
 
+/// What one viewer is still to answer. Its automatic replies and its typing are two
+/// streams: each can be cut anywhere, and goes on after a part of the other.
+#[derive(Default)]
+pub(crate) struct Answers {
+    automatic: Parser,
+    typing: Parser,
+    pending: VecDeque<Expected>,
+    /// The start of an answer in the automatic replies.
+    held: Vec<u8>,
+    /// It may answer commands that aren't in `pending`: an answer to nothing there is dropped.
+    forgot: bool,
+}
+
+/// An answer found in the input: where it ends, its length and what it names.
+type Found = (usize, usize, Key);
+
 impl Answers {
+    /// For a viewer that was here before, and can still answer what it was asked then.
+    pub(crate) fn of_returning_viewer(returns: bool) -> Self {
+        Self { forgot: returns, ..Self::default() }
+    }
+
     pub(crate) fn expect(&mut self, asked: &super::Asked, counts: bool, end: u64) {
-        self.pending.retain(|p| !(p.optional && p.key.0.iter().all(|id| asked.key.0.contains(id))));
         // A silent viewer must not retain unbounded history.
         if self.pending.len() == 4096 {
             self.pending.pop_front();
+            self.forgot = true;
         }
         let (key, query, optional) = (asked.key.clone(), asked.query.clone(), asked.optional);
-        self.pending.push_back(Expected { key, query, counts, optional, end });
+        self.pending.push_back(Expected { key, query, counts, optional, skipped: false, end });
     }
 
     /// The rest of its stream was dropped, with the commands in it.
@@ -241,43 +276,40 @@ impl Answers {
     }
 
     pub(crate) fn expects(&self, number: u64) -> bool {
-        self.pending.iter().any(|p| p.counts && p.query.number == number)
+        self.pending.iter().any(|p| p.counts && !p.skipped && p.query.number == number)
     }
 
+    /// Returns the bytes for the program, without the answers that don't count, and
+    /// where in them each that does ends, with the number of its command.
     pub(crate) fn input(&mut self, bytes: &[u8], automatic: bool) -> (Vec<u8>, Vec<(usize, u64)>) {
-        let mut held = std::mem::take(&mut self.held);
-        let prefix = held.len();
-        let input = if prefix == 0 {
-            bytes
-        } else {
-            held.extend_from_slice(bytes);
-            &held
-        };
+        let mut input = if automatic { std::mem::take(&mut self.held) } else { Vec::new() };
+        let before = input.len();
+        input.extend_from_slice(bytes);
+        let parser = if automatic { &mut self.automatic } else { &mut self.typing };
+        let found = answers(parser, bytes);
+        let unfinished = if automatic { parser.partial_kitty_len() } else { 0 };
         let mut output = Vec::with_capacity(input.len());
         let mut answered = Vec::new();
         let mut from = 0;
-        for (end, len, expected) in self.matches(bytes) {
-            let end = prefix + end;
-            if expected.counts && !expected.query.replied.swap(true, Ordering::Relaxed) {
-                output.extend_from_slice(&input[from..end]);
-                answered.push((output.len(), expected.query.number));
-            } else {
-                // Legacy DATA can be typing. Its incomplete escapes have already gone through.
-                let start = end.checked_sub(len).unwrap_or(end);
-                output.extend_from_slice(&input[from..start]);
+        for (n, (end, len, key)) in found.iter().enumerate() {
+            let end = before + end;
+            let same = found[n..].iter().filter(|(.., other)| other == key).count();
+            match self.take(key, same) {
+                Some(expected) if expected.counts && !expected.query.replied.swap(true, Ordering::Relaxed) => {
+                    output.extend_from_slice(&input[from..end]);
+                    answered.push((output.len(), expected.query.number));
+                }
+                None if !self.forgot => continue,
+                // Typing isn't held, so the start of this one can be with the program already.
+                _ => output.extend_from_slice(&input[from..end.checked_sub(*len).unwrap_or(end)]),
             }
             from = end;
         }
-        let mut end = input.len();
-        // Hold only a possible duplicate. A partial reply must be discarded in full.
-        if automatic
-            && !self.pending.is_empty()
-            && let Some(start) = end.checked_sub(self.parser.partial_kitty_len()).filter(|&at| at >= from)
-        {
-            self.held.extend_from_slice(&input[start..]);
-            end = start;
+        if automatic {
+            let end = input.len() - unfinished;
+            self.held = input.split_off(end.max(from));
         }
-        output.extend_from_slice(&input[from..end]);
+        output.extend_from_slice(&input[from..]);
         (output, answered)
     }
 
@@ -286,39 +318,49 @@ impl Answers {
         self.input(input, false).1
     }
 
-    fn matches(&mut self, input: &[u8]) -> Vec<(usize, usize, Expected)> {
-        let mut answered = Vec::new();
-        for (at, &byte) in input.iter().enumerate() {
-            let Some(sequence) = self.parser.push(byte) else { continue };
-            if self.parser.overflow {
-                continue;
-            }
-            let Some(body) =
-                sequence.strip_suffix(b"\x1b\\").and_then(|s| s.iter().position(|b| *b == b';').map(|at| &s[at + 1..]))
-            else {
-                continue;
-            };
-            let error = body
-                .iter()
-                .position(|b| *b == b':')
-                .is_some_and(|at| at > 1 && body[..at].iter().all(u8::is_ascii_uppercase) && body[0] == b'E');
-            if body != b"OK" && !error {
-                continue;
-            }
-            let Some(header) = header(&sequence) else { continue };
-            if header.split(|b| *b == b',').any(|f| {
-                !matches!(f.first(), Some(b'i' | b'I' | b'p'))
-                    && !f.strip_prefix(b"r=").is_some_and(|n| !n.is_empty() && n.iter().all(u8::is_ascii_digit))
-            }) {
-                continue;
-            }
-            let Some(key) = key(&sequence) else { continue };
-            if let Some(pending) =
-                self.pending.iter().position(|expected| expected.key.0.iter().all(|id| key.0.contains(id)))
-            {
-                answered.push((at + 1, sequence.len(), self.pending.remove(pending).unwrap()));
-            }
-        }
-        answered
+    /// What this answer is for. An answer has no mark of its command, only the ids, which
+    /// programs use again. So it is for the oldest open one, unless `answers`, this one and
+    /// those with the same ids that came with it, are more than are open: then the
+    /// first of them are for others.
+    fn take(&mut self, key: &Key, answers: usize) -> Option<Expected> {
+        let fits: Vec<usize> = (0..self.pending.len()).filter(|&at| self.pending[at].is_for(key)).collect();
+        let open = || fits.iter().copied().filter(|&at| self.pending[at].is_open());
+        let at = if open().count() >= answers {
+            open().next()
+        } else {
+            fits.get(fits.len().saturating_sub(answers)).copied()
+        }?;
+        // Viewers answer in order.
+        self.pending.iter_mut().take(at).for_each(|earlier| earlier.skipped = true);
+        self.pending.remove(at)
     }
+}
+
+/// The answers to image commands that end in `input`, which `parser` reads.
+fn answers(parser: &mut Parser, input: &[u8]) -> Vec<Found> {
+    let mut found = Vec::new();
+    for (at, &byte) in input.iter().enumerate() {
+        let Some(sequence) = parser.push(byte) else { continue };
+        if !parser.overflow
+            && let Some(key) = answer(&sequence)
+        {
+            found.push((at + 1, sequence.len(), key));
+        }
+    }
+    found
+}
+
+/// What an answer names. None: it isn't one.
+fn answer(sequence: &[u8]) -> Option<Key> {
+    let body = sequence.strip_suffix(b"\x1b\\")?;
+    let body = &body[body.iter().position(|b| *b == b';')? + 1..];
+    let error = body
+        .iter()
+        .position(|b| *b == b':')
+        .is_some_and(|at| at > 1 && body[..at].iter().all(u8::is_ascii_uppercase) && body[0] == b'E');
+    let names = |f: &[u8]| {
+        matches!(f.first(), Some(b'i' | b'I' | b'p'))
+            || f.strip_prefix(b"r=").is_some_and(|n| !n.is_empty() && n.iter().all(u8::is_ascii_digit))
+    };
+    ((body == b"OK" || error) && fields(sequence).into_iter().all(names)).then(|| key(sequence))?
 }

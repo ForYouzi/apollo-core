@@ -346,6 +346,9 @@ impl Network {
                 machine_changed = true;
             }
         }
+        if changed {
+            *st.members = Some(self.members(&view));
+        }
         drop(st);
         drop(view);
         if changed || machine_changed {

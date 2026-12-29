@@ -225,3 +225,27 @@ fn a_styled_read_finds_links_in_long_history_and_after_the_program_ended() {
         assert_eq!(text.split('\n').nth(row), Some(expected.as_str()));
     }
 }
+
+#[test]
+fn a_read_gives_lines_or_the_rows_they_take_on_the_screen() {
+    let (_rohan, s) = with_rohan();
+    let long = format!("{} {}", "a".repeat(199), "b".repeat(250));
+    let program =
+        format!("i=1; while [ $i -le 200 ]; do echo line $i; i=$((i+1)); done; echo '{long}'; exec sleep 100");
+    for on in [&[][..], &["--on", "rohan"]] {
+        let t = run(&s, &[on, &["sh", "-c", &program]].concat());
+        shows(&s, &t, "bbb");
+        let lines = |extra: &[&str]| -> Vec<String> {
+            let text = read(&s, &t, extra)["text"].as_str().unwrap().to_string();
+            text.lines().map(String::from).collect()
+        };
+        let joined = lines(&["--lines", "50"]);
+        assert_eq!((joined.last(), joined.len()), (Some(&long), 170), "{joined:?}");
+        // 200 columns: three rows.
+        let rows = lines(&["--lines", "50", "--rows"]);
+        assert_eq!(rows[167..], ["a".repeat(199), "b".repeat(200), "b".repeat(50)]);
+        assert_eq!((rows[0].as_str(), rows.len()), ("line 34", 170));
+        assert_eq!(lines(&["--lines", "50", "--rows", "--ansi"]), rows);
+        assert_eq!(lines(&["--rows"]).len(), 120, "the screen alone");
+    }
+}

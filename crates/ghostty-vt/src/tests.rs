@@ -257,6 +257,43 @@ fn program_status_reports_and_title_changes_reach_us() {
 }
 
 #[test]
+fn progress_reports_reach_us_as_sent_and_the_last_one_counts() {
+    let said = |sequences: &[&str]| {
+        let mut t = Terminal::new(80, 24, 1 << 20);
+        sequences.iter().for_each(|text| t.write(text.as_bytes()));
+        let said = t.take_progress().map(|p| (p.state, p.percent, p.raw));
+        assert_eq!(t.take_progress(), None, "taken once");
+        said
+    };
+    for (sent, state, percent) in [
+        ("4;1;40", "normal", Some(40)),
+        ("4;2;40", "error", Some(40)),
+        ("4;3;40", "indeterminate", None),
+        ("4;4;40", "paused", Some(40)),
+        ("4;0;0", "none", None),
+        ("4;0", "none", None),
+        ("4;1;0", "normal", Some(0)),
+        ("4;1;100", "normal", Some(100)),
+        ("4;1;101", "normal", None),
+        ("4;1;99999999999999999999", "normal", None),
+        ("4;1;-1", "normal", None),
+        ("4;1;", "normal", None),
+        ("4;1", "normal", None),
+        ("4;2", "error", None),
+    ] {
+        assert_eq!(said(&[&format!("\x1b]9;{sent}\x07")]), Some((state, percent, sent.into())), "{sent}");
+    }
+    for no_progress in ["\x1b]9;4;7;40\x07", "\x1b]9;4\x07", "\x1b]9;a notification\x07", "plain"] {
+        assert_eq!(said(&[no_progress]), None, "{}", no_progress.escape_debug());
+    }
+    assert_eq!(said(&["\x1b]9;4;1;4", "0\x1b\\"]), Some(("normal", Some(40), "4;1;40".into())), "in two pieces");
+    assert_eq!(said(&["\x1b]9;4;1;40\x07\x1b]9;4;3\x07"]), Some(("indeterminate", None, "4;3".into())));
+    assert_eq!(said(&["\x1bc"]), Some(("none", None, String::new())), "a full reset: nobody sent it");
+    let long = format!("\x1b]9;4;1;\u{e9}{}\x07", "x".repeat(100));
+    assert_eq!(said(&[&long]), Some(("normal", None, format!("4;1;{}", "x".repeat(28)))), "32 plain characters");
+}
+
+#[test]
 fn wheel_notches_follow_the_programs_mouse_mode_and_rows_keep_their_width() {
     let mut t = Terminal::new(20, 4, 1 << 20);
     assert!(t.wheel(true).is_empty(), "no mouse reports asked for");
@@ -592,6 +629,49 @@ fn saved_images_come_back_where_they_were_without_a_trace_in_the_stream() {
 }
 
 #[test]
+fn an_image_placed_relative_to_another_one_still_is_when_it_comes_back() {
+    for alternate in [false, true] {
+        let mut t = Terminal::new(20, 9, 1 << 20);
+        if alternate {
+            t.write(b"\x1b[?47h");
+        }
+        // One hangs on the first, one on that one; neither has an id. One hangs on placeholder text.
+        for command in [
+            "a=T,i=1,p=3",
+            "a=t,i=2",
+            "a=p,i=2,P=1,Q=3,H=2,V=1",
+            "a=T,i=4,P=2,H=1,V=1",
+            "a=T,U=1,i=5,p=2,c=2,r=1",
+            "a=T,i=6,p=1,P=5,Q=2",
+            "a=T,i=7,p=1",
+        ] {
+            t.write(format!("\x1b[2;2H\x1b_G{command},f=100,q=2;{PNG}\x1b\\").as_bytes());
+        }
+        let mut back = Terminal::restore(&t.snapshot().unwrap(), 1 << 20).unwrap();
+        assert!(back.restore_images(&t.saved_images()));
+        // Again, as what came back must be kept by the next restart too.
+        let mut again = Terminal::restore(&back.snapshot().unwrap(), 1 << 20).unwrap();
+        assert!(again.restore_images(&back.saved_images()));
+        let steps = [
+            ("nothing", String::new(), 5),
+            ("the first one moves", "\x1b[5;6H\x1b_Ga=p,i=1,p=3,q=2\x1b\\".into(), 5),
+            ("something on the one at the placeholder", "\x1b_Ga=p,i=7,p=2,P=6,Q=1\x1b\\".into(), 5),
+            ("the first one goes", "\x1b_Ga=d,d=i,i=1,q=2\x1b\\".into(), 2),
+        ];
+        for (what, step, count) in steps {
+            t.write(step.as_bytes());
+            let (images, replies) = (kept(&t, alternate), t.take_responses());
+            assert_eq!(images.len(), count, "{what}: {images:?}");
+            for t in [&mut back, &mut again] {
+                t.write(step.as_bytes());
+                assert_eq!(kept(t, alternate), images, "{what}");
+                assert_eq!(String::from_utf8_lossy(&t.take_responses()), String::from_utf8_lossy(&replies), "{what}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_restored_terminal_keeps_its_colors_and_tells_nobody() {
     let mut t = Terminal::new(20, 5, 0);
     t.set_display(Some([1, 2, 3]), Some([9; 3]), Some([4, 5, 6]), &[(1, [7, 8, 9])], Some(false));
@@ -615,4 +695,27 @@ fn an_unused_image_id_is_used_by_no_image_shown_or_not() {
     let mut t = Terminal::new(20, 5, 0);
     t.write(format!("\x1b_Ga=t,f=100,i=50,q=2;{PNG}\x1b\\\x1b[?47h\x1b_Ga=t,f=100,i=49,q=2;{PNG}\x1b\\").as_bytes());
     assert_eq!(t.unused_image_id(50), 48);
+}
+
+#[test]
+fn memory_grows_with_the_history_of_the_primary_screen_even_under_a_full_screen_program() {
+    let mut t = Terminal::new(80, 24, 64 << 20);
+    let empty = t.memory();
+    t.write("line\r\n".repeat(100_000).as_bytes());
+    let full = t.memory();
+    assert!(empty > 0 && full > empty + (30 << 20) && full < 80 << 20, "{empty} {full}");
+    t.write(b"\x1b[?1049h");
+    assert!(t.memory() >= full);
+}
+
+#[test]
+fn a_row_says_whether_the_terminal_wrapped_it_and_where_its_padding_begins() {
+    let mut t = Terminal::new(6, 5, 0);
+    // A real space at the edge; a wide character that doesn't fit; a line of its own.
+    t.write("ab cd ef\r\nxxxxx修y\r\nend".as_bytes());
+    let rows: Vec<_> = t.rows().into_iter().map(|r| (r.text[..r.len].to_string(), r.wrapped)).collect();
+    let want = [("ab cd ", false), ("ef", true), ("xxxxx", false), ("修y", true), ("end", false)];
+    assert_eq!(rows, want.map(|(text, wrapped)| (text.to_string(), wrapped)));
+    assert!(t.rows().iter().all(|row| row.text.chars().count() == 6));
+    assert_eq!(t.plain_rows(), "ab cd\nef\nxxxxx\n修y\nend");
 }

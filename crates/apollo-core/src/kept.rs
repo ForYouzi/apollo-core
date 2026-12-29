@@ -41,11 +41,16 @@ pub(crate) struct ByHand {
 }
 
 impl Core {
-    /// A lost terminal core would have started waits instead.
+    /// From now on it waits, and its last screen can be read until somebody starts it: as last seen
+    /// here (a start that failed leaves it), or as saved while it ran.
     pub(crate) fn rest(&self, st: &mut State, id: u32) {
         st.reg.terminals.get_mut(&id).expect("lost").waiting = true;
-        // Without a program its screen is on disk; a start that failed left it here.
-        if let Some(screen) = st.screens.remove(&id) {
+        let history = self.history_bytes(st, id);
+        let last = match st.screens.remove(&id) {
+            None if self.with_screen(st, id, |_| ()).is_none() => self.take_lost_screen(st, id, history),
+            seen => seen,
+        };
+        if let Some(screen) = last {
             self.save_screen(id, &screen);
         }
     }
@@ -240,12 +245,13 @@ impl Core {
         let cell = t.cell;
         if !restore_screen && !hand {
             self.forget_saved_screen(id);
+            self.forget_live_screen(st, id);
         }
         let history = self.history_bytes(st, id);
         // A retry after a failed spawn keeps the screen the first try built.
         let mut screen = st.screens.remove(&id).filter(|_| restore_screen).unwrap_or_else(|| {
             let mut screen = ghostty_vt::Terminal::new(spawn.cols, spawn.rows, history);
-            if restore_screen && let Some(old) = self.take_saved_screen(id, history) {
+            if restore_screen && let Some(old) = self.take_lost_screen(st, id, history) {
                 if hand {
                     self.save_screen(id, &old); // until the program runs
                 }
@@ -264,6 +270,7 @@ impl Core {
             screen.set_cell_size(cell.into());
         }
         st.screens.insert(id, screen);
+        self.screens_due.notify_one();
         if !resuming && !hand {
             st.afar_notes.remove(&id); // by hand: dropped when typed, without a place in `afar`
         }

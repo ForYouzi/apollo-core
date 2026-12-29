@@ -19,7 +19,7 @@ impl Core {
         // 8 hex: unique enough among one session's holders, and socket paths are short (macOS: 104 bytes).
         let socket =
             format!("{}{}.sock", self.holder_prefix(), &crate::platform::random_hex()[..crate::paths::HOLDER_ID]);
-        crate::client::spawn_detached(&self.paths, &["hold", "--socket", &socket], "holder.log")?;
+        crate::client::spawn_detached(&self.paths, &["hold", "--socket", &socket], crate::logs::HOLDER)?;
         let stream = crate::client::wait_for_socket(socket.as_ref(), "holder").map_err(io::Error::other)?;
         self.take_over(stream, true, socket.as_ref(), None)?
             .ok_or_else(|| io::Error::other("holder socket is a core endpoint"))
@@ -175,8 +175,15 @@ impl Core {
                 }
             }
         });
-        let link =
-            Link { writer, pid: welcome.pid, instance: welcome.instance.clone(), current, bye, bye_rx: Some(bye_rx) };
+        let link = Link {
+            writer,
+            pid: welcome.pid,
+            instance: welcome.instance.clone(),
+            current,
+            follows_log: welcome.follows_log,
+            bye,
+            bye_rx: Some(bye_rx),
+        };
         if !current {
             // Another build/login or already draining: retain its programs, take no new work.
             link.send(&proto::frame(proto::DRAIN, 0, &[]));
@@ -248,6 +255,7 @@ impl Core {
             }
             let history = self.history_bytes(st, id);
             let saved = if handover {
+                self.forget_live_screen(st, id); // older
                 self.take_saved_screen(id, history)
             } else {
                 self.forget_saved_screen(id);
@@ -276,6 +284,7 @@ impl Core {
                 link.input(id, &replies);
             }
             let reports = screen.take_status_reports();
+            let progress = screen.take_progress();
             let rec = st.reg.terminals.get_mut(&id).expect("live id");
             rec.title = screen.title();
             rec.win32_input = relay.win32_input;
@@ -290,11 +299,7 @@ impl Core {
             let spawning = rec.reason.is_some() || st.pending.contains_key(&id);
             if exact {
                 // Every handover report is fresh, including endpoints followed by idle.
-                for r in &reports {
-                    let rec = st.reg.terminals.get_mut(&id).expect("live id");
-                    let change = crate::status::apply(rec, r);
-                    self.status_changed(st, id, change);
-                }
+                self.report_status(st, id, &reports, None);
             } else {
                 // A crash tail repeats reports we already counted: take its final word,
                 // but count at most the one turn that may have ended while we were down.
@@ -317,6 +322,11 @@ impl Core {
                 // Subscribers hear the final facts once, and only if the replay changed them.
                 let status = facts(rec) != heard;
                 self.status_changed(st, id, crate::status::Change { status, root_report, ..Default::default() });
+            }
+            match progress {
+                Some(progress) => self.set_progress(st, id, crate::progress::Progress::sent(progress)),
+                None if !exact => self.set_progress(st, id, None), // it may have changed unheard
+                None => {}
             }
             if spawning {
                 self.spawn_result(st, instance, id, Ok(h.pid));
@@ -405,7 +415,7 @@ impl Core {
         }
         if current {
             for (_, tx) in st.pending.drain() {
-                let _ = tx.send(Err("the holder exited".into()));
+                let _ = tx.send(Err(proto::SpawnFailed::uncertain("the holder exited")));
             }
         }
         self.save(&st);
@@ -466,10 +476,11 @@ impl Core {
             match kind {
                 proto::OUTPUT => self.output(&mut st, id, &payload),
                 proto::SPAWNED | proto::SPAWN_FAILED => {
+                    let unread = |e: io::Error| proto::SpawnFailed::uncertain(e.to_string());
                     let result = if kind == proto::SPAWNED {
-                        proto::parse::<proto::Spawned>(&payload).map(|s| s.pid).map_err(|e| e.to_string())
+                        proto::parse::<proto::Spawned>(&payload).map(|s| s.pid).map_err(unread)
                     } else {
-                        Err(proto::parse::<proto::SpawnFailed>(&payload).map_or_else(|e| e.to_string(), |f| f.error))
+                        Err(proto::parse(&payload).unwrap_or_else(unread))
                     };
                     self.spawn_result(&mut st, instance, id, result);
                 }
@@ -497,16 +508,20 @@ impl Core {
         Ok(false)
     }
 
-    fn spawn_result(&self, st: &mut State, instance: &str, id: u32, result: Result<u32, String>) {
+    pub(super) fn spawn_result(
+        &self,
+        st: &mut State,
+        instance: &str,
+        id: u32,
+        result: Result<u32, proto::SpawnFailed>,
+    ) {
         // Recorded here, on the thread that also handles exits, so `created`
         // always comes before `finished`.
         let waiting = st.pending.get(&id).is_some_and(|tx| !tx.is_closed());
         let result = match (result, st.reg.terminals.get_mut(&id)) {
             (Ok(pid), Some(t)) if t.is_live() && t.holder.as_deref() == Some(instance) => {
                 let restarted = t.reason.is_some();
-                if t.before.take().is_some() {
-                    self.forget_saved_screen(id); // the new screen has it, or was asked to leave it out
-                }
+                let by_hand = t.before.take().is_some();
                 t.pid = Some(pid);
                 if let Some(resume) = &mut t.resume {
                     resume.set_root(pid);
@@ -516,6 +531,12 @@ impl Core {
                 t.exit_code = None;
                 t.signal = None;
                 let created = t.clone();
+                if by_hand {
+                    // The new screen has the old one, or was asked to leave it out.
+                    self.forget_saved_screen(id);
+                    self.forget_live_screen(st, id);
+                    self.screens_due.notify_one();
+                }
                 let public = serde_json::to_value(crate::terminals::Public(created.clone())).unwrap_or_default();
                 self.emit(st, if restarted { "restarted" } else { "created" }, id, public);
                 self.save(st);
@@ -527,7 +548,7 @@ impl Core {
                     link.send(&proto::json_frame(proto::SIGNAL, id, &proto::Signal { signal: signal::KILL }));
                     link.send(&proto::frame(proto::RELEASE, id, &[]));
                 }
-                Err("removed while starting".into())
+                Err(proto::SpawnFailed::uncertain("removed while starting"))
             }
             (Err(e), Some(t))
                 if t.is_live() && t.holder.as_deref() == Some(instance) && (t.reason.is_some() || !waiting) =>

@@ -7,8 +7,6 @@ use crate::machines::Machine;
 use crate::rpc::RpcError;
 use crate::runtime::{Core, State, now_ms};
 use crate::wire::{self, Conn};
-use schemars::JsonSchema;
-use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -32,14 +30,16 @@ type Waiting = (oneshot::Sender<Value>, Option<Sink>);
 
 mod peers;
 mod put;
+mod records;
 mod route;
 mod run;
 mod viewers;
 pub use peers::Peer;
 pub(crate) use peers::forget_network_peers;
 use peers::save_peers;
+pub use records::*;
 pub use route::*;
-use route::{deadline_for, line, line_lost, localize_in, map_addresses};
+use route::{deadline_for, line, line_lost, localize_error, localize_in, map_addresses};
 use run::forward_once;
 pub(crate) use run::grant_key;
 use viewers::reattach;
@@ -64,9 +64,13 @@ pub struct Line {
     /// then its channel, and a line of events not yet whole.
     mirror: Mutex<(u64, Option<u32>, Vec<u8>)>,
     network_peer: Option<crate::network::Peer>,
+    /// The core there knows `rows` and `scroll` of `terminal.read`; an older one would ignore them.
+    read_modes: AtomicBool,
     /// The core there knows `recovery` and `outlive_parent` of `terminal.keep`; an older one would ignore them.
     recovery: AtomicBool,
     closed: AtomicBool,
+    /// Closed for good: what still answers on it is too late.
+    over: AtomicBool,
     /// Puts in pieces take turns on it.
     bulk: put::Lane,
     /// Given up though it still hears from there (`remote/put.rs`): dialed again.
@@ -78,8 +82,10 @@ impl Line {
         Arc::new(Line {
             network_peer,
             frames,
+            read_modes: AtomicBool::new(false),
             recovery: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            over: AtomicBool::new(false),
             pending: Mutex::default(),
             streams: Mutex::default(),
             next: AtomicU64::new(2),
@@ -87,12 +93,6 @@ impl Line {
             bulk: Default::default(),
             retired: Default::default(),
         })
-    }
-
-    /// What the core there can do, by its hello.
-    fn learn(&self, hello: &Value) {
-        let known = |name: &str| hello["features"].as_array().is_some_and(|all| all.iter().any(|f| f == name));
-        self.recovery.store(known("recovery"), Ordering::Relaxed);
     }
 
     fn close(&self) {
@@ -118,6 +118,13 @@ impl Line {
         let _ = self.frames.send(wire::encode(0, wire::DATA, message.to_string().as_bytes()));
     }
 
+    /// What the core there can do, by its hello.
+    fn learn(&self, hello: &Value) {
+        let known = |name: &str| hello["features"].as_array().is_some_and(|all| all.iter().any(|f| f == name));
+        self.read_modes.store(known("read_modes"), Ordering::Relaxed);
+        self.recovery.store(known("recovery"), Ordering::Relaxed);
+    }
+
     /// A call bounded by its deadline and the line's health.
     pub async fn call(
         &self,
@@ -126,6 +133,14 @@ impl Line {
         params: Value,
         deadline: Duration,
     ) -> Result<Value, RpcError> {
+        let modes = params["rows"] == true || params["scroll"].as_str().is_some_and(|scroll| scroll != "auto");
+        if method == "terminal.read" && modes && !self.read_modes.load(Ordering::Relaxed) {
+            return Err(RpcError::new(
+                "needs_update",
+                format!("{machine}'s apc is older: it can't read rows, nor leave a program unscrolled"),
+                "update apc there, or read without `rows` and `scroll`",
+            ));
+        }
         let recovery = match method {
             "terminal.run" => !params["recovery"].is_null(),
             "terminal.keep" => !params["recovery"].is_null() || !params["outlive_parent"].is_null(),
@@ -234,64 +249,6 @@ pub enum LineState {
     },
 }
 
-/// A machine as `machine ls` and `ls` show it: its profile and its line now.
-#[derive(Serialize, JsonSchema, Clone)]
-pub struct MachineView {
-    #[serde(flatten)]
-    pub machine: Machine,
-    /// This machine is a member of your network.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub network: bool,
-    /// connecting, connected, needs_login, needs_update, unreachable, blocked or inbound_only.
-    pub state: String,
-    /// Since when it is not connected (ms since the epoch).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub since_ms: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub why: Option<String>,
-    /// When this local SSH entry hides a network member with the same core id, that member's name.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub shadows_network: Option<String>,
-    /// Member public key (hex), for network devices.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key: Option<String>,
-    /// Whether this network member is an admin.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub admin: Option<bool>,
-    /// Inbound access scope, for network devices.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inbound: Option<String>,
-    /// Outbound access scope, for network devices.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outbound: Option<String>,
-    /// Member expiry (Unix seconds), for temporary network devices.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<u64>,
-}
-
-pub fn view(st: &State, m: &Machine) -> MachineView {
-    let (state, since_ms, why) = match st.lines.get(&m.id) {
-        None | Some(LineState::Connecting) => ("connecting", None, None),
-        Some(LineState::Connected(_)) => ("connected", None, None),
-        Some(LineState::NeedsLogin { since_ms }) => ("needs_login", Some(*since_ms), None),
-        Some(LineState::NeedsUpdate { since_ms }) => ("needs_update", Some(*since_ms), None),
-        Some(LineState::Unreachable { since_ms, why }) => ("unreachable", Some(*since_ms), Some(why.clone())),
-    };
-    MachineView {
-        machine: m.clone(),
-        network: m.is_network(),
-        state: state.into(),
-        since_ms,
-        why,
-        shadows_network: None,
-        key: None,
-        admin: None,
-        inbound: None,
-        outbound: None,
-        expires_at: None,
-    }
-}
-
 const NETWORK_RECONNECT_MAX: Duration = Duration::from_secs(300);
 const NETWORK_RECONNECT_JITTER_MS: u64 = 60_000;
 const NETWORK_FALLBACK_INTERVAL: u32 = 6;
@@ -300,7 +257,7 @@ fn reconnect_max_override() -> Option<Duration> {
     std::env::var("APC_RECONNECT_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis)
 }
 
-fn reconnect_max() -> Duration {
+pub(crate) fn reconnect_max() -> Duration {
     reconnect_max_override().unwrap_or(Duration::from_secs(30))
 }
 
@@ -327,9 +284,12 @@ pub fn start_all(core: &Arc<Core>) {
 }
 
 /// Dials the machine, holds the line, and dials again after a drop (backing
-/// off to 30 s, or more slowly when a login is needed) until it is removed.
+/// off to 30 s, or more slowly when a login is needed) until it is paused or removed.
 pub fn keep_up(core: &Arc<Core>, id: String) {
     let mut st = core.lock();
+    if st.machines.iter().any(|m| m.id == id && m.paused) {
+        return;
+    }
     if let Some(LineState::Connected(old)) = st.lines.insert(id.clone(), LineState::Connecting) {
         old.close();
     }
@@ -339,12 +299,14 @@ pub fn keep_up(core: &Arc<Core>, id: String) {
     }
 }
 
-pub fn forget(core: &Core, st: &mut State, id: &str) {
+/// Ends the line to a machine for good: it was paused or removed. Viewers hear `why`.
+pub fn forget(core: &Core, st: &mut State, id: &str, why: &[u8]) {
     st.mirror_bytes.remove(id);
     for (address, record) in st.mirrors.remove(id).unwrap_or_default() {
         core.deliver(st, "removed", &address, json!({}), &record, Some(&record));
     }
     if let Some(LineState::Connected(line)) = st.lines.remove(id) {
+        line.over.store(true, Ordering::Relaxed);
         line.close();
     }
     if let Some(task) = st.line_tasks.remove(id) {
@@ -354,9 +316,10 @@ pub fn forget(core: &Core, st: &mut State, id: &str) {
     let waiting: Vec<(usize, u32)> = st.relayed.iter().filter(|(_, r)| r.machine == id).map(|(k, _)| *k).collect();
     for key in waiting {
         if let Some(r) = st.relayed.remove(&key) {
-            r.conn.with(|out| out.finish(key.1, b""));
+            r.conn.with(|out| out.finish(key.1, why));
         }
     }
+    core.changed.notify_waiters(); // whoever waits for the line
 }
 
 async fn supervise(core: Arc<Core>, mut id: String) {
@@ -915,8 +878,10 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
             set(record, &["reason", "exit_code", "signal", "finished_ms"]);
             record["waiting"] = (data["waiting"] == true).into();
             record.as_object_mut().map(|r| r.remove("foreground"));
+            record["progress"] = Value::Null;
         }
         "status" => set(record, &["status", "records", "reported", "status_by", "status_ms"]),
+        "suspended" => set(record, &["suspended"]),
         "turn" => set(record, &["turn"]),
         "title" => set(record, &["title"]),
         "labels" => set(record, &["labels"]),
@@ -928,6 +893,7 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
             .for_each(|k| record[*k] = data[*k].clone()),
         "size" => set(record, &["cols", "rows"]),
         "foreground" => record["foreground"] = data.clone(),
+        "progress" => record["progress"] = crate::progress::told(data),
         _ => {}
     }
 }

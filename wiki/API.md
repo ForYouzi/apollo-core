@@ -43,6 +43,28 @@ Errors are JSON-RPC errors with a stable kind and a hint:
 {"code":-32000,"message":"no terminal t9","data":{"kind":"not_found","hint":"..."}}
 ```
 
+`spawn_failed` also says why, in `data.cause`. Core finds it from the system's
+error and a look at the folder. It is there for a terminal, for `machine.exec`
+and for `stream.open`, here and on another machine:
+
+| `cause` | when |
+|---|---|
+| `no_program` | the program isn't there, or the interpreter it names isn't |
+| `no_folder` | the folder to start in isn't there, or is a file |
+| `denied` | the program can't be run, or the folder can't be entered |
+| `unknown` | anything else |
+
+A core of v0.0.1 sends no `cause`: take that as `unknown`.
+
+When a holder doesn't answer in time, or ends, core can't tell whether the
+program started: `data.started` is `"unknown"`. It is left out when the program
+surely did not start. A terminal with `keep` can stay then, and `data.terminal`
+is its address as you use it (`box/t7`): look at it with `terminal.get`, or kill
+it. Without `keep`, nothing stays: core ends the program if it still starts.
+
+`started` is `"no"` when `terminal.run` fails with another kind before anything
+was started, as with `unavailable` for a core that is stopping.
+
 `hello` with `{"framed": true}` switches the connection to **framed mode**
 after its reply. Use framed mode for `terminal.attach` and the four upload
 methods `terminal.put_begin`, `terminal.put_chunk`, `terminal.put_finish` and
@@ -112,8 +134,8 @@ mode 2031 gets `CSI ? 997 ; 1 n` (dark) or `CSI ? 997 ; 2 n` (light).
 
 ### Images
 
-Kitty graphics commands pass through to every viewer. The program gets one
-answer to each:
+Kitty graphics commands pass through to every viewer. The program gets at most
+one answer to each, in the order of its commands:
 
 - A viewer that said `graphics: true` answers. Send its answers as
   AUTOMATIC_INPUT. The first one counts, and later ones are dropped. So are
@@ -123,13 +145,33 @@ answer to each:
   for 100 ms. So a program that starts with nobody attached learns that images
   work.
 - The answer comes before the reply to the `CSI c` or `CSI 5 n` that programs
-  send behind the query.
+  send behind the query, and before the answers to later commands.
+- A viewer answers in order. When it answers a later command first, it has
+  nothing to say to the ones before. Core answers those at once, unless another
+  viewer still can.
+- What a viewer answers after core did is dropped. So is what a viewer that comes
+  back (`resumed: true`) answers to a question from before.
+- Typing between the parts of an answer goes to the program at once, and never
+  into the answer.
+
+Core can't know which features a viewer has. So it leaves a feature probe
+(`a=q` with `U=` or `e=`) to the viewers that show images. The reply to a
+`CSI c` behind it waits up to 100 ms for their answer. Without one, the program
+gets only that reply, and a later answer is dropped. The reply doesn't wait for
+a probe when the same read has a query before it, and the answer to that query
+comes alone. With no such viewer, core answers the probe for itself.
+
+An answer has no mark of its question, only the ID. When several questions have
+the same ID, the next answer is for the oldest one that core didn't answer. Of
+two answers that arrive together, the first can be for one that core did answer.
+Use another ID for each question to be sure.
 
 An image given as a file or as shared memory (`t=f`, `t=t`, `t=s`) is on the
 program's machine, not the viewer's. No viewer gets such a command, on any
 machine, and core answers `EINVAL: unsupported medium`. Programs that ask first
 then send the data itself. `apc attach` asks the terminal it runs in whether it
-shows images.
+shows images. It sends what that terminal answers as AUTOMATIC_INPUT, and only
+keys and pastes as DATA.
 
 Core keeps the images that are on the screen or in its history, and sends them
 with each paint to viewers that said `graphics: true`. They are ordinary kitty
@@ -138,22 +180,30 @@ decoded pixels), then placed (`a=p`) with its placement ID, size, crop, offset
 and z-index, or as a Unicode placeholder. A viewer that says `graphics: true`
 later in FACTS gets a new paint with them. They use credit and don't count as
 falling behind. A viewer that attaches in the middle of an upload gets a new
-paint when the upload ends.
+paint at the place where the upload ends, then all output behind it.
 
 - Core keeps 64 MiB of decoded pixels per terminal. Only finished images count.
   Images without a placement go first, then the ones uploaded first.
 - An image goes when the program deletes it, or when its row leaves the history.
-- A planned restart keeps the images with their IDs and numbers. An upload that
-  is not finished then is lost. The program has to send it again.
+- A planned restart keeps the images with their IDs and numbers, and what they
+  are placed relative to. An upload in several commands that is not finished then
+  is lost. The program has to send it again.
+- The images of an alternate screen that is hidden now come too, as `CSI ? 47 h`
+  shows it again.
 - With `paint: "ansi"`, images above the `history` lines aren't sent. That paint
   begins by deleting the images on the viewer's screen (`a=d`).
 - An image in the history is placed relative to an invisible one-pixel image at
   the top left of the screen (`P=`, `Q=`, `H=`, `V=`), as nothing else can place
   it there. When a program deletes all images on the screen, that viewer loses
   those in its history too.
-- An image gets its ID, not its number (`I=`). An animation is its current frame.
-  An image placed relative to another one gets the position it has now, and keeps it
-  after a planned restart too.
+- An image gets its ID, not its number (`I=`), as a kitty command takes only one
+  of them. An animation is its current frame.
+- An image placed relative to another one follows it on later viewers too. It gets
+  the position it has now if nothing can name the other placement: it has no ID,
+  and its image has more than one. So does the last of a chain of eight whose
+  first image is in the history, as eight is the longest that kitty allows.
+- Escape sequences bring the text without its links. A [snapshot](#snapshot-paints)
+  has them.
 
 ### Snapshot paints
 
@@ -243,9 +293,15 @@ A viewer detaches by sending CLOSE. The core discards queued output and
 answers with an empty CLOSE, including on relayed streams.
 When the program ends, the core sends CLOSE with
 `{"reason":"exited","exit_code":0,"signal":null}` (`reason` as in the
-terminal record: exited, killed, server_stop, ...).
+terminal record: exited, killed, server_stop, ...). When its machine is paused,
+it is `{"reason":"disconnected"}`; the program runs on.
 
 ## Run options
+
+Without `cwd`, a program starts in core's folder. With `on`, it starts in the
+home folder of that machine, and a relative `cwd` begins there. The home folder
+is `HOME`, on Windows `USERPROFILE`, else the one of the account. If there is
+none, the call fails with `unavailable`.
 
 `terminal.run` takes these besides the program. They also work with `on`.
 
@@ -275,12 +331,64 @@ alternate screen, or in origin mode (`CSI ?6h`), nothing changes and the answer 
 `{"cleared": false}`. Rows of the line that are in the scrollback already go with it. Core never cuts
 a sequence of the program in two: if one stays unfinished for a second, the
 call fails with `unavailable`. After a crash of core, the screen is rebuilt from the
-program's last output, so cleared text can come back. A planned restart keeps it cleared.
+program's last output, so cleared text can come back. A planned restart keeps it cleared,
+and so does a power loss.
 
 `terminal.read` with `"format": "ansi"` returns the same lines with styles (SGR) and
 links (OSC 8), and no other sequences. Every line ends its own styles and links, so you
 can cut out one line. Colored space at the end of a line stays. A full-screen program's history
 is read by scrolling, which keeps no styles: then `how` is `stitched_text` and the text is plain.
+
+## Folders and paths
+
+`file.list {path, on?, cwd?, limit?}` says what is in a folder, and
+`file.stat {path, on?, cwd?}` what one path is. Both only look. A relative path
+starts at `cwd`, as in the other `file` calls. In these two, `~` and `~/...` are
+the home folder of the machine that is asked. In `~name` nothing is replaced.
+
+```
+{"path":"/srv/app","entries":[{"name":"src","kind":"folder","size":4096,"modified_ms":1767000000000},{"name":"now","kind":"link","size":3,"modified_ms":1767000000000,"to":"src","to_kind":"folder"}],"truncated":false}
+{"path":"/srv/app/nope","exists":false}
+```
+
+- `kind` is `file`, `folder`, `link` or `other`. `size` and `modified_ms` are
+  those of the path itself, also for a link. What core can't find out is left out.
+- A link has `to`, as it is written there, and `to_kind`: `file`, `folder`,
+  `other`, `missing`, or `unknown` when core may not look or links go in a circle.
+  `to` is left out when it is no valid text.
+- Folders come first, then the names in the order of their Unicode code points.
+  A link to a folder counts as a link.
+- `limit` is 1 to 10,000, by default 1000. A list also ends at 8 MB of JSON.
+  `truncated` says that there is more. You always get the first entries.
+- `unreadable: true` marks a name that is no valid text. U+FFFD stands for what
+  can't be shown, so don't use the name as a path.
+- The system is asked for the path as you gave it: `b.txt/.` isn't there when
+  `b.txt` is a file. The answer's `path` has no `.` and no `/` at its end.
+- On Windows, `C:work` (a drive without `\`) is `invalid_params`, also for the
+  other `file` calls and as `cwd` of a run from another machine.
+- A path that isn't there is `exists: false`. For `file.list` it is `not_found`,
+  and a file is `invalid_params`. Not being allowed to look is `denied`.
+- A call fails with `unavailable` after 10 seconds, as on a network drive that is
+  gone. Four of these calls run at once. A stuck one keeps its place until the
+  system lets go of it, and others wait for a place within their 10 seconds.
+- `on` takes a machine that this core added, not one behind it (`box/vps`).
+
+A line the terminal wrapped is one line, and `lines` counts such lines. With `rows: true`
+you get the rows as they are on the screen, and `lines` counts rows. Most full-screen programs
+wrap their text themselves. Core can't tell which of their rows belong together, so it never joins them.
+
+`scroll` says when core may turn the mouse wheel in a full-screen program to read its history:
+
+| `scroll` | Core scrolls |
+| --- | --- |
+| `auto` | unless the program reports `working`, `blocked` or `error` (the default) |
+| `never` | never: you get the screen, with `complete: false` |
+| `idle` | only while it reports `idle` or `done` |
+
+With `idle`, core stops when the state changes and puts the view back. You get the screen, with
+`complete: false` and the new state in `why`. For a program that reports no state, `why` is `no_status`.
+A core that knows `rows` and `scroll` has the feature `read_modes` in `hello`. For a terminal on a
+machine with an older one, the call fails with `needs_update`.
 
 ## Files in pieces
 
@@ -315,17 +423,20 @@ Each event's `data`, and how to apply it to a snapshot:
 | type | data | apply |
 |---|---|---|
 | `created` | the whole `Terminal` record | add it |
-| `lost` | `{reason, exit_code, signal, finished_ms: null, waiting}` | kept terminal remains `live`; set these, clear `pid` and drop `foreground` |
+| `lost` | `{reason, exit_code, signal, finished_ms: null, waiting}` | kept terminal remains `live`; set these, clear `pid` and `progress`, and drop `foreground` |
 | `waiting` | `{waiting}`: false when `terminal.recover` began, true when it failed or when the terminal waits from now on | set `waiting` |
 | `restarted` | the whole `Terminal` record | replace it; reattach to the new shell |
 | `keep` | `{keep, recovery, waiting, die_with_parent}` | set all four |
-| `finished` | `{reason, exit_code, signal, finished_ms, waiting: false}` | set `state: "finished"` and these, and drop `foreground`; status is cleared just before (a `status` event) |
+| `finished` | `{reason, exit_code, signal, finished_ms, waiting: false}` | set `state: "finished"` and these, clear `progress`, and drop `foreground`; status is cleared just before (a `status` event) |
 | `removed` | `{}` | drop it |
 | `status` | `{status, records, reported, status_ms, status_by}`: the root status (null when cleared), every record by key, whether it ever reported, when the effective state last changed (epoch ms, or null), and who reported the root status (`terminal`, a source, or null) | replace all five |
+| `suspended` | `{suspended}`: whether the program whose status this is stands [stopped behind the shell](#status) | set `suspended` |
+| `progress` | `{state, percent?, raw}`: how far its program says it is, see [Progress](#progress) | set `progress`; to null when `raw` is empty |
 | `turn` | `{turn, state}`: the turn counter after a turn ended, and the word it ended on | set `turn` |
 | `title` | `{title}` | set `title` |
 | `labels` | `{labels}`: all labels now; plus `record` (the whole `Terminal`) when it newly matches your filter | replace `labels`; with `record`, add it; with a label filter, a terminal that no longer matches leaves your view (you still get this event) |
 | `size` | `{cols, rows}` | set both |
+| `machine` | only with `machines: true`: the machine's whole record, or `{name, id, removed: true}` | replace or add it by `id`, or drop it |
 | `foreground` | `{pid, name, argv, cwd}`, or null: what runs in it now (the foreground process group's leader) and its folder; read about twice a second | set `foreground` |
 
 On Linux, if the core can identify the process but is denied access to its
@@ -337,7 +448,7 @@ Terminals on machines this core added are in the same stream, addressed as
 seen from here (`rohan/t7`), in the same order and filters (`terminal`,
 `children_of`, labels). When a machine's line comes back, its terminals that
 changed meanwhile arrive as `created` again (replace the record) and those
-that went as `removed`; forgetting the machine removes its terminals.
+that went as `removed`; forgetting the machine or pausing it removes its terminals.
 
 `run --keep` or `terminal.keep {terminal, keep: true}` keeps a lost terminal live
 without a program until it can come back in its last observed folder (then its
@@ -452,6 +563,41 @@ nothing any more.
 
 All of this works for `box/t7`. If core on `box` is too old for it, the answer is
 `needs_update` and nothing happens there.
+## Machines
+
+`machine.list` gives a record for each machine: what `machine.add` saved, how its line is
+(`state`, `since_ms`, `why`), and for a device of your network its access.
+
+`events.subscribe {machines: true}` follows them. The snapshot, and the one in `missed`,
+get `machines`, the same records as `machine.list`. Then a `machine` event comes for each
+machine that is added, changed in any field, or removed. It has no `terminal`. This adds to
+what else you subscribe to and narrows nothing.
+
+`machine.disconnect {machine}` pauses a machine: core closes its line there and does not dial it,
+also after a restart. `machine.connect` ends the pause and dials.
+
+- The record stays, with the state `disconnected`. It can be renamed and removed.
+- Its terminals leave with `removed` events. Viewers get CLOSE with `{"reason":"disconnected"}`.
+  Calls that wait for it, and later ones, fail with `unavailable`. Programs there keep running.
+- A network device stays a member with its keys and access. A line it opened to this core is
+  its own and stays.
+- A pause that can't be saved is an error, and nothing changes.
+
+`machine.update {machine}` copies this core's apc to an SSH machine, restarts core there, and
+answers `{machine, version}` once that core has said hello with this version. Programs there keep running.
+
+- Meanwhile the record has `updating`: `checking`, `downloading` (only for another OS or CPU),
+  `copying` with `percent`, then `restarting`. It is gone when the call ends, also after an error.
+- It goes on when the caller leaves. A second update to the same target fails with `busy`.
+- It asks nobody: `needs_login` means a person must log in first.
+- A copy over a line that breaks goes on where it stopped. It is given up after 5 tries in a row
+  that brought nothing, or 10 minutes. The copy is checked by its SHA-256 before it is used.
+- `refused`: another program is called apc there, the version there is newer, the machine is
+  paused, or apc here was replaced since core started (run `apc server restart` first).
+- `unavailable`: apc was replaced there, but its core did not come back. The message says why.
+
+Only this core's own clients can update, pause or unpause a machine, or follow machines. A core that
+dialed in, or a device of your network, gets `denied`.
 
 ## Processes
 
@@ -601,6 +747,26 @@ Program Status Protocol (`idle`, `working`,
 `done`, `blocked`, `error`, ...), or its hook through `terminal.report`, stored as reported. apc never infers status
 from the screen. Programs that do neither have no status.
 
+When the shell is in front again, its program is over and the status goes. But a
+program that was only suspended (Ctrl+Z) keeps its status, its records and its
+resume command, and the terminal's record has `suspended: true`. That ends:
+
+- when it is in front again (`fg`): the status is as before;
+- when it ends or runs on in the background: the status goes;
+- when another program in front reports a status: that one replaces it. Core knows
+  one program: when the new one ends, there is no status, also if the first is still stopped.
+
+A suspended program's status is a memory: the shell reads what is typed now. So, until the program runs again:
+
+- `terminal.send` and `terminal.interrupt` answer `refused` and type nothing. Core looks again
+  right before it types. `force` sends anyway, to the shell.
+- Notes about its children wait. They come when it runs again.
+- A wait for its turn goes on.
+- `terminal.keys`, `terminal.write` and what a person types in a viewer go to the shell.
+
+A program that never reported a status is no agent: sends reach its shell as always. Windows has
+no suspended programs, and an older core on another machine doesn't send the field: read it as false.
+
 `terminal.report {terminal, state, id?, app?, title?, message?, kind?, progress?, source?, seq?, weak?}`
 is the same as printing that report in the terminal: turns, waits, notes to the
 parent and events follow from it. It returns `{applied, terminal}`: whether it
@@ -631,3 +797,22 @@ report acts exactly like one the program printed.
 
 When nothing changed, the answer is `applied: false`. The end of the program, or the
 shell back in front, forgets sources and `seq` together with the status.
+
+### Progress
+
+A program can say how far it is with OSC 9;4, as a progress bar in the terminal's tab or
+in the taskbar. The terminal's `progress` is what it sent last: `{state, percent?, raw}`.
+
+- `state` is `normal`, `error`, `indeterminate`, `paused`, or `none` when the program took
+  its progress away (`OSC 9;4;0`).
+- `percent` is there for `normal`, `error` and `paused` when the program sent a number from 0 to 100.
+- `raw` is what it sent after `9;`, like `4;1;40` or `4;1;-1`: at most 32 plain characters.
+- `progress` is null when the program sent nothing or reset the terminal, when it ended, and when
+  the shell is in front again, also with the program suspended. Windows doesn't tell when the shell
+  is in front, so there it stays until one of the others.
+- It is not the status, and core draws no conclusion from it. The `progress` in a status
+  report is separate.
+- The record is always current. Events come at most five times a second for each terminal, and
+  the last value always comes, unless the program ends first. An event for null has `state: "none"` and an empty `raw`.
+- A planned restart of core keeps it. After a crash, it is what the output kept by the
+  terminal's holder says, or null.

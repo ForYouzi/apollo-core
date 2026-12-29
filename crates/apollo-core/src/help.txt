@@ -6,12 +6,16 @@ Usage: apc <command> [options]
 Terminals
   run <cmd|template> [task]   run it and wait like a shell (--bg: don't wait)
                               (--unset X: without that variable, --literal: no template)
+                              failed? "cause" in the JSON error says why; if it has
+                              started: unknown, look at its "terminal" before a retry
   ls                          list live terminals (--all: finished too)
                               --table prints a table even when piped
   get <t>                     show one terminal
   ps <t>                      its processes as a tree; a filled dot is in front
   attach [t]                  put this terminal on it (ctrl+\ detaches)
-  read <t>                    print its screen and history (--ansi: with colors and links)
+  read <t>                    print its screen and history (--ansi: with colors and links,
+                              --rows: wrapped lines as rows,
+                              --scroll never: without scrolling it for history)
   clear <t>                   empty both, except the line with the cursor
   kill <t>                    end its program
   rm <t>                      remove a finished terminal
@@ -35,6 +39,7 @@ Talk to programs
 Machines
   machine add|ls|login|update|rename|rm   machines over SSH or a command
                               (--via 'fly ssh console -a x --pty=false -C')
+  machine disconnect|connect  leave one alone, then dial it again
 
 No terminal
   stream --on m <cmd>         pipe bytes through an Apollo Network command
@@ -44,10 +49,13 @@ No terminal
   file read|write|edit [--on m] <path>
                               a file here or there: print it, write what is piped
                               in, or replace exact text (--old X --new Y)
+  file ls|stat [--on m] [path]
+                              what a folder has, what a path is ('~': home there)
 
 More
   templates                   list templates
-  events                      follow changes live (--topic 'tui.*': what clients send)
+  events                      follow changes live (--topic 'tui.*': what clients send,
+                              --machines: machines too)
   emit <topic> [json]         send a topic to clients of this core that follow it
   server start|stop|status|restart|ls
                               stop parks kept terminals; next start resumes them or opens shells

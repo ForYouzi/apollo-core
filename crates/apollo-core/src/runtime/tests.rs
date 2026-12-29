@@ -28,7 +28,15 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
             st.reg.create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
         st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
         st.screens.insert(id, Screen::new(80, 24, 1 << 20));
-        st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
+        st.holders.push(Link {
+            writer,
+            pid: 0,
+            instance: "fake".into(),
+            current: true,
+            follows_log: true,
+            bye,
+            bye_rx: None,
+        });
         id
     };
     let viewer = Arc::new(crate::wire::Conn::default());
@@ -162,6 +170,7 @@ async fn handover_carries_held_replies_and_answers_including_final_holder_output
             pid: 0,
             instance: "fake".into(),
             current: true,
+            follows_log: true,
             bye: bye.clone(),
             bye_rx: Some(done),
         });
@@ -210,7 +219,15 @@ async fn handover_carries_held_replies_and_answers_including_final_holder_output
     let (bye, _) = mpsc::channel();
     {
         let mut st = successor.lock();
-        st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
+        st.holders.push(Link {
+            writer,
+            pid: 0,
+            instance: "fake".into(),
+            current: true,
+            follows_log: true,
+            bye,
+            bye_rx: None,
+        });
         let welcome = proto::Welcome {
             version: proto::VERSION,
             instance: "fake".into(),
@@ -219,6 +236,7 @@ async fn handover_carries_held_replies_and_answers_including_final_holder_output
             login_session: None,
             draining: false,
             previous: "handover".into(),
+            follows_log: true,
             terminals: vec![proto::HeldTerminal {
                 id,
                 pid: 0,
@@ -256,7 +274,15 @@ async fn plain_status_reply_precedes_the_rest_of_a_key_batch() {
             st.reg.create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
         st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
         st.screens.insert(id, Screen::new(80, 24, 1 << 20));
-        st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
+        st.holders.push(Link {
+            writer,
+            pid: 0,
+            instance: "fake".into(),
+            current: true,
+            follows_log: true,
+            bye,
+            bye_rx: None,
+        });
         id
     };
     {
@@ -293,7 +319,15 @@ async fn keys_pressed_during_a_paste_follow_its_submit() {
             st.reg.create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
         st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
         st.screens.insert(id, Screen::new(80, 24, 1 << 20));
-        st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
+        st.holders.push(Link {
+            writer,
+            pid: 0,
+            instance: "fake".into(),
+            current: true,
+            follows_log: true,
+            bye,
+            bye_rx: None,
+        });
         id
     };
     let person = Arc::new(crate::wire::Conn::default());
@@ -408,7 +442,7 @@ async fn a_wait_leaves_nothing_registered_however_it_ends() {
     assert_eq!(left, (0, 0), "(event subscriptions, output watchers) left behind");
 }
 
-fn test_core() -> (Arc<Core>, PathBuf) {
+pub(super) fn test_core() -> (Arc<Core>, PathBuf) {
     let root = std::env::temp_dir().join(format!("apc-persistence-{}", platform::random_hex()));
     let paths = Paths {
         state: root.join("state"),
@@ -564,6 +598,7 @@ fn a_holder_of_another_protocol_is_refused_and_one_of_another_build_reports_both
             login_session: None,
             draining: false,
             previous: "none".into(),
+            follows_log: true,
             terminals: vec![],
         };
         io::Write::write_all(&mut holder, &proto::json_frame(proto::WELCOME, 0, &welcome)).unwrap();
@@ -620,6 +655,7 @@ fn on_fake_holder(root: &std::path::Path, answers: &[&str]) -> (Arc<Core>, u32, 
         login_session: None,
         draining: false,
         previous: "crash".into(),
+        follows_log: true,
         terminals: vec![held],
     };
     let mut welcome = proto::json_frame(proto::WELCOME, 0, &welcome);
@@ -784,6 +820,101 @@ fn remove_root(root: impl AsRef<std::path::Path>) {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_thousand_progress_changes_give_few_events_and_the_last_one() {
+    let (core, root) = test_core();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let id = {
+        let mut st = core.lock();
+        let new = crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
+        let id = st.reg.create(new, 0).unwrap();
+        st.screens.insert(id, Screen::new(80, 24, 1 << 20));
+        core.subscribe(&mut st, Default::default(), crate::events::Sink::Waiter(tx));
+        id
+    };
+    let timer = tokio::spawn(core.clone().tell_progress_when_due());
+    for i in 0..1000u32 {
+        tokio::time::sleep(Duration::from_millis(u64::from(i > 0))).await;
+        let percent = (i % 100) as u8;
+        core.output(&mut core.lock(), id, format!("\x1b]9;4;1;{percent}\x07").as_bytes());
+        assert_eq!(core.lock().reg.terminals[&id].progress.as_ref().unwrap().percent, Some(percent), "at once");
+    }
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    assert!((2..=5).contains(&events.len()), "{events:?}");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    events.extend(rx.try_recv());
+    let last = events.last().unwrap();
+    assert_eq!(
+        (&last["type"], &last["data"]),
+        (&json!("progress"), &json!({"state": "normal", "percent": 99, "raw": "4;1;99"}))
+    );
+    core.output(&mut core.lock(), id, b"\x1b]9;4;1;99\x07");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(rx.try_recv().is_err(), "nothing new to say");
+    // One that waits for its turn is dropped with its program.
+    for percent in [1, 2] {
+        core.output(&mut core.lock(), id, format!("\x1b]9;4;1;{percent}\x07").as_bytes());
+    }
+    core.record_finish(&mut core.lock(), id, Exit { code: Some(0), signal: None }, "exited");
+    assert_eq!(core.lock().reg.terminals[&id].progress, None);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut said = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        said.push((event["type"].as_str().unwrap().to_owned(), event["data"]["percent"].clone()));
+    }
+    assert_eq!(said, [("progress".to_owned(), json!(1)), ("finished".to_owned(), Value::Null)]);
+    timer.abort();
+    let _ = timer.await;
+    drop(core);
+    remove_root(&root);
+}
+
+#[test]
+fn after_a_crash_only_the_holders_tail_says_how_far_a_program_is() {
+    for (tail, want) in [(&b"plain"[..], None), (b"\x1b]9;4;3\x07", Some("indeterminate"))] {
+        let (core, root) = test_core();
+        let new = crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
+        let mut st = core.lock();
+        let id = st.reg.create(new, now_ms()).unwrap();
+        let t = st.reg.terminals.get_mut(&id).unwrap();
+        t.holder = Some("fake".into());
+        t.progress =
+            Some(crate::progress::Progress { state: "normal".into(), percent: Some(40), raw: "4;1;40".into() });
+        core.adopt(&mut st, &crashed_with(id), HashMap::from([(id, tail.to_vec())]));
+        let progress = st.reg.terminals[&id].progress.clone();
+        drop(st);
+        drop(core);
+        remove_root(&root);
+        assert_eq!(progress.map(|p| p.state).as_deref(), want);
+    }
+}
+
+/// What a holder that runs terminal `id` says after core crashed.
+fn crashed_with(id: u32) -> proto::Welcome {
+    proto::Welcome {
+        version: proto::VERSION,
+        instance: "fake".into(),
+        pid: 0,
+        build: crate::client::build_id(),
+        login_session: None,
+        draining: false,
+        previous: "crash".into(),
+        follows_log: true,
+        terminals: vec![proto::HeldTerminal {
+            id,
+            pid: 1,
+            cols: 80,
+            rows: 24,
+            exit: None,
+            raw_offset: 0,
+            saved_offset: 0,
+        }],
+    }
+}
+
 /// What a subscriber hears when a holder whose program reported `tail` while
 /// unwatched is adopted after a crash or a failed read (not a handover).
 fn status_events_on_crash_adoption(tail: &[u8]) -> Vec<Value> {
@@ -810,24 +941,7 @@ fn status_events_on_crash_adoption(tail: &[u8]) -> Vec<Value> {
         core.subscribe(&mut st, Filter::default(), Sink::Plain { tx, behind: Arc::new(AtomicBool::new(false)) });
         id
     };
-    let welcome = proto::Welcome {
-        version: proto::VERSION,
-        instance: "fake".into(),
-        pid: 0,
-        build: crate::client::build_id(),
-        login_session: None,
-        draining: false,
-        previous: "crash".into(),
-        terminals: vec![proto::HeldTerminal {
-            id,
-            pid: 1,
-            cols: 80,
-            rows: 24,
-            exit: None,
-            raw_offset: 0,
-            saved_offset: 0,
-        }],
-    };
+    let welcome = crashed_with(id);
     {
         let mut st = core.lock();
         core.adopt(&mut st, &welcome, HashMap::from([(id, tail.to_vec())]));
@@ -871,7 +985,15 @@ async fn cancelled_stitch_restores_viewport_before_releasing_busy_gate() {
     let (bye, bye_rx) = mpsc::channel::<()>();
     let id = {
         let mut st = core.lock();
-        st.holders.push(Link { writer, pid: 1, instance: "fake".into(), current: true, bye, bye_rx: Some(bye_rx) });
+        st.holders.push(Link {
+            writer,
+            pid: 1,
+            instance: "fake".into(),
+            current: true,
+            follows_log: true,
+            bye,
+            bye_rx: Some(bye_rx),
+        });
         let id = st
             .reg
             .create(
@@ -938,7 +1060,7 @@ async fn cancelled_stitch_restores_viewport_before_releasing_busy_gate() {
 
     // Start stitch, then drop its future as soon as upward scrolling has moved the viewport.
     {
-        let stitch = core.stitch(id, 40);
+        let stitch = core.stitch(id, crate::stitch::Want { lines: 40, rows: false, idle: false });
         tokio::pin!(stitch);
         let mut up = scrolled_up_rx;
         tokio::select! {
@@ -962,4 +1084,56 @@ async fn cancelled_stitch_restores_viewport_before_releasing_busy_gate() {
     assert!(tui.join().unwrap(), "viewport restoration must complete before stitching releases");
     drop(core);
     remove_root(&root);
+}
+
+/// The timeout of a run and the holder's answer race for the lock: never both a program that runs
+/// and a caller told that it may not.
+#[tokio::test]
+async fn an_answer_as_a_run_gives_up_counts_or_its_program_is_ended() {
+    for answer_first in [true, false] {
+        let (core, root) = test_core();
+        let (writer, frames) = mpsc::channel();
+        let (bye, _) = mpsc::channel();
+        let (tx, mut rx) = oneshot::channel();
+        let id = {
+            let mut st = core.lock();
+            let new = crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
+            let id = st.reg.create(new, 0).unwrap();
+            st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
+            st.holders.push(Link {
+                writer,
+                pid: 0,
+                instance: "fake".into(),
+                current: true,
+                follows_log: false,
+                bye,
+                bye_rx: None,
+            });
+            st.pending.insert(id, tx);
+            id
+        };
+        let answers = || core.spawn_result(&mut core.lock(), "fake", id, Ok(42));
+        // The wait is over without an answer; who gets the lock first?
+        let run = if answer_first {
+            answers();
+            crate::api::conclude(&core, id, None, &mut rx)
+        } else {
+            let run = crate::api::conclude(&core, id, None, &mut rx);
+            answers();
+            run
+        };
+        let ended: Vec<_> = frames.try_iter().map(|frame| frame[0]).collect();
+        if answer_first {
+            assert_eq!(run.unwrap().pid, Some(42));
+            assert_eq!(ended, [0u8; 0], "it was accepted, so it runs");
+            assert!(core.lock().reg.terminals[&id].is_live());
+        } else {
+            assert_eq!(run.unwrap_err().more["started"], "unknown");
+            assert_eq!(ended, [proto::SIGNAL, proto::RELEASE]);
+            assert!(core.lock().reg.terminals.is_empty());
+        }
+        core.flush_saved().await.unwrap();
+        drop(core);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

@@ -590,6 +590,8 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                 human.push_str(&format!(
                     "\n[apc] only its screen: it is {state}; history is not scrolled in this state"
                 ));
+            } else if r["why"] == "no_status" {
+                human.push_str("\n[apc] only its screen: it reports no status, so nobody knows whether it is idle");
             } else if r["why"] == "gap" {
                 human.push_str(
                     "\n[apc] incomplete: it scrolled past blank rows (like a picture); rows there may be missing",
@@ -623,8 +625,8 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             let human = r["path"].as_str().unwrap_or_default().to_string();
             Out { json: r, human }
         }
-        Cmd::Stream { on, cwd, argv } => streams::run(streams::command(paths, on, cwd, argv)),
-        Cmd::Forward { machine, ports } => streams::run(streams::forward(paths, machine, ports)),
+        Cmd::Stream { on, cwd, argv } => streams::run(asked, streams::command(paths, on, cwd, argv)),
+        Cmd::Forward { machine, ports } => streams::run(asked, streams::forward(paths, machine, ports)),
         Cmd::Exec(mut p) => {
             if p.on.is_none() {
                 p.cwd = from_here(p.cwd);
@@ -688,13 +690,12 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             Out { json: r, human }
         }
         Cmd::Server { action: action @ (ServerCmd::Start { .. } | ServerCmd::Status | ServerCmd::Restart { .. }) } => {
-            if let ServerCmd::Restart { fresh } = action {
-                restart(&paths, fresh)?;
-            }
+            let restarted = if let ServerCmd::Restart { fresh } = action { restart(&paths, fresh)? } else { false };
             let stream = match action {
                 ServerCmd::Start { allow_unelevated_clients } => start(&paths, allow_unelevated_clients)?,
                 ServerCmd::Restart { fresh: true } => client::connect_or_start_explicit(&paths, false)?,
                 ServerCmd::Status if !crate::platform::status_may_start_core() => client::require_existing(&paths)?,
+                _ if restarted => client::connect_restarted(&paths)?,
                 _ => client::connect_or_start(&paths)?,
             };
             let r = client::call(&stream, "server.status", json!({})).map_err(|e| client::explain_closed(&paths, e))?;
@@ -707,7 +708,12 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                 r["uptime_ms"].as_u64().unwrap_or(0) / 1000
             );
             if r["unelevated_clients"] == true {
-                human.push_str("\nevery program of this account has the rights of this elevated core");
+                let warning = "every program of this account has the rights of this elevated core";
+                human.push_str(&format!("\n{warning}"));
+                // Also where nobody sees the text: a script, or SSH without a terminal.
+                if json && matches!(action, ServerCmd::Start { .. }) {
+                    eprintln!("apc: {warning}");
+                }
             }
             Out { json: r, human }
         }
@@ -809,7 +815,7 @@ fn follow_events(paths: &Paths, params: Value, json: bool) -> Result<(), RpcErro
     if json {
         println!("{snapshot}");
     } else {
-        println!("{}", table(&json!({"terminals": snapshot["terminals"]})));
+        println!("{}", table(&json!({"terminals": snapshot["terminals"], "machines": snapshot["machines"]})));
     }
     for line in std::io::BufReader::new(&stream).lines() {
         let Ok(line) = line else { break };
@@ -827,6 +833,12 @@ fn follow_events(paths: &Paths, params: Value, json: bool) -> Result<(), RpcErro
             }
             Some("event") if p["type"] == "topic" => {
                 println!("{}  topic  {}", p["data"]["topic"].as_str().unwrap_or("?"), p["data"]["data"]);
+            }
+            Some("event") if p["type"] == "machine" => {
+                let (name, m) = (p["data"]["name"].as_str().unwrap_or("?"), &p["data"]);
+                let now = if m["removed"] == true { "removed".into() } else { line_state(m) };
+                let updating = updating(m).map(|step| format!(", {step}")).unwrap_or_default();
+                println!("{name}  machine  {now}{updating}");
             }
             Some("event") => println!(
                 "{:<6} {:<10} {}",
@@ -974,6 +986,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("file read", "file.read"),
     ("file write", "file.write"),
     ("file edit", "file.edit"),
+    ("file ls", "file.list"),
+    ("file stat", "file.stat"),
     ("events", "events.subscribe"),
     ("emit", "events.emit"),
     ("templates", "templates.list"),
@@ -995,6 +1009,9 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("machine add", "machine.add"),
     ("machine ls", "machine.list"),
     ("machine login", "machine.connect"),
+    ("machine connect", "machine.connect"),
+    ("machine disconnect", "machine.disconnect"),
+    ("machine update", "machine.update"),
     ("machine rename", "machine.rename"),
     ("machine rm", "machine.rm"),
     ("machine access", "machine.access"),

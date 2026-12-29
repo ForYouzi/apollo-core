@@ -13,6 +13,15 @@ pub struct RpcError {
     pub more: Map<String, Value>,
 }
 
+/// So an `io::Error` can carry it whole.
+impl std::error::Error for RpcError {}
+
+impl std::fmt::Display for RpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
 impl RpcError {
     pub fn new(kind: &str, message: impl Into<String>, hint: impl Into<String>) -> Self {
         RpcError { code: -32000, kind: kind.into(), message: message.into(), hint: hint.into(), more: Map::new() }
@@ -130,7 +139,15 @@ pub fn openrpc(methods: Vec<Value>, defs: Map<String, Value>, version: &str, gen
                         "internal" => -32603,
                         _ => -32000,
                     };
-                    json!({"code": code, "message": kind, "data": {"kind": kind}})
+                    let mut data = json!({"kind": kind});
+                    if kind == "spawn_failed" {
+                        data["cause"] = "no_program, no_folder, denied or unknown".into();
+                        if m["name"] == "terminal.run" {
+                            data["started"] = "unknown, only when core can't tell whether it started".into();
+                            data["terminal"] = "its address, only when it stays although the run failed (keep)".into();
+                        }
+                    }
+                    json!({"code": code, "message": kind, "data": data})
                 })
                 .collect();
             let result = match m["name"].as_str() {
@@ -214,3 +231,22 @@ macro_rules! methods {
     };
 }
 pub(crate) use methods;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_keeps_what_else_its_data_has_through_another_core() {
+        let sent = json!({"code": -32000, "message": "m",
+            "data": {"kind": "spawn_failed", "hint": "h", "cause": "denied", "later": {"a": [1]}}});
+        let error = RpcError::from_json(&sent);
+        assert_eq!(
+            (error.kind.as_str(), error.hint.as_str(), &error.more["cause"]),
+            ("spawn_failed", "h", &json!("denied"))
+        );
+        assert_eq!(error.with_hint("h").to_json(), sent);
+        let plain = json!({"code": -32603, "message": "", "data": {"kind": "internal", "hint": ""}});
+        assert_eq!(RpcError::from_json(&json!({})).to_json(), plain, "an error without data");
+    }
+}

@@ -60,11 +60,16 @@ pub fn via_add_hint(target: &str) -> String {
     format!("apc machine add --via '{}' --name <name>", target.replace('\'', "''"))
 }
 
+/// It opens no console window of its own.
+pub fn no_window(cmd: &mut std::process::Command) {
+    std::os::windows::process::CommandExt::creation_flags(cmd, CREATE_NO_WINDOW);
+}
+
 pub fn via_command(target: &str, line: &str) -> io::Result<std::process::Command> {
-    use std::os::windows::process::CommandExt;
     let words = via_words(target)?;
     let mut cmd = std::process::Command::new(&words[0]);
-    cmd.args(&words[1..]).arg(line).creation_flags(CREATE_NO_WINDOW);
+    cmd.args(&words[1..]).arg(line);
+    no_window(&mut cmd);
     Ok(cmd)
 }
 

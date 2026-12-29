@@ -106,6 +106,7 @@ pub fn peer_joined(core: &Arc<Core>, conn: &Arc<Conn>, hello: &Value) -> bool {
     }
     let (frames, mut out) = mpsc::unbounded_channel::<Vec<u8>>();
     let line = Line::new(frames, None);
+    line.learn(hello);
     let c = conn.clone();
     tokio::spawn(async move {
         while let Some(frame) = out.recv().await {
@@ -379,6 +380,8 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
             | "file.read"
             | "file.write"
             | "file.edit"
+            | "file.list"
+            | "file.stat"
             | "doc.get"
             | "doc.set"
             | "doc.list"
@@ -424,8 +427,12 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
     let Some(to) = to else { return Ok(None) };
     // Our callers travel by our id (the machine names them);
     // a peer names callers from here itself.
-    if let (To::Machine(_), Some(caller)) = (&to, params["caller"].as_str()) {
-        params["caller"] = format!("{}/{caller}", core.info.id).into();
+    if let To::Machine(_) = &to {
+        // A run without one gets a name that is no terminal: v0.0.1 starts only a caller's run at home.
+        let caller = params["caller"].as_str().or_else(|| (method == "terminal.run").then_some("app"));
+        if let Some(caller) = caller {
+            params["caller"] = format!("{}/{caller}", core.info.id).into();
+        }
     }
     Ok(Some((to, params)))
 }
@@ -446,10 +453,57 @@ pub async fn dialed(core: &Core, id: &str) {
     }
 }
 
+pub(super) fn paused(st: &State, id: &str) -> bool {
+    st.machines.iter().any(|m| m.id == id && m.paused)
+}
+
+pub(crate) fn disconnected(name: &str) -> RpcError {
+    RpcError::new("unavailable", format!("{name} is disconnected"), format!("apc machine connect {name}"))
+}
+
+/// Waits for the line to the core that took over there: not `old`, which led to the one before it.
+/// Else why it didn't come.
+pub(crate) async fn redialed(core: &Arc<Core>, id: &str, old: Option<&Arc<Line>>) -> Result<(), String> {
+    let is_old = |line: &Arc<Line>| old.is_some_and(|old| Arc::ptr_eq(old, line));
+    let dial = match core.lock().lines.get(id) {
+        Some(LineState::Connected(line)) => {
+            if is_old(line) {
+                line.retired.notify_one();
+            }
+            false
+        }
+        state => !matches!(state, Some(LineState::Connecting)),
+    };
+    if dial {
+        super::keep_up(core, id.into());
+    }
+    let wait = crate::config::load(&core.paths.config).unwrap_or_default().machine_timeout();
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        let changed = core.changed.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        let why = match core.lock().lines.get(id) {
+            Some(LineState::Connected(line)) if !is_old(line) => return Ok(()),
+            Some(LineState::NeedsLogin { .. }) => "it needs a login typed by a person".into(),
+            Some(LineState::NeedsUpdate { .. }) => "the one that answers speaks another protocol generation".into(),
+            Some(LineState::Unreachable { why, .. }) => why.clone(),
+            Some(_) => format!("no answer within {} s", wait.as_secs()),
+            None => return Err("it was disconnected or removed meanwhile".into()),
+        };
+        if tokio::time::timeout_at(deadline, changed).await.is_err() {
+            return Err(why);
+        }
+    }
+}
+
 /// The open line to `m` (waiting while it is first dialed), or why there is none.
 pub(super) async fn line(core: &Core, m: &Machine) -> Result<Arc<Line>, RpcError> {
     dialed(core, &m.id).await;
     let st = core.lock();
+    if paused(&st, &m.id) {
+        return Err(disconnected(&m.name));
+    }
     match st.lines.get(&m.id) {
         Some(LineState::Connected(line)) => Ok(line.clone()),
         Some(LineState::NeedsLogin { .. }) => Err(RpcError::new(
@@ -522,7 +576,7 @@ async fn forward_waiting(core: &Core, m: &Machine, method: &str, mut params: Val
     let caller = params["caller"].clone();
     let mut target = params["terminal"].as_str().map(String::from);
     loop {
-        if tokio::time::Instant::now() >= deadline || !core.lock().machines.iter().any(|x| x.id == m.id) {
+        if tokio::time::Instant::now() >= deadline || !core.lock().machines.iter().any(|x| x.id == m.id && !x.paused) {
             return Err(first);
         }
         tokio::select! {
@@ -599,7 +653,7 @@ pub async fn forward_to(core: &Core, to: &To, method: &str, params: Value) -> Re
                 Duration::ZERO
             };
             let deadline = deadline_for(core, method, &params) + draft;
-            let reply = line.call(name, method, params, deadline).await?;
+            let reply = line.call(name, method, params, deadline).await.map_err(|e| localize_error(name, e))?;
             Ok(if method.starts_with("doc.") { reply } else { localize(core, name, &[calls_me.as_str()], reply) })
         }
     }
@@ -609,6 +663,14 @@ pub async fn forward_to(core: &Core, to: &To, method: &str, params: Value) -> Re
 /// (by our id, our name, or an `alias` it calls us) are bare again.
 pub fn localize(core: &Core, name: &str, aliases: &[&str], v: Value) -> Value {
     localize_in(core, &core.lock(), name, aliases, v)
+}
+
+/// An error from the core called `name`. As in events, it speaks only for terminals of its own.
+pub(super) fn localize_error(name: &str, mut e: RpcError) -> RpcError {
+    match e.more.remove("terminal") {
+        Some(Value::String(t)) if crate::terminals::parse_id(&t).is_some() => e.with("terminal", format!("{name}/{t}")),
+        _ => e,
+    }
 }
 
 pub(super) fn map_addresses(v: &mut Value, map: &dyn Fn(&str) -> String) {

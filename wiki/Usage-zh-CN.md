@@ -11,8 +11,11 @@ apc ls                             # see live terminals
 apc attach web                     # take over; Ctrl+\ detaches
 apc read web --lines 100            # read without attaching
 apc read web --ansi                 # the same with colors and links
+apc read web --rows                 # wrapped lines as rows, as on the screen
 apc clear web                      # empty its screen and history
 ```
+
+`apc read --lines` 会滚动全屏程序来读取历史，然后恢复原位。`--scroll never` 不会滚动它。`--scroll idle` 只滚动报告自己为 idle 或 done 的程序。
 
 `apc clear` 会保留光标所在的行，因此输入到一半的命令不会丢失。它不会改动全屏程序。
 
@@ -32,7 +35,9 @@ apc recover web --cwd /srv/app bun dev
 
 `apc ls` 将其显示为 `waiting`。重启后它会继续等待。详情参阅 [API 文档](API-zh-CN#手动恢复)。
 
-若想在新 shell 上方显示已丢失的保留程序最后保存的屏幕内容，可在下文提到的 config.toml 中设置 `restore_screen = true`。该选项默认为 false。修改在下一次恢复时生效。一条分隔线会标出旧程序结束的位置；在 Windows 上，旧屏幕内容位于历史记录中。`apc read` 包含这部分旧输出，因此读取输出的脚本可以匹配到已丢失程序的文本。每份已保存的屏幕只会被使用或丢弃一次，即使该选项处于关闭状态也是如此。若因断电未能保存任何内容，恢复后将从空白屏幕开始。
+若想在新 shell 上方显示已丢失的保留程序最后保存的屏幕内容，可在下文提到的 config.toml 中设置 `restore_screen = true`。该选项默认为 false。修改在下一次恢复时生效。一条分隔线会标出旧程序结束的位置；在 Windows 上，旧屏幕内容位于历史记录中。`apc read` 包含这部分旧输出，因此读取输出的脚本可以匹配到已丢失程序的文本。每份已保存的屏幕只会被使用或丢弃一次，即使该选项处于关闭状态也是如此。
+
+启用该选项后，core 还会大约每分钟保存一次每个仍在运行、且有新输出的保留终端的屏幕和历史，因此断电大约只会丢失最后一分钟的内容。图像不会保存；占用内存超过 110 MB 的终端在运行期间也不会保存。执行 `apc clear` 或 `apc keep --off`、程序结束，或 core 发现该选项已关闭之后，之前保存的屏幕不再有效。
 
 ## 查看终端中运行的程序
 
@@ -140,7 +145,7 @@ apc attach box/t3
 
 ## 状态由程序上报
 
-智能体可以通过 OSC 7501（Program Status Protocol）上报自己处于工作中、已完成、受阻或出错状态。核心只保存程序上报的内容，不会根据屏幕文本猜测，也不会识别智能体品牌。不上报状态的程序就没有状态。
+智能体可以通过 OSC 7501（Program Status Protocol）上报自己处于工作中、已完成、受阻或出错状态。核心只保存程序上报的内容，不会根据屏幕文本猜测，也不会识别智能体品牌。不上报状态的程序就没有状态。用 Ctrl+Z 挂起的智能体会保留其状态，并标记为 `suspended`，直到它结束或转到后台运行。在你用 `fg` 恢复它之前，消息和通知都不会送达：`apc send` 会被拒绝，通知会等待。程序用 OSC 9;4 上报的进度条在 `apc get` 中显示为 `progress`，它不是状态。
 
 智能体的钩子运行时往往没有终端。它可以用命令上报，针对的是智能体所在的终端：
 

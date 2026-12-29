@@ -786,6 +786,31 @@ pub fn file_identity(m: &std::fs::Metadata) -> String {
     format!("{}:{}:{}", m.creation_time(), m.last_write_time(), m.file_size())
 }
 
+/// Whether this process's stderr is the file at `path`.
+pub(crate) fn stderr_is(path: &Path) -> bool {
+    use std::os::windows::io::AsHandle;
+    let id = |file: File| unsafe {
+        let mut info: BY_HANDLE_FILE_INFORMATION = zeroed();
+        check(GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &mut info))?;
+        io::Result::Ok((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+    };
+    let own = io::stderr().as_handle().try_clone_to_owned().and_then(|handle| id(handle.into()));
+    own.ok().zip(File::open(path).and_then(id).ok()).is_some_and(|(own, named)| own == named)
+}
+
+/// What this process writes to stderr goes to `file` from now on, and a line begun is finished first.
+pub(crate) fn set_stderr(file: File) -> io::Result<()> {
+    use std::os::windows::io::IntoRawHandle;
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, SetStdHandle};
+    let _whole_lines = io::stderr().lock();
+    unsafe {
+        let old = GetStdHandle(STD_ERROR_HANDLE);
+        check(SetStdHandle(STD_ERROR_HANDLE, file.into_raw_handle() as HANDLE))?;
+        // Open, it would keep the older log from being replaced.
+        check(CloseHandle(old))
+    }
+}
+
 // --- Processes -------------------------------------------------------------
 
 /// Starts `cmd` with no console (no new process group: that would turn off

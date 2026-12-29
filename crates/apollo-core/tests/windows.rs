@@ -399,6 +399,7 @@ fn pipe_access(s: &Session) -> String {
     let pipe = format!(r"\\.\pipe\apollo-core-{user}-{}.sock", s.name);
     // From Windows itself: Get-Acl sometimes answers for the pipe root instead.
     unsafe {
+        use windows_sys::Win32::Foundation::LocalFree;
         use windows_sys::Win32::Security::Authorization::*;
         use windows_sys::Win32::Security::*;
         let name: Vec<u16> = pipe.encode_utf16().chain(Some(0)).collect();
@@ -426,7 +427,11 @@ fn pipe_access(s: &Session) -> String {
             ),
             0
         );
-        String::from_utf16_lossy(std::slice::from_raw_parts(text, (0..).take_while(|&i| *text.add(i) != 0).count()))
+        let length = (0..).take_while(|&i| *text.add(i) != 0).count();
+        let access = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+        LocalFree(text.cast());
+        LocalFree(sd);
+        access
     }
 }
 
@@ -791,8 +796,13 @@ fn interrupt_is_ctrl_c_the_program_takes() {
     wait_until("ping stopped", || s.json(&["get", &t])["state"] == "finished");
 }
 
+#[path = "windows/start.rs"]
+mod start;
+
 #[path = "windows/restart.rs"]
 mod restart;
+#[path = "windows/state.rs"]
+mod state;
 
 #[path = "windows/recover.rs"]
 mod recover;

@@ -16,12 +16,16 @@ Usage: apc <command> [options]
 Terminals
   run <cmd|template> [task]   run it and wait like a shell (--bg: don't wait)
                               (--unset X: without that variable, --literal: no template)
+                              failed? "cause" in the JSON error says why; if it has
+                              started: unknown, look at its "terminal" before a retry
   ls                          list live terminals (--all: finished too)
                               --table prints a table even when piped
   get <t>                     show one terminal
   ps <t>                      its processes as a tree; a filled dot is in front
   attach [t]                  put this terminal on it (ctrl+\ detaches)
-  read <t>                    print its screen and history (--ansi: with colors and links)
+  read <t>                    print its screen and history (--ansi: with colors and links,
+                              --rows: wrapped lines as rows,
+                              --scroll never: without scrolling it for history)
   clear <t>                   empty both, except the line with the cursor
   kill <t>                    end its program
   rm <t>                      remove a finished terminal
@@ -45,6 +49,7 @@ Talk to programs
 Machines
   machine add|ls|login|update|rename|rm   machines over SSH or a command
                               (--via 'fly ssh console -a x --pty=false -C')
+  machine disconnect|connect  leave one alone, then dial it again
 
 No terminal
   stream --on m <cmd>         pipe bytes through an Apollo Network command
@@ -54,10 +59,13 @@ No terminal
   file read|write|edit [--on m] <path>
                               a file here or there: print it, write what is piped
                               in, or replace exact text (--old X --new Y)
+  file ls|stat [--on m] [path]
+                              what a folder has, what a path is ('~': home there)
 
 More
   templates                   list templates
-  events                      follow changes live (--topic 'tui.*': what clients send)
+  events                      follow changes live (--topic 'tui.*': what clients send,
+                              --machines: machines too)
   emit <topic> [json]         send a topic to clients of this core that follow it
   server start|stop|status|restart|ls
                               stop parks kept terminals; next start resumes them or opens shells
@@ -163,6 +171,7 @@ Options:
       --label <K=V>                Only terminals carrying all of these labels (repeatable)
       --doc <NAME>                 Documents by name (repeatable); a name ending in `*` is a prefix. Naming narrows, so documents alone hear only them — name a terminal for both
       --topic <NAME>               Topics other clients send with `events.emit`, named like documents (repeatable). Only named ones are heard
+      --machines                   Changes of machines too: added, renamed, their line, removed
   -h, --help                       Print help
 ```
 
@@ -197,6 +206,8 @@ Commands:
   read   Print a text file, or lines of it (--offset, --limit)
   write  Write what is piped in as the file, making missing folders
   edit   Replace exact text found once (--old X --new Y, repeatable); all or none
+  ls     List a folder, folders first (JSON: with kinds, sizes and times)
+  stat   Say what a path is, or that it isn't there
   help   Print this message or the help of the given subcommand(s)
 
 Options:
@@ -223,6 +234,24 @@ Options:
   -h, --help          Print help
 ```
 
+## apc file ls
+
+```text
+List a folder, folders first (JSON: with kinds, sizes and times)
+
+Usage: apc file ls [OPTIONS] [PATH]
+
+Arguments:
+  [PATH]  The folder (default: where apc runs; with --on, that machine's home; '~' in quotes: its home) [default: .]
+
+Options:
+      --json           JSON output even in a terminal
+      --on <MACHINE>   On another machine (see `apc machine ls`)
+      --cwd <CWD>      Where a relative path starts (default: where apc runs; through the API, the core's; with --on, that machine's home)
+      --limit <LIMIT>  At most this many entries, the first in order (default 1000; 1 to 10,000)
+  -h, --help           Print help
+```
+
 ## apc file read
 
 ```text
@@ -240,6 +269,23 @@ Options:
       --offset <OFFSET>  The first line to give, from 1
       --limit <LIMIT>    At most this many lines (default: all, up to 8 MB)
   -h, --help             Print help
+```
+
+## apc file stat
+
+```text
+Say what a path is, or that it isn't there
+
+Usage: apc file stat [OPTIONS] <PATH>
+
+Arguments:
+  <PATH>  The file: absolute, or from `cwd`
+
+Options:
+      --json          JSON output even in a terminal
+      --on <MACHINE>  On another machine (see `apc machine ls`)
+      --cwd <CWD>     Where a relative path starts (default: where apc runs; through the API, the core's; with --on, that machine's home)
+  -h, --help          Print help
 ```
 
 ## apc file write
@@ -406,13 +452,15 @@ Other machines
 Usage: apc machine [OPTIONS] <COMMAND>
 
 Commands:
-  add     Add a machine you reach with ssh: apc machine add vps
-  ls      List machines
-  login   Log in again (a password or code) after the machine says it needs one. On Windows: reconnect once its SSH keys work
-  update  Copy this apc there and restart apc there (its terminals keep running)
-  rename  Give a machine a new name here
-  rm      Forget a machine
-  help    Print this message or the help of the given subcommand(s)
+  add         Add a machine you reach with ssh: apc machine add vps
+  ls          List machines
+  login       Log in again (a password or code) after the machine says it needs one. On Windows: reconnect once its SSH keys work
+  connect     Connect to a machine now, and end its pause
+  disconnect  Pause a machine: close the line and don't dial it until `apc machine connect`. Its terminals keep running there
+  update      Copy this apc there and restart apc there (its terminals keep running)
+  rename      Give a machine a new name here
+  rm          Forget a machine
+  help        Print this message or the help of the given subcommand(s)
 
 Options:
       --json  JSON output even in a terminal
@@ -437,6 +485,36 @@ Options:
       --name <NAME>        What to call it here (default: the target's host)
       --session <SESSION>  The apc session on that machine (default: its default)
   -h, --help               Print help
+```
+
+## apc machine connect
+
+```text
+Connect to a machine now, and end its pause
+
+Usage: apc machine connect [OPTIONS] <MACHINE>
+
+Arguments:
+  <MACHINE>  The machine's name
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## apc machine disconnect
+
+```text
+Pause a machine: close the line and don't dial it until `apc machine connect`. Its terminals keep running there
+
+Usage: apc machine disconnect [OPTIONS] <MACHINE>
+
+Arguments:
+  <MACHINE>  The machine's name
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
 ```
 
 ## apc machine login
@@ -552,13 +630,36 @@ Print a terminal's screen and history
 Usage: apc read [OPTIONS] [TERMINAL]
 
 Arguments:
-  [TERMINAL]  The terminal: `t7`, a name, or `machine/t7`
+  [TERMINAL]
+          The terminal: `t7`, a name, or `machine/t7`
 
 Options:
-      --json           JSON output even in a terminal
-      --lines <LINES>  Lines of history above the screen [default: 0]
-      --ansi           With colors, styles and links
-  -h, --help           Print help
+      --json
+          JSON output even in a terminal
+
+      --lines <LINES>
+          Lines of history above the screen
+          
+          [default: 0]
+
+      --rows
+          The rows as they are on the screen, and `lines` counts them. Else a line the terminal wrapped is one line
+
+      --scroll <SCROLL>
+          When a full-screen program is scrolled for its history with the mouse wheel
+
+          Possible values:
+          - auto:  Unless it reports working, blocked or error
+          - never: Never: only what is on the screen and in core's history
+          - idle:  Only while it reports idle or done
+          
+          [default: auto]
+
+      --ansi
+          With colors, styles and links
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## apc recover
@@ -746,7 +847,7 @@ Arguments:
   <TEXT>      Pasted, then submitted with Enter
 
 Options:
-      --force              Type even if the program is blocked (it may answer its dialog)
+      --force              Type even if the program is blocked (it may answer its dialog) or suspended (its shell gets it)
       --json               JSON output even in a terminal
       --if <STATUS>        Only type if the status is exactly this [possible values: idle, working]
       --wait               Then wait for the turn this send started

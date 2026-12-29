@@ -106,6 +106,9 @@ pub(super) async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public
         let now =
             json!({"keep": t.keep, "recovery": t.recovery, "waiting": t.waiting, "die_with_parent": t.die_with_parent});
         core.emit(&mut st, "keep", id, now);
+        if p.keep == Some(false) {
+            core.forget_live_screen(&mut st, id);
+        }
         if let Some(reason) = lost {
             core.record_finish(&mut st, id, proto::Exit { code: None, signal: None }, &reason);
             core.changed.notify_waiters();
@@ -175,14 +178,12 @@ pub(super) async fn terminal_recover(core: Ctx<'_>, p: RecoverParams) -> Result<
         st.pending.insert(id, tx);
         rx
     };
-    let failed =
-        |error: String| RpcError::new("spawn_failed", error, "check the program name and cwd").with("cause", "unknown");
     let result = match tokio::time::timeout(spawn_timeout(), started).await {
-        Ok(Ok(started)) => started.map(Public).map_err(failed),
-        _ => Err(failed("the holder did not answer".into()).with("started", "unknown")),
+        Ok(Ok(started)) => started,
+        _ => Err(proto::SpawnFailed::uncertain("the holder did not answer")),
     };
     core.flush_saved().await?;
-    result
+    result.map(Public).map_err(not_started)
 }
 
 fn folder_is_there(cwd: &str) -> Result<(), RpcError> {
@@ -190,10 +191,7 @@ fn folder_is_there(cwd: &str) -> Result<(), RpcError> {
     match std::fs::metadata(cwd) {
         Err(e) if !matches!(e.kind(), NotFound | NotADirectory) => Ok(()), // its start says what is wrong
         Ok(folder) if folder.is_dir() => Ok(()),
-        _ => {
-            Err(RpcError::new("spawn_failed", format!("no folder {cwd:?}"), "give one that is there, or leave cwd out")
-                .with("cause", "no_folder"))
-        }
+        _ => Err(not_started(proto::SpawnFailed::new(format!("no folder {cwd:?}"), proto::Cause::NoFolder))),
     }
 }
 

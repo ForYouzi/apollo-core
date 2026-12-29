@@ -100,6 +100,7 @@ Core accepts only a socket of its own account, with no other user's folder on th
 Programs reach it through a link beside core's socket, `<session>.sock.ssh-agent`.
 Core uses no agent when others can enter that folder.
 A login from the same machine brings no agent, since the two could then lead to each other.
+A core that an SSH login started doesn't forward that login's agent to other machines by itself: it ends with that login.
 It asks an agent only whether it answers, and closes that connection at once. It never sends it a request.
 See [machines](Machines#use-your-ssh-keys-there).
 
@@ -125,6 +126,8 @@ Keep Unix socket paths short; the OS limits their length.
 
 State includes terminal records, saved screens and history, machine connections, peer records, and API documents.
 Core and holder logs also live there. Treat the whole directory as private: terminal output and saved screens may contain secrets.
+A log over 8 MB is moved to `core.log.1` or `holder.log.1`, in place of the older one, and a new log begins. Core checks this when it starts and every five minutes. No line is lost in between.
+A holder of v0.0.1 can't move to a new log. While one runs, `holder.log` stays as it is and can grow.
 State is not encrypted by core. Removing state is destructive, not a way to stop running programs safely.
 
 ## Updates and signing

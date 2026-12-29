@@ -25,7 +25,7 @@ pub(super) fn ports(value: &str) -> Result<(u16, u16), String> {
     Ok((port(local)?, port(remote)?))
 }
 
-pub(super) fn run(work: impl Future<Output = io::Result<i32>>) -> ! {
+pub(super) fn run(json: bool, work: impl Future<Output = io::Result<i32>>) -> ! {
     let result = tokio::runtime::Builder::new_current_thread().enable_all().build().and_then(|rt| {
         let result = rt.block_on(async {
             tokio::select! {
@@ -37,21 +37,21 @@ pub(super) fn run(work: impl Future<Output = io::Result<i32>>) -> ! {
         result
     });
     std::process::exit(result.unwrap_or_else(|e| {
-        eprintln!("apc: {e}");
+        let refused = e.get_ref().and_then(|e| e.downcast_ref::<RpcError>());
+        if json {
+            super::fail(&refused.cloned().unwrap_or_else(|| RpcError::internal(e.to_string())), true);
+        } else {
+            eprintln!("apc: {e}");
+            if let Some(hint) = refused.map(|e| &e.hint).filter(|hint| !hint.is_empty()) {
+                eprintln!("hint: {hint}");
+            }
+        }
         1
     }))
 }
 
-fn rpc_error(e: RpcError) -> io::Error {
-    if e.hint.is_empty() {
-        io::Error::other(e.message)
-    } else {
-        io::Error::other(format!("{}\nhint: {}", e.message, e.hint))
-    }
-}
-
 async fn start(paths: Paths) -> io::Result<platform::Stream> {
-    tokio::task::spawn_blocking(move || client::connect_or_start(&paths).map_err(rpc_error))
+    tokio::task::spawn_blocking(move || client::connect_or_start(&paths).map_err(io::Error::other))
         .await
         .map_err(io::Error::other)?
 }
@@ -67,7 +67,7 @@ async fn upgrade(
         stream::line(&mut write, &json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})).await?;
         let reply = stream::header(&mut read, stream::SETUP + Duration::from_secs(2)).await?;
         if let Some(e) = reply.get("error") {
-            return Err(rpc_error(RpcError::from_json(e)));
+            return Err(io::Error::other(RpcError::from_json(e)));
         }
         if id == 1 {
             if !stream::supports(&reply["result"]) {

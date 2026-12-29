@@ -247,6 +247,39 @@ fn the_caller_or_else_the_setting_decides_about_the_old_screen() {
 }
 
 #[test]
+fn what_a_power_loss_leaves_of_a_screen_stays_until_a_recovered_program_runs() {
+    let mut s = Session::new();
+    s.env.push(("APC_SCREENS_MS".into(), "30".into())); // saved while it runs, otherwise each minute
+    configure(&s, "restore_screen = true\n");
+    s.json(&["server", "start"]);
+    let t = kept(&s, "manual", json!({}));
+    // What would be left of it now.
+    let saved = || {
+        let file = s.root.join(format!("state/apollo-core/test/screens/{t}-live.snap"));
+        let bytes = std::fs::read(file).unwrap_or_default();
+        let screen = bytes.get(16..).and_then(|bytes| ghostty_vt::Terminal::restore(bytes, 1 << 20));
+        screen.map(|screen| screen.plain_text()).unwrap_or_default()
+    };
+    wait_until("its screen is saved", || saved().contains("old-text"));
+    crash(&s);
+    assert!(text(&s, &t).contains("old-text"), "it can be read while it waits");
+    fails(&s, "terminal.recover", json!({"terminal": t, "argv": ["no-such-program"], "screen": false}));
+    assert!(text(&s, &t).contains("old-text"));
+    let argv = json!(["sh", "-c", "echo new-text; exec sleep 300"]);
+    ok(&s, "terminal.recover", json!({"terminal": t, "argv": argv}));
+    wait_until("both", || text(&s, &t).contains("old-text") && text(&s, &t).contains("new-text"));
+    wait_until("both are saved", || saved().contains("old-text") && saved().contains("new-text"));
+
+    crash(&s);
+    assert!(text(&s, &t).contains("old-text"));
+    ok(&s, "terminal.recover", json!({"terminal": t, "argv": argv, "screen": false}));
+    assert!(!saved().contains("old-text"));
+    wait_until("the new one", || saved().contains("new-text"));
+    crash(&s);
+    assert!(!text(&s, &t).contains("old-text"), "what was left out never comes back");
+}
+
+#[test]
 fn two_recoveries_at_once_start_one_program() {
     let s = started("");
     let t = kept(&s, "manual", json!({}));

@@ -40,6 +40,9 @@ pub fn via_add_hint(target: &str) -> String {
     format!("apc machine add --via '{}' --name <name>", target.replace('\'', r"'\''"))
 }
 
+/// Only Windows gives a program a window for its console.
+pub fn no_window(_: &mut Command) {}
+
 pub fn via_command(target: &str, line: &str) -> io::Result<Command> {
     let mut cmd = Command::new("sh");
     cmd.arg("-c").arg(format!("{target} \"$1\"")).arg("sh").arg(line);
@@ -340,6 +343,24 @@ pub fn spawn_detached(mut cmd: Command, log: std::fs::File, clean: bool) -> io::
     let mut child = cmd.spawn()?;
     // Reap it if it ever exits while we live (the holder outlives crashed cores).
     std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// Whether this process's stderr is the file at `path`.
+pub(crate) fn stderr_is(path: &Path) -> bool {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::MetadataExt;
+    let own = io::stderr().as_fd().try_clone_to_owned().and_then(|fd| File::from(fd).metadata());
+    let same = |own: std::fs::Metadata, named: std::fs::Metadata| (own.dev(), own.ino()) == (named.dev(), named.ino());
+    own.ok().zip(std::fs::metadata(path).ok()).is_some_and(|(own, named)| same(own, named))
+}
+
+/// What this process writes to stderr goes to `file` from now on, and a line begun is finished first.
+pub(crate) fn set_stderr(file: File) -> io::Result<()> {
+    let _whole_lines = io::stderr().lock();
+    if unsafe { libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
     Ok(())
 }
 

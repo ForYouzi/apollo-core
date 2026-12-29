@@ -318,9 +318,12 @@ impl Gate {
         }
     }
 
-    pub(crate) fn image_answer(&mut self, bytes: &[u8], human: bool, viewer: Option<(&Arc<Conn>, u32)>) -> Vec<u8> {
-        self.held_image_answer |= self.busy && !bytes.is_empty();
-        self.viewer_from(bytes, human, viewer)
+    pub(crate) fn image_answer(&mut self, bytes: &[u8]) -> Vec<u8> {
+        if bytes.is_empty() {
+            return Vec::new();
+        }
+        self.held_image_answer |= self.busy;
+        self.viewer(bytes, false)
     }
 
     pub(crate) fn viewer_from(&mut self, bytes: &[u8], human: bool, viewer: Option<(&Arc<Conn>, u32)>) -> Vec<u8> {
@@ -376,6 +379,15 @@ fn working(t: &Terminal) -> bool {
 
 fn state_word(t: &Terminal) -> Option<String> {
     crate::status::state(t).map(String::from)
+}
+
+/// A suspended agent's status is a memory: what is typed for it now, its shell gets.
+fn check_running(t: &Terminal) -> Result<(), RpcError> {
+    if t.suspended && crate::status::stands(t) {
+        let message = format!("{} is suspended: its shell would get this", t.address);
+        return Err(RpcError::new("refused", message, "nothing was typed; a person can bring it back with fg"));
+    }
+    Ok(())
 }
 
 /// Whether these keys leave the input line empty (Enter, ctrl+c).
@@ -453,6 +465,11 @@ impl Core {
             loop {
                 if submits {
                     crate::server::check_cancelled()?;
+                    // What an agent is to read must not run in the shell that is in front since: look again.
+                    let agent = self.lock().reg.terminals.get(&id).is_some_and(crate::status::stands);
+                    if agent {
+                        self.look_in_front(id).await;
+                    }
                 }
                 let ready = {
                     let mut st = self.lock();
@@ -519,8 +536,8 @@ impl Core {
         Ok(out)
     }
 
-    /// Paste + Enter, after a person has paused typing. Refuses a blocked
-    /// program (typing would answer its dialog) unless `force`.
+    /// Paste + Enter, after a person has paused typing. Refuses a suspended
+    /// program and a blocked one (typing would answer its dialog) unless `force`.
     pub async fn send(&self, id: u32, text: &str, force: bool, only_if: Option<&str>) -> Result<Sent, RpcError> {
         self.send_message(id, text, force, only_if, false).await
     }
@@ -543,6 +560,9 @@ impl Core {
         self.settle(id).await?;
         let (status, turn, reported) = self
             .type_in(id, quiet(), true, |st, t| {
+                if !force {
+                    check_running(t)?;
+                }
                 let word = state_word(t);
                 if word.as_deref() == Some("blocked") && !force {
                     return Err(RpcError::new(
@@ -559,15 +579,12 @@ impl Core {
                     ));
                 }
                 if let Some(want) = only_if
-                    && word.as_deref() != Some(want)
+                    && (t.suspended || word.as_deref() != Some(want))
                 {
+                    let is = if t.suspended { "suspended" } else { word.as_deref().unwrap_or("silent") };
                     return Err(RpcError::new(
                         "status_mismatch",
-                        format!(
-                            "{} is {}, not {want}",
-                            crate::terminals::address(id),
-                            word.as_deref().unwrap_or("silent")
-                        ),
+                        format!("{} is {is}, not {want}", crate::terminals::address(id)),
                         "nothing was typed",
                     ));
                 }
@@ -652,8 +669,12 @@ impl Core {
             (t.reported, t.pid.unwrap_or(0) as i32)
         };
         let before = if reported { -1 } else { self.foreground(id).await };
+        if reported {
+            self.look_in_front(id).await;
+        }
         let key = self
             .type_in(id, Duration::ZERO, false, |st, t| {
+                check_running(t)?;
                 let default = if reported { "esc" } else { "ctrl+c" };
                 let key = t.stop.clone().unwrap_or_else(|| default.into());
                 let screen = st.screens.get(&id).expect("live terminal has a screen");

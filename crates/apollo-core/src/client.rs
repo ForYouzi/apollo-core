@@ -19,11 +19,15 @@ pub fn remember_exe() {
     build_id();
 }
 
+/// The file this process was started from, as it was called then.
+pub(crate) fn exe() -> io::Result<std::path::PathBuf> {
+    EXE.get().cloned().map_or_else(std::env::current_exe, Ok)
+}
+
 /// The package manager this apc came from, or "system package manager" as a
 /// compatibility marker when its folder isn't writable. None for a replaceable install.
 pub fn installed_by() -> Option<&'static str> {
-    let exe = EXE.get().cloned().or_else(|| std::env::current_exe().ok())?;
-    installed_by_path(&exe)
+    installed_by_path(&exe().ok()?)
 }
 
 pub(crate) fn installed_by_path(exe: &std::path::Path) -> Option<&'static str> {
@@ -56,13 +60,25 @@ pub fn build_id() -> String {
     BUILD
         .get_or_init(|| {
             #[cfg(target_os = "linux")]
-            if let Some(id) = running_build_id() {
+            if let Some(id) = file_build_id("/proc/self/exe".as_ref()) {
                 return format!("elf:{id}");
             }
-            let exe = EXE.get().cloned().or_else(|| std::env::current_exe().ok());
-            exe.and_then(|e| std::fs::metadata(e).ok()).map(|m| platform::file_identity(&m)).unwrap_or_default()
+            exe().ok().and_then(|exe| file_build(&exe)).unwrap_or_default()
         })
         .clone()
+}
+
+fn file_build(exe: &std::path::Path) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    if let Some(id) = file_build_id(exe) {
+        return Some(format!("elf:{id}"));
+    }
+    std::fs::metadata(exe).ok().map(|m| platform::file_identity(&m))
+}
+
+/// Whether our file is still the build this process runs: an update swaps it under a core.
+pub(crate) fn exe_unchanged() -> bool {
+    exe().ok().and_then(|exe| file_build(&exe)) == Some(build_id())
 }
 
 fn unavailable(message: String) -> RpcError {
@@ -76,6 +92,15 @@ pub fn connect_existing(paths: &Paths) -> Option<Stream> {
 /// Connects to this session's core, starting it if nobody is listening.
 pub fn connect_or_start(paths: &Paths) -> Result<Stream, RpcError> {
     connect_starting(paths, false, false)
+}
+
+/// The next core after a restart. Where this process may not start one (over SSH), someone else can:
+/// the core that ended, or its holders.
+pub fn connect_restarted(paths: &Paths) -> Result<Stream, RpcError> {
+    match platform::may_autostart(false) {
+        Ok(()) => connect_or_start(paths),
+        Err(refused) => wait_for_socket(&paths.socket, "core").map_err(|_| refused),
+    }
 }
 
 pub fn connect_or_start_explicit(paths: &Paths, unelevated_clients: bool) -> Result<Stream, RpcError> {
@@ -163,7 +188,7 @@ pub(crate) fn spawn_core(
     // Only ever an argument, from one elevated process to the next: normal programs can write to
     // the state directory, so a file there must not turn it on.
     let args: &[&str] = if unelevated_clients { &["serve", "--allow-unelevated-clients"] } else { &["serve"] };
-    spawn_with_environment(paths, args, "core.log", explicit)
+    spawn_with_environment(paths, args, crate::logs::CORE, explicit)
         .map_err(|e| unavailable(format!("cannot start core: {e}")))?;
     wait_for_socket(&paths.socket, "core").map_err(unavailable)
 }
@@ -200,10 +225,10 @@ fn listening_elsewhere(paths: &Paths) -> Option<RpcError> {
 }
 
 #[cfg(target_os = "linux")]
-fn running_build_id() -> Option<String> {
+fn file_build_id(exe: &std::path::Path) -> Option<String> {
     use std::io::Read;
     let mut head = Vec::new();
-    std::fs::File::open("/proc/self/exe").ok()?.take(64 << 10).read_to_end(&mut head).ok()?;
+    std::fs::File::open(exe).ok()?.take(64 << 10).read_to_end(&mut head).ok()?;
     elf_build_id(&head)
 }
 
@@ -258,7 +283,7 @@ pub fn spawn_detached(paths: &Paths, args: &[&str], log: &str) -> std::io::Resul
 fn spawn_with_environment(paths: &Paths, args: &[&str], log: &str, explicit: bool) -> std::io::Result<()> {
     paths.create_dirs()?;
     let log = paths.state.join(log);
-    let exe = EXE.get().cloned().map_or_else(std::env::current_exe, Ok)?;
+    let exe = exe()?;
     let core = args.first() == Some(&"serve");
     let exe = if core { platform::core_executable(&exe) } else { exe };
     let mut cmd = Command::new(exe);

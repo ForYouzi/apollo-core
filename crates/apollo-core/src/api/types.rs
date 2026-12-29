@@ -686,6 +686,14 @@ pub struct ReadParams {
     #[arg(skip)]
     #[serde(default)]
     pub format: ReadFormat,
+    /// The rows as they are on the screen, and `lines` counts them. Else a line the terminal wrapped is one line.
+    #[arg(long)]
+    #[serde(default)]
+    pub rows: bool,
+    /// When a full-screen program is scrolled for its history with the mouse wheel.
+    #[arg(long, value_enum, default_value_t)]
+    #[serde(default)]
+    pub scroll: ReadScroll,
     /// With colors, styles and links.
     #[arg(long)]
     #[serde(skip)]
@@ -699,6 +707,18 @@ pub enum ReadFormat {
     #[default]
     Text,
     Ansi,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadScroll {
+    /// Unless it reports working, blocked or error.
+    #[default]
+    Auto,
+    /// Never: only what is on the screen and in core's history.
+    Never,
+    /// Only while it reports idle or done.
+    Idle,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -730,7 +750,8 @@ pub struct ReadResult {
     /// "stitched_text": stitched for `ansi`, but as plain text; scrolled pages keep no styles.
     pub how: String,
     /// Why it is incomplete. Only the screen: "working", "blocked" or "error"
-    /// (a full-screen app is not scrolled in these states). Stitched: "gap" (it
+    /// (a full-screen app is not scrolled in these states), or "no_status" (it
+    /// reports none, and `scroll` is `idle`). Stitched: "gap" (it
     /// scrolled past blank rows taller than the screen, like a picture; text on
     /// both sides is there, rows in between may be missing) or "unaligned" (it
     /// lost its place; what it read before that is there).
@@ -831,6 +852,10 @@ pub struct SubscribeParams {
     #[arg(long = "topic", value_name = "NAME")]
     #[serde(default)]
     pub topics: Vec<String>,
+    /// Changes of machines too: added, renamed, their line, removed.
+    #[arg(long)]
+    #[serde(default)]
+    pub machines: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -843,6 +868,9 @@ pub struct SubscribeResult {
     pub terminals: Vec<serde_json::Value>,
     /// This core's documents that `docs` names, without deleted ones.
     pub docs: Vec<DocVersion>,
+    /// With `machines`: what `machine.list` gives.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machines: Option<Vec<crate::remote::MachineView>>,
     /// Framed mode: the channel events arrive on (JSON lines, with credit).
     /// Plain mode: none; this connection now carries only notifications.
     pub channel: Option<u32>,
@@ -861,7 +889,7 @@ pub struct SendParams {
     pub terminal: String,
     /// Pasted, then submitted with Enter.
     pub text: String,
-    /// Type even if the program is blocked (it may answer its dialog).
+    /// Type even if the program is blocked (it may answer its dialog) or suspended (its shell gets it).
     #[arg(long)]
     #[serde(default)]
     pub force: bool,

@@ -57,36 +57,99 @@ fn find_detach(input: &[u8], key: DetachKey) -> Option<usize> {
 
 pub(crate) use crate::platform::console::{RawMode, catch_termination, out, read_stdin, terminated, window_size};
 
+/// How long the escape sequence at the start of `input` is. None: the rest hasn't arrived.
+fn sequence_len(input: &[u8]) -> Option<usize> {
+    let rest = &input[1..];
+    match rest.first()? {
+        // CSI: parameters, then one final byte.
+        b'[' => rest[1..].iter().position(|b| (0x40..=0x7e).contains(b)).map(|p| p + 3),
+        // OSC, DCS, APC: a runaway one is let through rather than held forever, but for what may end it.
+        b']' | b'P' | b'_' => string_end(rest)
+            .map(|n| n + 1)
+            .or((rest.len() > 512).then_some(input.len() - usize::from(rest.ends_with(b"\x1b")))),
+        b'O' => (rest.len() >= 2).then_some(3),
+        _ => Some(2),
+    }
+}
+
+/// Where the string `input` is in ends: behind BEL or ST.
+fn string_end(input: &[u8]) -> Option<usize> {
+    input.iter().enumerate().find_map(|(at, b)| match b {
+        0x07 => Some(at + 1),
+        0x1b if input.get(at + 1) == Some(&b'\\') => Some(at + 2),
+        _ => None,
+    })
+}
+
 /// Where a trailing escape sequence that hasn't fully arrived starts
 /// (`input.len()` when none): reads don't keep sequences whole.
 pub(crate) fn incomplete_tail(input: &[u8]) -> usize {
     let mut at = 0;
     while let Some(found) = input[at..].iter().position(|b| *b == 0x1b) {
-        let esc = at + found;
-        let rest = &input[esc + 1..];
-        // How long the sequence after ESC is, if it is all there.
-        let len = match rest.first() {
-            None => None,
-            // CSI: parameters, then one final byte.
-            Some(b'[') => rest[1..].iter().position(|b| (0x40..=0x7e).contains(b)).map(|p| p + 2),
-            // OSC, DCS, APC: until BEL or ST; a runaway one is let through
-            // rather than held forever.
-            Some(b']' | b'P' | b'_') => (1..rest.len())
-                .find_map(|j| match rest[j] {
-                    0x07 => Some(j + 1),
-                    0x1b if rest.get(j + 1) == Some(&b'\\') => Some(j + 2),
-                    _ => None,
-                })
-                .or((rest.len() > 512).then_some(rest.len())),
-            Some(b'O') => (rest.len() >= 2).then_some(2),
-            Some(_) => Some(1),
-        };
-        match len {
-            Some(n) => at = esc + 1 + n,
-            None => return esc,
+        match sequence_len(&input[at + found..]) {
+            Some(n) => at += found + n,
+            None => return at + found,
         }
     }
     input.len()
+}
+
+/// Tells what the outer terminal says by itself from what a person types.
+#[derive(Default)]
+struct Sorter {
+    pasting: bool,
+    /// In an answer too long to be held whole.
+    answering: bool,
+}
+
+impl Sorter {
+    /// The parts of `input` with the kind of frame each goes in.
+    fn sort<'a>(&mut self, input: &'a [u8]) -> Vec<(u8, &'a [u8])> {
+        let mut parts: Vec<(u8, &[u8])> = Vec::new();
+        let (mut from, mut at) = (0, 0);
+        while at < input.len() {
+            let rest = &input[at..];
+            let len = if self.answering {
+                let end = string_end(rest);
+                self.answering = end.is_none();
+                end.unwrap_or(rest.len())
+            } else if rest[0] != 0x1b {
+                at += 1;
+                continue;
+            } else {
+                // One that isn't whole by now is a key: alt+] sends the start of a string.
+                let sequence = &rest[..sequence_len(rest).unwrap_or(1)];
+                match sequence {
+                    b"\x1b[200~" => self.pasting = true,
+                    b"\x1b[201~" => self.pasting = false,
+                    _ => {}
+                }
+                if self.pasting || !is_answer(sequence) {
+                    at += sequence.len();
+                    continue;
+                }
+                self.answering = sequence[1] != b'[' && string_end(sequence).is_none();
+                sequence.len()
+            };
+            parts.push((wire::DATA, &input[from..at]));
+            parts.push((wire::AUTOMATIC_INPUT, &input[at..at + len]));
+            at += len;
+            from = at;
+        }
+        parts.push((wire::DATA, &input[from..]));
+        parts.retain(|(_, part)| !part.is_empty());
+        parts
+    }
+}
+
+/// No key sends a string, a private CSI (mouse reports begin with `<`), or a report.
+fn is_answer(sequence: &[u8]) -> bool {
+    match sequence {
+        [_, b']' | b'P' | b'_', ..] => true,
+        [_, b'[', b'?' | b'>' | b'=', ..] => true,
+        [_, b'[', .., last] => matches!(last, b'n' | b't' | b'y'),
+        _ => false,
+    }
 }
 
 /// Program output as the outer terminal gets it. Focus reports are ours
@@ -276,6 +339,7 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
     let mut asking: Option<Instant> = None;
     let mut sent = facts.clone();
     let (mut pending, mut carry) = (early, Vec::new());
+    let mut sorter = Sorter::default();
     while !done.load(Ordering::SeqCst) {
         // A sequence cut off at the end of a read waits for its rest; nothing
         // more within 50 ms (tmux's escape-time) means it was a lone Esc after all.
@@ -283,7 +347,7 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
         let mut input = std::mem::take(&mut carry);
         input.extend(std::mem::take(&mut pending));
         match read_stdin(wait) {
-            Some(chunk) if chunk.is_empty() => {}
+            Some(chunk) if chunk.is_empty() => sorter.answering = false, // it came in one go
             Some(chunk) => {
                 input.extend(chunk);
                 carry = input.split_off(incomplete_tail(&input));
@@ -301,8 +365,7 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
         // Replies are ours even when late: a Windows console answers DA1 at
         // once but passes the rest on to the real terminal.
         let (rest, finished) = take_replies(&input, &mut facts);
-        // DATA counts as typing, and the core reports geometry itself: the outer
-        // terminal's mode 2048 replies stop here.
+        // The core reports geometry itself: the outer terminal's mode 2048 replies stop here.
         input = if rest.contains(&0x1b) { crate::relay::without_resize_reports(&rest) } else { rest };
         if asking.is_some_and(|since| finished || since.elapsed() > Duration::from_millis(500)) {
             asking = None;
@@ -325,8 +388,8 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
                 }
             }
         }
-        if !observe && !input.is_empty() {
-            send(channel, wire::DATA, &input);
+        for (kind, part) in sorter.sort(&input).into_iter().filter(|_| !observe) {
+            send(channel, kind, part);
         }
         if detach.is_some() {
             detached = true;
@@ -350,6 +413,10 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
     }
     let ending = ending.lock().unwrap_or_else(|p| p.into_inner()).take();
     Ok(match ending {
+        Some(end) if end["reason"] == "disconnected" => {
+            let machine = address.split('/').next().unwrap_or_default();
+            format!("[disconnected from {machine}; it keeps {address} running: apc machine connect {machine}]")
+        }
         Some(end) => format!("[{address} finished: {}]", end["reason"].as_str().unwrap_or("ended")),
         None if detached => format!("[detached from {address}]"),
         None => format!("[lost the core; it keeps {address} running: apc attach {address}]"),
@@ -379,6 +446,42 @@ mod tests {
         assert_eq!(incomplete_tail(b"ab\x1b[A"), 5);
         assert_eq!(incomplete_tail(b"\x1b]11;rgb:ff\x1b\\x"), 14, "ended by ST");
         assert_eq!(incomplete_tail(b"\x1bx"), 2, "alt+x");
+    }
+
+    #[test]
+    fn answers_are_told_from_keys_and_pastes() {
+        let sort = |sorter: &mut Sorter, input: &str| {
+            let parts = sorter.sort(input.as_bytes()).into_iter();
+            let name = |kind| if kind == wire::DATA { "keys" } else { "answer" };
+            parts.map(|(kind, part)| (name(kind), String::from_utf8(part.to_vec()).unwrap())).collect::<Vec<_>>()
+        };
+        for answer in [
+            "\x1b_Gi=31;OK\x1b\\",
+            "\x1bP1+r544e=78\x1b\\",
+            "\x1b]4;1;rgb:01/02/03\x07",
+            "\x1b[?997;1n",
+            "\x1b[>1;10;0c",
+            "\x1b[6;18;9t",
+            "\x1b[2004;1$y",
+        ] {
+            let expected = [("keys", "a"), ("answer", answer), ("keys", "b")].map(|(kind, part)| (kind, part.into()));
+            assert_eq!(sort(&mut Sorter::default(), &format!("a{answer}b")), expected);
+            for paste in [format!("\x1b[200~{answer}\x1b[201~"), format!("\x1b[200~x{answer}")] {
+                assert_eq!(sort(&mut Sorter::default(), &paste), [("keys", paste)]);
+            }
+        }
+        for key in
+            ["\x1b", "\x1b]", "\x1bPx", "\x1b[A", "\x1b[1;2R", "\x1b[97;5u", "\x1b[<0;1;1M", "\x1b[3~", "\x1bOP", "é"]
+        {
+            assert_eq!(sort(&mut Sorter::default(), key), [("keys", key.to_string())]);
+        }
+        // In pieces, when it is longer than what is held back.
+        let mut sorter = Sorter::default();
+        let long = format!("\x1b]52;c;{}", "A".repeat(600));
+        assert_eq!(sort(&mut sorter, &long), [("answer", long.clone())]);
+        assert_eq!(sort(&mut sorter, "AA\x07b"), [("answer", "AA\x07".into()), ("keys", "b".into())]);
+        let cut = format!("{long}\x1b");
+        assert_eq!(incomplete_tail(cut.as_bytes()), long.len(), "its terminator stays whole");
     }
 
     #[test]
