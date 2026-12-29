@@ -65,9 +65,13 @@ pub struct Terminal {
     /// The color scheme its program was told last, for after a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) dark: Option<bool>,
-    /// Goes up when what was saved of its screen must never be shown any more (a clear, a new program).
+    /// Goes up when what was saved of its screen must never be shown any more (a clear, an unkeep).
     #[serde(default)]
     pub(crate) screen_epoch: u64,
+    /// How far its program's output had come when the screen was cleared: a core that has only
+    /// the holder's output to go by shows none of that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cleared_at: Option<u64>,
     /// Which terminal the program believes it runs in (TERM_PROGRAM and
     /// version), fixed at start; XTVERSION answers with it.
     #[serde(default)]
@@ -339,6 +343,7 @@ impl Registry {
                 cell: None,
                 dark: None,
                 screen_epoch: 0,
+                cleared_at: None,
                 identity: new.identity,
                 status: None,
                 status_ms: None,
@@ -485,6 +490,7 @@ const PRIVATE: &[&str] = &[
     "cell",
     "dark",
     "screen_epoch",
+    "cleared_at",
     "first_task_turn",
     "reporters",
     "report_seqs",

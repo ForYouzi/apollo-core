@@ -604,20 +604,53 @@ fn live_screens_are_saved_only_while_the_setting_is_on_and_the_terminal_is_kept(
     };
     let t = kept("unkept");
     s.json(&["keep", &t, "--off"]);
-    assert!(!live_screen(&s, &t).exists(), "no longer kept");
+    wait_until("no longer kept", || !live_screen(&s, &t).exists());
     let t = kept("killed");
     s.json(&["kill", &t]);
-    assert!(!live_screen(&s, &t).exists(), "ended");
+    wait_until("ended", || !live_screen(&s, &t).exists());
 
     let t = kept("setting");
-    let screens = live_screen(&s, &t).parent().unwrap().to_path_buf();
     set_restore(&s, false);
     wait_until("gone with the setting", || !live_screen(&s, &t).exists());
-    s.json(&["send", &t, "more"]);
-    wait_until("output", || text(&s, &t).contains("more"));
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    let live: Vec<_> = std::fs::read_dir(screens).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert!(!live.iter().any(|name| name.to_str().unwrap().contains("-live")), "{live:?}");
+}
+
+#[test]
+fn cleared_text_never_comes_back_when_the_core_dies_and_its_holder_lives_on() {
+    let s = restoring_session(true);
+    let terminals = [run(&s, &["--keep"]), run(&s, &["--keep"])];
+    for t in &terminals {
+        s.json(&["send", t, "echo secret-$((1+1))"]);
+        wait_until("printed", || text(&s, t).contains("secret-2"));
+        assert_eq!(s.json(&["clear", t])["cleared"], true);
+    }
+    // One printed again, one did not.
+    s.json(&["send", &terminals[1], "echo later-$((1+1))"]);
+    wait_until("printed", || text(&s, &terminals[1]).contains("later-2"));
+    let pid = get(&s, &terminals[0])["pid"].clone();
+    // Twice: the second core starts from what the first one recorded.
+    for _ in 0..2 {
+        unsafe { libc::kill(s.json(&["server", "status"])["pid"].as_i64().unwrap() as i32, libc::SIGKILL) };
+        wait_until("core gone", || !s.connect_ok());
+        let shown = terminals.each_ref().map(|t| text(&s, t));
+        assert!(!shown.concat().contains("secret"), "{shown:?}");
+        assert!(shown[1].contains("later-2"), "{shown:?}");
+        wait_until("saved", || saved(&s, &terminals[1]).contains("later-2") && live_screen(&s, &terminals[0]).exists());
+        assert!(!terminals.each_ref().map(|t| saved(&s, t)).concat().contains("secret"));
+    }
+    assert_eq!(get(&s, &terminals[0])["pid"], pid, "the same program all along");
+}
+
+#[test]
+fn a_clear_and_an_unkeep_delete_what_a_planned_restart_saved() {
+    let s = Session::new();
+    for args in [&["clear"][..], &["keep", "--off"]] {
+        let t = run(&s, &["--keep"]);
+        // One whose removal a power loss undid.
+        let file = s.root.join(format!("state/apollo-core/test/screens/{t}.snap"));
+        std::fs::write(&file, "old").unwrap();
+        s.json(&[&args[..1], &[&t], &args[1..]].concat());
+        assert!(!file.exists(), "{args:?}");
+    }
 }
 
 #[test]

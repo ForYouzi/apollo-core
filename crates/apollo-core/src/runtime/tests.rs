@@ -1100,7 +1100,15 @@ async fn an_answer_as_a_run_gives_up_counts_or_its_program_is_ended() {
             let new = crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
             let id = st.reg.create(new, 0).unwrap();
             st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
-            st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
+            st.holders.push(Link {
+                writer,
+                pid: 0,
+                instance: "fake".into(),
+                current: true,
+                follows_log: true,
+                bye,
+                bye_rx: None,
+            });
             st.pending.insert(id, tx);
             id
         };
