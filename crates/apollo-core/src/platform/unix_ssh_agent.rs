@@ -14,15 +14,64 @@ fn inherited() -> Option<PathBuf> {
     std::env::var_os(VAR).filter(|path| !path.is_empty()).map(PathBuf::from)
 }
 
-pub(crate) fn in_ssh_login() -> bool {
+fn in_ssh_login() -> bool {
     super::SSH_LOGIN.iter().any(|name| std::env::var_os(name).is_some())
+}
+
+/// Whether the agent this process was started with is one that an SSH login brought, so it ends with
+/// that login. One that doesn't answer counts as such: there is nothing to lose.
+/// shortcut: knows only OpenSSH's server; teach it another one when somebody forwards an agent to it.
+pub(crate) fn agent_of_an_ssh_login() -> bool {
+    inherited().is_some_and(|agent| match connect_now(&agent) {
+        Ok(socket) => listener(&socket).is_some_and(|name| name.starts_with("sshd")),
+        Err(_) => true,
+    })
+}
+
+/// The program that listens at the other end. None when it is gone, like the parent of an agent that
+/// went into the background.
+#[cfg(target_os = "macos")]
+fn listener(socket: &socket2::Socket) -> Option<String> {
+    use std::os::fd::AsRawFd;
+    let (mut pid, mut len) = (0i32, size_of::<i32>() as libc::socklen_t);
+    let (fd, to) = (socket.as_raw_fd(), (&raw mut pid).cast());
+    if unsafe { libc::getsockopt(fd, libc::SOL_LOCAL, libc::LOCAL_PEERPID, to, &mut len) } != 0 {
+        return None;
+    }
+    let mut name = [0u8; 256];
+    let n = unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
+    (n > 0).then(|| String::from_utf8_lossy(&name[..n as usize]).into_owned())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn listener(socket: &socket2::Socket) -> Option<String> {
+    use std::os::fd::AsRawFd;
+    let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+    let (fd, to) = (socket.as_raw_fd(), (&raw mut peer).cast());
+    let failed = unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, to, &mut len) } != 0;
+    (!failed).then(|| std::fs::read_to_string(format!("/proc/{}/comm", peer.pid)).ok())?
+}
+
+/// For a person's own command: the agent that `link` leads to now, not `link`. If the command forwards
+/// it, it can't come back here through `link` and ask itself forever.
+pub(crate) fn give_agent_itself(cmd: &mut std::process::Command, link: &Path) {
+    if inherited().is_some_and(|agent| agent == link) {
+        match link.canonicalize() {
+            Ok(agent) => cmd.env(VAR, agent),
+            Err(_) => cmd.env_remove(VAR),
+        };
+    }
 }
 
 /// The agent of the SSH login this process runs in. Not when that login came from this very machine:
 /// its agent can be the one core gives here, and then each would ask the other forever.
 pub(crate) fn forwarded_ssh_agent() -> Option<String> {
-    let from_here = std::env::var("SSH_CONNECTION").is_ok_and(|connection| came_from_here(&connection));
-    inherited().filter(|_| in_ssh_login() && !from_here)?.into_os_string().into_string().ok()
+    inherited().filter(|_| in_ssh_login() && !login_from_here())?.into_os_string().into_string().ok()
+}
+
+fn login_from_here() -> bool {
+    std::env::var("SSH_CONNECTION").is_ok_and(|connection| came_from_here(&connection))
 }
 
 /// `SSH_CONNECTION`: the client's address and port, then the server's.
@@ -83,6 +132,12 @@ impl SshAgents {
 
     /// Puts the link into the environment of a program about to start, while there is one.
     pub(crate) fn give(&self, env: &mut BTreeMap<String, String>) {
+        // The agent `forwarded_ssh_agent` refuses to register isn't for programs either.
+        let refused =
+            |agent: &String| login_from_here() && inherited().is_some_and(|own| own.as_os_str() == agent.as_str());
+        if env.get(VAR).is_some_and(refused) && agent_of_an_ssh_login() {
+            env.remove(VAR);
+        }
         let registered = self.lock();
         // Where others can write, a link there may be anyone's.
         if !self.private() || registered.is_empty() && !self.linked() {

@@ -143,6 +143,9 @@ It leads to your agent while you are connected. After a reconnect it works again
 With several connections, the newest one whose agent answers is used.
 When none is left, it leads to the agent core was started with on box, if there is one.
 
+Core on box doesn't pass your agent on to a third machine by itself. For that, run `apc machine login` for that machine in a terminal on box.
+v0.0.1 passed it on when your login had started core on box. [What else differs](Security#forwarded-ssh-agent).
+
 A program that started before any agent was forwarded keeps what it had. Start it again.
 A value given for one program wins: `apc exec --env SSH_AUTH_SOCK=...`, or `env` in the API.
 This works between Linux and macOS machines, not on a Windows destination.

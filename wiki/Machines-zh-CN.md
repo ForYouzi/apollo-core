@@ -142,6 +142,9 @@ Host box
 有多个连接时，使用最新且其代理能应答的那个。
 一个都不剩时，它通向 box 上 core 启动时自带的代理（如果有）。
 
+box 上的 core 不会自行把你的代理转发给第三台机器。需要时，请在 box 的终端里为那台机器运行 `apc machine login`。
+在 v0.0.1 中，如果 box 上的 core 由你的登录启动，它会转发。[其他差异](Security-zh-CN#转发的-ssh-代理)。
+
 在转发任何代理之前启动的程序会保留原有的值。请重新启动它。
 为单个程序给出的值优先：`apc exec --env SSH_AUTH_SOCK=...`，或 API 中的 `env`。
 这适用于 Linux 和 macOS 机器之间，不适用于 Windows 目标机器。

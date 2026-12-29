@@ -8,6 +8,8 @@ pub(crate) fn forwarded_ssh_agent() -> Option<String> {
     None
 }
 
+pub(crate) fn give_agent_itself(_cmd: &mut std::process::Command, _link: &std::path::Path) {}
+
 pub(crate) struct SshAgents;
 
 impl SshAgents {

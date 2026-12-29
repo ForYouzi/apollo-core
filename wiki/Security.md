@@ -100,8 +100,20 @@ Core accepts only a socket of its own account, with no other user's folder on th
 Programs reach it through a link beside core's socket, `<session>.sock.ssh-agent`.
 Core uses no agent when others can enter that folder.
 A login from the same machine brings no agent, since the two could then lead to each other.
-A core that an SSH login started doesn't forward that login's agent to other machines by itself: it ends with that login.
-It asks an agent only whether it answers, and closes that connection at once. It never sends it a request.
+It asks an agent only whether it answers and which program listens there, and closes that connection at once. It never sends it a request.
+
+Core can itself run where an SSH login brought an agent, and connect to further machines from there.
+With `ForwardAgent yes`, its own connections don't pass that agent on: it ends with the login, and programs there would be left with one that no longer works.
+Core knows such an agent by OpenSSH's `sshd` listening there. It doesn't know other SSH servers.
+Compared with v0.0.1:
+
+- Signing in to a machine still uses that agent.
+- `apc machine login` and `apc machine add` in a terminal still pass it on, and core's connections share that login.
+- An agent that isn't a login's is still passed on, also when an SSH login started core.
+- An agent named in the SSH config (`ForwardAgent /path/to/agent`) is passed on. v0.0.1 didn't when core was started from one of its own terminals.
+- When a login from the same machine started core, its programs no longer get that login's agent.
+- A `--via` command gets the agent that core's link leads to, not the link, so two machines can't lead to each other. Core changes nothing else about it: if it forwards the agent of a login, programs there can be left with one that no longer works.
+
 See [machines](Machines#use-your-ssh-keys-there).
 
 ## State and endpoints
