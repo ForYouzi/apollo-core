@@ -334,6 +334,11 @@ struct Copy<'a> {
 /// does no harm to the next.
 const BLOCK: usize = 4096;
 
+/// What is left of the copy's time, and `more` for what comes after it.
+fn time_left(spent: Duration, more: Duration) -> Duration {
+    (COPY + more).saturating_sub(spent)
+}
+
 fn worth_another(tries_for_nothing: u32, spent: Duration) -> bool {
     tries_for_nothing < TRIES && spent < COPY
 }
@@ -348,7 +353,8 @@ impl Copy<'_> {
             }
             again = true;
             let command = if in_place { restart_line(&self.session) } else { self.swap_line(sha, broke > 0) };
-            let out = self.there.talk(&command, &Arc::default(), 0, SWAP, &mut |heard| {
+            let limit = SWAP.min(time_left(self.started.elapsed(), SWAP));
+            let out = self.there.talk(&command, &Arc::default(), 0, limit, &mut |heard| {
                 if matches!(heard, Heard::Line(RESTARTING)) {
                     in_place = true;
                     (self.step)("restarting", None);
@@ -408,7 +414,7 @@ impl Copy<'_> {
         while have < all {
             show(have);
             let from = have / BLOCK * BLOCK;
-            let left = COPY.saturating_sub(self.started.elapsed());
+            let left = time_left(self.started.elapsed(), Duration::ZERO);
             let out = self.there.talk(&self.part_line(from), &self.bytes, from, left, &mut |heard| {
                 // ssh takes some ahead of the line: what arrives there counts too.
                 let bytes = match heard {
@@ -461,19 +467,26 @@ impl Copy<'_> {
         let command = format!(
             "sh -c 't=\"$HOME/.local/bin/{name}\"; [ -e \"$t\" ] || {{ echo 0; exit; }}; echo $(($(wc -c < \"$t\")))'"
         );
-        self.there.answer(&command).ok()?.parse().ok()
+        let limit = QUICK.min(time_left(self.started.elapsed(), Duration::ZERO));
+        let out = self.there.talk(&command, &Arc::default(), 0, limit, &mut |_| false).ok()?;
+        last_line(&out.stdout).parse().ok().filter(|_| out.status.success())
     }
 
     /// Writes what it reads into the file from byte `from` on, and prints the size it has, now
     /// and then and at the end. Parts of ours that nobody came back for go after a day.
     fn part_line(&self, from: usize) -> String {
         let (name, seek) = (&self.name, from / BLOCK);
+        // The names we give, and the numbers v0.0.1 gave.
+        let ours = format!(
+            "\\( -name \".apc.new.{}\" -o -name \".apc.new.[0-9]*\" ! -name \".apc.new.*[!0-9]*\" \\)",
+            "[0-9a-f]".repeat(32)
+        );
         format!(
             "sh -c 'd=\"$HOME/.local/bin\"; t=\"$d/{name}\"; mkdir -p \"$d\" || exit 1; umask 077; \
-             find \"$d/.\" ! -name . -prune -type f -name \".apc.new.*\" ! -name \".apc.new.*[!0-9a-f]*\" -mtime +0 \
-             -exec rm -f {{}} + 2> /dev/null; \
-             (while sleep 5 > /dev/null 2>&1; do echo $(($(wc -c < \"$t\"))); done) 2> /dev/null & w=$!; \
-             e=$(dd of=\"$t\" bs={BLOCK} seek={seek} conv=notrunc 2>&1); r=$?; kill $w; \
+             LC_ALL=C find \"$d/.\" ! -name . -prune -type f {ours} -mtime +0 -exec rm -f {{}} + 2> /dev/null; \
+             (trap \"kill \\$!; wait; exit\" TERM; while :; do sleep 5 > /dev/null & wait $!; \
+             echo $(($(wc -c < \"$t\"))) || exit; done) 2> /dev/null & w=$!; \
+             e=$(dd of=\"$t\" bs={BLOCK} seek={seek} conv=notrunc 2>&1); r=$?; kill $w; wait $w; \
              [ $r = 0 ] || {{ echo \"$e\" | head -n 1 >&2; exit 1; }}; echo $(($(wc -c < \"$t\")))'"
         )
     }
@@ -642,6 +655,9 @@ mod tests {
     #[test]
     fn a_copy_ends_after_five_tries_for_nothing_or_an_hour() {
         assert!(worth_another(4, Duration::from_secs(3599)));
+        // The swap has its own limit after it, but no new hour.
+        let second = Duration::from_secs(1);
+        assert_eq!((time_left(COPY - second, Duration::ZERO), time_left(COPY + second, SWAP)), (second, SWAP - second));
         assert!(!worth_another(5, Duration::ZERO) && !worth_another(0, Duration::from_secs(3600)));
     }
 
@@ -684,6 +700,8 @@ mod tests {
             (bin.join(".apc.new.1-backup"), 2),
             (bin.join(".apc.new.77"), 1), // ours, and nobody came back for it
             (bin.join(".apc.new.78"), 0),
+            (bin.join(".apc.new.0123456789abcdef0123456789abcdef"), 1),
+            (bin.join(".apc.new.cafe"), 2), // no name we give
         ] {
             std::fs::write(&theirs, "theirs").unwrap();
             std::fs::File::options().write(true).open(theirs).unwrap().set_modified(days(age)).unwrap();
@@ -719,7 +737,17 @@ mod tests {
         // In two parts, the first cut inside a block.
         assert_eq!(said(sh(&new.part_line(0), &program[..BLOCK + 10])), (Some(0), format!("{}\n", BLOCK + 10)));
         assert_eq!((bin.join(".apc.new.77").exists(), bin.join(".apc.new.78").exists()), (false, true));
-        std::fs::remove_file(bin.join(".apc.new.78")).unwrap();
+        assert!(!bin.join(".apc.new.0123456789abcdef0123456789abcdef").exists());
+        for theirs in [".apc.new.78", ".apc.new.cafe"] {
+            std::fs::remove_file(bin.join(theirs)).unwrap();
+        }
+        // Nothing it started is left.
+        for _ in 0..20 {
+            let shell = sh(&new.part_line(0), &program[..BLOCK + 10]);
+            let group = -(shell.id() as i32);
+            said(shell);
+            assert_eq!(unsafe { libc::kill(group, 0) }, -1);
+        }
         let mode = std::os::unix::fs::PermissionsExt::mode(&bin.join(".apc.new.1").metadata().unwrap().permissions());
         assert_eq!(mode & 0o777, 0o600);
         let all = (Some(0), format!("{}\n", program.len()));

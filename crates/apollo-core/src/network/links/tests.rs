@@ -746,17 +746,24 @@ async fn a_saved_pause_outlives_an_older_write_and_holds_nobody_up() {
     let start = std::time::Instant::now();
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(start.elapsed() < Duration::from_secs(1) && !pause.is_finished(), "others go on");
+    assert!(network.lock_view().local.paused.is_empty(), "nobody sees it before it is saved");
+    network.lock_view().local.hidden.insert(member); // somebody else's change meanwhile
     older.iter().for_each(|write| write.abort()); // what is on its way goes on
     drop(file);
     pause.await.unwrap().unwrap();
-    assert!(disk().contains(&member));
+    assert!(disk().contains(&member) && network.lock_view().local.paused.contains(&member));
+    let hidden = || super::super::store::load_network(&core.paths).unwrap().unwrap().hidden;
+    assert!(hidden().contains(&member), "nor is theirs lost");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(disk().contains(&member), "no older write comes after it");
 
     // One that can't be saved is none.
     std::fs::remove_file(core.paths.state.join("network.json")).unwrap();
-    assert!(task(false).await.unwrap().is_err());
-    assert!(network.lock_view().local.paused.contains(&member));
+    for calls in [[false, false], [true, false], [false, true]] {
+        let [one, two] = calls.map(&task);
+        assert!(one.await.unwrap().is_err() && two.await.unwrap().is_err());
+        assert!(network.lock_view().local.paused.contains(&member), "{calls:?}");
+    }
     network.endpoint.close().await;
     *core.network.lock().unwrap() = None;
     drop((network, core));

@@ -571,7 +571,10 @@ async fn forward_waiting(core: &Core, m: &Machine, method: &str, mut params: Val
         }
         let Some(local) = target.as_deref() else { return Err(first) };
         let left = deadline.saturating_duration_since(tokio::time::Instant::now()).as_secs_f64();
-        let wait = json!({"terminal": local, "timeout": left, "caller": caller, "children": params["children"]});
+        // All it asked, but for the time that is left.
+        let mut wait = if method == "terminal.wait" { params.clone() } else { json!({"caller": caller}) };
+        wait["terminal"] = local.into();
+        wait["timeout"] = left.into();
         let r = match forward_once(core, m, "terminal.wait", wait).await {
             Err(e) if line_lost(&e) => continue,
             other => other?,
