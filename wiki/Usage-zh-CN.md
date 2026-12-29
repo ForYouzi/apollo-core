@@ -122,3 +122,13 @@ apc report done
 ## 构建自己的客户端
 
 `apc schema` 会以带有 JSON Schema 的 OpenRPC 格式输出请求/响应 API。[API 文档](API-zh-CN)介绍了连接方式、终端数据流、事件和状态。使用 `apc connect` 可通过 stdin 和 stdout 传输协议，包括经由 SSH 传输。
+
+同一个 core 的客户端无需自己的服务器就能共享内容：
+
+- [文档](API-zh-CN#文档)存放需要保留的内容，例如布局。文档也可以只保存在内存中。
+- [主题](API-zh-CN#主题)告诉其他客户端此刻发生了什么。脚本也可以参与：
+
+```sh
+apc events --topic 'build.*'
+apc emit build.done '{"ok": true}'
+```

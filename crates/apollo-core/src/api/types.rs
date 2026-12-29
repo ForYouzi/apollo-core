@@ -241,7 +241,7 @@ pub struct StatusResult {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct DocGetParams {
-    /// Document name, using the terminal name rules.
+    /// Document name: 1-128 of a-z 0-9 - _ . starting with a letter or digit.
     pub name: String,
     /// Another machine; omitted for this core.
     pub on: Option<String>,
@@ -255,6 +255,55 @@ pub struct DocSetParams {
     /// Current version from doc.get; zero for a name never written.
     pub version: u64,
     pub on: Option<String>,
+    /// Keep it only in this core's memory, for its own clients: never on disk, gone when the core
+    /// stops or restarts. A name is either saved or ephemeral.
+    #[serde(default)]
+    pub ephemeral: bool,
+    /// Topics to send right after this document's own event, if it was written.
+    #[serde(default)]
+    pub emit: Vec<Emit>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct DocListParams {
+    /// Only names that start with this.
+    pub prefix: Option<String>,
+    /// Another machine; omitted for this core.
+    pub on: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct DocListResult {
+    pub docs: Vec<DocVersion>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct DocVersion {
+    pub name: String,
+    pub version: u64,
+    /// Only in this core's memory.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ephemeral: bool,
+}
+
+fn cli_json(s: &str) -> Result<serde_json::Value, String> {
+    serde_json::from_str(s).map_err(|e| format!("not JSON: {e}"))
+}
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+pub struct Emit {
+    /// What it is about, like `tui.focus`: 1-128 of a-z 0-9 - _ . starting with a letter or digit.
+    pub topic: String,
+    /// Any JSON, at most 64 KiB (default: null).
+    #[arg(value_name = "JSON", value_parser = cli_json, default_value = "null", hide_default_value = true, allow_negative_numbers = true)]
+    #[serde(default)]
+    pub data: serde_json::Value,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct EmitResult {
+    /// Its place among all events of this core.
+    pub seq: u64,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -690,6 +739,11 @@ pub struct SubscribeParams {
     #[arg(long = "doc", value_name = "NAME")]
     #[serde(default)]
     pub docs: Vec<String>,
+    /// Topics other clients send with `events.emit`, named like documents (repeatable).
+    /// Only named ones are heard.
+    #[arg(long = "topic", value_name = "NAME")]
+    #[serde(default)]
+    pub topics: Vec<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -700,6 +754,8 @@ pub struct SubscribeResult {
     /// Matching terminals here and on connected machines (`machine/t7`).
     #[schemars(with = "Vec<Public>")]
     pub terminals: Vec<serde_json::Value>,
+    /// This core's documents that `docs` names, without deleted ones.
+    pub docs: Vec<DocVersion>,
     /// Framed mode: the channel events arrive on (JSON lines, with credit).
     /// Plain mode: none; this connection now carries only notifications.
     pub channel: Option<u32>,

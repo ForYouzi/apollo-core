@@ -39,6 +39,7 @@ mod put;
 mod report;
 mod run;
 mod types;
+pub(crate) use doc::versions as doc_versions;
 use doc::*;
 use processes::*;
 use put::*;
@@ -206,11 +207,17 @@ methods! { Ctx<'_>;
         "Read an opaque JSON document and its version (zero when never written). Optional on selects another machine.",
         errors ["invalid_params", "machine_unknown", "unavailable", "needs_update", "denied"];
     "doc.set" => doc_set, DocSetParams => DocSetResult,
-        "Write an opaque JSON document (at most 1 MiB) if its version still matches. Null deletes the value but retains its version. Persists atomically and emits a doc event.",
+        "Write an opaque JSON document (at most 1 MiB) if its version still matches. Null deletes the value but retains its version. Persists atomically (`ephemeral`: only in memory, only for this core's own clients) and emits a doc event, then the topics in `emit`.",
         errors ["invalid_params", "conflict", "internal", "machine_unknown", "unavailable", "needs_update", "denied"];
+    "doc.list" => doc_list, DocListParams => DocListResult,
+        "Names and versions of documents, sorted, without deleted ones; optionally only those starting with `prefix`. Optional on selects another machine, which leaves its ephemeral ones out.",
+        errors ["machine_unknown", "unavailable", "needs_update", "denied"];
+    "events.emit" => events_emit, Emit => EmitResult,
+        "Tell this core's other clients something: a `topic` event to subscribers that named the topic. Nothing keeps it, and it never leaves this core: put what must not be lost in a document.",
+        errors ["invalid_params", "denied"];
     "events.subscribe" => events_subscribe, SubscribeParams => SubscribeResult,
-        "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, doc) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
-        errors ["not_found", "machine_unknown"];
+        "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, doc, and topic if named) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Naming only documents or topics gives empty terminal snapshots.",
+        errors ["not_found", "machine_unknown", "denied"];
     "machine.add" => machine_add, MachineAddParams => crate::machines::Machine,
         "Add another machine: dial it over ssh, check that apc answers there, and keep it under a name.",
         errors ["invalid_params", "name_taken", "already_added", "unreachable", "apc_missing", "incompatible", "denied"];
@@ -659,45 +666,6 @@ async fn terminal_interrupt(core: Ctx<'_>, p: InterruptParams) -> Result<Interru
     };
     core.flush_observed().await?;
     Ok(InterruptResult { outcome: outcome.into(), key })
-}
-
-async fn events_subscribe(core: Ctx<'_>, p: SubscribeParams) -> Result<SubscribeResult, RpcError> {
-    use crate::events::{Filter, Sink};
-    // A terminal on a machine is named as it is here; one here, by its id.
-    let address = |t: &str| match t.split_once('/').filter(|(m, _)| core.lock().machines.iter().any(|x| x.name == *m)) {
-        Some(_) => Ok(t.to_string()),
-        None => resolve(core, t).map(crate::terminals::address),
-    };
-    let terminal = p.terminal.as_deref().map(address).transpose()?;
-    let children_of = p.children_of.as_deref().map(address).transpose()?;
-    let filter = Filter { terminal, children_of, labels: labels(&p.labels), docs: p.docs, here_only: from_afar(core) };
-    let (sink, channel) = match (core.conn, core.plain) {
-        (Some(conn), _) => {
-            let channel = conn.new_channel();
-            conn.with(|out| out.open(channel));
-            (Sink::Framed { conn: conn.clone(), channel }, Some(channel))
-        }
-        (None, Some(slot)) => {
-            let (tx, rx) = tokio::sync::mpsc::channel(crate::events::PLAIN_QUEUE);
-            let behind = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            *slot.lock().unwrap_or_else(|p| p.into_inner()) =
-                Some(PlainSub { rx, behind: behind.clone(), filter: filter.clone() });
-            (Sink::Plain { tx, behind }, None)
-        }
-        (None, None) => return Err(RpcError::internal("no connection to deliver events on")),
-    };
-    let (seq, terminals) = {
-        let mut st = core.lock();
-        let terminals = core.matching(&st, &filter);
-        core.subscribe(&mut st, filter, sink);
-        (st.events.seq, terminals)
-    };
-    if let (Some(channel), Some(conn)) = (channel, core.conn)
-        && !conn.network
-    {
-        crate::server::heartbeat(core.core.clone(), conn.clone(), channel);
-    }
-    Ok(SubscribeResult { seq, terminals, channel })
 }
 
 /// A machine name that is free: valid, not another machine's, not this core's own.

@@ -19,6 +19,16 @@ pub fn check_name(name: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
+/// Document and topic names: clients put their own structure in them, so they may be longer.
+pub(crate) fn check_doc_name(name: &str) -> Result<(), RpcError> {
+    if !name.starts_with(|c: char| c.is_ascii_alphanumeric()) || !plain(name, 128) {
+        return Err(RpcError::invalid_params(format!(
+            "bad name {name:?}: use 1-128 of a-z 0-9 - _ . starting with a letter or digit"
+        )));
+    }
+    Ok(())
+}
+
 /// Something a machine calls itself (its hostname) as a valid name.
 pub fn clean_name(raw: &str) -> String {
     let lower: String = raw

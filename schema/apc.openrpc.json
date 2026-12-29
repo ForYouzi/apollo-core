@@ -115,6 +115,20 @@
         ],
         "type": "object"
       },
+      "DocListResult": {
+        "properties": {
+          "docs": {
+            "items": {
+              "$ref": "#/components/schemas/DocVersion"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "docs"
+        ],
+        "type": "object"
+      },
       "DocSetResult": {
         "properties": {
           "version": {
@@ -124,6 +138,27 @@
           }
         },
         "required": [
+          "version"
+        ],
+        "type": "object"
+      },
+      "DocVersion": {
+        "properties": {
+          "ephemeral": {
+            "description": "Only in this core's memory.",
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
           "version"
         ],
         "type": "object"
@@ -141,6 +176,36 @@
         "required": [
           "old",
           "new"
+        ],
+        "type": "object"
+      },
+      "Emit": {
+        "properties": {
+          "data": {
+            "default": null,
+            "description": "Any JSON, at most 64 KiB (default: null)."
+          },
+          "topic": {
+            "description": "What it is about, like `tui.focus`: 1-128 of a-z 0-9 - _ . starting with a letter or digit.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "topic"
+        ],
+        "type": "object"
+      },
+      "EmitResult": {
+        "properties": {
+          "seq": {
+            "description": "Its place among all events of this core.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq"
         ],
         "type": "object"
       },
@@ -1951,6 +2016,13 @@
               "null"
             ]
           },
+          "docs": {
+            "description": "This core's documents that `docs` names, without deleted ones.",
+            "items": {
+              "$ref": "#/components/schemas/DocVersion"
+            },
+            "type": "array"
+          },
           "seq": {
             "description": "Events after this sequence follow. After a `missed` snapshot, ignore\nevents whose seq is not above the snapshot's.",
             "format": "uint64",
@@ -1967,7 +2039,8 @@
         },
         "required": [
           "seq",
-          "terminals"
+          "terminals",
+          "docs"
         ],
         "type": "object"
       },
@@ -5791,11 +5864,11 @@
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "Document name, using the terminal name rules.",
+          "description": "Document name: 1-128 of a-z 0-9 - _ . starting with a letter or digit.",
           "name": "name",
           "required": true,
           "schema": {
-            "description": "Document name, using the terminal name rules.",
+            "description": "Document name: 1-128 of a-z 0-9 - _ . starting with a letter or digit.",
             "type": "string"
           }
         },
@@ -5820,7 +5893,7 @@
       }
     },
     {
-      "description": "Write an opaque JSON document (at most 1 MiB) if its version still matches. Null deletes the value but retains its version. Persists atomically and emits a doc event.",
+      "description": "Write an opaque JSON document (at most 1 MiB) if its version still matches. Null deletes the value but retains its version. Persists atomically (`ephemeral`: only in memory, only for this core's own clients) and emits a doc event, then the topics in `emit`.",
       "errors": [
         {
           "code": -32602,
@@ -5876,6 +5949,29 @@
       "paramStructure": "by-name",
       "params": [
         {
+          "description": "Topics to send right after this document's own event, if it was written.",
+          "name": "emit",
+          "required": false,
+          "schema": {
+            "default": [],
+            "description": "Topics to send right after this document's own event, if it was written.",
+            "items": {
+              "$ref": "#/components/schemas/Emit"
+            },
+            "type": "array"
+          }
+        },
+        {
+          "description": "Keep it only in this core's memory, for its own clients: never on disk, gone when the core\nstops or restarts. A name is either saved or ephemeral.",
+          "name": "ephemeral",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Keep it only in this core's memory, for its own clients: never on disk, gone when the core\nstops or restarts. A name is either saved or ephemeral.",
+            "type": "boolean"
+          }
+        },
+        {
           "name": "name",
           "required": true,
           "schema": {
@@ -5920,7 +6016,121 @@
       }
     },
     {
-      "description": "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, doc) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
+      "description": "Names and versions of documents, sorted, without deleted ones; optionally only those starting with `prefix`. Optional on selects another machine, which leaves its ephemeral ones out.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "doc.list",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Another machine; omitted for this core.",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Another machine; omitted for this core.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Only names that start with this.",
+          "name": "prefix",
+          "required": false,
+          "schema": {
+            "description": "Only names that start with this.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/DocListResult"
+        }
+      }
+    },
+    {
+      "description": "Tell this core's other clients something: a `topic` event to subscribers that named the topic. Nothing keeps it, and it never leaves this core: put what must not be lost in a document.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "events.emit",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Any JSON, at most 64 KiB (default: null).",
+          "name": "data",
+          "required": false,
+          "schema": {
+            "default": null,
+            "description": "Any JSON, at most 64 KiB (default: null)."
+          }
+        },
+        {
+          "description": "What it is about, like `tui.focus`: 1-128 of a-z 0-9 - _ . starting with a letter or digit.",
+          "name": "topic",
+          "required": true,
+          "schema": {
+            "description": "What it is about, like `tui.focus`: 1-128 of a-z 0-9 - _ . starting with a letter or digit.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/EmitResult"
+        }
+      }
+    },
+    {
+      "description": "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, doc, and topic if named) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Naming only documents or topics gives empty terminal snapshots.",
       "errors": [
         {
           "code": -32000,
@@ -5935,6 +6145,13 @@
             "kind": "machine_unknown"
           },
           "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "events.subscribe",
@@ -5988,6 +6205,19 @@
               "string",
               "null"
             ]
+          }
+        },
+        {
+          "description": "Topics other clients send with `events.emit`, named like documents (repeatable).\nOnly named ones are heard.",
+          "name": "topics",
+          "required": false,
+          "schema": {
+            "default": [],
+            "description": "Topics other clients send with `events.emit`, named like documents (repeatable).\nOnly named ones are heard.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         }
       ],

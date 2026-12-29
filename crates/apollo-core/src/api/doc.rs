@@ -1,19 +1,51 @@
+//! What clients share: documents, topics, and the events that carry both.
+
 use super::*;
 use crate::paths::write_atomic;
+use crate::runtime::State;
+
+/// A topic or an ephemeral document is only for this core's own clients.
+fn own_clients_only(what: &str) -> RpcError {
+    RpcError::new("denied", format!("{what} only for this core's own clients"), "ask on the machine itself")
+}
 
 pub(super) async fn doc_get(core: Ctx<'_>, p: DocGetParams) -> Result<DocGetResult, RpcError> {
-    crate::addr::check_name(&p.name)?;
-    Ok(core.lock().docs.get(&p.name).cloned().unwrap_or_default())
+    crate::addr::check_doc_name(&p.name)?;
+    let st = core.lock();
+    if let Some(doc) = st.ephemeral_docs.get(&p.name) {
+        return if from_afar(core) { Err(own_clients_only("this document is")) } else { Ok(doc.clone()) };
+    }
+    Ok(st.docs.get(&p.name).cloned().unwrap_or_default())
 }
 
 pub(super) async fn doc_set(core: Ctx<'_>, p: DocSetParams) -> Result<DocSetResult, RpcError> {
-    crate::addr::check_name(&p.name)?;
-    if serde_json::to_vec(&p.value).map_err(|e| RpcError::invalid_params(e.to_string()))?.len() > 1024 * 1024 {
+    crate::addr::check_doc_name(&p.name)?;
+    if json_len(&p.value)? > 1024 * 1024 {
         return Err(RpcError::invalid_params("document exceeds 1 MiB of JSON"));
     }
-    let mut st = core.lock();
+    p.emit.iter().try_for_each(check_topic)?;
+    let mut guard = core.lock();
+    let st = &mut *guard;
+    let in_memory = st.ephemeral_docs.contains_key(&p.name);
+    if from_afar(core) {
+        if p.ephemeral || in_memory {
+            return Err(own_clients_only("ephemeral documents are"));
+        }
+        if !p.emit.is_empty() {
+            return Err(own_clients_only("topics are"));
+        }
+    }
     let name = p.name;
-    let current = st.docs.get(&name).map_or(0, |d| d.version);
+    if p.ephemeral != in_memory && (in_memory || st.docs.contains_key(&name)) {
+        let is = if in_memory { "ephemeral" } else { "saved" };
+        return Err(RpcError::new(
+            "conflict",
+            format!("document {name:?} is {is}, and stays so"),
+            "write it as it is, or use another name",
+        ));
+    }
+    let docs = if p.ephemeral { &mut st.ephemeral_docs } else { &mut st.docs };
+    let current = docs.get(&name).map_or(0, |d| d.version);
     if p.version != current {
         return Err(RpcError::new(
             "conflict",
@@ -22,19 +54,105 @@ pub(super) async fn doc_set(core: Ctx<'_>, p: DocSetParams) -> Result<DocSetResu
         ));
     }
     let version = current.checked_add(1).ok_or_else(|| RpcError::internal("document version exhausted"))?;
-    let previous = st.docs.insert(name.clone(), DocGetResult { value: p.value, version });
-    let bytes = serde_json::to_vec(&st.docs).expect("documents serialize");
-    if let Err(e) = write_atomic(&core.paths.state.join("docs.json"), &bytes) {
-        match previous {
-            Some(doc) => {
-                st.docs.insert(name, doc);
+    let previous = docs.insert(name.clone(), DocGetResult { value: p.value, version });
+    if !p.ephemeral {
+        let bytes = serde_json::to_vec(docs).expect("documents serialize");
+        if let Err(e) = write_atomic(&core.paths.state.join("docs.json"), &bytes) {
+            match previous {
+                Some(doc) => {
+                    docs.insert(name, doc);
+                }
+                None => {
+                    docs.remove(&name);
+                }
             }
-            None => {
-                st.docs.remove(&name);
-            }
+            return Err(RpcError::internal(format!("cannot save document: {e}")));
         }
-        return Err(RpcError::internal(format!("cannot save document: {e}")));
     }
-    core.doc_event(&mut st, &name, json!({"name": name, "version": version}), None);
+    core.doc_event(st, &name, json!({"name": name, "version": version}), None);
+    for Emit { topic, data } in &p.emit {
+        core.topic_event(st, topic, data);
+    }
     Ok(DocSetResult { version })
+}
+
+pub(super) async fn doc_list(core: Ctx<'_>, p: DocListParams) -> Result<DocListResult, RpcError> {
+    let prefix = p.prefix.unwrap_or_default();
+    Ok(DocListResult { docs: versions(&core.lock(), from_afar(core), |name| name.starts_with(&prefix)) })
+}
+
+/// Documents by name, without deleted ones; `afar` sees no ephemeral ones.
+pub(crate) fn versions(st: &State, afar: bool, want: impl Fn(&str) -> bool) -> Vec<DocVersion> {
+    let saved = st.docs.iter().map(|doc| (doc, false));
+    let in_memory = st.ephemeral_docs.iter().filter(|_| !afar).map(|doc| (doc, true));
+    let mut docs: Vec<DocVersion> = saved
+        .chain(in_memory)
+        .filter(|((name, doc), _)| !doc.value.is_null() && want(name))
+        .map(|((name, doc), ephemeral)| DocVersion { name: name.clone(), version: doc.version, ephemeral })
+        .collect();
+    docs.sort_by(|a, b| a.name.cmp(&b.name));
+    docs
+}
+
+fn json_len(value: &serde_json::Value) -> Result<usize, RpcError> {
+    Ok(serde_json::to_vec(value).map_err(|e| RpcError::invalid_params(e.to_string()))?.len())
+}
+
+fn check_topic(p: &Emit) -> Result<(), RpcError> {
+    crate::addr::check_doc_name(&p.topic)?;
+    match json_len(&p.data)? > 64 * 1024 {
+        true => Err(RpcError::invalid_params("a topic's data exceeds 64 KiB of JSON")),
+        false => Ok(()),
+    }
+}
+
+pub(super) async fn events_emit(core: Ctx<'_>, p: Emit) -> Result<EmitResult, RpcError> {
+    if from_afar(core) {
+        return Err(own_clients_only("topics are"));
+    }
+    check_topic(&p)?;
+    Ok(EmitResult { seq: core.topic_event(&mut core.lock(), &p.topic, &p.data) })
+}
+
+pub(super) async fn events_subscribe(core: Ctx<'_>, p: SubscribeParams) -> Result<SubscribeResult, RpcError> {
+    use crate::events::{Filter, Sink};
+    let here_only = from_afar(core);
+    if here_only && !p.topics.is_empty() {
+        return Err(own_clients_only("topics are"));
+    }
+    // A terminal on a machine is named as it is here; one here, by its id.
+    let address = |t: &str| match t.split_once('/').filter(|(m, _)| core.lock().machines.iter().any(|x| x.name == *m)) {
+        Some(_) => Ok(t.to_string()),
+        None => resolve(core, t).map(crate::terminals::address),
+    };
+    let terminal = p.terminal.as_deref().map(address).transpose()?;
+    let children_of = p.children_of.as_deref().map(address).transpose()?;
+    let filter = Filter { terminal, children_of, labels: labels(&p.labels), docs: p.docs, topics: p.topics, here_only };
+    let (sink, channel) = match (core.conn, core.plain) {
+        (Some(conn), _) => {
+            let channel = conn.new_channel();
+            conn.with(|out| out.open(channel));
+            (Sink::Framed { conn: conn.clone(), channel }, Some(channel))
+        }
+        (None, Some(slot)) => {
+            let (tx, rx) = tokio::sync::mpsc::channel(crate::events::PLAIN_QUEUE);
+            let behind = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            *slot.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some(PlainSub { rx, behind: behind.clone(), filter: filter.clone() });
+            (Sink::Plain { tx, behind }, None)
+        }
+        (None, None) => return Err(RpcError::internal("no connection to deliver events on")),
+    };
+    let (seq, terminals, docs) = {
+        let mut st = core.lock();
+        let (terminals, docs) = (core.matching(&st, &filter), core.named_docs(&st, &filter));
+        core.subscribe(&mut st, filter, sink);
+        (st.events.seq, terminals, docs)
+    };
+    if let (Some(channel), Some(conn)) = (channel, core.conn)
+        && !conn.network
+    {
+        crate::server::heartbeat(core.core.clone(), conn.clone(), channel);
+    }
+    Ok(SubscribeResult { seq, terminals, docs, channel })
 }

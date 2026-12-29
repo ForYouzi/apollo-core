@@ -30,9 +30,19 @@ pub struct Filter {
     /// (`piher.cmd.t7`, `piher.*`). Empty hears every document event, as it always
     /// has, but only while no terminal is selected: a document concerns no terminal.
     pub docs: Vec<String>,
+    /// Topics it asked for, by the same rule. Nobody hears a topic unasked.
+    pub topics: Vec<String>,
     /// A core that dialed in: only what is here. What it hears from us it
     /// passes on, so two machines that added each other would echo forever.
     pub here_only: bool,
+}
+
+/// Whether `name` is one of `patterns`: a name, or a prefix ending in `*`.
+fn named(patterns: &[String], name: &str) -> bool {
+    patterns.iter().any(|pattern| match pattern.strip_suffix('*') {
+        Some(prefix) => name.starts_with(prefix),
+        None => name == pattern,
+    })
 }
 
 impl Filter {
@@ -51,31 +61,30 @@ impl Filter {
     /// Whether this subscriber hears the document event for `name`: the names it
     /// asked for, or every one when it asked for none and selected no terminal.
     fn wants_doc(&self, name: &str) -> bool {
-        if self.docs.is_empty() {
-            return self.all_terminals();
-        }
-        self.docs.iter().any(|pattern| match pattern.strip_suffix('*') {
-            Some(prefix) => name.starts_with(prefix),
-            None => name == pattern,
-        })
+        if self.docs.is_empty() { self.everything() } else { named(&self.docs, name) }
+    }
+
+    /// Nothing named and nothing selected.
+    fn everything(&self) -> bool {
+        self.all_terminals() && self.docs.is_empty() && self.topics.is_empty()
     }
 
     /// Whether a lost document stream concerns it: a document reader (it named
     /// names) or a subscriber that hears everything.
     fn wants_documents(&self) -> bool {
-        !self.docs.is_empty() || self.all_terminals()
+        !self.docs.is_empty() || self.everything()
     }
 
     /// Whether it wants terminal facts at all. Naming anything narrows, as it does
-    /// in every other dimension of this filter, so naming documents and no terminal
-    /// asks for documents alone; naming both asks for both.
+    /// in every other dimension of this filter, so naming documents or topics and no
+    /// terminal asks for those alone; naming both asks for both.
     fn wants_terminals(&self) -> bool {
-        self.docs.is_empty() || !self.all_terminals()
+        self.everything() || !self.all_terminals()
     }
 }
 
 /// What a delivered event is about, which is what a subscriber's filter is read
-/// against: a terminal (with the record it had, when it changed) or a document.
+/// against: a terminal (with the record it had, when it changed), a document or a topic.
 pub(crate) enum Target<'a> {
     Terminal {
         record: &'a Value,
@@ -84,7 +93,11 @@ pub(crate) enum Target<'a> {
     /// A document fact concerns a name, not a terminal: `record` is `Null`.
     Doc {
         name: &'a str,
+        /// Only for this core's own clients: an ephemeral document.
+        own: bool,
     },
+    /// Something a client told the others that asked for it.
+    Topic(&'a str),
 }
 
 fn record(t: &Terminal) -> Value {
@@ -134,7 +147,12 @@ impl Core {
 
     /// Every terminal the filter matches, with the sequence it is current at.
     pub fn snapshot(&self, st: &State, filter: &Filter) -> Value {
-        json!({"seq": st.events.seq, "terminals": self.matching(st, filter)})
+        json!({"seq": st.events.seq, "terminals": self.matching(st, filter), "docs": self.named_docs(st, filter)})
+    }
+
+    /// The documents here that the filter names, so a subscriber sees which changed while it was away.
+    pub fn named_docs(&self, st: &State, filter: &Filter) -> Vec<crate::api::DocVersion> {
+        crate::api::doc_versions(st, filter.here_only, |name| named(&filter.docs, name))
     }
 
     pub fn subscribe(&self, st: &mut State, filter: Filter, sink: Sink) {
@@ -189,7 +207,15 @@ impl Core {
         if let Some(machine) = machine {
             params["machine"] = machine.into();
         }
-        self.deliver_event(st, params, Target::Doc { name });
+        let own = machine.is_none() && st.ephemeral_docs.contains_key(name);
+        self.deliver_event(st, params, Target::Doc { name, own });
+    }
+
+    /// A topic is for this core's own clients that asked for it. Nothing keeps it. Returns its `seq`.
+    pub fn topic_event(&self, st: &mut State, topic: &str, data: &Value) -> u64 {
+        let params = json!({"type": "topic", "data": {"topic": topic, "data": data}});
+        self.deliver_event(st, params, Target::Topic(topic));
+        st.events.seq
     }
 
     fn deliver_event(&self, st: &mut State, mut params: Value, target: Target<'_>) {
@@ -207,7 +233,10 @@ impl Core {
                     sub.filter.wants_terminals() && was.is_some_and(|w| sub.filter.matches(w)),
                     (was.is_some() && sub.filter.wants_terminals() && sub.filter.matches(record)).then_some(record),
                 ),
-                Target::Doc { name } => (sub.filter.wants_doc(name), false, None),
+                Target::Doc { name, own } => {
+                    (sub.filter.wants_doc(name) && !(own && sub.filter.here_only), false, None)
+                }
+                Target::Topic(name) => (named(&sub.filter.topics, name) && !sub.filter.here_only, false, None),
             };
             if !now && !before {
                 return true;
@@ -341,6 +370,15 @@ mod tests {
         assert!(!terminals_only.wants_doc("app"), "it named no document");
         let everything = filter(&[], None);
         assert!(everything.wants_terminals() && everything.wants_doc("app"));
+    }
+
+    #[test]
+    fn naming_topics_narrows_like_naming_documents() {
+        let topics = |docs, terminal| Filter { topics: vec!["tui.*".into()], ..filter(docs, terminal) };
+        let alone = topics(&[], None);
+        assert!(!alone.wants_terminals() && !alone.wants_doc("app") && !alone.wants_documents());
+        assert!(topics(&["app"], None).wants_doc("app"));
+        assert!(topics(&[], Some("t7")).wants_terminals());
     }
 
     #[test]

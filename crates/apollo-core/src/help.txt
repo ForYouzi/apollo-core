@@ -42,7 +42,8 @@ No terminal
 
 More
   templates                   list templates
-  events                      follow changes live
+  events                      follow changes live (--topic 'tui.*': what clients send)
+  emit <topic> [json]         send a topic to clients of this core that follow it
   server start|stop|status|restart
                               stop parks kept terminals; next start resumes them or opens shells
   update [--version X|--from <file>]   latest release, at least X, or a build

@@ -74,12 +74,12 @@ API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API�
 
 ## 事件
 
-`events.subscribe` 返回一份快照（`seq` 及匹配的终端），并在帧模式下返回一个通道；在纯文本模式下，该连接随后仅承载通知。通知是不带 id 的 JSON-RPC 消息：
+`events.subscribe` 返回一份快照（`seq`、匹配的终端，以及 `docs`：订阅时指定的[文档](#文档)的版本号），并在帧模式下返回一个通道；在纯文本模式下，该连接随后仅承载通知。通知是不带 id 的 JSON-RPC 消息：
 
 ```
 {"jsonrpc":"2.0","method":"event","params":{"seq":42,"type":"status","terminal":"t7","data":{...}}}
 {"jsonrpc":"2.0","method":"heartbeat","params":{"seq":42}}
-{"jsonrpc":"2.0","method":"missed","params":{"seq":57,"terminals":[...]}}
+{"jsonrpc":"2.0","method":"missed","params":{"seq":57,"terminals":[...],"docs":[{"name":"app","version":4}]}}
 ```
 
 每种事件的 `data` 以及如何将其应用到快照：
@@ -143,7 +143,16 @@ API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API�
 
 `doc.get {name, on?}` 读取不透明的 JSON 及其版本号。未写入过的名称会返回 `{value: null, version: 0}`。`doc.set {name, value, version, on?}` 仅在版本号匹配时写入，并返回新版本号。过期的写入会以 `conflict` 类型失败，并在消息中附带当前版本号；重试前请重新读取。写入 null 会删除值但保留版本号，使旧的写入方无法在无人察觉的情况下重新创建它。
 
-名称遵循终端命名规则。每个值的序列化 JSON 上限为 1 MiB。文档会以原子方式持久化在 core 状态中的 `docs.json` 里，在重启与交接后保留，并在清空该状态时消失。core 从不解释其内容。损坏的文档文件会触发警告并被重命名为 `docs.json.bad`；core 会以空文档启动，而不会导致终端不可用。这些方法仅通过 API 提供，没有 CLI 子命令。
+`doc.list {prefix?, on?}` 返回 `{docs: [{name, version}]}`：名称以 `prefix` 开头的文档，按名称排序，不含已删除的文档。
+
+名称为 1 到 128 个 `a-z 0-9 - _ .` 字符，以字母或数字开头。每个值的序列化 JSON 上限为 1 MiB。文档会以原子方式持久化在 core 状态中的 `docs.json` 里，在重启与交接后保留，并在清空该状态时消失。core 从不解释其内容。损坏的文档文件会触发警告并被重命名为 `docs.json.bad`；core 会以空文档启动，而不会导致终端不可用。这些方法仅通过 API 提供，没有 CLI 子命令。
+
+`doc.set` 带 `ephemeral: true` 时，文档只保存在 core 的内存中，用于不得写入磁盘的内容，例如访问令牌。
+
+- 它绝不会出现在 `docs.json` 中。core 停止或重启后它就会消失，版本号重新从 0 开始。
+- 只有本 core 自己的客户端可以使用它。其他机器读取或写入时会得到 `denied`，在 `doc.list` 中看不到它，也收不到关于它的事件。
+- `doc.list` 和快照中的 `docs` 会将其标记为 `ephemeral: true`。
+- 一个名称要么是已保存的，要么是临时的，即使其值已被删除也是如此。以另一种方式写入会返回 `conflict`。
 
 未过滤的事件订阅者会收到如下形式的变更：
 
@@ -153,7 +162,25 @@ API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API�
 
 doc 事件上没有 `terminal` 字段。来自已添加机器的变更会在同一事件流中到达，并带有 `machine: "rohan"`（本 core 对该机器的命名）。终端、父级与标签过滤器会排除 doc 事件。订阅也可以指定所需的文档——`docs: ["name", "prefix*"]`，其中以 `*` 结尾的名称表示前缀——并接收对应变更；与其他维度一样，指定名称会缩小范围。仅指定文档时，初始快照和每次 `missed` 快照中的终端列表均为空。同时指定文档与终端过滤器时，会同时接收两类事件。该事件不携带值；请调用 `doc.get` 读取，读取其他机器上的文档时需使用 `on`。
 
-先订阅，再读取。订阅、重连、收到 `missed` 通知或远端机器重连后，都应读取文档：快照只包含终端而不包含文档，断连期间的变更也不会重放。远端流的 `missed`，以及每次成功建立其事件订阅（包括首次连接），都会使用本地序号在本地以 `missed` 的形式上报给未过滤的订阅者和文档订阅者。收到后请重新获取所有关注机器上的文档。
+先订阅，再读取。订阅、重连、收到 `missed` 通知或远端机器重连后，都应读取文档：断连期间的变更不会重放。`events.subscribe` 的回复和每个 `missed` 都带有 `docs: [{name, version}]`，列出订阅者指定的本机文档，因此只需读取有变更的文档。指定了但不在列表中的文档已被删除或从未写入。其他机器上的文档不在其中。远端流的 `missed`，以及每次成功建立其事件订阅（包括首次连接），都会使用本地序号在本地以 `missed` 的形式上报给未过滤的订阅者和文档订阅者。收到后请重新获取所有关注机器上的文档。
+
+## 主题
+
+主题是一个客户端此刻告诉其他客户端的事情，例如“此窗格获得了焦点”。`events.emit {topic, data?}` 发送主题并返回 `{seq}`，即它在所有事件中的位置：
+
+```
+{"jsonrpc":"2.0","method":"event","params":{"seq":44,"type":"topic","data":{"topic":"tui.focus","data":{"pane":3}}}}
+```
+
+- 只有指定了它的订阅者才会收到：在 `events.subscribe` 中使用 `topics: ["tui.focus", "tui.*"]`，`*` 的规则与 `docs` 相同。接收其他所有事件的订阅者不会收到主题。
+- 指定主题会缩小范围，与指定文档相同：仅指定主题时，不会收到终端和文档。
+- 主题名称遵循文档名称的规则。`data` 为任意 JSON，最大 64 KiB。
+- 不会保存任何内容。落后的订阅者会收到 `missed`，丢失的主题不会补发。不能丢失的内容应放在文档中。
+- 主题只在本 core 自己的客户端之间传递，不会传给其他机器。其他机器发送或订阅主题时会得到 `denied`。
+
+`doc.set` 接受 `emit: [{topic, data}]`。这些主题紧跟在文档自身的事件之后，且仅在写入成功时发送。因此不会有人在新布局之前看到“标签页已移动”。
+
+在 shell 中：`apc emit tui.focus '{"pane":3}'` 和 `apc events --topic 'tui.*'`。
 
 ## 状态
 

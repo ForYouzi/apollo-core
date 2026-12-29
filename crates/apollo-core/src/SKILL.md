@@ -123,6 +123,12 @@ to port 80 on box's loopback (IPv4 first, then IPv6). A single port uses
 the same number on both ends. It runs until Ctrl-C or the network line ends.
 Both commands require updated Cores on both ends and do not use SSH.
 
+## Tell apps something
+
+`apc emit <topic> [json]` sends an event to the apps and scripts that follow the
+topic (`apc events --topic 'build.*'`), on this machine only. Nobody else hears
+it, and it is not kept. To talk to an agent, use `apc send`.
+
 ## Clean up and stay safe
 
 - Kill and remove only terminals you started, once you have their results.

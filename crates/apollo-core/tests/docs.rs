@@ -2,8 +2,10 @@
 
 mod common;
 
+use apollo_core::wire;
 use common::*;
-use serde_json::json;
+use serde_json::{Value, json};
+use std::io::{Read, Write};
 
 #[test]
 fn a_subscription_can_ask_for_documents_by_name() {
@@ -113,8 +115,18 @@ fn documents_reject_invalid_names_and_oversized_values() {
     let s = Session::new();
     s.json(&["server", "status"]);
     let mut c = s.connect();
-    for name in ["", "bad/name", "t1"] {
-        assert_eq!(c.call(1, "doc.get", json!({"name": name}))["error"]["data"]["kind"], "invalid_params");
+    for name in ["", "bad/name", "-x", ".x", "Up", &"a".repeat(129)] {
+        assert_eq!(c.call(1, "doc.get", json!({"name": name}))["error"]["data"]["kind"], "invalid_params", "{name}");
+        let emit = json!({"topic": name, "data": 1});
+        assert_eq!(c.call(1, "events.emit", emit)["error"]["data"]["kind"], "invalid_params", "{name}");
+    }
+    // Longer than a terminal's name, and an address is nothing special here.
+    for name in ["a".repeat(128), "t1".into()] {
+        assert_eq!(
+            c.call(1, "doc.set", json!({"name": name, "value": 1, "version": 0}))["result"]["version"],
+            1,
+            "{name}"
+        );
     }
     let result = c.call(2, "doc.set", json!({"name": "app", "value": "x".repeat(1024 * 1024), "version": 0}));
     assert_eq!(result["error"]["data"]["kind"], "invalid_params");
@@ -177,4 +189,254 @@ fn documents_work_through_another_core_without_rewriting_json() {
     assert_eq!(event["params"]["data"], json!({"name": "app", "version": 1}));
     assert_eq!(event["params"]["machine"], "desktop");
     assert_eq!(c.call(3, "doc.get", json!({"name": "app"}))["result"]["version"], 0);
+}
+
+/// Another core that dialed in: what it may ask is what any other machine may.
+struct Afar(Conn);
+
+impl Afar {
+    fn dial(s: &Session) -> Afar {
+        let mut conn = s.connect();
+        let core = json!({"id": "f".repeat(32), "name": "elsewhere"});
+        let hello = conn.call(1, "hello", json!({"framed": true, "core": core}));
+        assert_eq!(hello["result"]["framed"], true, "{hello}");
+        Afar(conn)
+    }
+
+    fn frame(&mut self) -> (u32, Vec<u8>) {
+        let mut header = [0; wire::HEADER];
+        self.0.reader.read_exact(&mut header).unwrap();
+        let (channel, _, len) = wire::decode_header(&header).unwrap();
+        let mut payload = vec![0; len];
+        self.0.reader.read_exact(&mut payload).unwrap();
+        (channel, payload)
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        let request = json!({"jsonrpc": "2.0", "id": 2, "method": method, "params": params}).to_string();
+        self.0.writer.write_all(&wire::encode(0, wire::DATA, request.as_bytes())).unwrap();
+        loop {
+            if let (0, payload) = self.frame() {
+                return serde_json::from_slice(&payload).unwrap();
+            }
+        }
+    }
+}
+
+fn kind(reply: &Value) -> &str {
+    reply["error"]["data"]["kind"].as_str().unwrap_or("none")
+}
+
+#[test]
+fn a_topic_reaches_only_those_who_asked_for_it() {
+    let s = Session::new();
+    run(&s, &["sleep", "100"]);
+    let mut c = s.connect();
+    let mut asked = s.connect();
+    let snapshot = asked.call(1, "events.subscribe", json!({"topics": ["tui.*"]}));
+    assert_eq!(snapshot["result"]["terminals"], json!([]), "topics alone bring no terminals");
+    let mut all = s.connect();
+    all.call(1, "events.subscribe", json!({}));
+    let mut docs = s.connect();
+    docs.call(1, "events.subscribe", json!({"docs": ["*"]}));
+
+    c.call(1, "events.emit", json!({"topic": "app.other", "data": 0}));
+    let data = json!({"pane": 3, "terminal": "t1"});
+    let sent = c.call(2, "events.emit", json!({"topic": "tui.focus", "data": data}));
+    c.call(3, "doc.set", json!({"name": "app", "value": 1, "version": 0}));
+    c.call(4, "events.emit", json!({"topic": "tui.end", "data": null}));
+
+    let is_event = |m: &Value| m["method"] == "event";
+    let first = next_event(&mut asked, is_event);
+    assert_eq!(
+        first["params"],
+        json!({"seq": sent["result"]["seq"], "type": "topic", "data": {"topic": "tui.focus", "data": data}})
+    );
+    assert_eq!(next_event(&mut asked, is_event)["params"]["data"]["topic"], "tui.end", "and no document");
+    for other in [&mut all, &mut docs] {
+        assert_eq!(
+            next_event(other, |m| m["params"]["type"] == "doc" || m["params"]["type"] == "topic")["params"]["type"],
+            "doc"
+        );
+    }
+    let big = c.call(5, "events.emit", json!({"topic": "tui.big", "data": "x".repeat(64 * 1024)}));
+    assert_eq!(kind(&big), "invalid_params");
+}
+
+#[test]
+fn topics_and_documents_arrive_in_the_order_they_were_sent() {
+    let s = Session::new();
+    s.json(&["server", "status"]);
+    let mut c = s.connect();
+    let mut events = s.connect();
+    events.call(1, "events.subscribe", json!({"docs": ["layout"], "topics": ["n"]}));
+    c.call(1, "doc.set", json!({"name": "layout", "value": 1, "version": 0}));
+    for n in 0..50 {
+        c.call(2, "events.emit", json!({"topic": "n", "data": n}));
+    }
+    let emit = json!([{"topic": "n", "data": 50}, {"topic": "n", "data": 51}]);
+    let stale =
+        c.call(3, "doc.set", json!({"name": "layout", "value": 0, "version": 0, "emit": [{"topic": "n", "data": -1}]}));
+    assert_eq!(kind(&stale), "conflict");
+    let bad =
+        c.call(4, "doc.set", json!({"name": "layout", "value": 0, "version": 1, "emit": [{"topic": "No", "data": 1}]}));
+    assert_eq!(kind(&bad), "invalid_params");
+    assert_eq!(
+        c.call(5, "doc.set", json!({"name": "layout", "value": 2, "version": 1, "emit": emit}))["result"]["version"],
+        2
+    );
+    let mut seen = Vec::new();
+    let mut last = 0;
+    while seen.len() < 54 {
+        let p = next_event(&mut events, |m| m["method"] == "event")["params"].clone();
+        assert!(p["seq"].as_u64().unwrap() > last);
+        last = p["seq"].as_u64().unwrap();
+        seen.push(if p["type"] == "doc" {
+            json!({"version": p["data"]["version"]})
+        } else {
+            p["data"]["data"].clone()
+        });
+    }
+    let mut want = vec![json!({"version": 1})];
+    want.extend((0..50).map(|n| json!(n)));
+    want.extend([json!({"version": 2}), json!(50), json!(51)]);
+    assert_eq!(seen, want);
+}
+
+#[test]
+fn documents_are_listed_by_prefix_without_deleted_ones_here_and_there() {
+    let remote = Session::new();
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("rohan", &remote)]));
+    s.json(&["machine", "add", "rohan"]);
+    let mut c = s.connect();
+    for name in ["tui.b", "tui.a", "app", "tui.gone"] {
+        c.call(1, "doc.set", json!({"name": name, "value": 1, "version": 0}));
+    }
+    c.call(2, "doc.set", json!({"name": "tui.a", "value": 2, "version": 1}));
+    c.call(3, "doc.set", json!({"name": "tui.gone", "value": null, "version": 1}));
+    let tui = json!([{"name": "tui.a", "version": 2}, {"name": "tui.b", "version": 1}]);
+    assert_eq!(c.call(4, "doc.list", json!({"prefix": "tui."}))["result"], json!({"docs": tui}));
+    let all = c.call(5, "doc.list", json!({}));
+    assert_eq!(all["result"]["docs"][0], json!({"name": "app", "version": 1}));
+    assert_eq!(all["result"]["docs"].as_array().unwrap().len(), 3);
+
+    c.call(6, "doc.set", json!({"on": "rohan", "name": "there", "value": 1, "version": 0}));
+    assert_eq!(
+        c.call(7, "doc.list", json!({"on": "rohan"}))["result"],
+        json!({"docs": [{"name": "there", "version": 1}]})
+    );
+}
+
+#[test]
+fn a_subscriber_sees_the_versions_of_its_documents_at_the_start_and_after_falling_behind() {
+    let s = Session::new();
+    s.json(&["server", "status"]);
+    let mut c = s.connect();
+    for name in ["app", "tui.a", "other"] {
+        c.call(1, "doc.set", json!({"name": name, "value": 1, "version": 0}));
+    }
+    assert_eq!(s.connect().call(1, "events.subscribe", json!({}))["result"]["docs"], json!([]), "it named none");
+    let mut slow = s.connect();
+    let start = slow.call(1, "events.subscribe", json!({"docs": ["app", "tui.*"], "topics": ["n"]}));
+    assert_eq!(start["result"]["docs"], json!([{"name": "app", "version": 1}, {"name": "tui.a", "version": 1}]));
+    // It reads nothing until more is queued than it is kept.
+    let data = "x".repeat(4096);
+    for _ in 0..apollo_core::events::PLAIN_QUEUE + 200 {
+        c.call(2, "events.emit", json!({"topic": "n", "data": data}));
+    }
+    c.call(3, "doc.set", json!({"name": "app", "value": 2, "version": 1}));
+    let missed = next_event(&mut slow, |m| m["method"] == "missed");
+    assert_eq!(missed["params"]["docs"], json!([{"name": "app", "version": 2}, {"name": "tui.a", "version": 1}]));
+    assert_eq!(missed["params"]["terminals"], json!([]));
+}
+
+#[test]
+fn an_ephemeral_document_never_reaches_the_disk_or_another_machine() {
+    let remote = Session::new();
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("rohan", &remote)]));
+    s.json(&["machine", "add", "rohan"]);
+    let mut there = remote.connect();
+    let secret = json!({"name": "team.keys", "value": "tok-12345", "version": 0, "ephemeral": true});
+    assert_eq!(there.call(1, "doc.set", secret.clone())["result"]["version"], 1);
+    // Another client of this core reads it, and can tell it is not saved.
+    let mut other = remote.connect();
+    assert_eq!(
+        other.call(1, "doc.get", json!({"name": "team.keys"}))["result"],
+        json!({"value": "tok-12345", "version": 1})
+    );
+    other.call(2, "doc.set", json!({"name": "team.names", "value": 1, "version": 0}));
+    let listed = json!([{"name": "team.keys", "version": 1, "ephemeral": true}, {"name": "team.names", "version": 1}]);
+    assert_eq!(other.call(3, "doc.list", json!({"prefix": "team."}))["result"]["docs"], listed);
+    // A name is one or the other.
+    let mut wrong = secret;
+    (wrong["ephemeral"], wrong["version"]) = (json!(false), json!(1));
+    assert_eq!(kind(&other.call(4, "doc.set", wrong)), "conflict");
+    let wrong = json!({"name": "team.names", "value": 1, "version": 1, "ephemeral": true});
+    assert_eq!(kind(&other.call(5, "doc.set", wrong)), "conflict");
+    let saved = std::fs::read_to_string(remote.root.join("state/apollo-core/test/docs.json")).unwrap();
+    assert!(saved.contains("team.names") && !saved.contains("team.keys") && !saved.contains("tok-12345"), "{saved}");
+
+    // From another machine: not read, not written, not listed.
+    let mut c = s.connect();
+    assert_eq!(kind(&c.call(1, "doc.get", json!({"on": "rohan", "name": "team.keys"}))), "denied");
+    for ephemeral in [false, true] {
+        let write = json!({"on": "rohan", "name": "team.keys", "value": 0, "version": 1, "ephemeral": ephemeral});
+        assert_eq!(kind(&c.call(2, "doc.set", write)), "denied");
+    }
+    let new = json!({"on": "rohan", "name": "mine", "value": 0, "version": 0, "ephemeral": true});
+    assert_eq!(kind(&c.call(3, "doc.set", new)), "denied");
+    let listed = c.call(4, "doc.list", json!({"on": "rohan"}));
+    assert_eq!(listed["result"]["docs"], json!([{"name": "team.names", "version": 1}]));
+
+    remote.json(&["server", "restart"]);
+    let mut there = remote.connect();
+    assert_eq!(there.call(2, "doc.get", json!({"name": "team.keys"}))["result"], json!({"value": null, "version": 0}));
+}
+
+#[test]
+fn topics_and_ephemeral_documents_stay_between_this_cores_own_clients() {
+    let s = Session::new();
+    s.json(&["server", "status"]);
+    let mut afar = Afar::dial(&s);
+    let mut own = s.connect();
+    own.call(1, "events.subscribe", json!({"docs": ["app"], "topics": ["*"]}));
+    assert_eq!(kind(&afar.call("events.emit", json!({"topic": "tui.focus", "data": 1}))), "denied");
+    let write = json!({"name": "app", "value": 1, "version": 0, "emit": [{"topic": "tui.focus", "data": 1}]});
+    assert_eq!(kind(&afar.call("doc.set", write)), "denied");
+    assert_eq!(kind(&afar.call("events.subscribe", json!({"topics": ["*"]}))), "denied");
+    let named = afar.call("events.subscribe", json!({"docs": ["*"]}));
+    let channel = named["result"]["channel"].as_u64().unwrap() as u32;
+    let mut c = s.connect();
+    c.call(1, "doc.set", json!({"name": "keys", "value": 1, "version": 0, "ephemeral": true}));
+    c.call(2, "doc.set", json!({"name": "app", "value": 1, "version": 0}));
+    let first = next_event(&mut own, |m| m["method"] == "event");
+    assert_eq!(first["params"]["data"], json!({"name": "app", "version": 1}), "nothing it refused was written or sent");
+    let heard = loop {
+        if let (at, payload) = afar.frame()
+            && at == channel
+        {
+            break String::from_utf8(payload).unwrap();
+        }
+    };
+    assert!(heard.contains("\"app\"") && !heard.contains("keys"), "{heard}");
+}
+
+#[test]
+fn a_topic_can_be_sent_and_followed_from_a_shell() {
+    use std::io::{BufRead, BufReader};
+    let s = Session::new();
+    s.json(&["server", "start"]);
+    let mut follow = s.cmd().args(["events", "--topic", "tui.*"]).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut lines = BufReader::new(follow.stdout.take().unwrap()).lines();
+    lines.next().unwrap().unwrap(); // the snapshot: it listens now
+    assert!(s.json(&["emit", "tui.focus", "{\"pane\": 3}"])["seq"].is_u64());
+    s.json(&["emit", "tui.bell"]);
+    let mut next = || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap()["params"]["data"].clone();
+    assert_eq!(next(), json!({"topic": "tui.focus", "data": {"pane": 3}}));
+    assert_eq!(next(), json!({"topic": "tui.bell", "data": null}));
+    follow.kill().unwrap();
+    follow.wait().unwrap();
+    assert_eq!(s.err(&["emit", "tui.focus", "{pane"]).1["error"]["kind"], "usage");
 }

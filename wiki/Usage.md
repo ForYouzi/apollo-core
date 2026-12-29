@@ -168,3 +168,13 @@ Use `apc get review` for a snapshot or `apc events` to follow changes.
 `apc schema` prints the request/response API as OpenRPC with JSON Schema.
 [The API docs](API) cover connecting, terminal streams, events, and status.
 Use `apc connect` to carry the protocol over stdin and stdout, including through SSH.
+
+Clients of one core can share things without a server of their own:
+
+- [Documents](API#documents) hold what they keep, such as a layout. A document can also stay in memory only.
+- [Topics](API#topics) tell the others what happens now. A script can take part:
+
+```sh
+apc events --topic 'build.*'
+apc emit build.done '{"ok": true}'
+```

@@ -1,7 +1,7 @@
 //! `apc`: one API call per command. Tables for people, JSON when piped or `--json`.
 
 use crate::api::{
-    AttachParams, ExecParams, InterruptParams, KeysParams, LabelParams, ListParams, PutParams, ReadParams,
+    AttachParams, Emit, ExecParams, InterruptParams, KeysParams, LabelParams, ListParams, PutParams, ReadParams,
     ReportParams, RunParams, SendParams, SubscribeParams, TerminalParams, WaitParams,
 };
 use crate::client;
@@ -132,6 +132,8 @@ enum Cmd {
     },
     /// Follow fact changes as they happen (one JSON line each when piped).
     Events(SubscribeParams),
+    /// Tell the other clients of this core something: a topic they follow, and JSON.
+    Emit(Emit),
     /// Templates you can run by name (~/.config/apollo-core/templates).
     Templates,
     /// Swap this apc for another build and restart (terminals keep running).
@@ -611,6 +613,11 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             follow_events(&paths, to(&p), json)?;
             return Ok(None);
         }
+        Cmd::Emit(p) => {
+            let r = call("events.emit", to(&p))?;
+            let human = format!("sent {} as event {}", p.topic, r["seq"]);
+            Out { json: r, human }
+        }
         Cmd::Templates => {
             let r = call("templates.list", json!({}))?;
             let rows: Vec<String> = r["templates"]
@@ -769,6 +776,9 @@ fn follow_events(paths: &Paths, params: Value, json: bool) -> Result<(), RpcErro
                 let machine = p["machine"].as_str().map(|m| format!("{m}/")).unwrap_or_default();
                 println!("{machine}{name}  doc  version {}", p["data"]["version"]);
             }
+            Some("event") if p["type"] == "topic" => {
+                println!("{}  topic  {}", p["data"]["topic"].as_str().unwrap_or("?"), p["data"]["data"]);
+            }
             Some("event") => println!(
                 "{:<6} {:<10} {}",
                 p["terminal"].as_str().unwrap_or("?"),
@@ -909,6 +919,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("file write", "file.write"),
     ("file edit", "file.edit"),
     ("events", "events.subscribe"),
+    ("emit", "events.emit"),
     ("templates", "templates.list"),
     ("schema", "rpc.discover"),
     ("server start", "server.status"),
@@ -938,6 +949,7 @@ pub const API_ONLY: &[&str] = &[
     "hello",
     "doc.get",
     "doc.set",
+    "doc.list",
     "terminal.resume",
     "terminal.put_begin",
     "terminal.put_chunk",

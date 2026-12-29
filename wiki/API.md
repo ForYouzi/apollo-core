@@ -161,14 +161,15 @@ terminal record: exited, killed, server_stop, ...).
 
 ## Events
 
-`events.subscribe` replies with a snapshot (`seq`, matching terminals) and,
+`events.subscribe` replies with a snapshot (`seq`, matching terminals, and `docs`:
+the versions of the [documents](#documents) it named) and,
 in framed mode, a channel; in plain mode the connection then carries only
 notifications. Notifications are JSON-RPC messages without an id:
 
 ```
 {"jsonrpc":"2.0","method":"event","params":{"seq":42,"type":"status","terminal":"t7","data":{...}}}
 {"jsonrpc":"2.0","method":"heartbeat","params":{"seq":42}}
-{"jsonrpc":"2.0","method":"missed","params":{"seq":57,"terminals":[...]}}
+{"jsonrpc":"2.0","method":"missed","params":{"seq":57,"terminals":[...],"docs":[{"name":"app","version":4}]}}
 ```
 
 Each event's `data`, and how to apply it to a snapshot:
@@ -297,12 +298,26 @@ fails with kind `conflict` and the current version in its message; read again
 before retrying. Writing null deletes the value but retains the version, so
 an old writer cannot recreate it unnoticed.
 
-Names follow the terminal name rules. Each value is limited to 1 MiB of
+`doc.list {prefix?, on?}` returns `{docs: [{name, version}]}`: the documents whose
+name starts with `prefix`, sorted, without deleted ones.
+
+A name is 1 to 128 of `a-z 0-9 - _ .` and starts with a letter or digit. Each value is limited to 1 MiB of
 serialized JSON. Documents persist atomically in `docs.json` in core state,
 survive restart and handover, and disappear when that state is wiped. Core
 never interprets their contents. A broken document file is warned about and
 renamed to `docs.json.bad`; the core starts with empty documents rather than
 making terminals unavailable. These methods are API-only, with no CLI verb.
+
+`doc.set` with `ephemeral: true` keeps a document only in core's memory, for what
+must not reach the disk, such as an access token.
+
+- It is never in `docs.json`. It is gone when core stops or restarts, and its
+  version starts at 0 again.
+- Only this core's own clients can use it. Another machine gets `denied` when it reads
+  or writes one, does not see it in `doc.list`, and gets no event about it.
+- `doc.list` and the `docs` of a snapshot mark it `ephemeral: true`.
+- A name is either saved or ephemeral, also after its value was deleted. Writing it
+  the other way is a `conflict`.
 
 Unfiltered event subscribers receive changes as:
 
@@ -321,12 +336,40 @@ receives both kinds of events. The event carries no value;
 call `doc.get` to read it, using `on` for another machine.
 
 Subscribe before reading. Read documents after subscribing or reconnecting,
-a `missed` notification, or a remote machine reconnect: snapshots contain
-terminals only, not documents, and changes while disconnected are not replayed.
+a `missed` notification, or a remote machine reconnect: changes while disconnected
+are not replayed. The answer to `events.subscribe` and each `missed` carry
+`docs: [{name, version}]` for the documents here that the subscriber named, so it can
+read only those that changed. A named document that is not in the list was deleted or
+never written. Documents on other machines are not in it.
 A remote stream's `missed`, and each successful establishment of its event
 subscription (including the first connection), are reported locally as `missed`
 to unfiltered and document subscribers, using the local sequence. Refetch documents on all
 watched machines after it.
+
+## Topics
+
+A topic is something one client tells the others now, such as "this pane got focus".
+`events.emit {topic, data?}` sends it and returns `{seq}`, its place among all events:
+
+```
+{"jsonrpc":"2.0","method":"event","params":{"seq":44,"type":"topic","data":{"topic":"tui.focus","data":{"pane":3}}}}
+```
+
+- Only subscribers that named it hear it: `topics: ["tui.focus", "tui.*"]` on
+  `events.subscribe`, with the same `*` rule as `docs`. A subscriber that hears
+  everything else gets no topics.
+- Naming topics narrows, like naming documents: topics alone bring no terminals and
+  no documents.
+- A topic's name follows the rules of a document's name. `data` is any JSON, at most 64 KiB.
+- Nothing is kept. A subscriber that fell behind gets `missed`, and the lost topics
+  are gone. What must not be lost belongs in a document.
+- Topics stay with this core's own clients. They are not passed to other machines, and
+  another machine that sends or subscribes to one gets `denied`.
+
+`doc.set` takes `emit: [{topic, data}]`. These topics follow the document's own event
+directly, and only if the write succeeded. So nobody sees "tab moved" before the new layout.
+
+From a shell: `apc emit tui.focus '{"pane":3}'` and `apc events --topic 'tui.*'`.
 
 ## Status
 
