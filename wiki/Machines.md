@@ -12,7 +12,7 @@ The warning clears automatically when an administrator enables it.
 The API reports `keeps_running_after_logout` and `logout_linger_user` in
 `hello`, `server.status` and machine results. False means lingering is off
 and logind has a finite user stop delay. An infinite or unreadable delay
-returns null, as do older cores and other OSes. Checks run in the background
+returns null, as do other OSes. Checks run in the background
 at startup, after the core's own enable attempt, and about every minute.
 Until the first check finishes, the result is null.
 This reports logout protection, not survival across a reboot.
@@ -150,8 +150,7 @@ Edit requires the old text exactly once. Add context if it is missing or repeate
 Repeat old/new pairs for several edits; all succeed or none do.
 `apc put box/build ./report.txt` sends a local file beside that terminal and prints where it landed.
 It travels in small pieces, so typing and other calls to that machine keep going on a slow link,
-and it takes as long as the link needs. A machine with an apc older than this one gets the file in one piece,
-which holds up everything else on its connection and gives up after `machine_timeout`.
+and it takes as long as the link needs.
 
 ## When something goes wrong
 

@@ -59,7 +59,7 @@ most 16 MiB.
 | 0 | DATA | channel 0: one JSON-RPC message; other channels: stream bytes |
 | 1 | CREDIT | u32 LE: bytes the receiver consumed |
 | 2 | CLOSE | the channel is over; from the core, a JSON reason |
-| 3 | RESIZE | u16 LE cols, u16 LE rows: viewer → core, core → observer |
+| 3 | RESIZE | viewer → core: u16 LE cols, u16 LE rows |
 | 4 | FOCUS | viewer → core: 1 gained focus, 0 lost it |
 | 5 | FACTS | viewer → core: JSON display facts (`Display` in the schema) |
 | 6 | AUTOMATIC_INPUT | viewer → core: terminal-generated reply bytes, not human activity |
@@ -84,28 +84,21 @@ Automatic query answers (including mode 2048 reports, kitty graphics and XTGETTC
 replies) use AUTOMATIC_INPUT, not DATA. These replies do not take size/display ownership
 or reset the human quiet period. They follow the same input serialization as DATA.
 Tag replies at their source, never by inspecting their bytes; arbitrary splits are valid.
-Cores advertise `automatic_input` in `hello.features`; `terminal.attach` confirms
-`automatic_input: true` only for a supporting path. Clients must require both before
-sending kind 6; absent/false means send DATA (legacy activity behavior). Old cores
-ignore unknown local frame kinds, so sending kind 6 without negotiation loses input.
-Relays preserve the tag and close a previously capable stream if support is lost
-on reconnect; attach again to negotiate the fallback.
+Relays preserve the tag.
 
 ### Ordered size control
 
-A viewer can request `size_control: true` on `terminal.attach` when
-`hello.features` includes `size_control`. Require `size_control: true` in the attach
-reply before using this contract. Each relay checks both directions of hello
-and the downstream attach reply. If a relayed channel loses support while
-reconnecting, it closes with `{"reason":"size_control_lost"}`. Attach again
-to negotiate the available behavior.
+A viewer that can type always gets SIZE_CONTROL. An observer gets it with
+`size_control: true` on `terminal.attach`; without it, an observer shows the
+bytes in a window of its own size, as `apc attach --observe` does. The reply's
+`size_control` says which it is.
 
 Apply SIZE_CONTROL at its position in the byte stream, before the following
 DATA. The first notice gives the actual grid and control state before the
 attach paint. Each applied resize sends a notice even when the program has no
 output. A same-size handoff sends a notice to the previous and new leaders.
 Ordinary resizes have no replacement paint. On reconnect or lost output, the
-core sends the latest notice followed by a recovery paint. Negotiated paints
+core sends the latest notice followed by a recovery paint. These paints
 preserve soft wraps so the viewer and core can reflow the same grid. Notices
 use no DATA credit.
 
@@ -117,34 +110,12 @@ passive viewer takes control only if there is no leader and the terminal
 either has no explicit or previously claimed size or already matches the
 viewer's grid.
 
-With a negotiated leader, the core sends mode 2048 geometry on subscription
+With a leader, the core sends mode 2048 geometry on subscription
 and when the grid or cell pixels change. With vacant control and at least
 one non-observer follower, the core answers a new subscription with the
 current geometry. If nobody can answer when the program subscribes, the
-core defers its report until a negotiated viewer takes control, even at
-the same geometry. Negotiated viewers suppress their locally generated
-mode 2048 replies. A legacy leader sends its own reports.
-
-### Legacy observer resize notifications
-
-Observers may opt in with `resize_notifications: true` on `terminal.attach`:
-the client must apply incoming RESIZE before consuming subsequent DATA.
-The reply confirms `resize_notifications: true` only when every core on the path
-supports it. False or an absent field means the client must track size through
-size events instead; no replacement paints are injected for this request.
-Cores advertise `resize_notifications` in both hello requests and replies, so an
-older intermediate relay cannot silently drop the grid announcements. If a
-previously capable path loses support on reconnect, its stream closes; attach
-again to negotiate the fallback.
-These confirmed observers receive the terminal's actual grid before their first paint.
-When that grid changes, pending output is superseded by RESIZE followed by an
-authoritative paint (starting with CAN to cancel any unfinished sequence).
-Size/paint pairs share stream ordering and wait for DATA credit; RESIZE itself
-does not consume credit. Intermediate unsent grids are coalesced, and a paint is
-serialized only when the observer has credit. The attach reply precedes stream
-frames, including on core-to-core relays and reconnects.
-Without this opt-in, existing event-driven observers keep their previous output
-behavior: no additional resize paints or RESIZE frames.
+core defers its report until a viewer takes control, even at
+the same geometry. Viewers suppress their locally generated mode 2048 replies.
 
 ### Flow control and closing
 
@@ -182,7 +153,7 @@ Each event's `data`, and how to apply it to a snapshot:
 | `keep` | `{keep}` | set `keep` |
 | `finished` | `{reason, exit_code, signal, finished_ms}` | set `state: "finished"` and these, and drop `foreground`; status is cleared just before (a `status` event) |
 | `removed` | `{}` | drop it |
-| `status` | `{status, records, reported, status_ms, status_by}`: the root status (null when cleared), every record by key, whether it ever reported, when the effective state last changed (epoch ms, or null), and who reported the root status (`terminal`, a source, or null) | replace all fields present, keeping the last known timestamp for older peers that omit it |
+| `status` | `{status, records, reported, status_ms, status_by}`: the root status (null when cleared), every record by key, whether it ever reported, when the effective state last changed (epoch ms, or null), and who reported the root status (`terminal`, a source, or null) | replace all five |
 | `turn` | `{turn, state}`: the turn counter after a turn ended, and the word it ended on | set `turn` |
 | `title` | `{title}` | set `title` |
 | `labels` | `{labels}`: all labels now; plus `record` (the whole `Terminal`) when it newly matches your filter | replace `labels`; with `record`, add it; with a label filter, a terminal that no longer matches leaves your view (you still get this event) |
