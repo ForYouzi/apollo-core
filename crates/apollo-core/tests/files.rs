@@ -211,6 +211,14 @@ fn a_path_is_looked_at_and_one_that_is_not_there_is_an_answer() {
         for name in ["nope", "nope/below", "b.txt/below"] {
             assert_eq!(stat(name), json!({"path": dir.join(name), "exists": false}));
         }
+        // The system is asked for just what was given: a file has nothing below it.
+        for (name, kind) in
+            [("b.txt/.", None), ("b.txt/", None), ("sub/.", Some("folder")), ("to-folder/", Some("folder"))]
+        {
+            let found = stat(name);
+            assert_eq!(found["kind"].as_str(), kind, "{name}: {found}");
+            assert_eq!(found["path"], dir.join(name.split('/').next().unwrap()).display().to_string());
+        }
     }
 }
 
@@ -238,6 +246,8 @@ fn a_tilde_is_the_home_of_the_machine_that_is_asked() {
     let here: Value = serde_json::from_slice(&here.stdout).unwrap();
     assert_eq!(here["path"], std::fs::canonicalize(s.root.join("app")).unwrap().display().to_string());
     assert_eq!(s.json(&["file", "stat", "--on", "rohan", "nope"])["exists"], false);
+    assert_eq!(s.json(&["file", "ls", "--cwd", "~/app"])["path"], s.root.join("app").display().to_string());
+    assert_eq!(s.json(&["file", "stat", "--cwd", "~/app", "x.txt"])["exists"], true);
     // A machine behind another one: add it here, as for the other file calls.
     let e = api(&s, "file.list", json!({"on": "rohan/vps", "path": "~"}));
     assert_eq!(e["error"]["data"]["kind"], "machine_unknown", "{e}");

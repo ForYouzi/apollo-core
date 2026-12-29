@@ -117,9 +117,24 @@ pub fn sweep_leftovers(state: &Path) {
     });
 }
 
+/// `C:work`: relative to the folder core happens to have on that drive (Windows).
+pub(crate) fn of_a_drive(path: &str) -> Result<(), RpcError> {
+    let path = Path::new(path);
+    match path.components().next() {
+        Some(std::path::Component::Prefix(_)) if !path.has_root() => Err(RpcError::invalid_params(format!(
+            "{} is relative to a drive: write the whole path, or one without the drive",
+            path.display()
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// The folder `cwd` names: from this machine's home for a caller from afar,
 /// else from the core's folder; that start when none is given.
 pub fn folder(cwd: Option<&str>, from_afar: bool) -> Result<String, RpcError> {
+    if from_afar {
+        cwd.map_or(Ok(()), of_a_drive)?;
+    }
     let start = match cwd {
         Some(cwd) if Path::new(cwd).is_absolute() => return Ok(cwd.into()),
         _ if from_afar => crate::platform::home()?,

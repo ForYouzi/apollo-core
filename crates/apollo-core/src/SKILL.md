@@ -58,6 +58,11 @@ children start agents unless you say so. Codex needs `--no-daemon`.
 If a launch says the task was not sent, read the terminal first (a trust
 dialog may be open), fix that, then send the task. Don't blindly resend.
 
+If a launch fails with `spawn_failed`, fix its `cause` (`no_program`,
+`no_folder`, `denied`), then start it again. With `started: "unknown"` and a
+`terminal`, it may run: `apc get` or `apc kill` that first. Without a
+`terminal` nothing stays, so starting it again is safe.
+
 ## Wait well
 
 - `apc wait --children all`: until none of your children is working.

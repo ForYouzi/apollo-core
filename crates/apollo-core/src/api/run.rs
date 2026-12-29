@@ -28,7 +28,10 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
             p.env.insert(pager.into(), "cat".into());
         }
     }
-    let (mut started, removal) = start(core, p, template, from_afar(core)).await?;
+    let (mut started, removal) = start(core, p, template, from_afar(core)).await.map_err(|e| {
+        // Everything else that stops it comes before the holder is asked.
+        if e.kind == "spawn_failed" { e } else { e.with("started", "no") }
+    })?;
     if started.parent.as_ref().is_some_and(|p| p.contains('/')) && from_afar(core) {
         started.parent = caller.clone();
     }
@@ -181,7 +184,7 @@ async fn start<'a>(
             .map(crate::terminals::address),
         _ => None,
     };
-    let (id, rx) = {
+    let (id, mut rx) = {
         let mut st = core.lock();
         not_stopping(&st)?;
         let instance = st
@@ -244,15 +247,29 @@ async fn start<'a>(
     };
     let removal = if p.wait && p.rm { Some(RemoveAfterRun { core, id }) } else { None };
     let spawn_ms = std::env::var("APC_SPAWN_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000);
-    let spawned = tokio::time::timeout(Duration::from_millis(spawn_ms), rx).await;
+    let answer = tokio::time::timeout(Duration::from_millis(spawn_ms), &mut rx).await;
+    conclude(core, id, answer.ok().and_then(Result::ok), &mut rx).map(|started| (started, removal))
+}
+
+type Spawned = Result<Terminal, proto::SpawnFailed>;
+
+/// What a run says of its start; `None`: the holder did not answer in time.
+pub(crate) fn conclude(
+    core: &Core,
+    id: u32,
+    answer: Option<Spawned>,
+    rx: &mut tokio::sync::oneshot::Receiver<Spawned>,
+) -> Result<Terminal, RpcError> {
     let mut st = core.lock();
-    match spawned {
+    // An answer that came before we had the lock was accepted, so it counts. A later one finds
+    // nobody waiting, and `spawn_result` ends its program.
+    match answer.or_else(|| rx.try_recv().ok()) {
         // As it was when it started: with --rm it may already be gone.
-        Ok(Ok(Ok(started))) => Ok((started, removal)),
+        Some(Ok(started)) => Ok(started),
         other => {
             st.pending.remove(&id);
             let keep = st.reg.terminals.get(&id).is_some_and(|t| {
-                t.keep && t.is_live() && (t.reason.is_some() || t.pid.is_some() || !matches!(&other, Ok(Ok(Err(_)))))
+                t.keep && t.is_live() && (t.reason.is_some() || t.pid.is_some() || !matches!(&other, Some(Err(_))))
             });
             if keep {
                 let t = st.reg.terminals.get_mut(&id).expect("kept live record");
@@ -265,7 +282,7 @@ async fn start<'a>(
                 core.remove(&mut st, id);
             }
             let failed = match other {
-                Ok(Ok(Err(failed))) => failed,
+                Some(Err(failed)) => failed,
                 _ => proto::SpawnFailed::uncertain("the holder did not answer"),
             };
             let mut error = RpcError::new("spawn_failed", failed.error, "check the program name and cwd")

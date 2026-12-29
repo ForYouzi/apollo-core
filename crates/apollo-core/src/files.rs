@@ -5,7 +5,7 @@
 use crate::api::{Edit, FileAt, FileEditParams, FileReadParams, FileReadResult, FileResult, FileWriteParams};
 use crate::api::{FileEntry, FileFacts, FileKind, FileListParams, FileListResult, FileStatResult, TargetKind};
 use crate::rpc::RpcError;
-use std::io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
+use std::io::ErrorKind::{InvalidFilename, NotADirectory, NotFound, PermissionDenied};
 use std::path::{Path, PathBuf};
 
 /// Raw bytes one read gives or one write takes (inline in one message).
@@ -46,7 +46,8 @@ pub fn list(p: FileListParams, from_afar: bool) -> Result<FileListResult, RpcErr
     list_folder(&path, limit, MAX_BYTES)
 }
 
-/// At most `limit` entries of a folder and `max` bytes as JSON, so a reply always fits in a frame.
+/// At most `limit` entries of a folder. The whole result has at most `max` bytes as JSON
+/// (unless its path alone has more), so a reply always fits in a frame.
 fn list_folder(path: &Path, limit: usize, max: usize) -> Result<FileListResult, RpcError> {
     if !std::fs::metadata(path).map_err(|e| not_seen(path, e))?.is_dir() {
         return Err(RpcError::invalid_params(format!("{} is not a folder", path.display())));
@@ -64,19 +65,25 @@ fn list_folder(path: &Path, limit: usize, max: usize) -> Result<FileListResult, 
             truncated = true;
         }
     }
-    let (mut entries, mut size) = (Vec::with_capacity(first.len()), 0);
+    let mut result = FileListResult { path: tidy(path), entries: Vec::new(), truncated: false };
+    let mut size = json_len(&result); // `false` is longer than `true`
+    result.truncated = truncated;
     for (_, _, name, kind) in first.into_sorted_vec() {
         let mut facts = facts(&path.join(&name)).unwrap_or_default();
         facts.kind = facts.kind.or(kind);
         let entry = entry(&name, facts);
-        size += serde_json::to_vec(&entry).map_or(0, |json| json.len() + 1);
+        size += json_len(&entry) + usize::from(!result.entries.is_empty()); // and its comma
         if size > max {
-            truncated = true;
+            result.truncated = true;
             break;
         }
-        entries.push(entry);
+        result.entries.push(entry);
     }
-    Ok(FileListResult { path: path.display().to_string(), entries, truncated })
+    Ok(result)
+}
+
+fn json_len(part: &impl serde::Serialize) -> usize {
+    serde_json::to_vec(part).map_or(0, |json| json.len())
 }
 
 fn entry(name: &std::ffi::OsStr, facts: FileFacts) -> FileEntry {
@@ -87,11 +94,12 @@ pub fn stat(at: FileAt, from_afar: bool) -> Result<FileStatResult, RpcError> {
     let path = resolve_home(&at, from_afar)?;
     let facts = match facts(&path) {
         Ok(facts) => Some(facts),
-        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => None,
+        // No system has a file of a name it can't have.
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory | InvalidFilename) => None,
         Err(e) => return Err(not_seen(&path, e)),
     };
     let exists = facts.is_some();
-    Ok(FileStatResult { path: path.display().to_string(), exists, facts: facts.unwrap_or_default() })
+    Ok(FileStatResult { path: tidy(&path), exists, facts: facts.unwrap_or_default() })
 }
 
 /// A look at the path itself, and at where it leads when it is a link.
@@ -137,19 +145,34 @@ fn not_seen(path: &Path, e: std::io::Error) -> RpcError {
     }
 }
 
-/// Like `resolve`, but `~` and `~/...` are this machine's home folder, and no `.` is left in it.
+/// What follows the home folder in `~` and `~/...`, as it was given.
+pub(crate) fn below_home(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix('~')?;
+    (rest.is_empty() || rest.starts_with(std::path::is_separator)).then_some(rest)
+}
+
+/// Like `resolve`, but `~` and `~/...` are this machine's home folder.
 fn resolve_home(at: &FileAt, from_afar: bool) -> Result<PathBuf, RpcError> {
-    let from_home = |path: &str| match Path::new(path).strip_prefix("~") {
-        Ok(rest) => Ok(Path::new(&crate::platform::home()?).join(rest).display().to_string()),
-        Err(_) => Ok(path.to_string()),
+    let from_home = |path: &str| match below_home(path) {
+        Some("") => crate::platform::home(),
+        Some(rest) => {
+            let rest = rest.trim_start_matches(std::path::is_separator);
+            Ok(Path::new(&crate::platform::home()?).join(rest).display().to_string())
+        }
+        None => Ok(path.to_string()),
     };
     let cwd = at.cwd.as_deref().map(from_home).transpose()?;
-    let at = FileAt { path: from_home(&at.path)?, on: None, cwd };
-    Ok(resolve(&at, from_afar)?.components().collect())
+    resolve(&FileAt { path: from_home(&at.path)?, on: None, cwd }, from_afar)
+}
+
+/// A path to show: without `.` in it or a separator at its end, which the system did get to see.
+fn tidy(path: &Path) -> String {
+    path.components().collect::<PathBuf>().display().to_string()
 }
 
 /// Relative paths start at `cwd`, as exec's programs do.
 fn resolve(at: &FileAt, from_afar: bool) -> Result<PathBuf, RpcError> {
+    at.cwd.as_deref().into_iter().chain([at.path.as_str()]).try_for_each(crate::exec::of_a_drive)?;
     Ok(Path::new(&crate::exec::folder(at.cwd.as_deref(), from_afar)?).join(&at.path))
 }
 
@@ -343,6 +366,20 @@ mod tests {
         assert_eq!((entry(b"a").name.as_str(), entry(b"a").unreadable), ("a", false));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_path_of_a_drive_without_its_root_is_refused_not_taken_from_cores_folder() {
+        let kind = |path: &str, cwd: Option<&str>| {
+            let at = FileAt { path: path.into(), on: None, cwd: cwd.map(String::from) };
+            [resolve(&at, false), resolve_home(&at, true)].map(|r| r.err().map(|e| e.kind))
+        };
+        let refused = || Some("invalid_params".to_string());
+        assert_eq!(kind("C:work", None), [refused(), refused()]);
+        assert_eq!(kind("x", Some("C:work")), [refused(), refused()]);
+        assert_eq!(kind(r"C:\work", None), [None, None]);
+        assert!(crate::exec::folder(Some("C:work"), true).is_err() && crate::exec::folder(Some("work"), true).is_ok());
+    }
+
     /// Also on Windows, where tests/files.rs doesn't run.
     #[test]
     fn a_list_gives_the_first_entries_in_order_and_what_they_are() {
@@ -360,8 +397,11 @@ mod tests {
         let all = ["Z", "a", "b", "A.txt", "z.txt", "\u{e9}.txt"];
         assert_eq!(names(6, MAX_BYTES), (all.map(String::from).to_vec(), false));
         assert_eq!(names(4, MAX_BYTES), (all[..4].iter().map(|n| n.to_string()).collect(), true));
-        let one = serde_json::to_vec(&list_folder(&dir, 1, MAX_BYTES).unwrap().entries[0]).unwrap().len();
-        assert_eq!(names(6, one + 1), (vec!["Z".into()], true), "cut before it is too big to send");
+        let whole = |max: usize| serde_json::to_vec(&list_folder(&dir, 6, max).unwrap()).unwrap().len();
+        let all_of_it = whole(MAX_BYTES);
+        assert_eq!(names(6, all_of_it).0.len(), 6, "all of it just fits");
+        assert_eq!(names(6, all_of_it - 1).0.len(), 5);
+        assert!((150 + dir.as_os_str().len()..all_of_it).all(|max| whole(max) <= max), "path and brackets count");
 
         let entry = &list_folder(&dir, 6, MAX_BYTES).unwrap().entries[3].facts;
         assert_eq!((entry.kind, entry.size, entry.modified_ms.is_some()), (Some(FileKind::File), Some(5), true));
@@ -378,7 +418,11 @@ mod tests {
         );
         let home = crate::platform::home().unwrap();
         assert_eq!(resolve_home(&at("~"), false).unwrap(), Path::new(&home));
-        assert_eq!(resolve_home(&at("~/x/./y"), false).unwrap(), Path::new(&home).join("x").join("y"));
+        assert_eq!(
+            resolve_home(&at("~/x/./y/"), false).unwrap().as_os_str(),
+            Path::new(&home).join("x/./y/").as_os_str()
+        );
+        assert_eq!(tidy(&resolve_home(&at("~/x/./y/"), false).unwrap()), tidy(&Path::new(&home).join("x").join("y")));
         assert_eq!(resolve_home(&at("~x"), false).unwrap(), dir.join("~x"));
         std::fs::remove_dir_all(dir).unwrap();
     }

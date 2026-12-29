@@ -508,7 +508,13 @@ impl Core {
         Ok(false)
     }
 
-    fn spawn_result(&self, st: &mut State, instance: &str, id: u32, result: Result<u32, proto::SpawnFailed>) {
+    pub(super) fn spawn_result(
+        &self,
+        st: &mut State,
+        instance: &str,
+        id: u32,
+        result: Result<u32, proto::SpawnFailed>,
+    ) {
         // Recorded here, on the thread that also handles exits, so `created`
         // always comes before `finished`.
         let waiting = st.pending.get(&id).is_some_and(|tx| !tx.is_closed());

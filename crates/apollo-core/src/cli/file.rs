@@ -42,6 +42,13 @@ pub(super) fn piped(max: usize) -> Result<Vec<u8>, RpcError> {
     Ok(bytes)
 }
 
+/// Like `here_unless_on`, for the calls that know `~`.
+fn here_or_home_unless_on(at: &mut FileAt) {
+    if at.cwd.as_deref().and_then(crate::files::below_home).is_none() {
+        here_unless_on(at);
+    }
+}
+
 /// The caller's folder for a path here (the core's may be elsewhere).
 fn here_unless_on(at: &mut FileAt) {
     if at.on.is_none() {
@@ -88,7 +95,7 @@ pub(super) fn file(
             Out { json: r, human }
         }
         FileCmd::Ls(mut p) => {
-            here_unless_on(&mut p.at);
+            here_or_home_unless_on(&mut p.at);
             let r = call("file.list", to(&p))?;
             let mut lines: Vec<String> = Vec::new();
             for e in r["entries"].as_array().into_iter().flatten() {
@@ -101,7 +108,7 @@ pub(super) fn file(
             Out { human: lines.join("\n"), json: r }
         }
         FileCmd::Stat(mut p) => {
-            here_unless_on(&mut p);
+            here_or_home_unless_on(&mut p);
             let r = call("file.stat", to(&p))?;
             let what = match r["kind"].as_str() {
                 Some("file") => format!("file, {} bytes", r["size"]),

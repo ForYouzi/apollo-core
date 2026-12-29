@@ -58,7 +58,7 @@ pub async fn frame(read: &mut (impl AsyncRead + Unpin), exec_reply: bool) -> io:
         (0, wire::CLOSE) => {
             let value: Value = serde_json::from_slice(&bytes)?;
             if let Some(error) = value.get("error") {
-                return Err(io::Error::other(RpcError::from_json(error).message));
+                return Err(io::Error::other(RpcError::from_json(error)));
             }
             if exec_reply {
                 match (value["code"].as_i64(), value["signal"].as_i64()) {

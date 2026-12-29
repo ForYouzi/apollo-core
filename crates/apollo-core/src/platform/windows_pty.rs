@@ -117,8 +117,11 @@ fn command_line(argv: &[String], env: &BTreeMap<String, String>) -> io::Result<V
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("PATHEXT"))
         .map_or(".COM;.EXE;.BAT;.CMD".into(), |(_, v)| v.clone());
-    let found = resolve(program, &path, &exts)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{program}: not found on PATH")))?;
+    let found = resolve(program, &path, &exts).ok_or_else(|| match Path::new(program).metadata() {
+        // It may be there: we can't look.
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => e,
+        _ => io::Error::new(io::ErrorKind::NotFound, format!("{program}: not found on PATH")),
+    })?;
     let ext = found.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     if ext == "cmd" || ext == "bat" {
         return batch_line(&found, &argv[1..]).map(|l| wide(l.as_ref()));
