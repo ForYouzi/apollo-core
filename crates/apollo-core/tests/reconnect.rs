@@ -26,7 +26,7 @@ impl Fault {
             .unwrap()
             .flatten()
             .map(|e| e.path())
-            .find(|p| p.to_string_lossy().contains(".holder."))
+            .find(|p| p.to_string_lossy().contains(".sock.h."))
             .unwrap();
         let actual = s.root.join("actual.sock");
         std::fs::rename(&path, &actual).unwrap();

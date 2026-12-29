@@ -43,7 +43,7 @@ impl SshAgents {
     pub(crate) fn new(link: PathBuf) -> Self {
         let agents = SshAgents { link, own: inherited().filter(|_| !in_ssh_login()), registered: Mutex::default() };
         // Left for programs that run on; the connections of the core before this one are gone.
-        if agents.linked() {
+        if agents.private() && agents.linked() {
             agents.select(&[]);
         }
         agents
@@ -52,8 +52,7 @@ impl SshAgents {
     /// Returns whether programs now reach this agent: false when it doesn't answer.
     pub(crate) fn register(&self, conn: usize, path: &str) -> Result<bool, RpcError> {
         let uid = unsafe { libc::geteuid() };
-        let folder = self.link.parent().and_then(|folder| folder.metadata().ok());
-        if !folder.is_some_and(|folder| folder.uid() == uid && folder.mode() & 0o077 == 0) {
+        if !self.private() {
             return Err(RpcError::new(
                 "unavailable",
                 format!("others can enter the folder of {}", self.link.display()),
@@ -85,7 +84,8 @@ impl SshAgents {
     /// Puts the link into the environment of a program about to start, while there is one.
     pub(crate) fn give(&self, env: &mut BTreeMap<String, String>) {
         let registered = self.lock();
-        if registered.is_empty() && !self.linked() {
+        // Where others can write, a link there may be anyone's.
+        if !self.private() || registered.is_empty() && !self.linked() {
             return;
         }
         // Any of them may have ended without a word, and left its socket.
@@ -99,6 +99,12 @@ impl SshAgents {
 
     fn lock(&self) -> MutexGuard<'_, Vec<(usize, PathBuf)>> {
         self.registered.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Whether only this user can put something where the link is.
+    fn private(&self) -> bool {
+        let folder = self.link.parent().and_then(|folder| folder.metadata().ok());
+        folder.is_some_and(|folder| folder.uid() == unsafe { libc::geteuid() } && folder.mode() & 0o077 == 0)
     }
 
     fn linked(&self) -> bool {

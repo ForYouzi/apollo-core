@@ -198,6 +198,10 @@ fn ssh(paths: &crate::paths::Paths, target: &str, extra: &[&str]) -> std::proces
     {
         let master = if extra.iter().any(|o| o.starts_with("ControlPersist")) { "auto" } else { "no" };
         ssh.arg("-S").arg(control_path(paths, target)).args(["-o", &format!("ControlMaster={master}")]);
+        // From a terminal here: passed on, the agent could come back from there and ask itself forever.
+        if std::env::var_os("SSH_AUTH_SOCK").is_some_and(|agent| agent == paths.ssh_agent().as_os_str()) {
+            ssh.args(["-o", "ForwardAgent=no"]);
+        }
     }
     #[cfg(windows)]
     let _ = (paths, target); // Windows OpenSSH has no ControlMaster support.

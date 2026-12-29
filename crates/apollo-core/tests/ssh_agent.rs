@@ -215,6 +215,8 @@ fn only_a_local_client_can_register_and_only_a_socket_in_a_private_folder() {
     let folder = stable(&s).parent().unwrap().to_path_buf();
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(kind(register(&mut conn, &one)), "unavailable");
+    assert!(stable(&s).is_symlink());
+    assert_ne!(given(&s), stable(&s).display().to_string(), "others could have put that there");
 }
 
 /// `apc connect` with `env`, once it answered a plain `hello`.

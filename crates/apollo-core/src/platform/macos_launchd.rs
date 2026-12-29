@@ -150,7 +150,6 @@ pub fn startup() -> bool {
 }
 
 /// Called only after parsing a real Cmd::Serve, so help/errors never launch.
-
 pub fn prepare_core() {
     let direct = std::env::var(DIRECT).ok().and_then(|pid| pid.parse::<u32>().ok()) == Some(super::parent_pid());
     // Only for its immediate launcher: passed on, it would skip the escape later.

@@ -122,7 +122,15 @@ pub fn connect(path: &Path) -> io::Result<Stream> {
     if tcp::is_tcp_endpoint(path)? {
         return tcp::connect(path).map(Stream::Tcp);
     }
-    std::os::unix::net::UnixStream::connect(path).map(Stream::Unix)
+    let stream = std::os::unix::net::UnixStream::connect(path)?;
+    // In a folder others can write to, anyone could have put a socket there first.
+    if !admitted(&stream) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} is another user's socket", path.display()),
+        ));
+    }
+    Ok(Stream::Unix(stream))
 }
 
 /// Binds a socket only this user can open, from the moment it exists: made in a folder of its

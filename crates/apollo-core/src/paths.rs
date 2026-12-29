@@ -95,8 +95,8 @@ impl Paths {
         // Where sockets go (Windows: the named pipe namespace), and their name prefix.
         let (run, prefix) = crate::platform::endpoints(&state);
         let socket = chosen.unwrap_or_else(|| run.join(format!("{prefix}{session}.sock")));
-        // Appended: a holder must never be taken for that of another socket.
-        let holder_socket = beside(&socket, ".holder.sock");
+        // Appended: a holder must never be taken for that of another socket. Short: paths are limited.
+        let holder_socket = beside(&socket, ".h.sock");
         // Holders listen on `<holder_socket minus .sock>.<id>.sock`: the longest path.
         let longest = holder_socket.as_os_str().len() + 1 + HOLDER_ID;
         let max = crate::platform::MAX_SOCKET_PATH;

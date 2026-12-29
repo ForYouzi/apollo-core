@@ -626,6 +626,9 @@ pub fn default_install_candidates() -> Vec<PathBuf> {
 pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::Result<()> {
     let dir = dest.parent().ok_or_else(|| io::Error::other("no folder"))?;
     let src = from.parent().ok_or_else(|| io::Error::other("no folder"))?;
+    if !from.file_name().is_some_and(|name| name.eq_ignore_ascii_case(RELEASE[0])) {
+        return Err(io::Error::other(format!("name it {}, with its conpty folder beside it", RELEASE[0])));
+    }
     let _lock = retry(|| {
         std::os::windows::fs::OpenOptionsExt::share_mode(
             std::fs::OpenOptions::new().create(true).truncate(false).write(true),

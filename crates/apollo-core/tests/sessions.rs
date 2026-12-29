@@ -229,7 +229,7 @@ fn both_sockets_are_private_even_in_an_open_folder_with_an_open_umask() {
     };
     let first = sockets();
     assert_eq!(first.iter().map(|(_, mode)| *mode).collect::<Vec<_>>(), [0o600, 0o600], "{first:?}");
-    assert!(first[0].0.starts_with("c.sock") && first[1].0.starts_with("c.sock.holder."), "{first:?}");
+    assert!(first[0].0.starts_with("c.sock") && first[1].0.starts_with("c.sock.h."), "{first:?}");
     // Programs keep the umask core was started with, and the next core finds the holder.
     wait_until("its umask", || text(&s, &t).lines().next().is_some_and(|l| l.trim_start_matches('0').is_empty()));
     let pid = get(&s, &t)["pid"].clone();

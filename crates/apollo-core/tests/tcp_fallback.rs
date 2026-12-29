@@ -42,7 +42,7 @@ fn loopback_tcp_transport_runs_terminals_survives_restart_and_ignores_stalled_pe
         .unwrap()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().contains(".holder.")))
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().contains(".sock.h.")))
         .collect();
     assert!(!holder_socks.is_empty(), "expected at least one holder endpoint file");
     let holder_port = parse_tcp_endpoint(&holder_socks[0]);

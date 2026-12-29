@@ -129,7 +129,7 @@ impl Scratch {
     pub fn new() -> Result<Scratch, RpcError> {
         let dir =
             std::env::temp_dir().join(format!("apc-download-{}-{}", std::process::id(), crate::platform::random_hex()));
-        std::fs::create_dir_all(&dir).map_err(|e| RpcError::internal(e.to_string()))?;
+        crate::platform::private_dir(&dir).map_err(|e| RpcError::internal(e.to_string()))?;
         Ok(Scratch(dir))
     }
 }

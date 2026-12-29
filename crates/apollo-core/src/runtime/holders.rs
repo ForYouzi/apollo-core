@@ -26,7 +26,7 @@ impl Core {
             .map(drop)
     }
 
-    /// Holder sockets are `<session>.holder.<id>.sock`.
+    /// Holder sockets are `<session>.sock.h.<id>.sock`.
     pub(super) fn holder_prefix(&self) -> String {
         let base = self.paths.holder_socket.display().to_string();
         format!("{}.", base.strip_suffix(".sock").unwrap_or(&base))

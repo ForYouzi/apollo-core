@@ -537,3 +537,17 @@ fn adding_says_what_went_wrong_and_saves_nothing() {
     assert_eq!(kind(&["rm", "nope"]), "machine_unknown");
     assert_eq!(s.json(&["machine", "ls"])["machines"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn a_machine_with_a_newer_apc_is_not_set_back() {
+    let mut s = Session::new();
+    s.env.push(("APC_SSH".into(), "/usr/bin/false".into()));
+    let state = s.root.join("state/apollo-core/test");
+    std::fs::create_dir_all(&state).unwrap();
+    let newer =
+        json!([{"name": "box", "target": "box", "session": null, "id": "x", "host": "box", "version": "99.0.0"}]);
+    std::fs::write(state.join("machines.json"), newer.to_string()).unwrap();
+    let (_, e) = s.err(&["--json", "machine", "update", "box"]);
+    assert_eq!(e["error"]["kind"], "refused", "{e}");
+    assert!(e["error"]["message"].as_str().unwrap().contains("99.0.0"), "{e}");
+}
