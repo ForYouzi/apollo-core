@@ -161,8 +161,12 @@ pub(super) async fn terminal_clear(core: Ctx<'_>, p: TerminalParams) -> Result<C
                     return Ok(ClearResult { cleared: false });
                 }
                 core.forget_live_screen(&mut st, id);
+                core.forget_saved_screen(id);
+                let received = st.relays.get(&id).map(|relay| relay.received);
+                let t = st.reg.terminals.get_mut(&id).expect("a screen has its record");
+                t.cleared_at = received;
                 // What was printed until now isn't missing from a later read.
-                st.reg.terminals.get_mut(&id).expect("a screen has its record").printed = 0;
+                t.printed = 0;
                 core.save(&st);
                 // The viewer's own scrollback goes too, after the paint: some push what they erase into it.
                 core.repaint(&mut st, id, b"\x1b[3J");
@@ -178,8 +182,20 @@ pub(super) async fn terminal_clear(core: Ctx<'_>, p: TerminalParams) -> Result<C
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    // From here on, not even a power loss brings the old text back.
+    core.screens_due.notify_one();
     core.flush_saved().await?;
+    // From here on, not even a power loss brings the old text back.
+    let state = core.paths.state.clone();
+    let synced = tokio::task::spawn_blocking(move || {
+        [state.join("screens"), state].iter().try_for_each(|folder| crate::platform::sync_folder(folder))
+    });
+    synced.await.map_err(std::io::Error::other).and_then(|synced| synced).map_err(|e| {
+        RpcError::new(
+            "unavailable",
+            format!("{address} is cleared, but the disk may not know yet: {e}"),
+            "clear it again: until then a power loss can bring the old text back",
+        )
+    })?;
     Ok(ClearResult { cleared: true })
 }
 
@@ -233,9 +249,9 @@ pub(super) async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadRe
         });
         let mut complete = exact && read.is_some();
         let (text, all, lines_kept) = read.unwrap_or_default();
-        // Asked for more than is kept, and more was printed than is kept: some is gone.
+        // Asked for more than this gives, and there was more: it is over the limit, or gone.
         let kept = all.saturating_sub(rows).min(lines);
-        if p.lines > kept && t.printed > lines_kept.max(rows) as u64 {
+        if p.lines > kept && (all > kept + rows || t.printed > lines_kept.max(rows) as u64) {
             complete = false;
         }
         if p.lines > 0 && !t.is_live() && t.full_screen {

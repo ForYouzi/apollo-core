@@ -60,6 +60,7 @@ impl Core {
                 }
                 Err(err) => {
                     eprintln!("core: kept holder endpoint {} after transient error: {err}", socket.display());
+                    self.lock().unknown_holder = true;
                 }
             }
         }
@@ -265,11 +266,20 @@ impl Core {
             if let Some(dark) = st.reg.terminals[&id].dark {
                 screen.set_dark(dark);
             }
-            let replay_from =
-                if exact { h.saved_offset.saturating_sub(h.raw_offset).min(tail.len() as u64) as usize } else { 0 };
+            let within = |offset: u64| offset.saturating_sub(h.raw_offset).min(tail.len() as u64) as usize;
+            let mut replay_from = if exact { within(h.saved_offset) } else { 0 };
             // Through a relay, like live output, so requests the screen doesn't keep are seen.
             let mut relay = Relay::default();
             relay.win32_input = st.reg.terminals[&id].win32_input;
+            relay.received = h.raw_offset + tail.len() as u64;
+            // What was cleared leaves its modes, and no text.
+            let cleared = st.reg.terminals[&id].cleared_at.map_or(0, within);
+            if !exact && cleared > 0 {
+                relay.feed(&mut screen, &tail[..cleared]);
+                relay.flush(&mut screen);
+                screen.wipe();
+                replay_from = cleared;
+            }
             relay.feed(&mut screen, &tail[replay_from..]);
             relay.flush(&mut screen);
             // After a handover the tail is new output nobody answered yet; after a

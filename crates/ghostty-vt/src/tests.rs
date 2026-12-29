@@ -755,3 +755,25 @@ fn bells_notifications_and_clipboard_writes_reach_us_in_order_with_status_and_ti
     assert_eq!(places, [(0, false), (2, false), (2, true)]);
     assert_eq!(said(&"\x07".repeat(1000)).0.len(), MAX_EFFECTS, "no more than anyone is told");
 }
+
+#[test]
+fn a_wiped_terminal_keeps_modes_and_no_text() {
+    for before in [
+        "",
+        "\x1b[?1049hfull screen",
+        "\x1b[2;3r\x1b[?6h",
+        "\x1b[1\"qprotected\x1b[0\"q",
+        "\x1b]133;A\x07$ \x1b]133;B\x07",
+    ] {
+        let mut t = Terminal::new(20, 4, 1 << 20);
+        t.write(b"\x1b[?2004h\x1b]2;title\x07");
+        t.write("a secret line\r\n".repeat(30).as_bytes());
+        t.write(before.as_bytes());
+        t.write(b"secret\x1b[3");
+        t.wipe();
+        assert_eq!((t.plain_text().trim(), t.history_rows(), t.cursor()), ("", 0, (0, 0, false)), "{before:?}");
+        assert!(t.dec_mode(2004) && t.title() == "title");
+        t.write(b"new");
+        assert_eq!(t.plain_text(), "new");
+    }
+}

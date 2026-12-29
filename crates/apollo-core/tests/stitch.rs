@@ -321,11 +321,19 @@ fn viewers_never_see_the_scrolling_and_a_persons_key_wins() {
 fn wrapping(s: &Session, transcript: &[String]) -> String {
     let file = s.root.join("transcript");
     std::fs::write(&file, transcript.join("\n")).unwrap();
-    app(s, &["--text", file.to_str().unwrap(), "--still-status"])
+    app(s, &["--text", file.to_str().unwrap()])
 }
 
+/// Its lines, the status row without what it counts.
 fn lines_of(answer: &Value) -> Vec<String> {
-    answer["text"].as_str().unwrap().lines().map(String::from).collect()
+    let text = answer["text"].as_str().unwrap();
+    text.lines().map(|line| if line.starts_with("status") { "status" } else { line }.to_string()).collect()
+}
+
+/// How often the wheel was turned in the app.
+fn wheels(s: &Session, t: &str) -> usize {
+    let text = screen(s, t);
+    text.split("wheels=").nth(1).unwrap().split_whitespace().next().unwrap().parse().unwrap()
 }
 
 fn numbered(range: std::ops::RangeInclusive<usize>) -> impl Iterator<Item = String> {
@@ -355,7 +363,9 @@ fn a_line_the_terminal_wrapped_comes_back_whole_however_many_pictures_it_goes_th
     rows.extend(long.as_bytes()[40..].chunks(40).map(|row| String::from_utf8(row.to_vec()).unwrap()));
     rows.extend(["b".repeat(39), format!("修{}", "e\u{301}".repeat(30))]);
     rows.extend(numbered(10..=24));
+    let turned = wheels(&s, &t);
     assert_eq!(lines_of(&s.json(&["read", &t, "--lines", "200", "--rows"])), whole(rows.clone()));
+    assert_eq!(wheels(&s, &t), turned, "from memory");
     let t = wrapping(&s, &transcript);
     assert_eq!(lines_of(&s.json(&["read", &t, "--lines", "200", "--rows"])), whole(rows));
     assert_eq!(lines_of(&read(&s, &t)), whole(transcript));
@@ -370,6 +380,7 @@ fn lines_counts_whole_lines_whether_read_anew_or_from_memory() {
     let read = |t: &str, lines: usize| s.json(&["read", t, "--lines", &lines.to_string()]);
     let known = wrapping(&s, &transcript);
     self::read(&s, &known);
+    let turned = wheels(&s, &known);
     for (lines, first) in [(4, "line 010"), (5, long.as_str()), (6, "line 009")] {
         for t in [&wrapping(&s, &transcript), &known] {
             let r = read(t, lines);
@@ -378,6 +389,7 @@ fn lines_counts_whole_lines_whether_read_anew_or_from_memory() {
             assert_eq!((got[0].as_str(), got.len()), (first, lines + 12), "{lines}: {got:?}");
         }
     }
+    assert_eq!(wheels(&s, &known), turned, "all of that came from memory");
     // A line that begins above the screen is the screen's own.
     let transcript: Vec<String> = numbered(1..=9).chain([long.clone()]).chain(numbered(10..=12)).collect();
     let got = lines_of(&read(&wrapping(&s, &transcript), 1));
@@ -413,4 +425,45 @@ fn a_read_can_leave_the_wheel_alone_or_use_it_only_while_the_program_is_idle() {
     let r = s.json(&["read", &t, "--lines", "200", "--scroll", "idle"]);
     assert_eq!((r["how"].as_str(), r["why"].as_str()), (Some("screen"), Some("no_status")), "{r}");
     assert!(screen(&s, &t).contains("wheels=0"));
+}
+
+#[test]
+fn a_read_that_must_find_it_idle_is_not_complete_after_even_a_short_turn() {
+    let s = session();
+    let t = app(&s, &["--lines", "60", "--busy-after", "6", "--blip"]);
+    let r = s.json(&["read", &t, "--lines", "1000", "--scroll", "idle"]);
+    assert_eq!((r["how"].as_str(), r["complete"].as_bool()), (Some("screen"), Some(false)), "{r}");
+    assert_eq!(r["why"], "changed", "{r}");
+    assert!(screen(&s, &t).contains("line 060"), "put back");
+    // The next read finds it idle all along.
+    let r = s.json(&["read", &t, "--lines", "1000", "--scroll", "idle"]);
+    assert_eq!((r["how"].as_str(), r["complete"].as_bool()), (Some("stitched"), Some(true)), "{r}");
+}
+
+#[test]
+fn a_program_that_gets_to_work_during_the_probe_is_not_scrolled_up_for_it() {
+    let s = session();
+    // A whole new picture, and one that looks scrolled by what it added.
+    for added in ["30", "2"] {
+        let t = app(&s, &["--lines", "50", "--work-on-probe", added]);
+        let r = read(&s, &t);
+        assert_eq!((r["how"].as_str(), r["why"].as_str()), (Some("screen"), Some("working")), "{added}: {r}");
+        let last = format!("work {added:0>3}");
+        assert!(screen(&s, &t).contains(&last), "{added}: left scrolled up:\n{}", screen(&s, &t));
+    }
+}
+
+#[test]
+fn a_read_from_memory_is_only_for_the_size_it_was_read_at() {
+    let s = session();
+    let t = app(&s, &["--lines", "50"]);
+    read(&s, &t);
+    let turned = wheels(&s, &t);
+    read(&s, &t);
+    assert_eq!(wheels(&s, &t), turned);
+    // This program prints nothing when its size changes.
+    let _viewer = Viewer::attach(&s, &t, 50, 14, json!({}));
+    wait_until("resized", || get(&s, &t)["cols"] == 50);
+    read(&s, &t);
+    assert!(wheels(&s, &t) > turned, "answered from what it read at another size");
 }

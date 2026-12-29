@@ -342,6 +342,7 @@ impl Core {
         screen.take_effects(); // of what was replayed into it: those aren't live
         let relay = relays.entry(id).or_default();
         relay.win32_input = terminal.as_ref().is_some_and(|t| t.win32_input);
+        relay.received += bytes.len() as u64;
         let viewers_here = viewers.get(&id);
         relay.viewer_answers = !scrolling && viewers_here.into_iter().flatten().any(Viewer::answers_images);
         let (mut recovery_forms, mut then_answers) = ([false; FORMS], false);

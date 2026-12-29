@@ -637,20 +637,24 @@ impl Network {
         }
     }
 
-    /// Saves whether the device at `target` is dialed, then keeps to it: `reconcile` reads it too.
-    pub(crate) fn set_paused(&self, core: &Core, target: &str, paused: bool) -> io::Result<()> {
+    /// Saves whether the device at `target` is dialed: `reconcile` reads it too. First here, so
+    /// whoever saves meanwhile saves it as well.
+    pub(crate) async fn set_paused(&self, core: &Arc<Core>, target: &str, paused: bool) -> io::Result<()> {
         let key = super::peer_key(target).ok_or_else(|| io::Error::other("not a network device"))?;
-        let mut view = self.lock_view();
-        let mut next = view.local.clone();
-        match paused {
-            true => next.paused.insert(key),
-            false => next.paused.remove(&key),
+        let set = |paused: bool| {
+            let mut view = self.lock_view();
+            if paused { !view.local.paused.insert(key) } else { view.local.paused.remove(&key) }
         };
-        if !store::save_matching_network(&core.paths, &next)? {
-            return Err(io::Error::other("network membership changed or left"));
+        let was = set(paused);
+        let saved = match self.save_view(core).await {
+            Ok(None) => Err(io::Error::other("network membership changed or left")),
+            saved => saved.map(drop),
+        };
+        if saved.is_err() {
+            set(was);
+            self.reconcile(core, self.lock_view());
         }
-        view.local = next;
-        Ok(())
+        saved
     }
 }
 

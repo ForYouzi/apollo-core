@@ -346,6 +346,15 @@ pub fn spawn_detached(mut cmd: Command, log: std::fs::File, clean: bool) -> io::
     Ok(())
 }
 
+/// The names in a folder reach the disk: a rename or removal in it survives a power loss.
+pub(crate) fn sync_folder(path: &Path) -> io::Result<()> {
+    match File::open(path)?.sync_all() {
+        // A file system that has no such thing for folders.
+        Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOTSUP)) => Ok(()),
+        done => done,
+    }
+}
+
 /// Whether this process's stderr is the file at `path`.
 pub(crate) fn stderr_is(path: &Path) -> bool {
     use std::os::fd::AsFd;

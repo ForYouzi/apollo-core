@@ -109,7 +109,7 @@ It ends with your connection. Root on that machine can always use it.
 Core accepts only a socket of its own account, with no other user's folder on the way.
 Programs reach it through a link beside core's socket, `<session>.sock.ssh-agent`.
 Core uses no agent when others can enter that folder.
-A login from the same machine brings no agent, since the two could then lead to each other. A core started by `apc connect` in such a login doesn't get it either.
+A login from the same machine brings no agent, since the two could then lead to each other. It isn't lent to other programs, but a core which that login started has it in its environment, and so have its programs.
 Core connects to an agent to see whether it is there, waits up to a second whether it hangs up, and closes the connection. It never sends it a request.
 It does so when it chooses an agent, when a program starts, and every 30 seconds, since an agent can die while its connection stays up.
 A `--via` command is yours, and core doesn't change it: two machines that forward core's link to each other that way lead to each other, and requests to that agent never end.
@@ -137,8 +137,8 @@ Keep Unix socket paths short; the OS limits their length.
 
 State includes terminal records, saved screens and history, machine connections, peer records, and API documents.
 Core and holder logs also live there. Treat the whole directory as private: terminal output and saved screens may contain secrets.
-A log over 8 MB is moved to `core.log.1` or `holder.log.1`, in place of the older one, and a new log begins. Core checks this when it starts and every five minutes. No line is lost in between.
-A holder of v0.0.1 can't move to a new log. While one runs, `holder.log` stays as it is and can grow.
+A log over 8 MB is moved to `core.log.1` or `holder.log.1`, in place of the older one, and a new log begins. Core checks this when it starts and every five minutes, and moves a log at most once an hour. By then every holder has gone on to the new one. A holder that was stopped for longer than that can lose lines.
+A holder of v0.0.1 can't move to a new log. While one runs, or core can't reach one, `holder.log` stays as it is and can grow.
 State is not encrypted by core. Removing state is destructive, not a way to stop running programs safely.
 
 ## Updates and signing

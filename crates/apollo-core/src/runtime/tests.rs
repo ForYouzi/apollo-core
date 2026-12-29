@@ -444,7 +444,7 @@ async fn a_wait_leaves_nothing_registered_however_it_ends() {
     assert_eq!(left, (0, 0), "(event subscriptions, output watchers) left behind");
 }
 
-pub(super) fn test_core() -> (Arc<Core>, PathBuf) {
+pub(crate) fn test_core() -> (Arc<Core>, PathBuf) {
     let root = std::env::temp_dir().join(format!("apc-persistence-{}", platform::random_hex()));
     let paths = Paths {
         state: root.join("state"),
@@ -1114,9 +1114,9 @@ async fn an_answer_as_a_run_gives_up_counts_or_its_program_is_ended() {
                 pid: 0,
                 instance: "fake".into(),
                 current: true,
+                follows_log: true,
                 bye,
                 bye_rx: None,
-                follows_log: true,
             });
             st.pending.insert(id, tx);
             id

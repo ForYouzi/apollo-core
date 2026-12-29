@@ -487,12 +487,18 @@ async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError>
         if !t.is_live() {
             return Err(RpcError::invalid_params("only live terminals can be kept"));
         }
+        let runs = t.holder.is_some();
+        if !p.keep {
+            core.forget_live_screen(&mut st, id);
+            core.screens_due.notify_one();
+            if runs {
+                core.forget_saved_screen(id); // of a lost one it is the last screen
+            }
+        }
+        let t = st.reg.terminals.get_mut(&id).expect("resolved");
         t.keep = p.keep;
         let lost = (!p.keep && t.holder.is_none()).then(|| t.reason.clone().unwrap_or_else(|| "holder_lost".into()));
         core.emit(&mut st, "keep", id, json!({"keep": p.keep}));
-        if !p.keep {
-            core.forget_live_screen(&mut st, id);
-        }
         if let Some(reason) = lost {
             core.record_finish(&mut st, id, proto::Exit { code: None, signal: None }, &reason);
             core.changed.notify_waiters();

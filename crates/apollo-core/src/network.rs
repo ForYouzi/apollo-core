@@ -55,9 +55,15 @@ struct EnrollmentState {
     removed_network: Option<[u8; 32]>,
     invites_owner: Option<([u8; 32], EndpointId)>,
     invites: Arc<Mutex<BTreeMap<String, sync::PendingInvite>>>,
+    saves: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Enrollment {
+    /// Whose turn it is to write `network.json`, also when the network is loaded again.
+    fn saves(&self) -> Arc<tokio::sync::Mutex<()>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).saves.clone()
+    }
+
     pub(super) fn invites_for(
         &self,
         network_id: [u8; 32],

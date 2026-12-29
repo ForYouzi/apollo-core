@@ -676,3 +676,89 @@ async fn client_only_network_member_connects_and_keeps_line_after_stream_attempt
     host_ep.close().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn a_saved_pause_outlives_an_older_write_and_holds_nobody_up() {
+    let key = SecretKey::generate();
+    let member = SecretKey::generate().public();
+    let relay = RelayEndpoint { url: "https://relay.example".into(), qad_port: None, ca_sha256: Some("aa".repeat(32)) };
+    let genesis = Op::Genesis {
+        version: 1,
+        created_at: 1_700_000_000,
+        founding_admin: key.public(),
+        relays: vec![relay],
+        recovery_pubkey: None,
+        salt: [9; 32],
+    };
+    let genesis = ChainEntry::sign_genesis(&genesis, &key).unwrap();
+    let state = NetworkState::from_genesis(&genesis).unwrap();
+    let mode = NetworkMode::SelfHosted { mirror_url: "https://relay.example".into(), ca_sha256: Some("aa".repeat(32)) };
+    let local = LocalNetwork::new(key.to_bytes(), state.network_id, mode, vec![genesis]);
+    let tmp = crate::test_tmp().join(format!("apc-pause-saved-{}", crate::platform::random_hex()));
+    let paths = crate::paths::Paths {
+        socket: tmp.join("s.sock"),
+        holder_socket: tmp.join("h.sock"),
+        state: tmp.join("state"),
+        config: tmp.join("config"),
+    };
+    paths.create_dirs().unwrap();
+    super::super::store::save_network(&paths, &local).unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "1".repeat(32), name: "desktop".into() }).unwrap();
+    let network = Arc::new(Network {
+        network_id: local.network_id,
+        endpoint: loopback_endpoint_with_key(key.clone(), SHARED_CORE_ALPN).await,
+        secret_key: key,
+        view: std::sync::Mutex::new(View {
+            local,
+            state,
+            hints: BTreeMap::new(),
+            peer_relays: BTreeMap::new(),
+            peer_cores: BTreeMap::new(),
+            lines: Vec::new(),
+            shared: BTreeMap::new(),
+            sync_conns: BTreeMap::new(),
+            peer_wake: BTreeMap::new(),
+            next_shared_id: 0,
+        }),
+        invites: Arc::default(),
+        writer_lock: tokio::sync::Mutex::new(()),
+        link_changed: tokio::sync::Notify::new(),
+        poll_now: tokio::sync::Notify::new(),
+        sync_state: std::sync::Mutex::new(crate::network::SyncState::Connected),
+        relay_migrating: std::sync::atomic::AtomicBool::new(false),
+        instance: [9; 32],
+    });
+    *core.network.lock().unwrap() = Some(network.clone());
+    let disk = || super::super::store::load_network(&core.paths).unwrap().unwrap().paused;
+    let task = |paused: bool| {
+        let (network, core) = (network.clone(), core.clone());
+        tokio::spawn(async move { network.set_paused(&core, &format!("net:{member}"), paused).await })
+    };
+
+    // Another program holds the file while older writes wait for it.
+    let file = super::super::store::try_lock(&core.paths).unwrap().unwrap();
+    let older = [(); 8].map(|()| {
+        let (network, core) = (network.clone(), core.clone());
+        tokio::spawn(async move { network.persist_view(&core).await })
+    });
+    tokio::task::yield_now().await;
+    let pause = task(true);
+    let start = std::time::Instant::now();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(start.elapsed() < Duration::from_secs(1) && !pause.is_finished(), "others go on");
+    older.iter().for_each(|write| write.abort()); // what is on its way goes on
+    drop(file);
+    pause.await.unwrap().unwrap();
+    assert!(disk().contains(&member));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(disk().contains(&member), "no older write comes after it");
+
+    // One that can't be saved is none.
+    std::fs::remove_file(core.paths.state.join("network.json")).unwrap();
+    assert!(task(false).await.unwrap().is_err());
+    assert!(network.lock_view().local.paused.contains(&member));
+    network.endpoint.close().await;
+    *core.network.lock().unwrap() = None;
+    drop((network, core));
+    let _ = std::fs::remove_dir_all(tmp);
+}

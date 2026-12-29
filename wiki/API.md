@@ -350,14 +350,32 @@ Every viewer gets a repaint that also empties its own scrollback (`CSI 3J`). On 
 alternate screen, or in origin mode (`CSI ?6h`), nothing changes and the answer is
 `{"cleared": false}`. Rows of the line that are in the scrollback already go with it. Core never cuts
 a sequence of the program in two: if one stays unfinished for a second, the
-call fails with `unavailable`. After a crash of core, the screen is rebuilt from the
-program's last output, so cleared text can come back. A planned restart keeps it cleared,
-and so does a power loss.
+call fails with `unavailable`. Cleared text doesn't come back: not
+after a planned restart, a power loss, or a crash of core. After a crash the screen is rebuilt from
+what the program printed since the clear, so the line with the cursor is missing until the program draws it again.
 
 `terminal.read` with `"format": "ansi"` returns the same lines with styles (SGR) and
 links (OSC 8), and no other sequences. Every line ends its own styles and links, so you
 can cut out one line. Colored space at the end of a line stays. A full-screen program's history
 is read by scrolling, which keeps no styles: then `how` is `stitched_text` and the text is plain.
+
+A line the terminal wrapped is one line, and `lines` counts such lines. With `rows: true`
+you get the rows as they are on the screen, and `lines` counts rows. Most full-screen programs
+wrap their text themselves. Core can't tell which of their rows belong together, so it never joins them.
+
+`scroll` says when core may turn the mouse wheel in a full-screen program to read its history:
+
+| `scroll` | Core scrolls |
+| --- | --- |
+| `auto` | unless the program reports `working`, `blocked` or `error` (the default) |
+| `never` | never: you get the screen, with `complete: false` |
+| `idle` | only while it reports `idle` or `done` |
+
+With `idle`, core stops when the state changes and puts the view back. You get the screen, with
+`complete: false` and the new state in `why`. It is `changed` if the program was idle again by then,
+and `no_status` if it reports no state.
+A core that knows `rows` and `scroll` has the feature `read_modes` in `hello`. For a terminal on a
+machine with an older one, the call fails with `needs_update`.
 
 ## Folders and paths
 
@@ -392,23 +410,6 @@ the home folder of the machine that is asked. In `~name` nothing is replaced.
   gone. Four of these calls run at once. A stuck one keeps its place until the
   system lets go of it, and others wait for a place within their 10 seconds.
 - `on` takes a machine that this core added, not one behind it (`box/vps`).
-
-A line the terminal wrapped is one line, and `lines` counts such lines. With `rows: true`
-you get the rows as they are on the screen, and `lines` counts rows. Most full-screen programs
-wrap their text themselves. Core can't tell which of their rows belong together, so it never joins them.
-
-`scroll` says when core may turn the mouse wheel in a full-screen program to read its history:
-
-| `scroll` | Core scrolls |
-| --- | --- |
-| `auto` | unless the program reports `working`, `blocked` or `error` (the default) |
-| `never` | never: you get the screen, with `complete: false` |
-| `idle` | only while it reports `idle` or `done` |
-
-With `idle`, core stops when the state changes and puts the view back. You get the screen, with
-`complete: false` and the new state in `why`. For a program that reports no state, `why` is `no_status`.
-A core that knows `rows` and `scroll` has the feature `read_modes` in `hello`. For a terminal on a
-machine with an older one, the call fails with `needs_update`.
 
 ## Files in pieces
 
@@ -588,9 +589,11 @@ answers `{machine, version}` once that core has said hello with this version. Pr
   `copying` with `percent`, then `restarting`. It is gone when the call ends, also after an error.
 - It goes on when the caller leaves. A second update to the same target fails with `busy`.
 - It asks nobody: `needs_login` means a person must log in first.
-- A copy over a line that breaks goes on where it stopped. It is given up after 5 tries in a row
-  that brought nothing, or 10 minutes. The copy is checked by its SHA-256 before it is used.
-- `refused`: another program is called apc there, the version there is newer, the machine is
+- A copy over a line that breaks goes on where it stopped. A try ends after 60 seconds without a
+  byte. The copy is given up after 5 tries in a row that brought nothing, or after an hour.
+  To Windows it goes in one piece.
+- The copy is checked there before it is used: by its SHA-256, or by `cksum` where nothing makes one.
+- `refused`: another program is called apc there or took its place meanwhile, the version there is newer, the machine is
   paused, or apc here was replaced since core started (run `apc server restart` first).
 - `unavailable`: apc was replaced there, but its core did not come back. The message says why.
 
@@ -655,7 +658,8 @@ itself when it runs in an SSH login with `SSH_AUTH_SOCK`, so a client that uses
 - Core chooses when an agent is registered, when the one in use ends, and when
   a program starts. No program and no answer waits for the rest: just after that,
   and every 30 seconds, core looks whether the agent hangs up within a second, as
-  a forwarded one does when nothing is behind it any more. Then it uses the next.
+  a forwarded one does when nothing is behind it any more. Then it uses the next
+  one that doesn't. If all do, the newest stays in use: it may come back.
 - On Windows, and when others can enter the folder of core's socket, it answers
   `unavailable`.
 

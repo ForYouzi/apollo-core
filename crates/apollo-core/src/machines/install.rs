@@ -8,12 +8,20 @@ use std::time::Instant;
 /// For a command that only looks, one that swaps and restarts, and all of a copy.
 const QUICK: Duration = Duration::from_secs(60);
 const SWAP: Duration = Duration::from_secs(300);
-const COPY: Duration = Duration::from_secs(600);
+const COPY: Duration = Duration::from_secs(3600);
+/// How long a try to copy may go without a byte.
+const STILL: Duration = Duration::from_secs(60);
 /// Tries in a row that bring nothing before a copy is given up.
 const TRIES: u32 = 5;
 
 /// What the swap prints once the new apc is in place, before it restarts core with it.
 const RESTARTING: &str = "apollo-core-restarting";
+/// What it says when nothing there makes a SHA-256: it is asked again to use cksum.
+const NO_SHA: &str = "apollo-core-no-sha256";
+/// What it says when something else is in apc's place than at the start.
+const CHANGED: &str = "another program took the place of ~/.local/bin/apc meanwhile";
+/// Shell that puts in `$now` what is in apc's place, on one line whatever another program answers.
+const LOOK: &str = r#"p="$HOME/.local/bin/apc"; if [ -e "$p" ] || [ -L "$p" ]; then now="has $("$p" --version 2> /dev/null | head -n 1)"; else now=none; fi"#;
 
 /// Hears what an install does now: `downloading`, `copying` (with how much is there, in
 /// percent), `restarting`.
@@ -52,6 +60,9 @@ enum Heard<'a> {
     Sent(usize),
 }
 
+/// So much of what a command says is kept.
+const SAID: usize = 1 << 20;
+
 enum Said {
     Line(Vec<u8>),
     Sent(usize),
@@ -59,16 +70,19 @@ enum Said {
     Err(Vec<u8>),
 }
 
-/// Runs it to its end with `input` from byte `from` on, but no longer than `limit`.
+/// Runs it to its end with `input` from byte `from` on, but no longer than `limit`, nor
+/// longer than `still` after `hear` last found that something moved.
 fn run(
     mut cmd: Command,
     input: &Arc<Vec<u8>>,
     from: usize,
     limit: Duration,
-    hear: &mut dyn FnMut(Heard),
+    still: Duration,
+    hear: &mut dyn FnMut(Heard) -> bool,
 ) -> io::Result<Output> {
     use std::io::{BufRead, Read};
-    let deadline = Instant::now() + limit;
+    let start = Instant::now();
+    let mut deadline = start + limit.min(still);
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let (mut stdin, stdout, mut stderr) =
         (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
@@ -77,7 +91,7 @@ fn run(
     let (sent, input) = (said.clone(), input.clone());
     std::thread::spawn(move || {
         let mut done = 0;
-        for piece in input[from..].chunks(64 << 10) {
+        for piece in input[from..].chunks(4 << 10) {
             if stdin.write_all(piece).is_err() {
                 return;
             }
@@ -89,30 +103,42 @@ fn run(
     std::thread::spawn(move || {
         let mut lines = io::BufReader::new(stdout);
         let mut line = Vec::new();
-        while let Ok(1..) = lines.read_until(b'\n', &mut line) {
+        while let Ok(1..) = lines.by_ref().take(SAID as u64).read_until(b'\n', &mut line) {
             let _ = printed.send(Said::Line(std::mem::take(&mut line)));
         }
         let _ = printed.send(Said::OutEnds);
     });
     std::thread::spawn(move || {
         let mut all = Vec::new();
-        let _ = stderr.read_to_end(&mut all);
+        let _ = stderr.by_ref().take(SAID as u64).read_to_end(&mut all);
+        let _ = io::copy(&mut stderr, &mut io::sink());
         let _ = said.send(Said::Err(all));
     });
     let (mut out, mut err, mut open) = (Vec::new(), Vec::new(), 2);
-    while open > 0 {
-        match says.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+    // Asked each time: a program that never stops talking must not talk its deadline away.
+    while open > 0 && Instant::now() < deadline {
+        let moved = match says.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(Said::Line(line)) => {
-                hear(Heard::Line(String::from_utf8_lossy(&line).trim()));
-                out.extend(line);
+                let moved = hear(Heard::Line(String::from_utf8_lossy(&line).trim()));
+                if out.len() < SAID {
+                    out.extend(line);
+                }
+                moved
             }
             Ok(Said::Sent(bytes)) => hear(Heard::Sent(bytes)),
-            Ok(Said::OutEnds) => open -= 1,
+            Ok(Said::OutEnds) => {
+                open -= 1;
+                false
+            }
             Ok(Said::Err(all)) => {
                 err = all;
                 open -= 1;
+                false
             }
             Err(_) => break,
+        };
+        if moved {
+            deadline = (start + limit).min(Instant::now() + still);
         }
     }
     loop {
@@ -122,7 +148,12 @@ fn run(
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(io::Error::new(io::ErrorKind::TimedOut, format!("no end within {} s", limit.as_secs())));
+            let why = if deadline < start + limit {
+                format!("not a byte for {} s", still.as_secs())
+            } else {
+                format!("no end within {} s", limit.as_secs())
+            };
+            return Err(io::Error::new(io::ErrorKind::TimedOut, why));
         }
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -143,14 +174,15 @@ impl There<'_> {
         input: &Arc<Vec<u8>>,
         from: usize,
         limit: Duration,
-        hear: &mut dyn FnMut(Heard),
+        hear: &mut dyn FnMut(Heard) -> bool,
     ) -> Result<Output, RpcError> {
         let mut options = OPTIONS.to_vec();
         if !input.is_empty() {
             options.push("Compression=yes");
         }
+        let still = if input.is_empty() { limit } else { STILL };
         let cmd = self.to.command(self.paths, &options, command)?;
-        let out = run(cmd, input, from, limit, hear).map_err(|e| unreachable(self.to, &e.to_string()))?;
+        let out = run(cmd, input, from, limit, still, hear).map_err(|e| unreachable(self.to, &e.to_string()))?;
         // Never a question here: a core has nobody to answer it.
         if !out.status.success() && wants_login(&String::from_utf8_lossy(&out.stderr)) {
             return Err(needs_login(self.to));
@@ -159,7 +191,7 @@ impl There<'_> {
     }
 
     fn ask(&self, command: &str) -> Result<Output, RpcError> {
-        self.talk(command, &Arc::default(), 0, QUICK, &mut |_| ())
+        self.talk(command, &Arc::default(), 0, QUICK, &mut |_| false)
     }
 
     /// The last line `command` printed there, if it went well.
@@ -228,9 +260,9 @@ pub fn install(
     if !probe.status.success() {
         return Err(install_failed(there.why(&probe), "nothing was changed there"));
     }
-    // One line, whatever another program answers; no answer is no leave to go on.
-    let ask = r#"sh -c 'p="$HOME/.local/bin/apc"; if [ -e "$p" ] || [ -L "$p" ]; then echo "has $("$p" --version 2> /dev/null | head -n 1)"; else echo none; fi'"#;
-    refuse_over(target, &there.answer(ask)?)?;
+    // No answer is no leave to go on.
+    let was = there.answer(&format!("sh -c '{LOOK}; echo \"$now\"'"))?;
+    refuse_over(target, &was)?;
     // Same OS and CPU: this very apc. Else this version's released build for it.
     let scratch = crate::releases::Scratch::new()?;
     let macos = system.starts_with("macos ");
@@ -270,6 +302,7 @@ pub fn install(
         hash: crate::network::chain::hex_encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &bytes).as_ref()),
         bytes: Arc::new(bytes),
         bundled,
+        was,
         session: session.map(|s| format!("APC_SESSION={s} ")).unwrap_or_default(),
         started: Instant::now(),
         step,
@@ -290,6 +323,8 @@ struct Copy<'a> {
     hash: String,
     /// It is a macOS bundle in a tar.
     bundled: bool,
+    /// What was in apc's place before.
+    was: String,
     session: String,
     started: Instant,
     step: Step<'a>,
@@ -305,17 +340,20 @@ fn worth_another(tries_for_nothing: u32, spent: Duration) -> bool {
 
 impl Copy<'_> {
     fn install(&self) -> Result<String, RpcError> {
-        let (mut broke, mut in_place) = (0, false);
+        let (mut broke, mut in_place, mut sha) = (0, false, true);
+        let mut again = false;
         loop {
             if !in_place {
-                self.send(broke > 0)?;
+                self.send(again)?;
             }
-            let command = if in_place { restart_line(&self.session) } else { self.swap_line() };
+            again = true;
+            let command = if in_place { restart_line(&self.session) } else { self.swap_line(sha, broke > 0) };
             let out = self.there.talk(&command, &Arc::default(), 0, SWAP, &mut |heard| {
                 if matches!(heard, Heard::Line(RESTARTING)) {
                     in_place = true;
                     (self.step)("restarting", None);
                 }
+                false
             });
             let hint = if in_place {
                 "the new apc is in place there, but its core may still be the old one"
@@ -325,6 +363,18 @@ impl Copy<'_> {
             let why = match out {
                 Ok(out) if out.status.success() && last_line(&out.stdout).starts_with("apollo-core ") => {
                     return Ok(last_line(&out.stdout));
+                }
+                Ok(out) if sha && last_line(&out.stderr) == NO_SHA => {
+                    sha = false;
+                    continue;
+                }
+                Ok(out) if last_line(&out.stderr) == CHANGED => {
+                    let target = self.there.to.target;
+                    return Err(RpcError::new(
+                        "refused",
+                        format!("on {target}: {CHANGED}"),
+                        "look there, then try again",
+                    ));
                 }
                 Ok(out) if !line_broke(&out) => return Err(install_failed(self.there.why(&out), hint)),
                 Ok(out) => self.there.why(&out),
@@ -348,7 +398,7 @@ impl Copy<'_> {
     fn send(&self, again: bool) -> Result<(), RpcError> {
         let all = self.bytes.len();
         let mut have = if again { self.size().unwrap_or(0) } else { 0 };
-        let (mut nothing, mut shown) = (0, None);
+        let (mut nothing, mut shown, mut most) = (0, None, 0);
         let mut show = |bytes: usize| {
             let percent = (bytes.min(all) * 100 / all.max(1)) as u8;
             if shown.replace(percent) != Some(percent) {
@@ -360,9 +410,17 @@ impl Copy<'_> {
             let from = have / BLOCK * BLOCK;
             let left = COPY.saturating_sub(self.started.elapsed());
             let out = self.there.talk(&self.part_line(from), &self.bytes, from, left, &mut |heard| {
-                if let Heard::Sent(bytes) = heard {
-                    show(from + bytes);
-                }
+                // ssh takes some ahead of the line: what arrives there counts too.
+                let bytes = match heard {
+                    Heard::Sent(bytes) => {
+                        show(from + bytes);
+                        return true;
+                    }
+                    Heard::Line(size) => size.parse().unwrap_or(0),
+                };
+                let moved = bytes > most;
+                most = most.max(bytes);
+                moved
             });
             let (there, why) = match out {
                 Ok(out) if out.status.success() => (last_line(&out.stdout).parse().ok(), self.there.why(&out)),
@@ -406,42 +464,68 @@ impl Copy<'_> {
         self.there.answer(&command).ok()?.parse().ok()
     }
 
-    /// Writes what it reads into the file from byte `from` on, and prints the size it has then.
+    /// Writes what it reads into the file from byte `from` on, and prints the size it has, now
+    /// and then and at the end. Parts of ours that nobody came back for go after a day.
     fn part_line(&self, from: usize) -> String {
         let (name, seek) = (&self.name, from / BLOCK);
         format!(
             "sh -c 'd=\"$HOME/.local/bin\"; t=\"$d/{name}\"; mkdir -p \"$d\" || exit 1; umask 077; \
-             e=$(dd of=\"$t\" bs={BLOCK} seek={seek} conv=notrunc 2>&1) || {{ echo \"$e\" | head -n 1 >&2; exit 1; }}; \
-             echo $(($(wc -c < \"$t\")))'"
+             find \"$d/.\" ! -name . -prune -type f -name \".apc.new.*\" ! -name \".apc.new.*[!0-9a-f]*\" -mtime +0 \
+             -exec rm -f {{}} + 2> /dev/null; \
+             (while sleep 5 > /dev/null 2>&1; do echo $(($(wc -c < \"$t\"))); done) 2> /dev/null & w=$!; \
+             e=$(dd of=\"$t\" bs={BLOCK} seek={seek} conv=notrunc 2>&1); r=$?; kill $w; \
+             [ $r = 0 ] || {{ echo \"$e\" | head -n 1 >&2; exit 1; }}; echo $(($(wc -c < \"$t\")))'"
         )
     }
 
-    /// Checks the whole file, tries it, puts it in place and restarts core with it. The file is
-    /// gone after it, whatever happens. Quoted: a home folder can have spaces.
-    fn swap_line(&self) -> String {
-        let Copy { name, hash, session, .. } = self;
+    /// Checks the whole file, tries it, puts it in place if what it replaces is still what was
+    /// there, and restarts core with it. The file is gone after it, unless it asks for cksum.
+    /// Quoted: a home folder can have spaces. `again`: ours may be in place from a try before.
+    fn swap_line(&self, sha: bool, again: bool) -> String {
+        let Copy { name, hash, session, was, .. } = self;
         let size = self.bytes.len();
-        let check = format!(
-            "s=$({{ sha256sum \"$t\" || shasum -a 256 \"$t\" || openssl dgst -sha256 \"$t\"; }} 2> /dev/null) || :; \
-             [ -n \"$s\" ] || [ $(($(wc -c < \"$t\"))) -ne {size} ] || s={hash}; \
-             case \"$s\" in *{hash}*) ;; *) echo \"the copy arrived damaged\" >&2; exit 3;; esac"
-        );
-        let put = if self.bundled {
-            "tar -xf \"$t\" -C \"$x\"; b=\"$x/Apollo Core.app/Contents/MacOS/apc\"; \
-             \"$b\" --apc-install-bundle \"$b\" \"$d/apc\""
+        let check = if sha {
+            format!(
+                "s=$({{ sha256sum \"$t\" || shasum -a 256 \"$t\" || openssl dgst -sha256 \"$t\"; }} 2> /dev/null) || :; \
+                 [ -n \"$s\" ] || {{ trap - EXIT; echo {NO_SHA} >&2; exit 7; }}; \
+                 case \"$s\" in *{hash}*) ;; *) echo \"the copy arrived damaged\" >&2; exit 3;; esac"
+            )
         } else {
-            "chmod 755 \"$t\"; \"$t\" --version > /dev/null || { echo \"this apc does not run there\" >&2; exit 4; }; \
-             mv -f \"$t\" \"$d/apc\""
+            let sum = cksum(&self.bytes);
+            format!(
+                "set -- $(cksum < \"$t\" 2> /dev/null); \
+                 [ -n \"$1\" ] || {{ echo \"no sha256sum, shasum, openssl or cksum to check the copy\" >&2; exit 3; }}; \
+                 [ \"$1 $2\" = \"{sum} {size}\" ] || {{ echo \"the copy arrived damaged\" >&2; exit 3; }}"
+            )
         };
+        let ours = if again { concat!("|\"has apollo-core ", env!("CARGO_PKG_VERSION"), "\"") } else { "" };
+        let look = format!("{LOOK}; case \"$now\" in \"{was}\"{ours}) ;; *) echo \"{CHANGED}\" >&2; exit 6;; esac");
+        let ready = if self.bundled {
+            "tar -xf \"$t\" -C \"$x\"; b=\"$x/Apollo Core.app/Contents/MacOS/apc\""
+        } else {
+            "chmod 755 \"$t\"; \"$t\" --version > /dev/null || { echo \"this apc does not run there\" >&2; exit 4; }"
+        };
+        let put =
+            if self.bundled { "\"$b\" --apc-install-bundle \"$b\" \"$d/apc\"" } else { "mv -f \"$t\" \"$d/apc\"" };
         let scratch = if self.bundled { "x=$(mktemp -d); " } else { "" };
         // From the restart on, a line that breaks stops nothing: caught, not ignored, or core and
         // its programs would inherit that.
         format!(
             "sh -c 'set -e; d=\"$HOME/.local/bin\"; t=\"$d/{name}\"; x=\"$t\"; trap \"rm -rf \\\"\\$t\\\" \\\"\\$x\\\"\" EXIT; \
-             trap \"exit 1\" HUP INT TERM PIPE; {check}; {scratch}{put}; trap : HUP PIPE; echo {RESTARTING} || :; \
+             trap \"exit 1\" HUP INT TERM PIPE; {check}; {scratch}{ready}; {look}; {put}; trap : HUP PIPE; echo {RESTARTING} || :; \
              {session}\"$d/apc\" server restart > /dev/null; \"$d/apc\" --version'"
         )
     }
+}
+
+/// What POSIX `cksum` prints for these bytes: every such system has it.
+fn cksum(bytes: &[u8]) -> u32 {
+    let table: [u32; 256] = std::array::from_fn(|i| {
+        (0..8).fold((i as u32) << 24, |crc, _| if crc >> 31 == 1 { crc << 1 ^ 0x04c1_1db7 } else { crc << 1 })
+    });
+    let size = bytes.len().to_le_bytes();
+    let size = &size[..size.iter().rposition(|b| *b != 0).map_or(0, |at| at + 1)];
+    !bytes.iter().chain(size).fold(0, |crc: u32, b| crc << 8 ^ table[(crc >> 24) as usize ^ *b as usize])
 }
 
 fn restart_line(session: &str) -> String {
@@ -454,7 +538,9 @@ fn refuse_over(target: &str, installed: &str) -> Result<(), RpcError> {
         return Ok(());
     }
     let ours = env!("CARGO_PKG_VERSION");
-    let Some(theirs) = installed.strip_prefix("has apollo-core ") else {
+    // Only a plain version: it also goes into a line of shell.
+    let plain = |v: &&str| v.bytes().all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b));
+    let Some(theirs) = installed.strip_prefix("has apollo-core ").filter(plain) else {
         let message = format!("~/.local/bin/apc on {target} is another program");
         return Err(RpcError::new("refused", message, "move it there first"));
     };
@@ -519,8 +605,8 @@ fn install_windows(there: There, session: Option<&str>, step: Step<'_>) -> Resul
         .args(["-o", "ControlMaster=no"]);
     scp.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]);
     scp.arg(scratch.0.join("apc-install.zip")).arg(&script).arg(format!("{target}:"));
-    let out =
-        run(scp, &Arc::default(), 0, COPY, &mut |_| ()).map_err(|e| unreachable(there.to, &format!("scp: {e}")))?;
+    let out = run(scp, &Arc::default(), 0, COPY, COPY, &mut |_| false)
+        .map_err(|e| unreachable(there.to, &format!("scp: {e}")))?;
     if !out.status.success() {
         return Err(install_failed(
             format!("{} while copying apc there", there.why(&out)),
@@ -532,7 +618,7 @@ fn install_windows(there: There, session: Option<&str>, step: Step<'_>) -> Resul
     step("restarting", None);
     let command =
         format!("powershell -NoProfile -ExecutionPolicy Bypass -File apc-install.ps1 apc-install.zip{session}");
-    let out = there.talk(&command, &Arc::default(), 0, SWAP, &mut |_| ())?;
+    let out = there.talk(&command, &Arc::default(), 0, SWAP, &mut |_| false)?;
     if !out.status.success() {
         return Err(install_failed(there.why(&out), "apc there may have been replaced; try again"));
     }
@@ -554,21 +640,35 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_ends_after_five_tries_for_nothing_or_ten_minutes() {
-        assert!(worth_another(4, Duration::from_secs(599)));
-        assert!(!worth_another(5, Duration::ZERO) && !worth_another(0, Duration::from_secs(600)));
+    fn a_copy_ends_after_five_tries_for_nothing_or_an_hour() {
+        assert!(worth_another(4, Duration::from_secs(3599)));
+        assert!(!worth_another(5, Duration::ZERO) && !worth_another(0, Duration::from_secs(3600)));
+    }
+
+    #[test]
+    fn the_checksum_is_the_one_of_posix() {
+        // `printf 123456789 | cksum`, `cksum < /dev/null`.
+        assert_eq!((cksum(b"123456789"), cksum(b"")), (930_766_865, 4_294_967_295));
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_command_that_hangs_is_ended() {
-        // Something it started keeps its pipes.
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", "sleep 3 & sleep 3"]);
+    fn a_command_ends_at_its_limit_or_when_nothing_moves() {
+        let sh = |script: &str, limit, still, moves: bool| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            let ms = Duration::from_millis;
+            run(cmd, &Arc::default(), 0, ms(limit), ms(still), &mut |_| moves).map_err(|e| (e.kind(), e.to_string()))
+        };
         let start = Instant::now();
-        let end = run(cmd, &Arc::default(), 0, Duration::from_millis(100), &mut |_| ());
-        assert_eq!(end.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        // Something it started keeps its pipes; it never stops talking, in lines or in one.
+        for script in ["sleep 3 & sleep 3", "while :; do echo x; done", "while :; do printf x; done"] {
+            assert_eq!(sh(script, 200, 200, true).unwrap_err().0, io::ErrorKind::TimedOut, "{script}");
+        }
         assert!(start.elapsed() < Duration::from_secs(3));
+        let slow = "for i in 1 2 3 4 5 6; do echo $i; sleep 0.2; done";
+        assert!(sh(slow, 60_000, 1000, true).unwrap().status.success(), "slow but steady");
+        assert!(sh(slow, 60_000, 500, false).unwrap_err().1.contains("not a byte"));
     }
 
     #[cfg(unix)]
@@ -578,8 +678,15 @@ mod tests {
         let root = crate::test_tmp().join(format!("apc-home-{}", crate::platform::random_hex()));
         let bin = root.join("a home/.local/bin");
         std::fs::create_dir_all(&bin).unwrap();
-        for theirs in [root.join("a"), bin.join(".apc.new.1-backup")] {
-            std::fs::write(theirs, "theirs").unwrap();
+        let days = |n: u64| std::time::SystemTime::now() - Duration::from_secs(n * 86_400 + 60);
+        for (theirs, age) in [
+            (root.join("a"), 2),
+            (bin.join(".apc.new.1-backup"), 2),
+            (bin.join(".apc.new.77"), 1), // ours, and nobody came back for it
+            (bin.join(".apc.new.78"), 0),
+        ] {
+            std::fs::write(&theirs, "theirs").unwrap();
+            std::fs::File::options().write(true).open(theirs).unwrap().set_modified(days(age)).unwrap();
         }
         let sh = |line: &str, input: &[u8]| {
             let mut sh = Command::new("sh");
@@ -601,6 +708,7 @@ mod tests {
             ),
             bytes: Arc::new(bytes.to_vec()),
             bundled: false,
+            was: "none".into(),
             session: "APC_SESSION=x ".into(),
             started: Instant::now(),
             step: &|_, _| (),
@@ -610,24 +718,28 @@ mod tests {
 
         // In two parts, the first cut inside a block.
         assert_eq!(said(sh(&new.part_line(0), &program[..BLOCK + 10])), (Some(0), format!("{}\n", BLOCK + 10)));
+        assert_eq!((bin.join(".apc.new.77").exists(), bin.join(".apc.new.78").exists()), (false, true));
+        std::fs::remove_file(bin.join(".apc.new.78")).unwrap();
         let mode = std::os::unix::fs::PermissionsExt::mode(&bin.join(".apc.new.1").metadata().unwrap().permissions());
         assert_eq!(mode & 0o777, 0o600);
         let all = (Some(0), format!("{}\n", program.len()));
         assert_eq!(said(sh(&new.part_line(BLOCK), &program[BLOCK..])), all);
-        assert_eq!(said(sh(&new.swap_line(), b"")), (Some(0), format!("{RESTARTING}\napollo-core 9.9.9\n")));
+        assert_eq!(said(sh(&new.swap_line(true, false), b"")), (Some(0), format!("{RESTARTING}\napollo-core 9.9.9\n")));
         assert_eq!(std::fs::read(bin.join("apc")).unwrap(), program);
 
         // Another byte is another file.
         let mut other = program.clone();
         *other.last_mut().unwrap() = b' ';
-        said(sh(&new.part_line(0), &other));
-        assert_eq!(said(sh(&new.swap_line(), b"")), (Some(3), String::new()));
+        for sha in [true, false] {
+            said(sh(&new.part_line(0), &other));
+            assert_eq!(said(sh(&new.swap_line(sha, true), b"")), (Some(3), String::new()));
+        }
 
         // Its shell is ended while it tries the new one.
         let waits = "#!/bin/sh\ntouch \"$HOME/tried\"\nsleep 5\n".as_bytes();
-        let ended = copy(waits, ".apc.new.2");
+        let ended = Copy { was: "has apollo-core 9.9.9".into(), ..copy(waits, ".apc.new.2") };
         said(sh(&ended.part_line(0), waits));
-        let shell = sh(&ended.swap_line(), b"");
+        let shell = sh(&ended.swap_line(true, false), b"");
         while !root.join("a home/tried").exists() {
             std::thread::sleep(Duration::from_millis(10));
         }

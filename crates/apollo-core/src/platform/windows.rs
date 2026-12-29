@@ -786,6 +786,11 @@ pub fn file_identity(m: &std::fs::Metadata) -> String {
     format!("{}:{}:{}", m.creation_time(), m.last_write_time(), m.file_size())
 }
 
+/// Windows has nothing for this: NTFS keeps the order of such changes in its own journal.
+pub(crate) fn sync_folder(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 /// Whether this process's stderr is the file at `path`.
 pub(crate) fn stderr_is(path: &Path) -> bool {
     use std::os::windows::io::AsHandle;
