@@ -205,7 +205,9 @@ impl Holder {
 
     fn serve(self: &Arc<Self>, mut stream: Stream) -> io::Result<()> {
         match proto::read(&mut stream)? {
-            Some((proto::HELLO, _, payload)) => drop(proto::parse::<proto::Hello>(&payload)?),
+            Some((proto::HELLO, _, payload)) => {
+                proto::parse::<proto::Hello>(&payload)?;
+            }
             _ => return Ok(()),
         }
         let (writer, kept) = (stream.try_clone()?, stream.try_clone()?);
