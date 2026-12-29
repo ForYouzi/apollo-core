@@ -153,7 +153,9 @@ impl Terminal {
                 }
             }
             ghostty_kitty_graphics_placement_iterator_free(it);
-            let mut waiting = vec![0; apc_kitty_graphics_waiting_images(storage, ptr::null_mut(), 0)];
+            let mut waiting = Vec::new();
+            let count = apc_kitty_graphics_waiting_images(storage, waiting.as_mut_ptr(), 0);
+            waiting.resize(count, 0);
             apc_kitty_graphics_waiting_images(storage, waiting.as_mut_ptr(), waiting.len());
             images.extend(waiting.into_iter().filter_map(|id| {
                 let (age, image) = self.image(storage, id)?;

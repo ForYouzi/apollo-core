@@ -66,9 +66,9 @@ fn show(screen: &Terminal, alternate: bool, from: i64) -> Vec<u8> {
     let links = |key| successors(parents.get(key), |parent| parents.get(*parent)).take(LINKS + 1).count();
     all.sort_by_key(|(_, kept)| links(&kept.key));
 
-    // Above row `from`, but a visible one hangs on it.
     let seen =
         |p: &Placement| p.at.is_none_or(|(_, row)| i64::from(row) >= from || i64::from(row) + i64::from(p.rows) > 0);
+    // Above row `from` too, when a visible one hangs on it.
     let visible = all.iter().filter(|(_, kept)| seen(&kept.placement));
     let needed: HashSet<_> = visible
         .flat_map(|(_, kept)| successors(parents.get(&kept.key), |parent| parents.get(*parent)).take(LINKS))
