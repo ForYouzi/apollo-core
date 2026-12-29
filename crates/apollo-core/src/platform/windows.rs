@@ -624,11 +624,6 @@ pub fn can_replace(_: &Path) -> bool {
     true
 }
 
-#[allow(dead_code)] // goes when its neighbours are merged (#36)
-pub fn make_executable(_: &Path) -> io::Result<()> {
-    Ok(())
-}
-
 /// The files of a release beside its program.
 const CONPTY: [&str; 2] = [r"conpty\conpty.dll", r"conpty\x64\OpenConsole.exe"];
 

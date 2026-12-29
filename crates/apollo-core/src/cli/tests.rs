@@ -163,6 +163,18 @@ fn get_keeps_an_unsent_first_message_visible_to_people() {
     assert!(describe(&t).contains("first message NOT sent: output did not settle"));
 }
 
+#[test]
+fn help_and_manual_name_every_command() {
+    let names =
+        |text: &str, name: &str| text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(|word| word == name);
+    let for_people = ["events", "connect", "server", "schema", "update"];
+    let all = Cli::command();
+    for name in all.get_subcommands().filter(|c| !c.is_hide_set()).map(|c| c.get_name()) {
+        assert!(names(HELP, name), "help misses `{name}`");
+        assert!(for_people.contains(&name) || names(SKILL, name), "skill misses `{name}`");
+    }
+}
+
 /// Which API method each command calls. Methods missing here are API-only.
 const COMMANDS: &[(&str, &str)] = &[
     ("run", "terminal.run"),

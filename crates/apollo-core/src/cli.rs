@@ -187,17 +187,6 @@ fn help() -> String {
     HELP.replacen(&usage, &called, 1).replacen(&bare, &called_bare, 1)
 }
 
-/// Every command a person or agent can type (for checking the help names them all).
-#[allow(dead_code)] // goes when its neighbours are merged (#36)
-pub fn command_names() -> Vec<String> {
-    use clap::CommandFactory;
-    Cli::command()
-        .get_subcommands()
-        .filter(|c| !c.is_hide_set() && c.get_name() != "help")
-        .map(|c| c.get_name().to_string())
-        .collect()
-}
-
 pub fn main() -> i32 {
     if let Some(code) = crate::platform::dump_login_environment() {
         return code;
