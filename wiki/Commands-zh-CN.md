@@ -18,6 +18,7 @@ Terminals
   ls                          list live terminals (--all: finished too)
                               --table prints a table even when piped
   get <t>                     show one terminal
+  ps <t>                      its processes as a tree; a filled dot is in front
   attach [t]                  put this terminal on it (ctrl+\ detaches)
   read <t>                    print its screen and history
   kill <t>                    end its program
@@ -32,6 +33,8 @@ Talk to programs
   interrupt <t>               press the stop key, report what happened
   wait <t>                    wait until it stops working (--output X: until it prints X,
                               --children: your helpers). Use it instead of sleep.
+  report <state>              a hook says what the agent in its terminal does:
+                              working, idle, done, blocked, error (clear: forget)
   put <t> <file>              send a file beside it, print where it landed
 
 Machines
@@ -49,7 +52,8 @@ No terminal
 
 More
   templates                   list templates
-  events                      follow changes live
+  events                      follow changes live (--topic 'tui.*': what clients send)
+  emit <topic> [json]         send a topic to clients of this core that follow it
   server start|stop|status|restart
                               stop parks kept terminals; next start resumes them or opens shells
   update [--version X|--from <file>]   latest release, at least X, or a build
@@ -57,7 +61,7 @@ More
   schema                      the API as JSON Schema, for app builders
 
 <t> is an address like t7 or t1b, or a name. In a terminal, attach, read, get,
-kill, rm, wait and interrupt pick one when it's left out.
+ps, kill, rm, wait and interrupt pick one when it's left out.
 Options: --json (default when piped; run and read print text), -V --version,
 --licenses (what apc includes, and their licenses).
 Per command: apc <command> --help
@@ -106,6 +110,22 @@ Options:
   -h, --help               Print help
 ```
 
+## apc emit
+
+```text
+Tell the other clients of this core something: a topic they follow, and JSON
+
+Usage: apc emit [OPTIONS] <TOPIC> [JSON]
+
+Arguments:
+  <TOPIC>  What it is about, like `tui.focus`: 1-128 of a-z 0-9 - _ . starting with a letter or digit
+  [JSON]   Any JSON, at most 64 KiB (default: null)
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
 ## apc events
 
 ```text
@@ -119,6 +139,7 @@ Options:
       --children-of <CHILDREN_OF>  Only children of this terminal
       --label <K=V>                Only terminals carrying all of these labels (repeatable)
       --doc <NAME>                 Documents by name (repeatable); a name ending in `*` is a prefix. Naming narrows, so documents alone hear only them — name a terminal for both
+      --topic <NAME>               Topics other clients send with `events.emit`, named like documents (repeatable). Only named ones are heard
   -h, --help                       Print help
 ```
 
@@ -456,6 +477,21 @@ Options:
   -h, --help  Print help
 ```
 
+## apc ps
+
+```text
+List a terminal's processes as a tree (the filled dots are in front)
+
+Usage: apc ps [OPTIONS] [TERMINAL]
+
+Arguments:
+  [TERMINAL]  The terminal: `t7`, a name, or `machine/t7`
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
 ## apc put
 
 ```text
@@ -486,6 +522,65 @@ Options:
       --json           JSON output even in a terminal
       --lines <LINES>  Lines of history above the screen [default: 0]
   -h, --help           Print help
+```
+
+## apc report
+
+```text
+Say what an agent does, from its hook: like the OSC 7501 report a program prints
+
+Usage: apc report [OPTIONS] <STATE>
+
+Arguments:
+  <STATE>
+          What the program does now; clear removes the record and those below it
+
+          Possible values:
+          - working
+          - idle
+          - done
+          - blocked
+          - error
+          - clear:   Removes the record and those below it
+
+Options:
+      --json
+          JSON output even in a terminal
+
+      --terminal <TERMINAL>
+          The terminal: `t7`, a name, or `machine/t7` (CLI: the one it runs in)
+
+      --id <ID>
+          The record it is about (`build/test`), when a program reports on several things
+
+      --app <APP>
+          The program's name for machines, like `claude`: 1-32 of A-Z a-z 0-9 _ . + -
+
+      --title <TITLE>
+          A short label for people, at most 192 bytes on one line
+
+      --message <MESSAGE>
+          One line for people, at most 2048 bytes
+
+      --kind <KIND>
+          What a blocked program needs. Ignored in other states
+          
+          [possible values: permission, question, auth]
+
+      --progress <PERCENT>
+          0 to 100, while working or blocked. Ignored in other states
+
+      --source <SOURCE>
+          Who reports, when several do: 1-64 of a-z 0-9 - _ . With it, clear removes only what this source reported
+
+      --seq <SEQ>
+          Order among this source's reports: one not above the last changes nothing
+
+      --weak
+          A guess, like one read off the screen: changes nothing while the program, or a report that isn't weak, has said something
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## apc rm
@@ -524,7 +619,7 @@ Options:
       --no-notify          Don't type notes about it into its parent
       --outlive-parent     Keep it running when its parent's program ends (by default it ends too)
       --rm                 Remove it right after it exits (once a waiting parent has the exit code)
-      --keep               Recover a lost terminal in place using its OSC 7577 resume command, if available, or a shell
+      --keep               Recover a lost terminal in place using its resume command, if it has one, or a shell
       --bg                 Start it and come back at once (a server, several workers)
       --timeout <TIMEOUT>  Seconds before a wait checks in, leaving it running (default: config `wait_timeout`, else 180)
   -h, --help               Print help
