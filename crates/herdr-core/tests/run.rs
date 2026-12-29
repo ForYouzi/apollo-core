@@ -106,6 +106,73 @@ fn callers_use_the_cores_terminal_identity() {
     assert_eq!(reply["result"]["output"].as_str().unwrap().trim(), "vt100:24bit:client:2", "{reply}");
 }
 
+/// Prints `TERM:COLORTERM:TERM_PROGRAM:TERM_PROGRAM_VERSION`, then stays.
+const IDENTITY: &str = r#"printf 'identity=%s:%s:%s:%s.\n' "$TERM" "$COLORTERM" "$TERM_PROGRAM" "${TERM_PROGRAM_VERSION-unset}"; exec cat"#;
+
+/// A terminal as an app starts one: with the terminal type the app wants.
+fn app_terminal(s: &Session) -> String {
+    let env = serde_json::json!({
+        "TERM": "xterm-app", "COLORTERM": "24bit", "TERM_PROGRAM": "kitty", "TERM_PROGRAM_VERSION": "apollo 1", "OTHER": "x",
+    });
+    let started = s.connect().call(1, "terminal.run", serde_json::json!({"argv": ["cat"], "env": env}));
+    started["result"]["address"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn helpers_get_the_terminal_type_an_app_gave_their_starter() {
+    let s = Session::new();
+    s.json(&["server", "start"]);
+    let app = app_terminal(&s);
+    let start = |caller: &str| {
+        as_parent(&s, caller, &["run", "--bg", "sh", "-c", IDENTITY])["address"].as_str().unwrap().to_owned()
+    };
+    let helper = start(&app);
+    wait_until("the app's type", || text(&s, &helper).contains("identity=xterm-app:24bit:kitty:apollo 1."));
+    assert_eq!(get(&s, &helper)["identity"], "kitty apollo 1", "XTVERSION answers the same");
+    let grandchild = start(&helper);
+    wait_until("the helper's helper too", || {
+        text(&s, &grandchild).contains("identity=xterm-app:24bit:kitty:apollo 1.")
+    });
+    let state = std::fs::read_to_string(s.root.join("state/herdr-core/test/terminals.json")).unwrap();
+    let state: serde_json::Value = serde_json::from_str(&state).unwrap();
+    let saved = &state["terminals"][helper.trim_start_matches('t')]["restart_env"];
+    assert_eq!(saved["TERM_PROGRAM"], "kitty", "recovery starts it the same way: {saved}");
+    assert!(saved.get("OTHER").is_none(), "only the terminal type is passed on: {saved}");
+
+    // Without an app there is nothing to pass on.
+    let plain = run(&s, &["cat"]);
+    let child = start(&plain);
+    let default = format!("identity=xterm-256color:truecolor:ghostty:{}.", ghostty_vt::VERSION);
+    wait_until("core's default", || text(&s, &child).contains(&default));
+}
+
+#[test]
+fn a_helpers_own_terminal_type_wins_over_its_starters() {
+    let s = Session::new();
+    s.json(&["server", "start"]);
+    let app = app_terminal(&s);
+    let mut conn = s.connect();
+    let mut id = 1;
+    let mut started = |env: serde_json::Value| {
+        id += 1;
+        let params = serde_json::json!({"argv": ["sh", "-c", IDENTITY], "caller": app, "env": env});
+        conn.call(id, "terminal.run", params)
+    };
+    for (env, expected) in [
+        (serde_json::json!({"TERM": "vt100"}), "vt100:24bit:kitty:apollo 1."),
+        // A program and its version belong together: neither is filled in alone.
+        (serde_json::json!({"TERM_PROGRAM": "mine"}), "xterm-app:24bit:mine:unset."),
+        (serde_json::json!({"TERM_PROGRAM_VERSION": "7"}), "xterm-app:24bit:ghostty:7."),
+        (serde_json::Value::Null, "xterm-app:24bit:kitty:apollo 1."),
+    ] {
+        let reply = started(env);
+        let t = reply["result"]["address"].as_str().unwrap_or_else(|| panic!("{reply}")).to_owned();
+        wait_until(expected, || text(&s, &t).contains(&format!("identity={expected}")));
+    }
+    let refused = started(serde_json::json!("TERM=x"));
+    assert_eq!(refused["error"]["data"]["kind"], "invalid_params", "{refused}");
+}
+
 #[test]
 fn a_quick_command_returns_its_output_and_exit_code_and_leaves_no_note() {
     let mut s = Session::new();

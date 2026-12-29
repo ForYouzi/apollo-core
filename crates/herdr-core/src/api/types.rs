@@ -326,8 +326,9 @@ pub struct RunParams {
     #[arg(long, value_name = "MACHINE")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
-    /// Override the core's environment and terminal identity. Omit terminal
-    /// identity variables to use the core's defaults.
+    /// Override the core's environment and terminal identity. Omitted terminal
+    /// identity variables are the ones the calling terminal was started with,
+    /// else the core's defaults.
     #[arg(skip)]
     #[serde(default)]
     pub env: BTreeMap<String, String>,

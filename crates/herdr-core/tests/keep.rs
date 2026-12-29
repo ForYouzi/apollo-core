@@ -147,6 +147,23 @@ fn recovery_saves_only_client_overrides_and_refreshes_the_core_environment() {
 }
 
 #[test]
+fn a_name_an_app_gave_comes_back_exactly_after_a_restart_and_a_loss() {
+    let s = Session::new();
+    let t = run(&s, &["--keep", "sleep", "100"]);
+    let name = "Fix Login #2 \u{b7} 修复登录 🔴";
+    s.json(&["label", &t, &format!("herdr.name={name}"), "herdr.name-kind=claude"]);
+    s.json(&["server", "restart"]);
+    assert_eq!(get(&s, &t)["labels"]["herdr.name"], name);
+    let old = get(&s, &t)["pid"].as_i64().unwrap();
+    let holder = s.json(&["server", "status"])["holder"]["pid"].as_i64().unwrap();
+    unsafe { libc::kill(holder as i32, libc::SIGKILL) };
+    wait_until("recovery", || get(&s, &t)["pid"].as_i64().is_some_and(|p| p != old));
+    assert_eq!(get(&s, &t)["labels"], serde_json::json!({"herdr.name": name, "herdr.name-kind": "claude"}));
+    s.json(&["label", &t, "herdr.name=", "herdr.name-kind="]);
+    assert_eq!(get(&s, &t)["labels"], serde_json::json!({}));
+}
+
+#[test]
 fn signal_death_is_lost_only_when_kept() {
     let s = Session::new();
     let t = run(&s, &["--keep", "sleep", "100"]);

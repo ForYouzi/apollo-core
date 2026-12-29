@@ -266,6 +266,28 @@ pub(crate) fn terminal_identity(env: &BTreeMap<String, String>) -> String {
     .to_string()
 }
 
+/// Fills in the terminal identity a client gave the calling terminal where a run leaves it out: its
+/// helpers show in the same client. Before routing, so a run on another machine carries it too.
+pub(crate) fn inherit_identity(core: &Core, params: &mut serde_json::Value) {
+    if params.is_object() && params["env"].is_null() {
+        params["env"] = json!({});
+    }
+    let Some(id) = params["caller"].as_str().and_then(crate::terminals::parse_id) else { return };
+    let Some(env) = params["env"].as_object_mut() else { return };
+    let st = core.lock();
+    let Some(caller) = st.reg.terminals.get(&id) else { return };
+    // A program and its version belong together: neither is filled in alone.
+    for vars in [&["TERM"][..], &["COLORTERM"], &["TERM_PROGRAM", "TERM_PROGRAM_VERSION"]] {
+        let is = |key: &str| vars.iter().find(|v| crate::platform::environment_key_eq(key.as_ref(), v));
+        if env.keys().any(|key| is(key).is_some()) {
+            continue;
+        }
+        let given =
+            caller.restart_env.iter().filter_map(|(key, value)| Some(((*is(key)?).into(), value.clone().into())));
+        env.extend(given);
+    }
+}
+
 /// The core's environment with its own terminal identity and explicit client overrides.
 pub(crate) fn child_env(base: BTreeMap<String, String>, extra: BTreeMap<String, String>) -> BTreeMap<String, String> {
     let identity_key =

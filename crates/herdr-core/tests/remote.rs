@@ -41,6 +41,18 @@ fn recording_ssh(local: &Session, remote: &Session) -> (String, std::path::PathB
 }
 
 #[test]
+fn a_helper_on_another_machine_gets_the_terminal_type_an_app_gave_its_starter() {
+    let (rohan, s) = with_rohan();
+    let env = json!({"TERM_PROGRAM": "kitty", "TERM_PROGRAM_VERSION": "apollo 1"});
+    let started = s.connect().call(1, "terminal.run", json!({"argv": ["cat"], "env": env}));
+    let app = started["result"]["address"].as_str().unwrap();
+    let print = r#"echo "program=$TERM_PROGRAM $TERM_PROGRAM_VERSION."; exec cat"#;
+    let helper = as_parent(&s, app, &["run", "--bg", "--on", "rohan", "sh", "-c", print]);
+    let there = helper["address"].as_str().unwrap().strip_prefix("rohan/").unwrap();
+    wait_until("the app's type there", || text(&rohan, there).contains("program=kitty apollo 1."));
+}
+
+#[test]
 fn remote_sends_outlive_a_draft_but_not_a_lost_or_frozen_line() {
     use std::time::{Duration, Instant};
     let mut rohan = Session::new();

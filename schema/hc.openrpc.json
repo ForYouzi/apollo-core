@@ -2876,7 +2876,7 @@
           }
         },
         {
-          "description": "Override the core's environment and terminal identity. Omit terminal\nidentity variables to use the core's defaults.",
+          "description": "Override the core's environment and terminal identity. Omitted terminal\nidentity variables are the ones the calling terminal was started with,\nelse the core's defaults.",
           "name": "env",
           "required": false,
           "schema": {
@@ -2884,7 +2884,7 @@
               "type": "string"
             },
             "default": {},
-            "description": "Override the core's environment and terminal identity. Omit terminal\nidentity variables to use the core's defaults.",
+            "description": "Override the core's environment and terminal identity. Omitted terminal\nidentity variables are the ones the calling terminal was started with,\nelse the core's defaults.",
             "type": "object"
           }
         },
