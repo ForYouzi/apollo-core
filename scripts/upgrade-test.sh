@@ -14,7 +14,7 @@ if [ -z "$ref" ]; then
     trap 'rm -rf "$(dirname "$bin")"' EXIT
     # Other symbol names, so other bytes and another build id.
     cargo rustc --locked -q -p apollo-core --bin apc -- -C metadata=second-build
-    cp target/debug/apc "$bin"
+    cp "${CARGO_TARGET_DIR:-target}/debug/apc" "$bin"
 else
     sha=$(git rev-parse --short "$ref")
     bin=/var/tmp/apc-upgrade/$sha/apc

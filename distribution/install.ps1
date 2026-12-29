@@ -60,11 +60,14 @@ try {
     & $tar -xf "$tmp\apc.zip" -C "$tmp\apc"
     $new = "$tmp\apc\apc.exe"
     if ($LASTEXITCODE -or -not (Test-Path "$tmp\apc\conpty\conpty.dll")) { Fail "the download holds no complete apc" }
-    $version = (& $new --version) -replace "^apc ", ""
+    $version = (& $new --version) -replace "^apollo-core ", ""
     if ($LASTEXITCODE) { Fail "the downloaded apc does not run on this machine" }
 
     New-Item -ItemType Directory -Force $dir | Out-Null
     $exe = Join-Path $dir "apc.exe"
+    if ((Test-Path $exe) -and (& $exe --version) -notmatch "^apollo-core ") {
+        Fail "$exe is another program; move it, or set APC_INSTALL_DIR"
+    }
     if (Test-Path $exe) {
         # Swapped the planned way, so its terminals keep running.
         & $exe update --from $new | Out-Null

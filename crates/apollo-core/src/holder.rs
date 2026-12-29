@@ -211,7 +211,10 @@ impl Holder {
     fn serve(self: &Arc<Self>, mut stream: Stream) -> io::Result<()> {
         match proto::read(&mut stream)? {
             Some((proto::HELLO, _, payload)) => {
-                proto::parse::<proto::Hello>(&payload)?;
+                // Checked before the core it has is let go.
+                if proto::parse::<proto::Hello>(&payload)?.version != proto::VERSION {
+                    return Ok(());
+                }
             }
             _ => return Ok(()),
         }

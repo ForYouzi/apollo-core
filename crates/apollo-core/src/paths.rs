@@ -76,6 +76,12 @@ pub(crate) fn sessions() -> Result<Vec<Session>, RpcError> {
     Ok(found)
 }
 
+fn beside(socket: &Path, suffix: &str) -> PathBuf {
+    let mut path = socket.to_owned().into_os_string();
+    path.push(suffix);
+    path.into()
+}
+
 impl Paths {
     pub fn from_env() -> Result<Paths, RpcError> {
         let config = config_path(crate::platform::data_dirs().1);
@@ -88,11 +94,9 @@ impl Paths {
         let config = config_path(crate::platform::data_dirs().1);
         // Where sockets go (Windows: the named pipe namespace), and their name prefix.
         let (run, prefix) = crate::platform::endpoints(&state);
-        // The holder sits beside it.
-        let (socket, holder_socket) = match chosen {
-            Some(socket) => (socket.clone(), socket.with_extension("holder.sock")),
-            None => (run.join(format!("{prefix}{session}.sock")), run.join(format!("{prefix}{session}.holder.sock"))),
-        };
+        let socket = chosen.unwrap_or_else(|| run.join(format!("{prefix}{session}.sock")));
+        // Appended: a holder must never be taken for that of another socket.
+        let holder_socket = beside(&socket, ".holder.sock");
         // Holders listen on `<holder_socket minus .sock>.<id>.sock`: the longest path.
         let longest = holder_socket.as_os_str().len() + 1 + HOLDER_ID;
         let max = crate::platform::MAX_SOCKET_PATH;
@@ -111,9 +115,7 @@ impl Paths {
 
     /// Where programs find a forwarded SSH agent. Appended, so it is never another session's socket.
     pub(crate) fn ssh_agent(&self) -> PathBuf {
-        let mut path = self.socket.clone().into_os_string();
-        path.push(".ssh-agent");
-        path.into()
+        beside(&self.socket, ".ssh-agent")
     }
 
     pub fn create_dirs(&self) -> std::io::Result<()> {

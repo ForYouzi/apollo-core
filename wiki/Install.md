@@ -20,8 +20,6 @@ There are builds for Linux and macOS on x86_64 and aarch64, and for Windows on x
 
 You find it at `~/.local/bin/apc` (Windows: `%LOCALAPPDATA%\Programs\apollo-core\apc.exe`). `APC_INSTALL_DIR` picks another folder, and `APC_VERSION=0.0.1` another version. If another program called `apc` is there, the installer stops and changes nothing.
 
-herdr-core can stay installed beside it: they share no file, folder, socket or variable.
-
 ## macOS
 
 Builds are signed ad hoc, not with an Apple Developer ID. The install command above works as it is. A file you download in a browser is held back by macOS; use the command instead.

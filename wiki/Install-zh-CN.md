@@ -20,8 +20,6 @@ powershell -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/downl
 
 主程序位于 `~/.local/bin/apc`（Windows 上为 `%LOCALAPPDATA%\Programs\apollo-core\apc.exe`）。`APC_INSTALL_DIR` 用于指定其他目录，`APC_VERSION=0.0.1` 用于指定其他版本。如果该处已有其他名为 `apc` 的程序，安装程序会停止，不做任何更改。
 
-herdr-core 可以与它并存：两者不共用任何文件、目录、套接字或变量。
-
 ## macOS
 
 构建版本采用临时签名（ad hoc），未使用 Apple Developer ID 签名。上述安装命令可直接运行。通过浏览器下载的文件会被 macOS 拦截，请改用该命令安装。

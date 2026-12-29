@@ -14,6 +14,10 @@ if [ "$(uname -s)" = Darwin ]; then
   bash scripts/mac-sign "$app"
   "$app/Contents/MacOS/apc" --apc-install-bundle "$app/Contents/MacOS/apc" "$bin/apc"
 else
+  case "$([ ! -e "$bin/apc" ] || "$bin/apc" --version 2>/dev/null || echo unknown)" in
+    "" | "apollo-core "*) ;;
+    *) echo "$bin/apc is another program; move it, or set APC_INSTALL_DIR" >&2; exit 1 ;;
+  esac
   install -m 755 target/release/apc "$bin/apc.new"
   mv -f "$bin/apc.new" "$bin/apc"
 fi

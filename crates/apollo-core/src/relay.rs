@@ -346,6 +346,20 @@ pub(crate) fn da1_len(bytes: &[u8]) -> Option<usize> {
     (rest.get(n) == Some(&b'c')).then_some(3 + n + 1)
 }
 
+/// `without_resize_reports` for replies in pieces: `held` keeps what may be the start of one.
+pub(crate) fn without_split_resize_reports(held: &mut Vec<u8>, replies: &[u8]) -> Vec<u8> {
+    held.extend(replies);
+    let start = b"\x1b[48;";
+    let unfinished = held.iter().rposition(|b| *b == 0x1b).filter(|at| {
+        let rest = &held[*at..];
+        start.starts_with(rest)
+            || (rest.len() < 64
+                && rest.strip_prefix(start).is_some_and(|r| r.iter().all(|b| b.is_ascii_digit() || *b == b';')))
+    });
+    let next = held.split_off(unfinished.unwrap_or(held.len()));
+    without_resize_reports(&std::mem::replace(held, next))
+}
+
 pub(crate) fn without_resize_reports(replies: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(replies.len());
     let mut i = 0;

@@ -150,11 +150,10 @@ pub fn startup() -> bool {
 }
 
 /// Called only after parsing a real Cmd::Serve, so help/errors never launch.
-/// Also catches the first fixed core started directly by an OLD updater.
+
 pub fn prepare_core() {
     let direct = std::env::var(DIRECT).ok().and_then(|pid| pid.parse::<u32>().ok()) == Some(super::parent_pid());
-    // Scope the bypass to its immediate launcher: an older binary may ignore
-    // it and pass it on during a later update. That must not skip the escape.
+    // Only for its immediate launcher: passed on, it would skip the escape later.
     unsafe {
         std::env::remove_var(DIRECT);
     }
@@ -280,7 +279,7 @@ fn launch(cmd: &Command, log: &Path, clean: bool) -> io::Result<()> {
                     "waiting for detach connection",
                     io::Error::new(
                         io::ErrorKind::TimedOut,
-                        "no detach connection within 10 s (the target may be an older binary)",
+                        "no detach connection within 10 s (the target may not be apc)",
                     ),
                 ));
             }
@@ -702,32 +701,6 @@ mod tests {
         assert!(recent.exists(), "recent attempts left alone");
         assert!(live.exists(), "live starters left alone");
         assert!(link.exists() && kept.exists(), "symlinks left alone");
-    }
-
-    #[test]
-    fn an_older_target_rejects_the_job_instead_of_starting_a_default_core() {
-        let Some(old) = std::env::var_os("APC_OLD_BIN") else { return };
-        let domain = format!("gui/{}", unsafe { libc::getuid() });
-        if launchctl(&[OsStr::new("print"), OsStr::new(&domain)]).is_err() {
-            return;
-        }
-        let dir = crate::test_tmp().join(format!("apc-old-launchd-{}", super::super::random_hex()));
-        super::super::private_dir(&dir).unwrap();
-        let scratch = Job { dir, target: String::new(), loaded: false };
-        let log = scratch.dir.join("core.log");
-        let mut cmd = Command::new(old);
-        cmd.arg("serve");
-        let error = launch(&cmd, &log, false).unwrap_err();
-        if error.to_string().contains("launchctl bootstrap") {
-            eprintln!("skipping: bootstrap denied: {error}");
-            return;
-        }
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
-        assert!(error.to_string().contains("older binary"));
-        let log = std::fs::read_to_string(log).unwrap();
-        assert!(log.contains(SENTINEL), "old target reported usage, never served: {log}");
-        let list = launchctl(&[OsStr::new("list")]).unwrap();
-        assert!(!list.contains(&format!("{PREFIX}{}.", std::process::id())), "job removed after timeout");
     }
 
     #[test]

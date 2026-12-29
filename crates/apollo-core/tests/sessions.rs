@@ -180,6 +180,23 @@ fn server_ls_finds_a_core_on_a_socket_of_its_own() {
 }
 
 #[test]
+fn sockets_that_differ_only_after_a_dot_keep_their_own_programs() {
+    let mut all = Sessions::new();
+    let env = |name: &str| {
+        let socket = all.s.root.join(format!("core.{name}")).display().to_string();
+        [session(name), vec![("APC_SOCKET", socket)]].concat()
+    };
+    let (one, two) = (env("one"), env("two"));
+    all.start(&one);
+    all.json(&one, &["run", "--bg", "sleep", "100"]);
+    all.start(&two);
+    all.json(&two, &["run", "--bg", "sleep", "100"]);
+    for env in [&one, &two] {
+        assert_eq!(all.json(env, &["server", "status"])["live"], 1);
+    }
+}
+
+#[test]
 fn both_sockets_are_private_even_in_an_open_folder_with_an_open_umask() {
     use std::os::unix::process::CommandExt;
     let mut s = Session::new();
@@ -212,7 +229,7 @@ fn both_sockets_are_private_even_in_an_open_folder_with_an_open_umask() {
     };
     let first = sockets();
     assert_eq!(first.iter().map(|(_, mode)| *mode).collect::<Vec<_>>(), [0o600, 0o600], "{first:?}");
-    assert!(first[0].0.starts_with("c.holder.") && first[1].0 == "c.sock", "{first:?}");
+    assert!(first[0].0.starts_with("c.sock") && first[1].0.starts_with("c.sock.holder."), "{first:?}");
     // Programs keep the umask core was started with, and the next core finds the holder.
     wait_until("its umask", || text(&s, &t).lines().next().is_some_and(|l| l.trim_start_matches('0').is_empty()));
     let pid = get(&s, &t)["pid"].clone();

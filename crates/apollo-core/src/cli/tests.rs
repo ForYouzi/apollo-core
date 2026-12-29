@@ -207,8 +207,12 @@ fn a_wait_prints_what_happened() {
 
 #[test]
 fn older_compares_versions_as_numbers() {
-    assert!(older("apc 0.1.9", "apc 0.2.0") && older("apc 0.2.0", "apc 0.10.0"));
-    assert!(!older("apc 0.2.0", "apc 0.2.0") && !older("apc 0.10.0", "apc 0.9.9") && !older("apc dev", "apc 0.2.0"));
+    assert!(older("apollo-core 0.1.9", "apollo-core 0.2.0") && older("apollo-core 0.2.0", "apollo-core 0.10.0"));
+    assert!(
+        !older("apollo-core 0.2.0", "apollo-core 0.2.0")
+            && !older("apollo-core 0.10.0", "apollo-core 0.9.9")
+            && !older("apollo-core dev", "apollo-core 0.2.0")
+    );
 }
 
 #[test]

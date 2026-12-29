@@ -113,7 +113,11 @@ fn update_from_a_file_swaps_apc_and_keeps_everything_running() {
     let r: Value = serde_json::from_slice(&out.stdout).unwrap();
     let real = std::fs::canonicalize(dir.join("apc")).unwrap(); // macOS: /var is /private/var
     assert_eq!(r["path"], real.display().to_string(), "the file apc runs from, not the link: {r}");
-    assert!(r["was"].as_str().unwrap().starts_with("apc ") && r["now"].as_str().unwrap().starts_with("apc "), "{r}");
+    assert!(
+        r["was"].as_str().unwrap().starts_with("apollo-core ")
+            && r["now"].as_str().unwrap().starts_with("apollo-core "),
+        "{r}"
+    );
     assert_eq!(r["restarted"], true);
     assert_ne!(s.json(&["server", "status"])["pid"], pid, "a new core runs");
     assert!(s.bin.is_symlink(), "the link stays a link");

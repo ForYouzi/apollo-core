@@ -144,7 +144,7 @@ fn the_install_script_installs_and_then_updates_without_stopping_anything() {
         assert_eq!(err["error"]["kind"], "refused");
         assert!(err["error"]["hint"].as_str().unwrap().contains("Apollo Core.app"));
         let source = s.root.join("Apollo Core.app");
-        assert_eq!(s.json(&["update", "--from", source.to_str().unwrap()])["now"], format!("apc {THIS}"));
+        assert_eq!(s.json(&["update", "--from", source.to_str().unwrap()])["now"], format!("apollo-core {THIS}"));
     }
     let t = run(&s, &["sh", "-c", "while read l; do echo got-$l; done"]);
     use std::os::unix::fs::MetadataExt;
@@ -225,25 +225,6 @@ fn a_macos_system_install_uses_the_standalone_release() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn bundle_completion_skips_releases_without_a_bundle() {
-    let s = Session::new();
-    let r = Releases::new(&s, THIS, &[&here()]);
-    let bin = s.root.join("not-installed");
-    let out = s
-        .program("sh")
-        .arg(format!("{ROOT}/../../distribution/install.sh"))
-        .env("PATH", "/usr/bin:/bin")
-        .env("APC_RELEASES_URL", &r.url)
-        .env("APC_INSTALL_DIR", &bin)
-        .env("APC_BUNDLE_ONLY", "1")
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    assert!(!bin.exists(), "no binary swap or restart for a pre-bundle release");
-}
-
-#[cfg(target_os = "linux")]
-#[test]
 fn the_install_script_installs_when_the_temp_dir_cannot_execute() {
     // The bug, reproduced as it happens on a host with a noexec /tmp: the
     // installer downloads and extracts fine, but the first `--version`
@@ -289,7 +270,7 @@ fn the_install_script_installs_when_the_temp_dir_cannot_execute() {
     assert!(stdout.contains("installed"));
     assert!(stdout.contains("updated"));
     assert!(bin.join("apc").is_file());
-    assert!(!bin.join("apc.staged").exists(), "the stage is cleaned up");
+    assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 1, "the stage is cleaned up");
 }
 
 #[cfg(target_os = "macos")]
@@ -471,22 +452,28 @@ fn a_bundle_installer_never_replaces_a_host_application() {
 }
 
 #[test]
-fn an_install_never_replaces_another_program_called_apc() {
+fn an_install_never_replaces_another_program_called_apc_or_other_files() {
+    use std::os::unix::fs::PermissionsExt;
     let s = Session::new();
     let r = Releases::new(&s, THIS, &[&here()]);
     let bin = s.root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    std::os::unix::fs::symlink("/usr/bin/true", bin.join("apc")).unwrap();
-    let out = s
-        .program("sh")
-        .arg(format!("{ROOT}/../../distribution/install.sh"))
-        .env("PATH", "/usr/bin:/bin")
-        .env("APC_RELEASES_URL", &r.url)
-        .env("APC_INSTALL_DIR", &bin)
-        .output()
-        .unwrap();
-    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("another program"), "{out:?}");
-    assert_eq!(std::fs::read_link(bin.join("apc")).unwrap(), Path::new("/usr/bin/true"));
+    std::fs::create_dir_all(bin.join("apc.staged/keep")).unwrap();
+    // Even one that says `apc 0.0.0`, as another tool of that name would.
+    for body in ["#!/bin/sh\nexit 0\n", "#!/bin/sh\necho apc 0.0.0\n"] {
+        std::fs::write(bin.join("apc"), body).unwrap();
+        std::fs::set_permissions(bin.join("apc"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = s
+            .program("sh")
+            .arg(format!("{ROOT}/../../distribution/install.sh"))
+            .env("PATH", "/usr/bin:/bin")
+            .env("APC_RELEASES_URL", &r.url)
+            .env("APC_INSTALL_DIR", &bin)
+            .output()
+            .unwrap();
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("another program"), "{out:?}");
+        assert_eq!(std::fs::read_to_string(bin.join("apc")).unwrap(), body);
+        assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 2, "nothing added or removed");
+    }
 }
 
 #[cfg(target_os = "macos")]

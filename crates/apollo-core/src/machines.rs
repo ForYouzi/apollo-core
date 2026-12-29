@@ -575,7 +575,8 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
     };
     // Into a temp file beside the target, checked whole and running, then swapped.
     let script = format!(
-        "set -e; d=$HOME/.local/bin; mkdir -p $d; {guard}rm -f $d/.apc.new.*; t=$d/.apc.new.$$; \
+        "set -e; d=$HOME/.local/bin; mkdir -p $d; if [ -e $d/apc ]; then case \"$($d/apc --version 2> /dev/null)\" in \
+         apollo-core\\ *) ;; *) echo \"$d/apc is another program; move it\" >&2; exit 6;; esac; fi; {guard}rm -f $d/.apc.new.*; t=$d/.apc.new.$$; \
          head -c {n} > $t; [ $(($(wc -c < $t))) -eq {n} ] || {{ rm -f $t; echo \"the copy arrived incomplete\" >&2; exit 3; }}; \
          chmod 755 $t; $t --version > /dev/null || {{ rm -f $t; echo \"this apc does not run there\" >&2; exit 4; }}; \
          mv -f $t $d/apc; \

@@ -2,11 +2,11 @@
 
 use super::*;
 
-/// What a binary says it is (`apc 0.2.0`), if it is a working apc.
+/// What a binary says it is (`apollo-core 0.2.0`), if it is a working apc and no other program of that name.
 pub(super) fn version_of(path: &std::path::Path) -> Option<String> {
     let out = std::process::Command::new(path).arg("--version").stdin(std::process::Stdio::null()).output().ok()?;
     let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (out.status.success() && v.starts_with("apc ")).then_some(v)
+    (out.status.success() && v.starts_with("apollo-core ")).then_some(v)
 }
 
 /// A release name for `--version`: `0.1.4` (it goes into a URL).
@@ -20,10 +20,10 @@ pub(super) fn release_version(s: &str) -> Result<String, String> {
     }
 }
 
-/// `apc 0.1.9` is older than `apc 0.2.0`; anything unparsed is not older.
+/// `apollo-core 0.1.9` is older than `apollo-core 0.2.0`; anything unparsed is not older.
 pub(super) fn older(a: &str, b: &str) -> bool {
     let parts = |v: &str| -> Option<Vec<u64>> {
-        v.strip_prefix("apc ")?.split(['.', '-']).take(3).map(|p| p.parse().ok()).collect()
+        v.strip_prefix("apollo-core ")?.split(['.', '-']).take(3).map(|p| p.parse().ok()).collect()
     };
     matches!((parts(a), parts(b)), (Some(a), Some(b)) if a < b)
 }
@@ -31,11 +31,11 @@ pub(super) fn older(a: &str, b: &str) -> bool {
 /// The installed binary can be current while a core started before it was
 /// replaced is still running. Do not start a core just to check its version.
 pub(super) fn up_to_date(paths: &Paths, release: &str, human: String) -> Result<Out, RpcError> {
-    let this = format!("apc {}", env!("CARGO_PKG_VERSION"));
+    let this = format!("apollo-core {}", env!("CARGO_PKG_VERSION"));
     let mut out = Out { json: json!({"release": release, "now": this, "updated": false}), human };
     if let Some(stream) = client::connect_existing(paths) {
         let status = client::call(&stream, "server.status", json!({}))?;
-        if older(&format!("apc {}", status["version"].as_str().unwrap_or_default()), &this) {
+        if older(&format!("apollo-core {}", status["version"].as_str().unwrap_or_default()), &this) {
             client::call(&stream, "server.restart", json!({}))?;
             wait_closed(&stream);
             let status = call(paths, "server.status", json!({}))?;
@@ -107,7 +107,7 @@ pub(super) fn update(paths: &Paths, from: &std::path::Path, force: bool) -> Resu
         };
         return Err(refused(format!("{shown} belongs to {manager}"), how));
     }
-    let was = dest_version.unwrap_or_else(|| format!("apc {}", env!("CARGO_PKG_VERSION")));
+    let was = dest_version.unwrap_or_else(|| format!("apollo-core {}", env!("CARGO_PKG_VERSION")));
     let now = version_of(from).ok_or_else(|| refused(format!("{} is not a working apc", from.display()), ""))?;
     if older(&now, &was) && !force {
         return Err(refused(format!("{now} is older than this {was}"), "--force to go back anyway"));

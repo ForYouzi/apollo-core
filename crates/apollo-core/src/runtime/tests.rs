@@ -543,7 +543,7 @@ fn host_shutdown_is_lost_without_overriding_explicit_actions() {
 
 #[cfg(unix)]
 #[test]
-fn a_new_holder_of_another_build_reports_both_identities() {
+fn a_holder_of_another_protocol_is_refused_and_one_of_another_build_reports_both_identities() {
     let root = crate::test_tmp().join(format!("apc-holder-build-{}", platform::random_hex()));
     let paths = Paths {
         state: root.join("state"),
@@ -553,11 +553,10 @@ fn a_new_holder_of_another_build_reports_both_identities() {
     };
     paths.create_dirs().unwrap();
     let core = Core::start(paths, CoreInfo { id: "test".into(), name: "test".into() }).unwrap();
-    let (stream, mut holder) = UnixStream::pair().unwrap();
-    let fake = std::thread::spawn(move || {
+    let answer = |mut holder: &UnixStream, version| {
         assert_eq!(proto::read(&mut holder).unwrap().unwrap().0, proto::HELLO);
         let welcome = proto::Welcome {
-            version: proto::VERSION,
+            version,
             instance: "other".into(),
             pid: 0,
             build: "other-build".into(),
@@ -567,6 +566,15 @@ fn a_new_holder_of_another_build_reports_both_identities() {
             terminals: vec![],
         };
         io::Write::write_all(&mut holder, &proto::json_frame(proto::WELCOME, 0, &welcome)).unwrap();
+    };
+    let (stream, newer) = UnixStream::pair().unwrap();
+    let fake = std::thread::spawn(move || answer(&newer, proto::VERSION + 1));
+    let err = core.take_over(stream, false, &root.join("run/core.holder.y.sock"), None).unwrap_err().to_string();
+    assert!(err.contains("protocol"), "{err}");
+    fake.join().unwrap();
+    let (stream, mut holder) = UnixStream::pair().unwrap();
+    let fake = std::thread::spawn(move || {
+        answer(&holder, proto::VERSION);
         assert_eq!(proto::read(&mut holder).unwrap().unwrap().0, proto::DRAIN);
     });
     let err = core.take_over(stream, true, &root.join("run/core.holder.x.sock"), None).unwrap_err().to_string();

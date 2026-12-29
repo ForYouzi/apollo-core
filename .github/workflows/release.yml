@@ -1,6 +1,6 @@
 # A release: push a tag `v<version in Cargo.toml>` on a commit of master whose CI passed (`just release`).
-# It builds five platforms, puts everything into a draft, tries it, and only then publishes, so an
-# update never sees half a release. A manual run builds and tries, and publishes nothing.
+# It builds five platforms, tries each package on its own system, and only then publishes them all at
+# once, so an update never sees half a release. A manual run builds and tries, and publishes nothing.
 name: release
 
 on:
@@ -146,12 +146,12 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  release:
+  collect:
     needs: [check, build]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     permissions:
-      contents: write
+      contents: read
       issues: read
     env:
       GH_TOKEN: ${{ github.token }}
@@ -163,6 +163,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: apollo-core-*
           path: dist
           merge-multiple: true
       - name: List and checksums
@@ -170,15 +171,8 @@ jobs:
           archives=(dist/*); [ "${#archives[@]}" -eq 5 ] || { printf '%s\n' "${archives[@]}"; echo "expected five archives"; exit 1; }
           scripts/manifest dist > manifest.json
           cp manifest.json distribution/install.sh distribution/install.ps1 dist/
-          (cd dist && sha256sum -- * > SHA256SUMS) && cat dist/SHA256SUMS
-      - name: Install from these files and run it
-        run: |
-          server=$RUNNER_TEMP/server; mkdir -p "$server/core/$VERSION"
-          cp dist/apollo-core-* "$server/core/$VERSION/"
-          RELEASES_URL="file://$server" scripts/manifest dist > "$server/core/latest.json"
-          APC_RELEASES_URL="file://$server" APC_INSTALL_DIR="$RUNNER_TEMP/bin" sh dist/install.sh
-          "$RUNNER_TEMP/bin/apc" --version | grep -Fx "apc $VERSION"
-          [ "$("$RUNNER_TEMP/bin/apc" run echo it-works)" = it-works ]
+          (cd dist && sha256sum -- * > SHA256SUMS)
+          cat dist/SHA256SUMS
       - name: Notes
         run: |
           {
@@ -190,9 +184,81 @@ jobs:
             echo '## Resolved issues'
             echo
             gh issue list --state closed --search "milestone:v$VERSION reason:completed" --limit 200 --json number,title --jq 'sort_by(.number)[] | "- #\(.number) \(.title)"'
-          } > notes.md && cat notes.md
-      - name: Draft, then publish
-        if: github.ref_type == 'tag'
+          } > notes.md
+          cat notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: |
+            dist
+            notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  # What a person does, on each system, with these very files. Nothing is public yet.
+  try:
+    needs: [check, collect]
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-22.04-arm, macos-15, macos-15-intel, windows-2022]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+      - name: Serve them from a folder
+        shell: bash
+        run: |
+          server=$PWD/server
+          if [ "$RUNNER_OS" = Windows ]; then server=/$(cygpath -m "$server"); fi
+          mkdir -p "server/core/$VERSION"
+          cp dist/apollo-core-* "server/core/$VERSION/"
+          sed "s|https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/|file://$server/core/$VERSION/|" dist/manifest.json > server/core/latest.json
+          [ "$(grep -c "file://$server/core/$VERSION/" server/core/latest.json)" = 5 ] || { cat server/core/latest.json; exit 1; }
+          echo "APC_RELEASES_URL=file://$server" >> "$GITHUB_ENV"
+      - if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          sh dist/install.sh
+          "$HOME/.local/bin/apc" --version | grep -Fx "apollo-core $VERSION"
+          said=$("$HOME/.local/bin/apc" run echo it-works)
+          [ "$said" = it-works ]
+          "$HOME/.local/bin/apc" update --force
+          said=$("$HOME/.local/bin/apc" run echo still-works)
+          [ "$said" = still-works ]
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File dist/install.ps1
+          if ($LASTEXITCODE) { throw "install failed" }
+          $apc = "$env:LOCALAPPDATA\Programs\apollo-core\apc.exe"
+          $says = & $apc --version
+          if ($says -ne "apollo-core $env:VERSION") { throw "it says $says" }
+          & $apc server start
+          if ($LASTEXITCODE) { throw "the core does not start" }
+          $says = & $apc run cmd /c "echo it-works"
+          if ("$says".Trim() -ne "it-works") { throw "it ran: $says" }
+          & $apc update --force
+          if ($LASTEXITCODE) { throw "update failed" }
+
+  publish:
+    needs: [check, collect, try]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+      - name: Draft, check what arrived, then publish
         run: |
           # A run started again fills its own draft; a published release is never touched.
           if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null)" = false ]; then
@@ -201,13 +267,14 @@ jobs:
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
             gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
           gh release upload "$GITHUB_REF_NAME" --clobber dist/*
-          mkdir got && gh release download "$GITHUB_REF_NAME" --dir got && (cd got && sha256sum -c SHA256SUMS)
+          mkdir got
+          gh release download "$GITHUB_REF_NAME" --dir got
+          diff -r dist got
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest
 
-  # What a person does, on each system.
-  try:
-    needs: [check, release]
-    if: github.ref_type == 'tag'
+  # The public links, as people use them.
+  links:
+    needs: [check, publish]
     strategy:
       fail-fast: false
       matrix:
@@ -221,7 +288,7 @@ jobs:
       - if: runner.os != 'Windows'
         run: |
           curl -fsSL --retry 5 --retry-all-errors "$FROM/install.sh" | sh
-          "$HOME/.local/bin/apc" --version | grep -Fx "apc $VERSION"
+          "$HOME/.local/bin/apc" --version | grep -Fx "apollo-core $VERSION"
           [ "$("$HOME/.local/bin/apc" run echo it-works)" = it-works ]
           "$HOME/.local/bin/apc" update
       - if: runner.os == 'Windows'
@@ -231,6 +298,6 @@ jobs:
           if ($LASTEXITCODE) { throw "install failed" }
           $apc = "$env:LOCALAPPDATA\Programs\apollo-core\apc.exe"
           $says = & $apc --version
-          if ($says -ne "apc $env:VERSION") { throw "it says $says" }
+          if ($says -ne "apollo-core $env:VERSION") { throw "it says $says" }
           & $apc update
           if ($LASTEXITCODE) { throw "update failed" }

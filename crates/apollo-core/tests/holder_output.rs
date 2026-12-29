@@ -262,3 +262,24 @@ fn sigterm_preserves_flooding_programs_and_server_stop_ends_them() {
     let new_core = adopted["pid"].as_i64().unwrap();
     wait_until("core, holder and flood are gone", || ![new_core, holder, program].into_iter().any(pid_alive));
 }
+
+#[test]
+fn a_core_of_another_protocol_is_refused_and_takes_nothing_over() {
+    let s = Session::new();
+    let (_holder, socket) = raw_holder(&s, "versions");
+    let (mut core, _) = raw_hello(&socket);
+    raw_spawn(&mut core, 1, &["cat"]);
+    let mut other = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    other.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    raw_send(&mut other, proto::json_frame(proto::HELLO, 0, &proto::Hello { version: proto::VERSION + 1 }));
+    assert!(proto::read(&mut other).unwrap().is_none(), "closed without a welcome");
+    // The first core still has its terminal.
+    raw_send(&mut core, proto::frame(proto::INPUT, 1, b"still here\n"));
+    let mut shown = Vec::new();
+    while !String::from_utf8_lossy(&shown).contains("still here") {
+        let (kind, _, payload) = proto::read(&mut core).expect("output within a second").expect("still connected");
+        if kind == proto::OUTPUT {
+            shown.extend(payload);
+        }
+    }
+}

@@ -19,6 +19,7 @@ fn calendar_and_reminder_descriptions_cover_macos_13_and_14() {
             assert!(plist.contains(&format!("<key>NS{service}{access}UsageDescription</key>")));
         }
     }
+    assert!(plist.contains("<key>CFBundleExecutable</key><string>apc</string>"), "the program in Contents/MacOS");
 }
 
 struct Scratch {

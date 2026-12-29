@@ -129,8 +129,12 @@ impl Core {
         }
         let welcome: proto::Welcome = match proto::read(&mut reader)? {
             Some((proto::WELCOME, _, payload)) => proto::parse(&payload)?,
-            _ => return Err(io::Error::other("holder sent no welcome")),
+            _ => return Err(io::Error::other("holder sent no welcome: it may be of another apc version")),
         };
+        if welcome.version != proto::VERSION {
+            let (theirs, ours) = (welcome.version, proto::VERSION);
+            return Err(io::Error::other(format!("holder speaks protocol {theirs}, this apc speaks {ours}")));
+        }
         let mut tails = HashMap::new();
         for _ in &welcome.terminals {
             match proto::read(&mut reader)? {

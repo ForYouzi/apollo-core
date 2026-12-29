@@ -29,7 +29,12 @@ use server::*;
 use update::*;
 
 #[derive(Parser)]
-#[command(name = "apc", version, about = "apollo-core: a terminal runtime for coding agents")]
+#[command(
+    name = "apc",
+    display_name = "apollo-core",
+    version,
+    about = "apollo-core: a terminal runtime for coding agents"
+)]
 struct Cli {
     /// JSON output even in a terminal.
     #[arg(long, global = true)]
@@ -684,19 +689,19 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
         Cmd::Server { action: ServerCmd::Stop } => stop(&paths)?,
         Cmd::Server { action: ServerCmd::Ls } => unreachable!("done above"),
         Cmd::Update { from: None, version, force } => {
-            let this = format!("apc {}", env!("CARGO_PKG_VERSION"));
+            let this = format!("apollo-core {}", env!("CARGO_PKG_VERSION"));
             if let Some(v) = &version
                 && !force
-                && !older(&this, &format!("apc {v}"))
+                && !older(&this, &format!("apollo-core {v}"))
             {
                 let human = format!("{this} is already {v} or newer");
                 return Ok(Some(up_to_date(&paths, v, human)?));
             }
             // Only when asked: apc never checks for updates on its own.
             let scratch = crate::releases::Scratch::new()?;
-            let requested = version
-                .as_deref()
-                .map(|v| if !force && !older(&this, &format!("apc {v}")) { env!("CARGO_PKG_VERSION") } else { v });
+            let requested = version.as_deref().map(|v| {
+                if !force && !older(&this, &format!("apollo-core {v}")) { env!("CARGO_PKG_VERSION") } else { v }
+            });
             let m = crate::releases::manifest(requested, &scratch.0)?;
             // Apps and scripts built for this generation would break on another one.
             if m.generation != crate::api::GENERATION && !force {
@@ -711,7 +716,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                     "update the apps that use apc first, then apc update --force",
                 ));
             }
-            if version.is_none() && !force && !older(&this, &format!("apc {}", m.version)) {
+            if version.is_none() && !force && !older(&this, &format!("apollo-core {}", m.version)) {
                 let human = format!("{this} is up to date (latest release: {})", m.version);
                 up_to_date(&paths, &m.version, human)?
             } else {

@@ -131,6 +131,8 @@ pub fn peer_joined(core: &Arc<Core>, conn: &Arc<Conn>, hello: &Value) -> bool {
         old.close();
     }
     if st.peers[id].name == name {
+        // Peers and terminals are saved apart: a crash between the two leaves children under the ID.
+        update_parents(core, &mut st, id, id, &name);
         save_peers(core, &st);
     }
     assign_peer_name(core, &mut st, id, &name);

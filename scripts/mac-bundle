@@ -5,7 +5,7 @@ bin=${1:?usage: mac-bundle apc output.app}
 app=${2:?usage: mac-bundle apc output.app}
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 version=$("$bin" --version)
-version=${version#apc }
+version=${version#apollo-core }
 mkdir -p "$app/Contents/MacOS"
 cp "$bin" "$app/Contents/MacOS/apc"
 chmod 755 "$app/Contents/MacOS/apc"

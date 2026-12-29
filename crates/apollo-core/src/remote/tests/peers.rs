@@ -206,6 +206,9 @@ async fn mutual_peer_names_follow_saved_parents_and_keep_routes_distinct() {
         assert_eq!(st.peers["mac-id"].outbox[0]["params"]["parent"], "t1");
     }
     assert!(peer_joined(&core, &conn, &hello));
+    let left_behind = child(&core, "mac-id/t2");
+    assert!(peer_joined(&core, &conn, &hello));
+    assert_eq!(core.lock().reg.terminals[&left_behind].parent.as_deref(), Some("mac~ab12/t2"));
     let call = crate::api::Call { core: &core, conn: Some(&conn), peer: None, plain: None, can_wait: true };
     let params = json!({"caller":"mac-id/t1","terminal":"mac-id/t1","children":"all","timeout":1});
     let mut wait = Box::pin(crate::api::dispatch(&call, "terminal.wait", params));

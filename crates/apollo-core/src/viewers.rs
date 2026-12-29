@@ -109,6 +109,8 @@ pub struct Viewer {
     /// An unfinished sequence exceeded continuation tracking; skip its tail.
     pub(crate) recovering: bool,
     answers: crate::relay::Answers,
+    /// The start of what may be a resize report in its automatic replies.
+    unfinished_report: Vec<u8>,
 }
 
 #[derive(Deserialize)]
@@ -244,6 +246,7 @@ impl Core {
             display: req.display,
             recovering,
             answers: Default::default(),
+            unfinished_report: Vec::new(),
         });
         if claim {
             self.apply_size(&mut st, id, index);
@@ -505,7 +508,7 @@ impl Core {
         }
         let (bytes, answered) = if automatic {
             // The core reports the grid: a follower's local one can differ from it.
-            let bytes = crate::relay::without_resize_reports(bytes);
+            let bytes = crate::relay::without_split_resize_reports(&mut viewer.unfinished_report, bytes);
             if bytes.is_empty() {
                 return;
             }

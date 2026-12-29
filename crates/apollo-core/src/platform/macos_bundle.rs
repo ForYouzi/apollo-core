@@ -285,7 +285,7 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
 
 fn is_apc(path: &Path) -> bool {
     let says = Command::new(path).arg("--version").stdin(std::process::Stdio::null()).output();
-    says.is_ok_and(|out| out.status.success() && out.stdout.starts_with(b"apc "))
+    says.is_ok_and(|out| out.status.success() && out.stdout.starts_with(b"apollo-core "))
 }
 
 pub fn core_executable(exe: &Path) -> PathBuf {

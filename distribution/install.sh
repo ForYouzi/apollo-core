@@ -3,9 +3,9 @@
 #
 #   curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh
 #
-# Into ~/.local/bin/apc, with `apc` linked to it if no program of that
-# name exists. One that is already there is swapped the planned way (apc update --from): running terminals keep running. One
-# from a package manager is left to it. APC_VERSION=0.0.1 picks a version;
+# Into ~/.local/bin/apc. One that is already there is swapped the planned way
+# (apc update --from): running terminals keep running. Another program of that
+# name is left alone. APC_VERSION=0.0.1 picks a version;
 # APC_RELEASES_URL points at another server (tests, mirrors).
 set -eu
 
@@ -36,7 +36,8 @@ sha256() {
 }
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp" "$bin/apc.staged"' EXIT
+staged=
+trap 'rm -rf "$tmp"; [ -z "$staged" ] || rm -f "$staged"' EXIT
 
 if [ -n "${APC_RELEASES_URL:-}" ]; then
   manifest="${APC_RELEASES_URL%/}/core/latest.json"
@@ -63,19 +64,16 @@ if ! "$core" --version >/dev/null 2>&1; then
   # A noexec mount under the temp dir fails the check with EACCES, which is
   # not "cannot run here": stage on the destination filesystem and re-check.
   mkdir -p "$bin"
-  core=$bin/apc.staged
+  staged=$(mktemp "$bin/.apc.XXXXXX") || fail "cannot write to $bin"
+  core=$staged
   cp "$tmp/apc" "$core" && chmod 755 "$core" || fail "cannot stage apc in $bin"
   "$core" --version >/dev/null 2>&1 || fail "the downloaded apc does not run on this machine"
-fi
-# App completion must converge even before the first bundled release exists.
-if [ "${APC_BUNDLE_ONLY:-0}" = 1 ] && [ ! -x "$tmp/Apollo Core.app/Contents/MacOS/apc" ]; then
-  exit 0
 fi
 mkdir -p "$bin"
 # Never over someone else's program of that name.
 if [ -e "$bin/apc" ] || [ -L "$bin/apc" ]; then
   case "$("$bin/apc" --version 2>/dev/null)" in
-    "apc "*) ;;
+    "apollo-core "*) ;;
     *) fail "$bin/apc is another program; move it, or set APC_INSTALL_DIR" ;;
   esac
 fi
@@ -91,7 +89,7 @@ if [ "$bundle" = 1 ] && [ -x "$tmp/Apollo Core.app/Contents/MacOS/apc" ]; then
   if [ "$action" = updated ]; then
     installed=$("$bin/apc" --version) candidate=$("$bundled" --version)
     awk -v old="$installed" -v new="$candidate" 'BEGIN {
-      sub(/^apc /, "", old); sub(/^apc /, "", new)
+      sub(/^apollo-core /, "", old); sub(/^apollo-core /, "", new)
       split(old, a, /[.-]/); split(new, b, /[.-]/)
       for (i=1; i<=3; i++) { if (a[i]+0 > b[i]+0) exit 1; if (a[i]+0 < b[i]+0) exit 0 }
     }' || fail "$candidate is older than $installed; use apc update --from with --force to downgrade"
@@ -109,9 +107,10 @@ elif [ -x "$bin/apc" ]; then
   "$bin/apc" update --from "$core" >/dev/null || fail "updating $bin/apc failed (see above)"
   say "apc updated to $version."
 else
-  cp "$core" "$bin/apc.new"
-  chmod 755 "$bin/apc.new"
-  mv -f "$bin/apc.new" "$bin/apc"
+  [ -n "$staged" ] || staged=$(mktemp "$bin/.apc.XXXXXX") || fail "cannot write to $bin"
+  [ "$core" = "$staged" ] || cp "$core" "$staged"
+  chmod 755 "$staged"
+  mv -f "$staged" "$bin/apc"
   say "apc $version installed into $bin/apc."
 fi
 

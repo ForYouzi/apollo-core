@@ -54,6 +54,9 @@ fn automatic_replies_do_not_take_the_size() {
     idle.conn.send(idle.channel, wire::AUTOMATIC_INPUT, b"[48;24;80;384;640t");
     idle.conn.call("terminal.get", json!({"terminal": t}));
     assert_eq!(get(&s, &t)["cols"], 100);
+    idle.conn.send(idle.channel, wire::AUTOMATIC_INPUT, b"split");
+    wait_until("replies in pieces", || input(&log).ends_with("split"));
+    assert!(!input(&log).contains("48;24;80"), "a follower's grid reached the program: {:?}", input(&log));
     idle.typed(b"x");
     wait_until("typing takes size", || get(&s, &t)["cols"] == 80);
     leader.conn.send(leader.channel, wire::FOCUS, &[1]);

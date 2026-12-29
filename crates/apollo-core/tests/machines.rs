@@ -273,7 +273,7 @@ ERROR
   'uname -sm') [ -n '{uname}' ] || {{ echo '無法辨識 uname' >&2; exit 1; }}; echo '{uname}'; exit 0;;
   'cmd /d /c "echo apollo-core-windows"') echo apollo-core-windows; exit 0;;
   powershell\ *) [ -f '{root}/copied' ] || exit 1; touch '{root}/installed'; exit 0;;
-  *--version) echo 'apc test'; exit 0;;
+  *--version) echo 'apollo-core test'; exit 0;;
 esac
 if [ ! -f '{root}/installed' ]; then
   case "$2" in
@@ -444,9 +444,19 @@ fn a_box_without_apc_gets_this_one_when_you_say_yes() {
 
     let before = bare.json(&["server", "status"])["pid"].clone();
     let updated = s.json(&["machine", "update", "bare"]);
-    assert!(updated["version"].as_str().is_some_and(|v| v.starts_with("apc ")), "{updated}");
+    assert!(updated["version"].as_str().is_some_and(|v| v.starts_with("apollo-core ")), "{updated}");
     assert_ne!(bare.json(&["server", "status"])["pid"], before, "its core restarted on the new binary");
     wait_until("connected again", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
+
+    // Another program took the name there since: it stays.
+    let ours = bare.root.join("ours");
+    std::fs::rename(&bare.bin, &ours).unwrap();
+    std::fs::write(&bare.bin, "#!/bin/sh\necho apc 9.9.9\n").unwrap();
+    std::fs::set_permissions(&bare.bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (_, refused) = s.err(&["--json", "machine", "update", "bare"]);
+    assert!(refused["error"]["message"].as_str().unwrap().contains("another program"), "{refused}");
+    assert!(std::fs::read_to_string(&bare.bin).unwrap().ends_with("echo apc 9.9.9\n"));
+    std::fs::rename(ours, &bare.bin).unwrap();
 }
 
 #[test]

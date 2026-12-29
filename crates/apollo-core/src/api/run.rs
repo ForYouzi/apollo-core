@@ -304,7 +304,7 @@ pub(crate) fn inherit_identity(core: &Core, params: &mut serde_json::Value) {
     if params.is_object() && params["env"].is_null() {
         params["env"] = json!({});
     }
-    let unset: Vec<String> = serde_json::from_value(params["unset_env"].clone()).unwrap_or_default();
+    let mut unset: Vec<String> = serde_json::from_value(params["unset_env"].clone()).unwrap_or_default();
     let Some(id) = params["caller"].as_str().and_then(crate::terminals::parse_id) else { return };
     let Some(env) = params["env"].as_object_mut() else { return };
     let st = core.lock();
@@ -318,6 +318,12 @@ pub(crate) fn inherit_identity(core: &Core, params: &mut serde_json::Value) {
         let given =
             caller.restart_env.iter().filter_map(|(key, value)| Some(((*is(key)?).into(), value.clone().into())));
         env.extend(given);
+        // What it was started without, its helpers don't get either.
+        unset.extend(caller.unset_env.iter().filter(|key| is(key).is_some() && !env.contains_key(*key)).cloned());
+    }
+    drop(st);
+    if !unset.is_empty() {
+        params["unset_env"] = json!(unset);
     }
 }
 

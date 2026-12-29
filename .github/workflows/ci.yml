@@ -167,9 +167,11 @@ jobs:
           path: /var/tmp/apc-upgrade/${{ steps.last.outputs.sha }}
           key: upgrade-from-${{ steps.last.outputs.tag }}-${{ steps.last.outputs.sha }}-${{ steps.last.outputs.cpu }}
       - name: Upgrade from the last release
+        env:
+          TAG: ${{ steps.last.outputs.tag }}
         run: |
           # Before the first release: from a second build of this commit.
-          scripts/upgrade-test.sh ${{ steps.last.outputs.tag }}
+          scripts/upgrade-test.sh "$TAG"
 
   # Keep the required check name stable; every platform and upgrade must pass.
   ci-ok:
