@@ -276,6 +276,7 @@ impl Core {
                 link.input(id, &replies);
             }
             let reports = screen.take_status_reports();
+            let progress = screen.take_progress();
             let rec = st.reg.terminals.get_mut(&id).expect("live id");
             rec.title = screen.title();
             rec.win32_input = relay.win32_input;
@@ -290,11 +291,7 @@ impl Core {
             let spawning = rec.reason.is_some() || st.pending.contains_key(&id);
             if exact {
                 // Every handover report is fresh, including endpoints followed by idle.
-                for r in &reports {
-                    let rec = st.reg.terminals.get_mut(&id).expect("live id");
-                    let change = crate::status::apply(rec, r);
-                    self.status_changed(st, id, change);
-                }
+                self.report_status(st, id, &reports, None);
             } else {
                 // A crash tail repeats reports we already counted: take its final word,
                 // but count at most the one turn that may have ended while we were down.
@@ -317,6 +314,11 @@ impl Core {
                 // Subscribers hear the final facts once, and only if the replay changed them.
                 let status = facts(rec) != heard;
                 self.status_changed(st, id, crate::status::Change { status, root_report, ..Default::default() });
+            }
+            match progress {
+                Some(progress) => self.set_progress(st, id, crate::progress::Progress::sent(progress)),
+                None if !exact => self.set_progress(st, id, None), // it may have changed unheard
+                None => {}
             }
             if spawning {
                 self.spawn_result(st, instance, id, Ok(h.pid));

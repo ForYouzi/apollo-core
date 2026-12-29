@@ -672,7 +672,7 @@ Arguments:
   <TEXT>      Pasted, then submitted with Enter
 
 Options:
-      --force              Type even if the program is blocked (it may answer its dialog)
+      --force              Type even if the program is blocked (it may answer its dialog) or suspended (its shell gets it)
       --json               JSON output even in a terminal
       --if <STATUS>        Only type if the status is exactly this [possible values: idle, working]
       --wait               Then wait for the turn this send started

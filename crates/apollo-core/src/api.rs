@@ -160,8 +160,8 @@ methods! { Ctx<'_>;
         "Open a raw stream to a live terminal on this framed connection (see `hello` with `framed`). Loss ends the stream even when kept; reattach after the restarted event.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "needs_framed", "denied"];
     "terminal.send" => terminal_send, SendParams => SendResult,
-        "Paste text and press Enter after a person sends or clears their draft (at most 60 s since their last key), otherwise after ~3 s of quiet. Keys pressed during delivery are held, then delivered. Refuses a blocked program unless `force`.",
-        errors ["not_found", "machine_unknown", "finished", "unavailable", "blocked", "status_mismatch", "invalid_params", "config", "cancelled", "denied"];
+        "Paste text and press Enter after a person sends or clears their draft (at most 60 s since their last key), otherwise after ~3 s of quiet. Keys pressed during delivery are held, then delivered. Refuses a blocked program, and a suspended one (its shell would get the text), unless `force`.",
+        errors ["not_found", "machine_unknown", "finished", "unavailable", "blocked", "refused", "status_mismatch", "invalid_params", "config", "cancelled", "denied"];
     "terminal.report" => terminal_report, ReportParams => ReportResult,
         "Set a live terminal's status, as if its program had printed this OSC 7501 report: for a hook that has no terminal to print to. `source`, `seq` and `weak` let several reporters share a terminal.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params", "denied"];
@@ -178,8 +178,8 @@ methods! { Ctx<'_>;
         "Give the program exactly these bytes: no paste, no Enter. In order with send and keys, but waits for no person. Changes no size or colors. Answers once the bytes are on their way to the program.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params", "denied"];
     "terminal.interrupt" => terminal_interrupt, InterruptParams => InterruptResult,
-        "Press the stop key (esc if it reports status, else ctrl+c), then report what was observed. Never escalates.",
-        errors ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params", "denied"];
+        "Press the stop key (esc if it reports status, else ctrl+c), then report what was observed. Never escalates. Refuses a suspended program: its shell would get the key.",
+        errors ["not_found", "machine_unknown", "finished", "unavailable", "refused", "invalid_params", "denied"];
     "terminal.put" => terminal_put, PutParams => PutResult,
         "Write bytes to a file beside a live terminal, on its machine, for its program to read (a pasted image). Lands in a folder of its own, removed with the terminal; the name is kept (a suffix when taken). On a direct route with chunk support, the timeout applies to each piece. A core sending the whole file to a relay applies its machine timeout to that call. Types nothing: paste the path yourself.",
         errors ["not_found", "machine_unknown", "finished", "invalid_params", "unavailable", "internal", "denied"];

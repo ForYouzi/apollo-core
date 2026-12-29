@@ -108,6 +108,7 @@ pub fn serve() -> io::Result<()> {
         tokio::spawn(core.clone().watch_foreground());
         tokio::spawn(core.clone().save_when_due());
         tokio::spawn(core.clone().expire_image_answers());
+        tokio::spawn(core.clone().tell_progress_when_due());
         let term = platform::termination();
         tokio::pin!(term);
         loop {

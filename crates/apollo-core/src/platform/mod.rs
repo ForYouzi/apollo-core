@@ -23,9 +23,9 @@ pub use unix_processes::*;
 #[cfg(windows)]
 mod windows_processes;
 #[cfg(windows)]
-pub use windows_processes::terminal_processes;
-#[cfg(windows)]
 pub(crate) use windows_processes::{environ, processes, startup};
+#[cfg(windows)]
+pub use windows_processes::{stopped_in_job, terminal_processes};
 
 #[cfg(unix)]
 mod unix_resume;
