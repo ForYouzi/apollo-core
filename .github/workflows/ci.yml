@@ -168,9 +168,8 @@ jobs:
           key: upgrade-from-${{ steps.last.outputs.tag }}-${{ steps.last.outputs.sha }}-${{ steps.last.outputs.cpu }}
       - name: Upgrade from the last release
         run: |
-          tag=${{ steps.last.outputs.tag }}
-          if [ -z "$tag" ]; then echo "no release yet: nothing to upgrade from"; exit 0; fi
-          scripts/upgrade-test.sh "$tag"
+          # Before the first release: from a second build of this commit.
+          scripts/upgrade-test.sh ${{ steps.last.outputs.tag }}
 
   # Keep the required check name stable; every platform and upgrade must pass.
   ci-ok:

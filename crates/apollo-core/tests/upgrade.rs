@@ -1,7 +1,7 @@
-//! An update never breaks anything: terminals started by the previous release
-//! keep running, stay readable and typeable after the swap, and machines on
-//! different releases keep talking. Needs the previous release's binary in
-//! APC_OLD_BIN (scripts/upgrade-test.sh builds it); skipped without one.
+//! An update never breaks anything: terminals started by another build keep
+//! running, stay readable and typeable after the swap, and machines on
+//! different builds keep talking. `scripts/upgrade-test.sh` builds the other
+//! one and runs these.
 
 #![cfg(unix)] // Windows: tests/windows.rs
 
@@ -10,56 +10,50 @@ mod common;
 use common::*;
 use serde_json::Value;
 
-#[test]
-fn draft_handover_works_with_a_previous_core_in_both_directions() {
-    let Some(old) = std::env::var_os("APC_OLD_BIN").map(std::path::PathBuf::from) else {
-        eprintln!("skipped: no APC_OLD_BIN (run scripts/upgrade-test.sh <previous release>)");
-        return;
-    };
-    let mut s = Session::new();
-    s.env.extend([("APC_QUIET_MS".into(), "0".into()), ("APC_DRAFT_MS".into(), "60000".into())]);
-    install(&mut s, std::path::Path::new(BIN));
-    let t = start(&s, &["sh", "-c", BYTES]);
-    let mut person = common::framed::Viewer::attach(&s, &t, 80, 24, serde_json::json!({}));
-    person.typed(b"draft");
-    install(&mut s, &old);
-    s.json(&["server", "restart"]);
-    assert_eq!(get(&s, &t)["screen"], "exact");
-    s.json(&["send", &t, "x"]);
-    install(&mut s, std::path::Path::new(BIN));
-    s.json(&["server", "restart"]);
-    assert_eq!(get(&s, &t)["screen"], "exact");
-    let start = std::time::Instant::now();
-    s.json(&["send", &t, "y"]);
-    assert!(start.elapsed() < std::time::Duration::from_secs(2), "missing draft field must mean no draft");
-    assert!(text(&s, &t).contains("79"));
+/// The build updates start from.
+fn old_build() -> std::path::PathBuf {
+    std::env::var_os("APC_OLD_BIN").expect("APC_OLD_BIN: run scripts/upgrade-test.sh").into()
 }
 
 #[test]
+#[ignore = "needs another build: scripts/upgrade-test.sh"]
+fn a_draft_outlasts_a_handover_to_another_build_and_back() {
+    let mut s = Session::new();
+    s.env.extend([("APC_QUIET_MS".into(), "0".into()), ("APC_DRAFT_MS".into(), "8000".into())]);
+    install(&mut s, std::path::Path::new(BIN));
+    let t = start(&s, &["sh", "-c", BYTES]);
+    let mut person = common::framed::Viewer::attach(&s, &t, 80, 24, serde_json::json!({}));
+    let typed = std::time::Instant::now();
+    person.typed(b"draft");
+    person.shows("74"); // its last letter arrived
+    for build in [old_build(), BIN.into()] {
+        install(&mut s, &build);
+        s.json(&["server", "restart"]);
+        assert_eq!(get(&s, &t)["screen"], "exact");
+    }
+    s.json(&["send", &t, "x"]);
+    assert!(typed.elapsed() >= std::time::Duration::from_millis(7900), "the draft was forgotten");
+    says(&s, &t, "78");
+}
+
+#[test]
+#[ignore = "needs another build: scripts/upgrade-test.sh"]
 fn an_old_retained_holder_restores_the_new_cores_environment_after_raw_restart() {
-    let Some(old) = std::env::var_os("APC_OLD_BIN").map(std::path::PathBuf::from) else {
-        eprintln!("skipped: no APC_OLD_BIN (run scripts/upgrade-test.sh <previous release>)");
-        return;
-    };
+    let old = old_build();
     let mut s = Session::new();
     s.env.push(("APC_RESTART_VALUE".into(), "old-holder".into()));
     s.env.push(("APC_HOLDER_GRACE_MS".into(), "100".into()));
     install(&mut s, &old);
+    s.json(&["server", "start"]); // keeps this environment, which an autostart may not
     let terminal = start(&s, &["sh", "-c", "echo ready; while read line; do echo got-$line; done"]);
     says(&s, &terminal, "ready");
     install(&mut s, std::path::Path::new(BIN));
     s.env.retain(|(key, _)| key != "APC_RESTART_VALUE");
     s.env.push(("APC_RESTART_VALUE".into(), "saved-core".into()));
     let pid = s.json(&["server", "restart"])["pid"].clone();
-    // A previous release that saves its environment hands "old-holder" on;
-    // older ones give the new core the updater's "saved-core". Either way, the
-    // raw restart below must keep what this core has now.
-    let before = s.apc(&["exec", "printf '%s' \"$APC_RESTART_VALUE\""]);
-    assert!(before.status.success(), "{before:?}");
-    let expected = String::from_utf8_lossy(&before.stdout).into_owned();
     let reply = s.connect().call(1, "server.restart", serde_json::json!({}));
     assert!(reply.get("error").is_none(), "{reply}");
-    // No autostarting CLI: only the released holder can launch the successor.
+    // No autostarting CLI: only the old holder can launch the successor.
     wait_until("old holder launches the new executable", || {
         let Ok(stream) = apollo_core::platform::connect(&s.socket()) else { return false };
         apollo_core::client::call(&stream, "server.status", serde_json::json!({}))
@@ -67,7 +61,7 @@ fn an_old_retained_holder_restores_the_new_cores_environment_after_raw_restart()
     });
     let out = s.apc(&["exec", "printf '%s' \"$APC_RESTART_VALUE\""]);
     assert!(out.status.success(), "{out:?}");
-    assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "old-holder", "a restart keeps the core's environment");
     s.json(&["send", &terminal, "after"]);
     says(&s, &terminal, "got-after");
 }
@@ -82,11 +76,8 @@ fn install(s: &mut Session, bin: &std::path::Path) {
     s.bin = dir.join("apc");
 }
 
-/// `apc run` as the old release starts things: it returned at once (no --bg then).
 fn start(s: &Session, args: &[&str]) -> String {
-    let bg = String::from_utf8(s.apc(&["run", "--help"]).stdout).unwrap().contains("--bg");
-    let run: &[&str] = if bg { &["run", "--bg"] } else { &["run"] };
-    s.json(&[run, args].concat())["address"].as_str().unwrap().to_string()
+    s.json(&[&["run", "--bg"], args].concat())["address"].as_str().unwrap().to_string()
 }
 
 fn says(s: &Session, t: &str, what: &str) {
@@ -128,38 +119,33 @@ fn a_materialized_or_replaced_executable_can_start_its_first_holder() {
 }
 
 #[test]
+#[ignore = "needs another build: scripts/upgrade-test.sh"]
 fn an_update_keeps_terminals_and_machines_running() {
-    let Some(old) = std::env::var_os("APC_OLD_BIN").map(std::path::PathBuf::from) else {
-        eprintln!("skipped: no APC_OLD_BIN (run scripts/upgrade-test.sh <previous release>)");
-        return;
-    };
+    let old = old_build();
     let new = std::path::PathBuf::from(BIN);
     let mut rohan = Session::new();
     let mut s = Session::new();
     install(&mut rohan, &old);
     install(&mut s, &old);
     s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
-    let help = String::from_utf8(s.apc(&["--help"]).stdout).unwrap();
-    let machines = help.contains("machine add");
-    let old_has_put = help.contains("put <t>");
 
     let echo = "echo before; while read l; do echo got-$l; done";
     let live = start(&s, &["--name", "echo", "sh", "-c", echo]);
     let done = start(&s, &["sh", "-c", "echo finished-early; exit 5"]);
     says(&s, &live, "before");
     wait_until("the early one finished", || get(&s, &done)["state"] == "finished");
-    let afar = machines.then(|| {
-        s.json(&["machine", "add", "rohan"]);
-        let t = start(&s, &["--on", "rohan", "sh", "-c", echo]);
-        says(&s, &t, "before");
-        t
-    });
+    s.json(&["machine", "add", "rohan"]);
+    let afar = start(&s, &["--on", "rohan", "sh", "-c", echo]);
+    says(&s, &afar, "before");
 
-    // This machine updates; rohan stays on the old release.
-    let old_pid = s.json(&["server", "status"])["pid"].clone();
+    // This machine updates; rohan stays on the old build.
+    let was = s.json(&["server", "status"]);
     install(&mut s, &new);
     s.apc(&["server", "restart"]);
-    assert_ne!(s.json(&["server", "status"])["pid"], old_pid, "a new core runs");
+    let now = s.json(&["server", "status"]);
+    assert_ne!(now["pid"], was["pid"], "a new core runs");
+    assert_eq!(now["holders"][0]["instance"], was["holder"]["instance"], "the same holder runs the terminals");
+    assert_eq!(now["holders"][0]["current"], false, "and is of another build");
     let t = get(&s, &live);
     assert_eq!((t["state"].as_str(), t["name"].as_str()), (Some("live"), Some("echo")), "{t}");
     says(&s, &live, "before");
@@ -169,32 +155,15 @@ fn an_update_keeps_terminals_and_machines_running() {
     assert_eq!((d["state"].as_str(), d["exit_code"].as_i64()), (Some("finished"), Some(5)), "{d}");
     assert!(text(&s, &done).contains("finished-early"));
 
-    if let Some(t) = &afar {
-        wait_until("the line to the old rohan", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
-        s.json(&["send", t, "mixed"]);
-        says(&s, t, "got-mixed");
-        if !String::from_utf8(rohan.apc(&["run", "--help"]).stdout).unwrap().contains("--bg") {
-            let out = String::from_utf8(s.apc(&["run", "--on", "rohan", "echo there"]).stdout).unwrap();
-            assert!(
-                out.contains("not waited on") && out.contains("apc machine update rohan"),
-                "an older side's run is named: {out}"
-            );
-        }
-        if !old_has_put {
-            let small = s.root.join("small.txt");
-            std::fs::write(&small, "hi").unwrap();
-            let (_, e) = s.err(&["--json", "put", t, small.to_str().unwrap()]);
-            assert_eq!(e["error"]["kind"], "needs_update", "what the older side lacks is named: {e}");
-        }
-        // Then rohan updates too, under its running terminal.
-        install(&mut rohan, &new);
-        rohan.apc(&["server", "restart"]);
-        wait_until("the line back", || {
-            s.json(&["machine", "ls"])["machines"][0]["state"] == "connected"
-                && s.apc(&["--json", "send", t, "both"]).status.success()
-        });
-        says(&s, t, "got-both");
-    }
+    let connected = || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected";
+    wait_until("the line to the old rohan", connected);
+    s.json(&["send", &afar, "mixed"]);
+    says(&s, &afar, "got-mixed");
+    // Then rohan updates too, under its running terminal.
+    install(&mut rohan, &new);
+    rohan.apc(&["server", "restart"]);
+    wait_until("the line back", || connected() && s.apc(&["--json", "send", &afar, "both"]).status.success());
+    says(&s, &afar, "got-both");
     let list: Value = s.json(&["ls"]);
     assert!(list["terminals"].as_array().unwrap().iter().any(|t| t["address"] == live.as_str()), "{list}");
 }
