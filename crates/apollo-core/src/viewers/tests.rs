@@ -69,6 +69,8 @@ struct Screen {
     raw: String,
     snapshot: Vec<u8>,
     closed: bool,
+    /// Frames that reached it and wait for `reads`.
+    unread: std::cell::RefCell<Vec<Vec<u8>>>,
 }
 
 const QUERY: &str = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
@@ -120,7 +122,15 @@ impl Rig {
         let channel = self.core.attach(&conn, self.id, request).unwrap();
         conn.with(|out| out.resume(channel));
         let vt = ghostty_vt::Terminal::new(80, 24, 1 << 20);
-        let mut screen = Screen { conn, channel, vt, raw: String::new(), snapshot: Vec::new(), closed: false };
+        let mut screen = Screen {
+            conn,
+            channel,
+            vt,
+            raw: String::new(),
+            snapshot: Vec::new(),
+            closed: false,
+            unread: Default::default(),
+        };
         screen.reads();
         screen
     }
@@ -130,10 +140,12 @@ impl Rig {
     }
 
     fn answers(&self, from: &Screen, bytes: &str) {
+        from.receives();
         self.core.viewer_input(&from.conn, from.channel, bytes.as_bytes(), true);
     }
 
     fn types(&self, from: &Screen, bytes: &str) {
+        from.receives();
         self.core.viewer_input(&from.conn, from.channel, bytes.as_bytes(), false);
     }
 
@@ -152,9 +164,16 @@ impl Drop for Root {
 
 impl Screen {
     /// Everything its credit lets through, without giving more.
+    fn receives(&self) {
+        while let Some(frame) = { self.conn.outbox().next_frame() } {
+            self.unread.borrow_mut().push(frame);
+        }
+    }
+
     fn reads(&mut self) {
         self.raw.clear();
-        while let Some(frame) = { self.conn.outbox().next_frame() } {
+        self.receives();
+        for frame in self.unread.take() {
             let payload = &frame[wire::HEADER..];
             match frame[4] {
                 wire::DATA => {
@@ -530,6 +549,50 @@ async fn an_answer_is_for_no_query_that_came_after_its_start() {
         assert_eq!(rig.input(), format!("{NO}{DA1}"), "cut at {cut}");
     }
     timer.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_is_for_no_query_that_the_viewer_has_not_got_yet() {
+    let rig = Rig::new();
+    let mut viewer = rig.attach(true, false);
+    let timer = tokio::spawn(rig.core.clone().expire_image_answers());
+    rig.input();
+    rig.prints(format!("{QUERY}\x1b[c"));
+    viewer.reads();
+    pass(image_answer_wait()).await;
+    assert_eq!(rig.input(), format!("{OK}{DA1}"));
+    // No credit is left for the second one.
+    rig.prints("x".repeat(wire::WINDOW));
+    rig.prints(format!("{QUERY}\x1b[c"));
+    rig.answers(&viewer, OK);
+    assert_eq!(rig.input(), "", "that was for the first");
+    viewer.gives_credit();
+    rig.answers(&viewer, NO);
+    assert_eq!(rig.input(), format!("{NO}{DA1}"));
+    timer.abort();
+}
+
+#[test]
+fn the_rest_of_an_answer_comes_over_a_new_line_in_any_pieces_and_is_dropped() {
+    for (rest, frames) in [(&OK[1..], 1), ("K\x1b\\", 1), ("\x1b\\", 1), (&"x".repeat(4000), 700)] {
+        let rig = Rig::new();
+        let back = rig.attach_as(true, false, true);
+        rig.input();
+        rig.prints(format!("{QUERY}\x1b[c"));
+        let end = if rest.ends_with('\\') { "" } else { "\x1b\\" };
+        for frame in format!("{rest}{end}").as_bytes().chunks(frames) {
+            rig.answers(&back, std::str::from_utf8(frame).unwrap());
+            assert_eq!(rig.input(), "", "{rest:?}");
+        }
+        rig.answers(&back, NO);
+        assert_eq!(rig.input(), format!("{NO}{DA1}"), "{rest:?}");
+    }
+    // What has no end isn't one.
+    let rig = Rig::new();
+    let back = rig.attach_as(true, false, true);
+    rig.input();
+    rig.answers(&back, &"x".repeat(5000));
+    assert_eq!(rig.input().len(), 5000 - 4096);
 }
 
 #[test]

@@ -147,7 +147,9 @@ one answer to each, in the order of its commands:
   nothing to say to the ones before. Core answers those at once, unless another
   viewer still can.
 - What a viewer answers after core did is dropped. So is what a viewer that comes
-  back (`resumed: true`) answers to a question from before, whole or the rest.
+  back (`resumed: true`) answers to a question from before. Its first
+  AUTOMATIC_INPUT can be the rest of such an answer: up to 4 KB before the first
+  ESC are dropped, as every reply begins with one.
 - Typing between the parts of an answer goes to the program at once, and never
   into the answer.
 
@@ -158,9 +160,9 @@ gets only that reply, and a later answer is dropped. With no such viewer, the
 program gets that reply at once.
 
 An answer has no mark of its question, only the ID and the placement ID. It is
-for a question with just these, or else for one with the same image. A question
-that came after the first byte of the answer can't be the one. When several are
-left, the answer is for the oldest one that core didn't answer. Of two answers
+for a question with just these, or else for one with the same image. It can't be
+for one that core had not sent to that viewer yet when the answer began. When
+several are left, the answer is for the oldest one that core didn't answer. Of two answers
 that arrive together, the first can be for one that core did answer. Use another
 ID for each question to be sure. An answer of more than 4 KB passes as it is.
 
@@ -169,7 +171,7 @@ program's machine, not the viewer's. No viewer gets such a command, on any
 machine, and core answers `EINVAL: unsupported medium`. Programs that ask first
 then send the data itself. `apc attach` asks the terminal it runs in whether it
 shows images. It sends what that terminal answers as AUTOMATIC_INPUT, and only
-keys and pastes as DATA. An answer that stops for more than a second in the
+keys and pastes as DATA. Pasted text in brackets passes as it is. An answer that stops for more than a second in the
 middle can't be told from keys any more.
 
 Core keeps the images that are on the screen or in its history, and sends them
