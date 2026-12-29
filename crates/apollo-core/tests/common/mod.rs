@@ -17,10 +17,9 @@ pub const BIN: &str = env!("CARGO_BIN_EXE_apc");
 /// (GNU and BSD alike; plain od waits for 16 bytes).
 pub const BYTES: &str = "stty raw -echo; while :; do dd bs=1 count=1 2>/dev/null | od -An -tx1; done";
 
-/// The folder tests put their scratch data in: `APC_TEST_TMPDIR` if set, else
-/// /var/tmp, whose short path keeps socket paths under the macOS limit.
+/// The folder tests put their scratch data in: its short path keeps socket paths under the macOS limit.
 pub fn test_tmp() -> PathBuf {
-    std::env::var_os("APC_TEST_TMPDIR").map_or_else(|| "/var/tmp".into(), Into::into)
+    "/var/tmp".into()
 }
 
 /// Like `Command::output`, through files. macOS makes a pipe before it marks it to be closed in

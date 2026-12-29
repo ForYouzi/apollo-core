@@ -299,7 +299,7 @@ fn rm_removes_only_finished_terminals() {
 }
 
 #[test]
-fn remote_addresses_are_rejected_for_now() {
+fn an_address_on_an_unknown_machine_is_refused_and_one_of_this_core_looked_up() {
     let s = Session::new();
     let (code, err) = s.err(&["get", "otherbox/t1"]);
     assert_eq!((code, err["error"]["kind"].as_str()), (4, Some("machine_unknown")));

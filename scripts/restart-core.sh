@@ -4,8 +4,6 @@
 # these variables, so a build shell's (an agent's, a CI job's) never reach terminals.
 # The SSH markers only tell the core it was started over ssh; programs never see them.
 set -eu
-exe="$1"
-shift
 exec env -i \
   ${PATH:+"PATH=$PATH"} \
   ${HOME:+"HOME=$HOME"} \
@@ -37,4 +35,4 @@ exec env -i \
   ${NO_PROXY:+"NO_PROXY=$NO_PROXY"} \
   ${no_proxy:+"no_proxy=$no_proxy"} \
   ${SSL_CERT_FILE:+"SSL_CERT_FILE=$SSL_CERT_FILE"} \
-  "$exe" server restart "$@"
+  "$1" server restart
