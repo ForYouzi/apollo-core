@@ -482,15 +482,18 @@ fn two_machines_that_forward_to_each_other_both_reach_the_persons_agent() {
             host.s.json(&["server", "start"]);
         }
         // A person is connected to both.
-        let mut person = [one.s.connect(), two.s.connect()];
-        for conn in &mut person {
+        let register = |conn: &mut Conn| {
             let reply = conn.call(1, "ssh_agent.register", json!({"path": agent.socket}));
             assert_eq!(reply["result"]["used"], true, "{reply}");
-        }
+        };
+        let (mut at_one, mut at_two) = (one.s.connect(), two.s.connect());
+        register(&mut at_one);
         let forward = format!("{from}ForwardAgent yes");
         one.reaches(&two, "two", &forward);
         two.reaches(&one, "one", &forward);
         for (host, to) in [(&one, "two"), (&two, "one")] {
+            // Whatever `one` forwarded: both links lead to an agent that lasts when their core connects.
+            register(&mut at_two);
             let command = format!("{} {to}", host.own_ssh());
             let how = if via { vec!["--via", &command, "--name", to] } else { vec![to] };
             host.s.json(&[&["machine", "add"], &how[..]].concat());
@@ -503,6 +506,15 @@ fn two_machines_that_forward_to_each_other_both_reach_the_persons_agent() {
                 wait_until("the person's key", || keys(&listed).contains(&agent.key));
             }
         }
+
+        // Without the person, `two` has only what `one` forwards. A link that came back would now ask itself.
+        drop(at_two);
+        let (link, was) =
+            (two.s.root.join("run/apollo-core/test.sock.ssh-agent"), agent.socket.canonicalize().unwrap());
+        wait_until("two's link to leave that agent", || link.read_link().ok() != Some(was.clone()));
+        let listed = one.s.root.join("listed-last");
+        lists_keys(&one.s, &[], &listed);
+        wait_until("the person's key", || keys(&listed).contains(&agent.key));
     }
 }
 
