@@ -49,12 +49,11 @@ pub(super) async fn terminal_clear(core: Ctx<'_>, p: TerminalParams) -> Result<C
                 let hint = format!("read what it left: apc read {address}");
                 return Err(RpcError::new("finished", format!("{address} has finished"), hint));
             };
-            if screen.alt_screen() {
-                return Ok(ClearResult { cleared: false });
-            }
             // Our own sequences may only go in where none of the program's is cut in two.
             if screen.at_ground() {
-                screen.clear();
+                if !screen.clear() {
+                    return Ok(ClearResult { cleared: false });
+                }
                 // What was printed until now isn't missing from a later read.
                 st.reg.terminals.get_mut(&id).expect("a screen has its record").printed = 0;
                 core.save_soon();

@@ -59,7 +59,7 @@ impl Status {
 }
 
 /// The program itself, in `status_by`: its OSC 7501, or a report that names no source.
-const PROGRAM: &str = "terminal";
+pub(crate) const PROGRAM: &str = "terminal";
 
 /// Who reported a record from outside the terminal.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -183,7 +183,9 @@ pub fn apply_from(t: &mut Terminal, r: &StatusReport, source: &Source) -> Option
         touched.retain(|id| by(t, id) == name);
     }
     let sure = |id: &String| !t.reporters.get(id).is_some_and(|r| r.weak);
-    if (only_own && touched.is_empty()) || (source.weak && touched.iter().any(sure)) {
+    // A blocked child speaks for the terminal while there is no root record.
+    let mut speaking = t.records.iter().filter(|(_, s)| r.id.is_empty() && s.state == "blocked").map(|(id, _)| id);
+    if (clear && touched.is_empty()) || (source.weak && (touched.iter().any(sure) || speaking.any(sure))) {
         return None;
     }
     if only_own {

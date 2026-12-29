@@ -51,7 +51,7 @@
       "ClearResult": {
         "properties": {
           "cleared": {
-            "description": "False: a full-screen program runs in it, and nothing changed.",
+            "description": "False: a program runs in it that draws its own screen, and nothing changed.",
             "type": "boolean"
           }
         },

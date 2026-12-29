@@ -698,7 +698,7 @@ pub enum ReadFormat {
 
 #[derive(Serialize, JsonSchema)]
 pub struct ClearResult {
-    /// False: a full-screen program runs in it, and nothing changed.
+    /// False: a program runs in it that draws its own screen, and nothing changed.
     pub cleared: bool,
 }
 

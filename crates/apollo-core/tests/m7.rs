@@ -423,6 +423,9 @@ fn apc_flags_after_a_template_task_are_still_apcs() {
     assert_eq!((code, err["error"]["kind"].as_str()), (2, Some("usage")), "{err}");
     let (code, _) = s.err(&["run", "--bg", "--no-parent", "reviewer", "review x", "--parent", "t1"]);
     assert_eq!(code, 2, "conflicting flags on both sides");
+    // In a task, `--literal` is only a word: the template runs.
+    s.json(&["run", "--bg", "reviewer", "explain", "--literal", "flag", "--name", "r3"]);
+    wait_until("the task whole", || text(&s, "r3").contains("got:explain --literal flag"));
     // A program's own arguments stay its own.
     let p = s.json(&["run", "--bg", "sh", "-c", "echo args:$*; sleep 100", "sh", "--name", "x"])["address"]
         .as_str()

@@ -418,6 +418,11 @@ fn clear_keeps_the_cursors_whole_line_and_everything_that_is_not_text() {
     assert_eq!(t.snapshot(), before);
     t.write(b"\x1b[");
     assert!(!t.at_ground());
+
+    let mut t = screen("\x1b[?6h\x1b[2;4H");
+    let before = t.snapshot();
+    assert!(!t.clear(), "in origin mode the line can't leave the margins");
+    assert_eq!(t.snapshot(), before);
 }
 
 #[test]

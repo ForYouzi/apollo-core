@@ -39,6 +39,9 @@ pub(super) async fn terminal_report(core: Ctx<'_>, p: ReportParams) -> Result<Re
     if p.source.as_deref().is_some_and(|name| !crate::addr::plain(name, 64)) {
         return Err(RpcError::invalid_params("source is 1-64 of a-z 0-9 - _ ."));
     }
+    if p.source.as_deref() == Some(crate::status::PROGRAM) {
+        return Err(RpcError::invalid_params("terminal is what the program itself said: name your source otherwise"));
+    }
     let report = parsed(&p).filter(|_| p.progress.is_none_or(|n| n <= 100)).ok_or_else(|| {
         RpcError::invalid_params(
             "not a valid report: id is up to 8 names joined by / (128 bytes), a name and app are 1-32 of \

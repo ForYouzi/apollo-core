@@ -260,7 +260,8 @@ colors and leadership stay. It answers `{written}` once core has passed the byte
 `terminal.clear {terminal}` drops the scrollback and the main screen, except the line
 with the cursor. That line moves to the top, with all the rows it wraps over. The program isn't told.
 Every viewer gets a repaint that also empties its own scrollback (`CSI 3J`). On the
-alternate screen nothing changes and the answer is `{"cleared": false}`. Core never cuts
+alternate screen, or in origin mode (`CSI ?6h`), nothing changes and the answer is
+`{"cleared": false}`. Rows of the line that are in the scrollback already go with it. Core never cuts
 a sequence of the program in two: if one stays unfinished for a second, the
 call fails with `unavailable`. After a crash of core, the screen is rebuilt from the
 program's last output, so cleared text can come back. A planned restart keeps it cleared.
@@ -548,7 +549,7 @@ changed anything, and the terminal's record.
 Several reporters can share a terminal. These fields are optional. Without them, a
 report acts exactly like one the program printed.
 
-- `source` says who reports: 1 to 64 of `a-z 0-9 - _ .`. The terminal's `status_by`
+- `source` says who reports: 1 to 64 of `a-z 0-9 - _ .`, but not `terminal`. The terminal's `status_by`
   is the source of its root status, or `terminal` for the program itself and for a
   report without a source. It is null without a status.
 - `seq` orders the reports of one source. A report whose `seq` is not above the last

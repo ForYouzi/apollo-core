@@ -91,6 +91,7 @@ fn a_report_osc_7501_would_not_take_is_refused() {
         json!({"state": "done", "source": ""}),
         json!({"state": "done", "source": "My Hook"}),
         json!({"state": "done", "source": "x".repeat(65)}),
+        json!({"state": "clear", "source": "terminal"}),
     ] {
         let mut params = bad.clone();
         params["terminal"] = t.as_str().into();
@@ -164,6 +165,24 @@ fn a_weak_report_never_overrules_the_agent_and_an_old_one_changes_nothing() {
     assert_eq!(say("clear", "hook", json!({})), (false, json!("error"), json!("other")));
     assert_eq!(say("clear", "other", json!({})), (true, Value::Null, Value::Null));
     assert_eq!(say("working", "screen", weak()), (true, json!("working"), json!("screen")));
+}
+
+#[test]
+fn a_weak_report_does_not_hide_a_dialog_and_a_clear_of_nothing_is_no_report() {
+    let s = Session::new();
+    let t =
+        run(&s, &["sh", "-c", &script(&s, "w go; r state=blocked:kind=permission:id=startup/trust; exec sleep 100")]);
+    let say = |params: Value| {
+        let mut all = json!({"terminal": t, "weak": true});
+        all.as_object_mut().unwrap().extend(params.as_object().unwrap().clone());
+        report(&s, all)["result"]["applied"].clone()
+    };
+    assert_eq!(say(json!({"state": "clear"})), false);
+    assert_eq!(get(&s, &t)["reported"], false, "still a plain program");
+    touch(&s, "go");
+    wait_until("the dialog", || get(&s, &t)["records"]["startup/trust"]["state"] == "blocked");
+    assert_eq!(say(json!({"state": "idle", "source": "screen"})), false);
+    assert_eq!(get(&s, &t)["status"], Value::Null, "the dialog still speaks for it");
 }
 
 #[test]

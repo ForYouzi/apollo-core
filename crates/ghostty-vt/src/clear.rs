@@ -12,11 +12,12 @@ impl Terminal {
 
     /// Drops the scrollback and the main screen, except the line with the cursor (all rows it
     /// wraps over), which moves to the top. The cursor stays where it is on that line; modes,
-    /// margins and colors stay too. False, and nothing changed, on the alternate screen.
-    /// Only at ground.
+    /// margins and colors stay too. What of the line is in the scrollback already goes with it.
+    /// False, and nothing changed, on the alternate screen, or in origin mode: there the cursor
+    /// can't leave the margins, so the line has no way to the top. Only at ground.
     pub fn clear(&mut self) -> bool {
         debug_assert!(self.at_ground());
-        if self.alt_screen() {
+        if self.alt_screen() || self.dec_mode(6) {
             return false;
         }
         let mut cursor = 0u16;

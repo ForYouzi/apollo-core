@@ -17,7 +17,6 @@ pub(super) fn flags_after_task(paths: &Paths, p: RunParams) -> Result<(RunParams
         on: q.on.or(p.on),
         labels: [p.labels, q.labels].concat(),
         unset_env: [p.unset_env, q.unset_env].concat(),
-        literal: q.literal,
         parent: q.parent.or(p.parent),
         no_parent: p.no_parent || q.no_parent,
         no_notify: p.no_notify || q.no_notify,
@@ -47,7 +46,11 @@ fn trailing_flags(paths: &Paths, argv: &[String]) -> Result<Option<(RunParams, b
     let mut rest = argv[1..].iter();
     while let Some(a) = rest.next() {
         let long = a.strip_prefix("--").map(|l| l.split('=').next().unwrap_or(l));
-        match long.and_then(|l| run.get_arguments().chain(cli.get_arguments()).find(|arg| arg.get_long() == Some(l))) {
+        // Not `--literal`, which would mean no template: it can only be text.
+        match long
+            .filter(|l| *l != "literal")
+            .and_then(|l| run.get_arguments().chain(cli.get_arguments()).find(|arg| arg.get_long() == Some(l)))
+        {
             Some(arg) => {
                 flags.push(a.clone());
                 if arg.get_action().takes_values() && !a.contains('=') {

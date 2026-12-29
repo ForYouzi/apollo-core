@@ -685,7 +685,12 @@ impl Core {
         let (tx, rx) = tokio::sync::oneshot::channel();
         {
             let mut st = self.lock();
-            st.foreground.entry(id).or_default().push(tx);
+            if st.link(id).is_none() {
+                return proto::Foreground::UNKNOWN;
+            }
+            let asking = st.foreground.entry(id).or_default();
+            asking.retain(|tx| !tx.is_closed());
+            asking.push(tx);
             let Some(link) = st.link(id) else { return proto::Foreground::UNKNOWN };
             link.send(&proto::frame(proto::FOREGROUND, id, &[]));
         }
