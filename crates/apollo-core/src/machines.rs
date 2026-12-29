@@ -78,10 +78,7 @@ impl Reach<'_> {
         line: &str,
     ) -> Result<std::process::Command, RpcError> {
         if self.via {
-            let mut cmd =
-                crate::platform::via_command(self.target, line).map_err(|e| unreachable(*self, &e.to_string()))?;
-            crate::platform::give_agent_itself(&mut cmd, &paths.ssh_agent());
-            return Ok(cmd);
+            return crate::platform::via_command(self.target, line).map_err(|e| unreachable(*self, &e.to_string()));
         }
         let mut cmd = ssh(paths, self.target, extra);
         #[cfg(windows)]
@@ -187,25 +184,6 @@ fn control_path(paths: &crate::paths::Paths, target: &str) -> std::path::PathBuf
     paths.socket.parent().expect("socket has a dir").join(format!("ssh-{:012x}", h.finish() & 0xffff_ffff_ffff))
 }
 
-/// Runs ssh with the arguments it gets, but doesn't forward the agent in `$SSH_AUTH_SOCK`. Signing in
-/// may use that one, and another agent that the SSH config names is still forwarded.
-#[cfg(unix)]
-const KEEP_AGENT: &str = r#"command -v ssh > /dev/null || { echo "cannot run ssh" >&2; exit 255; }
-case "
-$(ssh -G "$@" < /dev/null 2> /dev/null)
-" in
-*"
-forwardagent yes
-"* | *"
-forwardagent \$SSH_AUTH_SOCK
-"* | *"
-forwardagent $SSH_AUTH_SOCK
-"*) ;;
-*"
-forwardagent "*) exec ssh "$@" ;;
-esac
-exec ssh -o ForwardAgent=no "$@""#;
-
 /// `ssh` riding the shared login when there is one, with `extra` options; or
 /// `$APC_SSH` in its place (tests), which takes only the target and the remote
 /// command. Only `login` creates the shared login: one made by the line (or
@@ -215,26 +193,16 @@ fn ssh(paths: &crate::paths::Paths, target: &str, extra: &[&str]) -> std::proces
     if let Some(fake) = std::env::var_os("APC_SSH") {
         return std::process::Command::new(fake);
     }
-    #[cfg(windows)]
     let mut ssh = std::process::Command::new("ssh");
     #[cfg(unix)]
-    let mut ssh = {
+    {
         let master = if extra.iter().any(|o| o.starts_with("ControlPersist")) { "auto" } else { "no" };
-        // From a terminal here: passed on, the agent could come back from there and ask itself forever.
-        let from_terminal =
-            std::env::var_os("SSH_AUTH_SOCK").is_some_and(|agent| agent == paths.ssh_agent().as_os_str());
-        // The agent of an SSH login ends with it. The machine there would still find a socket that takes
-        // connections, and prefer it to an agent that works. A person's own `login` may pass it on.
-        let mut ssh = if from_terminal || master == "no" && crate::platform::agent_of_an_ssh_login() {
-            let mut sh = std::process::Command::new("sh");
-            sh.args(["-c", KEEP_AGENT, "sh"]);
-            sh
-        } else {
-            std::process::Command::new("ssh")
-        };
         ssh.arg("-S").arg(control_path(paths, target)).args(["-o", &format!("ControlMaster={master}")]);
-        ssh
-    };
+        // From a terminal here: passed on, the agent could come back from there and ask itself forever.
+        if std::env::var_os("SSH_AUTH_SOCK").is_some_and(|agent| agent == paths.ssh_agent().as_os_str()) {
+            ssh.args(["-o", "ForwardAgent=no"]);
+        }
+    }
     #[cfg(windows)]
     let _ = (paths, target); // Windows OpenSSH has no ControlMaster support.
     for option in extra {

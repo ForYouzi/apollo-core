@@ -99,21 +99,10 @@ It ends with your connection. Root on that machine can always use it.
 Core accepts only a socket of its own account, with no other user's folder on the way.
 Programs reach it through a link beside core's socket, `<session>.sock.ssh-agent`.
 Core uses no agent when others can enter that folder.
-A login from the same machine brings no agent, since the two could then lead to each other.
-It asks an agent only whether it answers and which program listens there, and closes that connection at once. It never sends it a request.
-
-Core can itself run where an SSH login brought an agent, and connect to further machines from there.
-With `ForwardAgent yes`, its own connections don't pass that agent on: it ends with the login, and programs there would be left with one that no longer works.
-Core knows such an agent by OpenSSH's `sshd` listening there. It doesn't know other SSH servers.
-Compared with v0.0.1:
-
-- Signing in to a machine still uses that agent.
-- `apc machine login` and `apc machine add` in a terminal still pass it on, and core's connections share that login.
-- An agent that isn't a login's is still passed on, also when an SSH login started core.
-- An agent named in the SSH config (`ForwardAgent /path/to/agent`) is passed on. v0.0.1 didn't when core was started from one of its own terminals.
-- When a login from the same machine started core, its programs no longer get that login's agent.
-- A `--via` command gets the agent that core's link leads to, not the link, so two machines can't lead to each other. Core changes nothing else about it: if it forwards the agent of a login, programs there can be left with one that no longer works.
-
+A login from the same machine brings no agent, since the two could then lead to each other. A core started by `apc connect` in such a login doesn't get it either.
+Core connects to an agent to see whether it is there, waits up to a second whether it hangs up, and closes the connection. It never sends it a request.
+It does so when it chooses an agent, when a program starts, and every 30 seconds, since an agent can die while its connection stays up.
+A `--via` command is yours, and core doesn't change it: two machines that forward core's link to each other that way lead to each other, and requests to that agent never end.
 See [machines](Machines#use-your-ssh-keys-there).
 
 ## State and endpoints

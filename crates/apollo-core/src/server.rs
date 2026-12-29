@@ -106,6 +106,8 @@ pub fn serve() -> io::Result<()> {
             eprintln!("core: network unavailable: {err}");
         }
         tokio::spawn(core.clone().watch_foreground());
+        let agents = core.clone();
+        tokio::spawn(async move { agents.ssh_agents.keep_looking().await });
         tokio::spawn(core.clone().save_when_due());
         tokio::spawn(core.clone().expire_image_answers());
         let term = platform::termination();

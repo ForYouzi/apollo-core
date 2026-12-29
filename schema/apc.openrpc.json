@@ -1940,7 +1940,7 @@
             "type": "string"
           },
           "used": {
-            "description": "Whether it leads to this agent now; false when that didn't answer.",
+            "description": "Whether it leads to this agent now; false when that took no connection.",
             "type": "boolean"
           }
         },

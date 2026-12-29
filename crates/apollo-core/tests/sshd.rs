@@ -38,7 +38,7 @@ fn children(parent: i64) -> Vec<i64> {
 /// No Drop runs when the test binary is aborted: this then ends `pid` and its children.
 #[allow(clippy::zombie_processes)] // It ends within a second of `pid`, and then with this binary.
 fn end_with_this_binary(pid: u32) {
-    let watch = "while kill -0 $1 && kill -0 $2; do sleep 1; done; kill -0 $1 || { pkill -P $2; kill $2; }";
+    let watch = "while kill -0 $1 && kill -0 $2; do sleep 1; done; kill -0 $1 || { pkill -KILL -P $2; kill -KILL $2; }";
     let mut sh = Command::new("sh");
     sh.args(["-c", watch, "sh", &std::process::id().to_string(), &pid.to_string()]);
     sh.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
@@ -472,91 +472,59 @@ fn a_program_there_has_no_agent_unless_another_machine_forwards_one() {
 #[test]
 fn two_machines_that_forward_to_each_other_both_reach_the_persons_agent() {
     let Some(from) = from_another_machine() else { return };
-    for via in [false, true] {
-        let Some([mut one, mut two]) = hosts(true) else { return };
-        let agent = Agent::new(&one.s);
-        // Both cores were started from a terminal of their own, so the agent they have is their link.
-        for host in [&mut one, &mut two] {
-            let link = host.s.root.join("run/apollo-core/test.sock.ssh-agent");
-            host.s.env.push(("SSH_AUTH_SOCK".into(), link.display().to_string()));
-            host.s.json(&["server", "start"]);
+    let Some([mut one, mut two]) = hosts(true) else { return };
+    let agent = Agent::new(&one.s);
+    // Both cores were started from a terminal of their own, so the agent they have is their link.
+    for host in [&mut one, &mut two] {
+        let link = host.s.root.join("run/apollo-core/test.sock.ssh-agent");
+        host.s.env.push(("SSH_AUTH_SOCK".into(), link.display().to_string()));
+        host.s.json(&["server", "start"]);
+    }
+    // A person is connected to both.
+    let mut person = [one.s.connect(), two.s.connect()];
+    for conn in &mut person {
+        let reply = conn.call(1, "ssh_agent.register", json!({"path": agent.socket}));
+        assert_eq!(reply["result"]["used"], true, "{reply}");
+    }
+    let forward = from + "ForwardAgent yes";
+    one.reaches(&two, "two", &forward);
+    two.reaches(&one, "one", &forward);
+    for (host, to) in [(&one, "two"), (&two, "one")] {
+        host.s.json(&["machine", "add", to]);
+        connected(&host.s);
+    }
+    for (host, to) in [(&one, "two"), (&two, "one")] {
+        for on in [&[][..], &["--on", to]] {
+            let listed = host.s.root.join(format!("listed-{}", on.len()));
+            lists_keys(&host.s, on, &listed);
+            wait_until("the person's key", || keys(&listed).contains(&agent.key));
         }
-        // A person is connected to both.
-        let register = |conn: &mut Conn| {
-            let reply = conn.call(1, "ssh_agent.register", json!({"path": agent.socket}));
-            assert_eq!(reply["result"]["used"], true, "{reply}");
-        };
-        let (mut at_one, mut at_two) = (one.s.connect(), two.s.connect());
-        register(&mut at_one);
-        let forward = format!("{from}ForwardAgent yes");
-        one.reaches(&two, "two", &forward);
-        two.reaches(&one, "one", &forward);
-        for (host, to) in [(&one, "two"), (&two, "one")] {
-            // Whatever `one` forwarded: both links lead to an agent that lasts when their core connects.
-            register(&mut at_two);
-            let command = format!("{} {to}", host.own_ssh());
-            let how = if via { vec!["--via", &command, "--name", to] } else { vec![to] };
-            host.s.json(&[&["machine", "add"], &how[..]].concat());
-            connected(&host.s);
-        }
-        for (host, to) in [(&one, "two"), (&two, "one")] {
-            for on in [&[][..], &["--on", to]] {
-                let listed = host.s.root.join(format!("listed-{}", on.len()));
-                lists_keys(&host.s, on, &listed);
-                wait_until("the person's key", || keys(&listed).contains(&agent.key));
-            }
-        }
-
-        // Without the person, `two` has only what `one` forwards. A link that came back would now ask itself.
-        drop(at_two);
-        let (link, was) =
-            (two.s.root.join("run/apollo-core/test.sock.ssh-agent"), agent.socket.canonicalize().unwrap());
-        wait_until("two's link to leave that agent", || link.read_link().ok() != Some(was.clone()));
-        let listed = one.s.root.join("listed-last");
-        lists_keys(&one.s, &[], &listed);
-        wait_until("the person's key", || keys(&listed).contains(&agent.key));
     }
 }
 
-/// `one` starts the core on `two` by a login that brings its agent, and `two` connects back. What
-/// `two` forwards is `one`'s to use even after that login.
+/// `one` starts the core on `two` by a login that brings its agent, and `two` forwards it back.
 #[test]
-fn a_core_forwards_what_lasts_but_not_the_agent_of_the_login_that_started_it() {
+fn an_agent_that_came_back_and_died_gives_way_to_the_one_here() {
     let Some(from) = from_another_machine() else { return };
-    for case in ["only the login's agent", "an agent named in the SSH config", "an agent set by the profile"] {
-        let Some([mut one, mut two]) = hosts(true) else { return };
-        let (ones, twos) = (Agent::new(&one.s), Agent::new(&two.s));
-        ones.give(&mut one.s);
-        let named = format!("ForwardAgent {}", twos.socket.display());
-        one.reaches(&two, "two", &format!("{from}ForwardAgent yes"));
-        two.reaches(
-            &one,
-            "one",
-            &format!("{from}{}", if case.contains("config") { &named } else { "ForwardAgent yes" }),
-        );
-        let expected = if case.contains("only") {
-            // Signing in still takes that agent: nothing else has the key now.
-            ones.takes(&two.s, &two.s.root.join("key"));
-            std::fs::remove_file(two.s.root.join("key")).unwrap();
-            &ones.key
-        } else {
-            &twos.key
-        };
-        if case.contains("profile") {
-            let mut profile = std::fs::File::options().append(true).open(two.s.root.join(".profile")).unwrap();
-            writeln!(profile, "export SSH_AUTH_SOCK={}", twos.socket.display()).unwrap();
-        }
-        two.s.json(&["server", "stop"]);
-        add_from_a_terminal(&one.s, "two"); // starts the core there
-        connected(&one.s);
-        two.own_ssh(); // that is another core than the one asked before
-        two.s.json(&["machine", "add", "one"]);
-        connected(&two.s);
+    let Some([mut one, mut two]) = hosts(true) else { return };
+    let agent = Agent::new(&one.s);
+    agent.give(&mut one.s);
+    let forward = from + "ForwardAgent yes";
+    one.reaches(&two, "two", &forward);
+    two.reaches(&one, "one", &forward);
+    two.s.json(&["server", "stop"]);
+    add_from_a_terminal(&one.s, "two"); // starts the core there
+    connected(&one.s);
+    two.own_ssh(); // that is another core than the one asked before
+    two.s.json(&["machine", "add", "one"]);
+    connected(&two.s);
+    let link = one.s.root.join("run/apollo-core/test.sock.ssh-agent");
+    assert_ne!(link.read_link().unwrap(), agent.socket.canonicalize().unwrap(), "programs here use the one from `two`");
 
-        // That login ends, but not the one back: an agent it brought would still seem to answer.
-        two.sshd.stop();
+    // That login ends, but not the one back: the socket it brought still takes connections.
+    two.sshd.stop();
+    wait_until("the agent here", || {
         let out = one.s.apc(&["exec", "ssh-add -L 2>&1"]);
-        let out = String::from_utf8_lossy(&out.stdout).into_owned();
-        assert!(out.contains(expected), "{case}: {out}");
-    }
+        String::from_utf8_lossy(&out.stdout).contains(&agent.key)
+    });
 }

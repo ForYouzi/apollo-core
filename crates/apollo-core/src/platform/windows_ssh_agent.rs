@@ -8,8 +8,6 @@ pub(crate) fn forwarded_ssh_agent() -> Option<String> {
     None
 }
 
-pub(crate) fn give_agent_itself(_cmd: &mut std::process::Command, _link: &std::path::Path) {}
-
 pub(crate) struct SshAgents;
 
 impl SshAgents {
@@ -20,6 +18,8 @@ impl SshAgents {
     pub(crate) fn register(&self, _conn: usize, _path: &str) -> Result<bool, RpcError> {
         Err(RpcError::new("unavailable", "a forwarded SSH agent can't be used on Windows", ""))
     }
+
+    pub(crate) async fn keep_looking(&self) {}
 
     pub(crate) fn ended(&self, _conn: usize) {}
 
