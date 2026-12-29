@@ -161,24 +161,18 @@ jobs:
       - name: The last release
         id: last
         run: |
-          tag=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          [ -n "$tag" ] && echo "sha=$(git rev-parse --short "$tag")" >> "$GITHUB_OUTPUT" || true
-          # Releases before 0.2 built Ghostty for the building CPU: a copy
-          # cached on one runner can crash on another (SIGILL).
-          echo "cpu=$(grep -m1 '^flags' /proc/cpuinfo | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
-      # A release's binary never changes: built once, kept by its tag (and CPU).
-      - if: steps.last.outputs.tag != ''
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          tag=$(git describe --tags --abbrev=0 --match 'v*')
+          sha=$(git rev-parse --short "$tag")
+          printf 'tag=%s\nsha=%s\n' "$tag" "$sha" >> "$GITHUB_OUTPUT"
+      # A release's binary never changes: built once, kept by its tag.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /var/tmp/apc-upgrade/${{ steps.last.outputs.sha }}
-          key: upgrade-from-${{ steps.last.outputs.tag }}-${{ steps.last.outputs.sha }}-${{ steps.last.outputs.cpu }}
+          key: upgrade-from-${{ steps.last.outputs.tag }}-${{ steps.last.outputs.sha }}
       - name: Upgrade from the last release
         env:
           TAG: ${{ steps.last.outputs.tag }}
-        run: |
-          # Before the first release: from a second build of this commit.
-          scripts/upgrade-test.sh "$TAG"
+        run: scripts/upgrade-test.sh "$TAG"
 
   # Keep the required check name stable; every platform and upgrade must pass.
   ci-ok:
