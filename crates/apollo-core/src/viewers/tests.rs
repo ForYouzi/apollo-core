@@ -53,10 +53,13 @@ fn resize_drags_serialize_no_paints() {
 /// A core with one terminal, whose program is this test.
 struct Rig {
     core: Arc<Core>,
-    root: std::path::PathBuf,
     id: u32,
     holder: std::sync::mpsc::Receiver<Vec<u8>>,
+    /// Last, so that the core has written its last file when it goes.
+    _root: Root,
 }
+
+struct Root(std::path::PathBuf);
 
 /// A viewer that renders what it is sent, as far as it gave credit.
 struct Screen {
@@ -94,7 +97,7 @@ impl Rig {
             st.holders.push(link);
             id
         };
-        Rig { core, root, id, holder }
+        Rig { core, id, holder, _root: Root(root) }
     }
 
     fn attach(&self, graphics: bool, snapshot: bool) -> Screen {
@@ -133,9 +136,9 @@ impl Rig {
     }
 }
 
-impl Drop for Rig {
+impl Drop for Root {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
