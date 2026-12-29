@@ -35,7 +35,7 @@ fn unambiguous_id(st: &State, id: &str) -> bool {
         && !st.machines.iter().any(|m| m.id != id && m.name == id)
 }
 
-/// A stale peer or a legacy saved alias can still hold a newly assigned name.
+/// A stale peer can still hold a newly assigned name.
 pub(crate) fn assign_peer_name(core: &Core, st: &mut State, id: &str, name: &str) {
     let displaced: Vec<_> =
         st.peers.iter().filter(|(other, p)| *other != id && p.name == name).map(|(other, _)| other.clone()).collect();
@@ -57,12 +57,12 @@ pub(crate) fn rename_peer(core: &Core, st: &mut State, id: &str, name: &str) {
 }
 
 fn update_parents(core: &Core, st: &mut State, id: &str, old: &str, name: &str) {
-    let legacy = unambiguous_id(st, id);
+    let sure = unambiguous_id(st, id);
     let mut changed = Vec::new();
     for t in st.reg.terminals.values_mut() {
         if let Some((prefix, rest)) = t.parent.as_deref().and_then(|p| p.split_once('/'))
             && prefix != name
-            && if prefix == id { legacy } else { prefix == old }
+            && if prefix == id { sure } else { prefix == old }
         {
             changed.push(t.clone());
             t.parent = Some(format!("{name}/{rest}"));
@@ -130,13 +130,10 @@ pub fn peer_joined(core: &Arc<Core>, conn: &Arc<Conn>, hello: &Value) -> bool {
         }
         old.close();
     }
-    let unchanged = st.peers[id].name == name;
-    assign_peer_name(core, &mut st, id, &name);
-    if unchanged {
-        // Older cores could save the friendly name while leaving children under the ID.
-        update_parents(core, &mut st, id, id, &name);
+    if st.peers[id].name == name {
         save_peers(core, &st);
     }
+    assign_peer_name(core, &mut st, id, &name);
     true
 }
 
@@ -152,7 +149,7 @@ pub(crate) fn display_address(st: &State, address: &str) -> String {
     address.to_owned()
 }
 
-/// Parent addresses travel by ID, which even older cores recognize as their own.
+/// Parent addresses travel by ID, which their own core recognizes.
 pub(crate) fn stable_address(st: &State, address: &str) -> String {
     if let Some((name, rest)) = address.split_once('/')
         && let Some((id, _)) = st.peers.iter().find(|(_, p)| p.name == name)
@@ -270,17 +267,13 @@ pub async fn orphaned(core: &Arc<Core>, conn: Option<&Arc<Conn>>, params: &Value
         }
         let peer = st.peers.get(id).ok_or_else(denied)?;
         let address = format!("{}/{terminal}", peer.name);
-        let legacy = format!("{id}/{terminal}");
-        let unambiguous = unambiguous_id(&st, id);
+        // Under an ID that something else here is called, whose children they are is unknown.
+        let sure = peer.name != id || unambiguous_id(&st, id);
         let kids: Vec<u32> = st
             .reg
             .terminals
             .values()
-            .filter(|t| {
-                t.is_live()
-                    && t.die_with_parent
-                    && t.parent.as_ref().is_some_and(|p| if p == &legacy { unambiguous } else { p == &address })
-            })
+            .filter(|t| t.is_live() && t.die_with_parent && sure && t.parent.as_ref() == Some(&address))
             .map(|t| t.id())
             .collect();
         st.killing.extend(&kids);

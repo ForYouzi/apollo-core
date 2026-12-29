@@ -97,7 +97,7 @@ async fn network_children_survive_restart_and_name_reuse() {
 }
 
 #[tokio::test]
-async fn legacy_peer_yields_machine_name_in_either_reconnect_order() {
+async fn a_stale_peer_yields_machine_name_in_either_reconnect_order() {
     for machine_first in [true, false] {
         let root = crate::test_tmp().join(crate::platform::random_hex());
         let core = start(&root);
@@ -168,7 +168,7 @@ async fn filtered_peer_snapshot_and_live_events_use_the_same_parent() {
 }
 
 #[tokio::test]
-async fn mutual_peer_names_upgrade_saved_parents_and_keep_routes_distinct() {
+async fn mutual_peer_names_follow_saved_parents_and_keep_routes_distinct() {
     let root = crate::test_tmp().join(format!("apc-peer-{}", crate::platform::random_hex()));
     crate::platform::private_dir(&root).unwrap();
     std::fs::write(root.join("peers.json"), r#"{"mac-id":{"name":"mac-id","calls_me":"desk"}}"#).unwrap();
@@ -206,9 +206,6 @@ async fn mutual_peer_names_upgrade_saved_parents_and_keep_routes_distinct() {
         assert_eq!(st.peers["mac-id"].outbox[0]["params"]["parent"], "t1");
     }
     assert!(peer_joined(&core, &conn, &hello));
-    let repaired = child(&core, "mac-id/t2");
-    assert!(peer_joined(&core, &conn, &hello));
-    assert_eq!(core.lock().reg.terminals[&repaired].parent.as_deref(), Some("mac~ab12/t2"));
     let call = crate::api::Call { core: &core, conn: Some(&conn), peer: None, plain: None, can_wait: true };
     let params = json!({"caller":"mac-id/t1","terminal":"mac-id/t1","children":"all","timeout":1});
     let mut wait = Box::pin(crate::api::dispatch(&call, "terminal.wait", params));
@@ -227,12 +224,12 @@ async fn mutual_peer_names_upgrade_saved_parents_and_keep_routes_distinct() {
         result = &mut wait => panic!("rename lost the child: {result:?}"),
         _ = tokio::task::yield_now() => {}
     }
-    let legacy = child(&core, "mac-id/t1");
+    let renamed = child(&core, "laptop/t1");
     orphaned(&core, Some(&conn), &json!({"parent":"mac-id/t1"})).await.unwrap();
     let result = wait.await.unwrap();
     assert_eq!(result["children"][0]["terminal"], crate::terminals::address(old));
     assert!(core.lock().waiting.is_empty());
-    for id in [old, legacy] {
+    for id in [old, renamed] {
         assert!(!core.lock().reg.terminals[&id].is_live());
     }
     peer_left(&core, &conn);

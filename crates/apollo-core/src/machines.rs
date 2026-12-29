@@ -32,7 +32,7 @@ pub struct Machine {
     pub host: String,
     /// Its apc version when last seen.
     pub version: String,
-    /// Last observed systemd logout protection; null for old or unsupported cores.
+    /// Last observed systemd logout protection; null when unsupported or unknown.
     #[serde(default)]
     pub keeps_running_after_logout: Option<bool>,
     /// Remote account for loginctl enable-linger, when applicable.
@@ -251,8 +251,8 @@ fn is_windows(target: &str) -> bool {
 /// install. `.\` reads the same in cmd and PowerShell.
 const WINDOWS_APC: &str = r".\AppData\Local\Programs\apollo-core\apc.exe";
 
-// Use a reserved scope instead of a new flag or variable. Older cores already
-// strip APC_SCOPE before starting services, and real cleanup tokens are random.
+// A reserved scope, not a flag or variable of its own: a core strips APC_SCOPE
+// before starting services, and real cleanup tokens are random.
 pub(crate) const REMOTE_SCOPE: &str = "remote-connect";
 
 /// The pipe to the core there: `apollo-core connect`, found on PATH, else in

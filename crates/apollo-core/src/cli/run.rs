@@ -70,12 +70,6 @@ fn trailing_flags(paths: &Paths, argv: &[String]) -> Result<Option<(RunParams, b
 pub(super) fn ran(r: &Value) -> Result<Option<Out>, RpcError> {
     use std::io::Write;
     let t = r["address"].as_str().unwrap_or("?");
-    // An older apc (on another machine) ignores the wait: it only started it.
-    if r.get("wait").is_none() {
-        let fix = t.split_once('/').map(|(m, _)| format!(": apc machine update {m}")).unwrap_or_default();
-        println!("[apc] started as {t}, not waited on: that apc is older{fix}");
-        std::process::exit(0);
-    }
     let w = &r["wait"];
     let status = w["status"].as_str().unwrap_or("no status");
     let (note, code) = match w["reason"].as_str() {

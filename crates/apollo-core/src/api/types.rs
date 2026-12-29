@@ -401,10 +401,6 @@ pub struct RunParams {
     #[arg(long)]
     #[serde(default)]
     pub outlive_parent: bool,
-    /// Ignored: children end with their parent unless `outlive_parent`.
-    #[arg(long, hide = true)]
-    #[serde(default)]
-    pub die_with_parent: bool,
     /// Remove it right after it exits (once a waiting parent has the exit code).
     #[arg(long)]
     #[serde(default)]
