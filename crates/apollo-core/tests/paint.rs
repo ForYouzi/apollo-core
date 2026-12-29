@@ -126,6 +126,22 @@ fn a_snapshot_viewer_that_fell_behind_gets_its_history_back() {
 }
 
 #[test]
+fn a_snapshot_viewer_is_cleared_with_the_terminal() {
+    let s = Session::new();
+    let program = script(&s, &format!("{}; printf 'prompt> '; w go; echo after; sleep 100", lines(1, 2000)));
+    let t = run(&s, &["sh", "-c", &program]);
+    let mut v = Viewer::attach(&s, &t, 80, 24, snapshot(&s));
+    v.shows("prompt>");
+    v.conn.call("terminal.clear", json!({"terminal": t}));
+    v.until("the cleared screen", |v| v.text().trim_end() == "prompt>");
+    touch(&s, "go");
+    v.shows("after");
+    assert_eq!(v.text().trim_end(), "prompt> after", "nothing of the history is left");
+    same(&v.text(), &whole(&s, &t));
+    assert_eq!(v.screen.cursor(), (0, 1, false));
+}
+
+#[test]
 fn a_viewer_with_another_codec_gets_the_ansi_paint() {
     let s = Session::new();
     let t = run(&s, &["sh", "-c", "echo hello; sleep 100"]);

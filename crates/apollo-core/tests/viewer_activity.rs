@@ -168,7 +168,7 @@ fn two_viewers_reply_once_per_image_query_even_when_one_is_late_or_detaches() {
 }
 
 #[test]
-fn detaching_the_last_answering_viewer_releases_waiting_image_replies() {
+fn core_answers_an_image_when_the_last_viewer_that_could_detaches() {
     let mut s = Session::new();
     s.env.push(("APC_IMAGE_ANSWER_MS".into(), "60000".into()));
     let log = s.root.join("input");
@@ -179,20 +179,21 @@ fn detaching_the_last_answering_viewer_releases_waiting_image_replies() {
         viewer.shows("ready");
         touch(&s, &format!("probe{round}"));
         viewer.until("query", |v| v.raw.windows(6).any(|w| w == b"AAAA\x1b\\"));
-        assert_eq!(input(&log), DA1.repeat(round));
+        let answered = format!("\x1b_Gi=31;OK\x1b\\{DA1}");
+        assert_eq!(input(&log), answered.repeat(round));
         if close {
             viewer.conn.send(viewer.channel, wire::CLOSE, b"");
             viewer.until("closed", |v| v.closed.is_some());
         }
         drop(viewer);
-        wait_until("DA1 released on detach", || input(&log) == DA1.repeat(round + 1));
+        wait_until("core's answer on detach", || input(&log) == answered.repeat(round + 1));
         assert_eq!(get(&s, &t)["cols"], 80);
     }
     observer.shows("ready");
 }
 
 #[test]
-fn a_viewer_that_never_answers_delays_replies_only_briefly() {
+fn core_answers_an_image_soon_when_the_viewer_does_not() {
     let s = Session::new();
     let log = s.root.join("input");
     let t = image_probe(&s, &log, 1);
@@ -200,6 +201,6 @@ fn a_viewer_that_never_answers_delays_replies_only_briefly() {
     viewer.shows("ready");
     touch(&s, "probe0");
     viewer.until("query", |v| v.raw.windows(6).any(|w| w == b"AAAA\x1b\\"));
-    wait_until_for("DA1 without an answer", Duration::from_secs(2), || input(&log).contains(DA1));
-    assert!(!input(&log).contains(";OK"), "{:?}", input(&log));
+    wait_until_for("an answer", Duration::from_secs(2), || input(&log).contains(DA1));
+    assert_eq!(input(&log), format!("\x1b_Gi=31;OK\x1b\\{DA1}"));
 }

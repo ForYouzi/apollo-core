@@ -62,6 +62,9 @@ pub struct Terminal {
     /// A cell in pixels, once the leading viewer or the launch told it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) cell: Option<[u32; 2]>,
+    /// The color scheme its program was told last, for after a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) dark: Option<bool>,
     /// Which terminal the program believes it runs in (TERM_PROGRAM and
     /// version), fixed at start; XTVERSION answers with it.
     #[serde(default)]
@@ -320,6 +323,7 @@ impl Registry {
                 rows: new.rows,
                 sized: new.sized,
                 cell: None,
+                dark: None,
                 identity: new.identity,
                 status: None,
                 status_ms: None,
@@ -460,6 +464,7 @@ impl Registry {
 const PRIVATE: &[&str] = &[
     "sized",
     "cell",
+    "dark",
     "first_task_turn",
     "reporters",
     "report_seqs",

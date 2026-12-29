@@ -16,6 +16,9 @@ apc clear web                      # empty its screen and history
 
 Closing your viewer does not end the program.
 `apc clear` keeps the line with the cursor, so a half-typed command stays. It leaves full-screen programs alone.
+Attach again and you see the screen as it is now: text, colors, links and images.
+Images are kept per terminal, up to 64 MiB. They show in terminals that can draw them, like kitty and Ghostty. `apc attach` asks yours.
+The same screen comes back after the line to another machine was lost.
 A waiting run checks in after 180 seconds by default, leaving the program running.
 It prints the terminal's address so you can read it or wait again.
 

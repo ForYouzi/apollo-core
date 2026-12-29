@@ -153,6 +153,14 @@ impl State {
 }
 
 impl Link {
+    /// A holder whose frames a test reads.
+    #[cfg(test)]
+    pub(crate) fn fake(instance: &str) -> (Link, mpsc::Receiver<Vec<u8>>) {
+        let (writer, frames) = mpsc::channel();
+        let (bye, _) = mpsc::channel();
+        (Link { writer, pid: 0, instance: instance.into(), current: true, bye, bye_rx: None }, frames)
+    }
+
     pub fn send(&self, frame: &[u8]) {
         let _ = self.writer.send(frame.to_vec());
     }
@@ -300,21 +308,19 @@ impl Core {
         self.paths.state.join("screens").join(format!("{}.snap", crate::terminals::address(id)))
     }
 
-    /// What the snapshot leaves out: commands that show the images again, then an unfinished sequence.
+    /// The images, which Ghostty's snapshot leaves out.
     fn saved_images_path(&self, id: u32) -> PathBuf {
         self.snapshot_path(id).with_extension("images")
     }
 
-    /// Before a planned restart. Ghostty's snapshot has no images.
-    fn save_screen(&self, id: u32, screen: &Screen) -> Option<()> {
-        let images = crate::images::over(screen);
-        if images.is_empty() {
-            return write_atomic(&self.snapshot_path(id), &screen.snapshot()?).ok();
+    /// Before a planned restart. A half-received upload is lost: Ghostty can't give it out.
+    fn save_screen(&self, id: u32, screen: &Screen) {
+        let Some(snapshot) = screen.snapshot() else { return };
+        let images = screen.saved_images();
+        if !images.is_empty() {
+            let _ = write_atomic(&self.saved_images_path(id), &images);
         }
-        // They can't go into the middle of a sequence.
-        let snapshot = screen.snapshot_at_ground()?;
-        write_atomic(&self.saved_images_path(id), &[images, screen.continuation()?].concat()).ok()?;
-        write_atomic(&self.snapshot_path(id), &snapshot).ok()
+        let _ = write_atomic(&self.snapshot_path(id), &snapshot);
     }
 
     /// A live terminal's saved screen, read once: a later loss must not bring back an older one.
@@ -322,7 +328,7 @@ impl Core {
         let [bytes, images] = [self.snapshot_path(id), self.saved_images_path(id)].map(|p| std::fs::read(p).ok());
         self.forget_saved_screen(id);
         let mut screen = Screen::restore(&bytes?, history)?;
-        screen.write(&images.unwrap_or_default());
+        screen.restore_images(&images.unwrap_or_default());
         Some(screen)
     }
 

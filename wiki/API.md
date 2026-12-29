@@ -116,11 +116,14 @@ Kitty graphics commands pass through to every viewer. The program gets one
 answer to each:
 
 - A viewer that said `graphics: true` answers. Send its answers as
-  AUTOMATIC_INPUT. The first one counts, and later ones are dropped.
-- With no such viewer attached, core's own terminal answers, before it answers
-  the `CSI c` that programs send behind the query. So a program that starts
-  with nobody attached learns that images work. Answers of other viewers are
-  dropped.
+  AUTOMATIC_INPUT. The first one counts, and later ones are dropped. So are
+  the answers of other viewers.
+- Core's own terminal answers when no such viewer can: none is attached, it
+  left, it fell so far behind that it never got the command, or it says nothing
+  for 100 ms. So a program that starts with nobody attached learns that images
+  work.
+- The answer comes before the reply to the `CSI c` or `CSI 5 n` that programs
+  send behind the query.
 
 An image given as a file or as shared memory (`t=f`, `t=t`, `t=s`) is on the
 program's machine, not the viewer's. No viewer gets such a command, on any
@@ -134,12 +137,14 @@ commands with `q=2`, so nothing answers them: each image is sent once (`a=t`,
 decoded pixels), then placed (`a=p`) with its placement ID, size, crop, offset
 and z-index, or as a Unicode placeholder. A viewer that says `graphics: true`
 later in FACTS gets a new paint with them. They use credit and don't count as
-falling behind.
+falling behind. A viewer that attaches in the middle of an upload gets a new
+paint when the upload ends.
 
-- Core keeps 64 MiB of decoded pixels per terminal. Images without a placement
-  go first, then the oldest.
+- Core keeps 64 MiB of decoded pixels per terminal. Only finished images count.
+  Images without a placement go first, then the ones uploaded first.
 - An image goes when the program deletes it, or when its row leaves the history.
-  A planned restart keeps the images.
+- A planned restart keeps the images with their IDs and numbers. An upload that
+  is not finished then is lost. The program has to send it again.
 - With `paint: "ansi"`, images above the `history` lines aren't sent. That paint
   begins by deleting the images on the viewer's screen (`a=d`).
 - An image in the history is placed relative to an invisible one-pixel image at
@@ -147,6 +152,7 @@ falling behind.
   it there. When a program deletes all images on the screen, that viewer loses
   those in its history too.
 - An image gets its ID, not its number (`I=`). An animation is its current frame.
+  An image placed relative to another one gets the position it has now.
 
 ### Snapshot paints
 
@@ -170,7 +176,7 @@ The snapshot comes in SNAPSHOT frames, at most 16 KiB each:
    replaces the old one. One frame never holds parts of two snapshots.
 3. If another kind of frame arrives on the channel before the end, the
    snapshot was cut short. Drop what came of it. This happens when the line to
-   another machine is lost.
+   another machine is lost. That frame can be DATA without any bytes.
 
 DATA follows: win32-input-mode, the status reports, the start of a sequence the
 program has not finished, then the live bytes from exactly that point. The
@@ -186,7 +192,11 @@ A viewer that fell behind or was reconnected gets a new snapshot. If the
 terminal is inside a sequence too long to replay (over 64 KiB, like an image),
 the snapshot waits for the end of that sequence. After a reconnect to a machine
 whose core changed, the paint can be escape sequences instead; those come as
-DATA.
+DATA. The new paint replaces what was still queued from before the reconnect.
+
+A planned restart keeps the terminal, also in the middle of a sequence. If that
+sequence is over 64 KiB, core builds the terminal again from the last 1 MiB of
+output. Older text and images are lost then.
 
 ### Ordered size control
 

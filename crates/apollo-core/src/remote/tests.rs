@@ -379,6 +379,86 @@ async fn failed_reattach_drains_pending_data_before_close() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[tokio::test]
+async fn a_new_attachment_replaces_what_the_old_one_left_queued() {
+    let root = crate::test_tmp().join(format!("apc-reattach-again-{}", crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let machine: Machine = serde_json::from_value(json!({
+        "name": "away", "target": "away", "id": "away", "host": "away", "version": "test"
+    }))
+    .unwrap();
+    let conn = Arc::new(Conn::default());
+    let new_line = || {
+        let (frames, rx) = mpsc::unbounded_channel();
+        (Line::new(frames, None), rx)
+    };
+    let (mut line, _) = new_line();
+    conn.with(|out| {
+        out.open(7);
+        out.set_relayed(7, true);
+    });
+    core.lock().relayed.insert(
+        (conn_key(&conn), 7),
+        Relayed {
+            active_at: std::time::Instant::now(),
+            line: line.clone(),
+            there: 9,
+            conn: conn.clone(),
+            machine: machine.id.clone(),
+            terminal: "t1".into(),
+            params: json!({"terminal": "t1"}),
+        },
+    );
+    let credit = |n: usize| relay_in(&core, &conn, 7, wire::CREDIT, &(n as u32).to_le_bytes());
+    let frames =
+        || std::iter::from_fn(|| conn.outbox().next_frame()).map(|f| (f[4], f.len() - wire::HEADER, f.last().copied()));
+    let read = 1000;
+    for n in 0..20u8 {
+        line.close();
+        let (new, mut rx) = new_line();
+        line = new;
+        let task = tokio::spawn(reattach(core.clone(), machine.clone(), line.clone()));
+        let request = rx.recv().await.unwrap();
+        let request: Value = serde_json::from_slice(&request[wire::HEADER..]).unwrap();
+        line.take_reply(json!({"id": request["id"], "result": {"channel": 100 + u32::from(n)}}));
+        // As much of the screen as goes without credit. The viewer stalls after the first.
+        conn.with(|out| out.paint(7, wire::SNAPSHOT, &vec![n; wire::WINDOW]));
+        if n == 0 {
+            assert!(frames().all(|(kind, ..)| kind == wire::SNAPSHOT));
+            credit(read);
+        }
+        task.await.unwrap();
+        conn.with(|out| assert!(out.data(7, lost_notice("away", 80).as_bytes())));
+        assert!(conn.outbox().queued(7) < wire::WINDOW + 100, "reconnect {n}: {} bytes", conn.outbox().queued(7));
+        if n == 0 {
+            // What it read before the reattachment had finished is not forgotten.
+            assert_eq!(rx.try_recv().unwrap(), wire::encode(100, wire::CREDIT, &(read as u32).to_le_bytes()));
+        }
+        assert!(rx.try_recv().is_err());
+        if n < 19 {
+            continue;
+        }
+        // It reads again: first the rest of the first screen, which this line never sent.
+        credit(wire::WINDOW - read);
+        assert!(rx.try_recv().is_err(), "the new stream gets no credit for what the old one sent");
+        let sent: Vec<_> = frames().collect();
+        assert_eq!(sent[0].0, wire::DATA, "the first snapshot is unfinished and must not join the last");
+        assert_eq!(sent[0].1, 0);
+        assert!(sent[1..].iter().all(|&(kind, _, last)| (kind, last) == (wire::SNAPSHOT, Some(n))), "{sent:?}");
+        credit(wire::WINDOW);
+        assert_eq!(rx.try_recv().unwrap(), wire::encode(119, wire::CREDIT, &(wire::WINDOW as u32).to_le_bytes()));
+    }
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn remote_misses_and_renames_keep_subscribers_on_the_current_machine() {
     let root =
