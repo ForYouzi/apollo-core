@@ -64,6 +64,9 @@ fn a_program_that_cannot_start_says_why_in_a_terminal_and_with_exec_here_and_the
         for (program, cwd, cause) in cases {
             for method in ["terminal.run", "machine.exec"] {
                 let e = refused(&s, method, json!({"on": on, "argv": [program], "cwd": cwd}));
+                // macOS 15 calls a circle of links "not found" in posix_spawn; elsewhere it is an error of its own.
+                let not_found = program == circle && e["message"].as_str().unwrap().ends_with("(os error 2)");
+                let cause = if not_found { "no_program" } else { cause };
                 assert_eq!(
                     (e["data"]["kind"].as_str(), e["data"]["cause"].as_str()),
                     (Some("spawn_failed"), Some(cause)),
