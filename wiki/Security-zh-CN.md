@@ -104,7 +104,7 @@ Windows 构建未经签名，Windows 可能会发出警告或阻止运行。
 在 macOS 上，如果安装到你的主目录下且当前不是 root，发布版会安装为 `Apollo Core.app`。该应用采用临时签名（ad hoc）：`codesign` 会检查应用是否完整且标识符为 `io.github.foryouzi.apollo-core`，但该签名不表明制作者身份。其余验证由校验和完成，因此你信任的是 GitHub 和本仓库。
 
 一旦 core 从该应用运行，更新就不会将其替换为裸可执行文件。
-如果以 root 身份或安装到主目录之外，则会安装普通的 `apollo-core` 可执行文件，并通过 SHA-256 校验。
+如果以 root 身份或安装到主目录之外，则会安装普通的 `apc` 可执行文件，并通过 SHA-256 校验。
 
 `APC_RELEASES_URL` 用于指定其他服务器，该服务器会按原样受到信任。
 
