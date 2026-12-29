@@ -12,7 +12,9 @@ use std::process::{Child, Command};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// This build's version: what scripts/manifest writes, what hc says it is.
+/// What `hc --version` says: the herdr-core this one matches.
 const THIS: &str = env!("CARGO_PKG_VERSION");
+const RELEASE: &str = herdr_core::releases::RELEASE;
 /// A release newer than this build (it is this build inside, dressed up).
 const NEWER: &str = "9.9.9";
 
@@ -101,8 +103,8 @@ impl Releases {
         // Dressed up as `version`: its field and its links.
         let manifest = String::from_utf8(out.stdout)
             .unwrap()
-            .replace(&format!("\"version\": \"{THIS}\""), &format!("\"version\": \"{version}\""))
-            .replace(&format!("/core/{THIS}/"), &format!("/core/{version}/"));
+            .replace(&format!("\"version\": \"{RELEASE}\""), &format!("\"version\": \"{version}\""))
+            .replace(&format!("/core/{RELEASE}/"), &format!("/core/{version}/"));
         std::fs::write(dir.join("manifest.json"), &manifest).unwrap();
         std::fs::write(r.root.join("core/latest.json"), &manifest).unwrap();
         r
@@ -124,7 +126,7 @@ fn here() -> String {
 #[test]
 fn the_install_script_installs_and_then_updates_without_stopping_anything() {
     let mut s = Session::new();
-    let r = Releases::new(&s, THIS, &[&here()]);
+    let r = Releases::new(&s, RELEASE, &[&here()]);
     let bin = s.root.join("bin");
     let install = |s: &Session| {
         // A PATH without the hc this machine already has: else no `hc` link is added.
@@ -220,7 +222,7 @@ fn a_macos_system_install_uses_the_standalone_release() {
     let s = Session::new();
     let tools = s.root.join("sudo-tools");
     std::fs::create_dir(&tools).unwrap();
-    let r = Releases::new(&s, THIS, &["macos-x86_64"]);
+    let r = Releases::new(&s, RELEASE, &["macos-x86_64"]);
     for (name, script) in [("uname", "if [ \"$1\" = -s ]; then echo Darwin; else echo x86_64; fi"), ("id", "echo 0")] {
         let path = tools.join(name);
         std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
@@ -244,7 +246,7 @@ fn a_macos_system_install_uses_the_standalone_release() {
 #[test]
 fn bundle_completion_skips_releases_without_a_bundle() {
     let s = Session::new();
-    let r = Releases::new(&s, THIS, &[&here()]);
+    let r = Releases::new(&s, RELEASE, &[&here()]);
     let bin = s.root.join("not-installed");
     let out = s
         .program("sh")
@@ -267,7 +269,7 @@ fn the_install_script_installs_when_the_temp_dir_cannot_execute() {
     // check is refused by the mount (EACCES). It must stage the binary on
     // the destination filesystem and install, not cry "wrong machine".
     let s = Session::new();
-    let r = Releases::new(&s, THIS, &[&here()]);
+    let r = Releases::new(&s, RELEASE, &[&here()]);
     let bin = s.root.join("bin");
     let tmp = s.root.join("noexec-tmp");
     std::fs::create_dir(&tmp).unwrap();
@@ -318,7 +320,7 @@ fn machine_installs_keep_the_complete_bundle_and_both_aliases() {
         remote.bin = remote.root.join(".local/bin/herdr-core");
         let mut local = Session::new();
         let target = if cross_arch { "macos-x86_64" } else { &here() };
-        let r = Releases::new(&local, THIS, &[target]);
+        let r = Releases::new(&local, RELEASE, &[target]);
         let source = local.root.join("Herdr Core.app/Contents/MacOS/herdr-core");
         let installed = local.root.join(".local/bin/herdr-core");
         std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
@@ -380,7 +382,7 @@ fn a_root_remote_gets_the_independently_signed_standalone_release() {
     std::fs::write(tools.join("id"), "#!/bin/sh\necho 0\n").unwrap();
     std::fs::set_permissions(tools.join("id"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut local = Session::new();
-    let r = Releases::new(&local, THIS, &[&here()]);
+    let r = Releases::new(&local, RELEASE, &[&here()]);
     let source = local.root.join("Herdr Core.app/Contents/MacOS/herdr-core");
     local.bin = local.root.join(".local/bin/hc");
     std::fs::create_dir_all(local.bin.parent().unwrap()).unwrap();
@@ -407,7 +409,7 @@ fn a_root_remote_gets_the_independently_signed_standalone_release() {
 #[test]
 fn concurrent_bundle_installers_and_a_self_update_share_one_active_path() {
     let s = Session::new();
-    let _r = Releases::new(&s, THIS, &[&here()]);
+    let _r = Releases::new(&s, RELEASE, &[&here()]);
     let bin = s.root.join("bin/herdr-core");
     std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
     let source = s.root.join("Herdr Core.app/Contents/MacOS/herdr-core");
@@ -440,7 +442,7 @@ fn concurrent_bundle_installers_and_a_self_update_share_one_active_path() {
 fn a_bundle_update_preserves_read_only_aliases_to_the_active_executable() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let s = Session::new();
-    let _r = Releases::new(&s, THIS, &[&here()]);
+    let _r = Releases::new(&s, RELEASE, &[&here()]);
     let bin = s.root.join("bin/herdr-core");
     std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
     let source = s.root.join("Herdr Core.app/Contents/MacOS/herdr-core");
@@ -482,7 +484,7 @@ fn a_bundle_update_preserves_read_only_aliases_to_the_active_executable() {
 #[test]
 fn a_bundle_installer_never_replaces_a_host_application() {
     let s = Session::new();
-    let _r = Releases::new(&s, THIS, &[&here()]);
+    let _r = Releases::new(&s, RELEASE, &[&here()]);
     let host = s.root.join("Host.app/Contents/MacOS/herdr-core");
     std::fs::create_dir_all(host.parent().unwrap()).unwrap();
     std::fs::copy(BIN, &host).unwrap();
@@ -498,7 +500,7 @@ fn a_bundle_installer_never_replaces_a_host_application() {
 #[test]
 fn a_bundle_install_preserves_an_unrelated_hc_symlink() {
     let mut s = Session::new();
-    let r = Releases::new(&s, THIS, &[&here()]);
+    let r = Releases::new(&s, RELEASE, &[&here()]);
     let bin = s.root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     std::os::unix::fs::symlink("/usr/bin/true", bin.join("hc")).unwrap();
@@ -536,7 +538,7 @@ fn a_bare_development_core_never_downloads_or_migrates_on_startup() {
 #[test]
 fn an_explicit_bundle_upgrade_restarts_before_its_first_new_holder() {
     let mut s = Session::new();
-    let r = Releases::new(&s, THIS, &[&here()]);
+    let r = Releases::new(&s, RELEASE, &[&here()]);
     let bin = s.root.join(".local/bin");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::copy(BIN, bin.join("herdr-core")).unwrap();
@@ -555,73 +557,42 @@ fn an_explicit_bundle_upgrade_restarts_before_its_first_new_holder() {
     wait_until("terminal survives migration and later restart", || text(&s, &t).contains("got-migrated"));
 }
 
-/// The URL the install script downloads hc from, for a list giving `url`,
-/// with curl stubbed to record it (the download itself fails).
-fn install_script_downloads(s: &Session, url: &str, releases: &str, installed: bool) -> String {
-    let dir = s.root.join(format!(
-        "marker-{}",
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    let (stub, bin) = (dir.join("stub"), dir.join("bin"));
+/// Without a server named for it, everything comes from this project's releases on GitHub, never Herdr's.
+#[test]
+fn installs_and_updates_come_from_our_own_releases() {
+    let s = Session::new();
+    let stub = s.root.join("stub");
     std::fs::create_dir_all(&stub).unwrap();
-    std::fs::create_dir_all(&bin).unwrap();
-    if installed {
-        std::fs::write(bin.join("herdr-core"), "#!/bin/sh\n").unwrap();
-        Command::new("chmod").arg("755").arg(bin.join("herdr-core")).status().unwrap();
-    }
-    let list = dir.join("latest.json");
-    std::fs::write(
-        &list,
-        format!(r#"{{"version":"1.0.0","generation":1,"targets":{{"{}":{{"url":"{url}","sha256":"x"}}}}}}"#, here()),
-    )
-    .unwrap();
-    let log = dir.join("urls");
+    let log = s.root.join("urls");
     std::fs::write(
         stub.join("curl"),
-        format!(
-            "#!/bin/sh\nout=; url=; prev=\nfor a; do\n  if [ \"$prev\" = -o ]; then out=$a; else case $a in -*) ;; *) url=$a ;; esac; fi\n  prev=$a\ndone\necho \"$url\" >> {log}\ncase $url in */latest.json) cp {list} \"$out\"; exit 0 ;; esac\nexit 22\n",
-            log = log.display(),
-            list = list.display()
-        ),
+        format!("#!/bin/sh\nfor a; do case $a in https:*) echo \"$a\" >> {} ;; esac; done\nexit 22\n", log.display()),
     )
     .unwrap();
     Command::new("chmod").arg("755").arg(stub.join("curl")).status().unwrap();
-    let out = Command::new("sh")
-        .arg(format!("{ROOT}/../../distribution/install.sh"))
-        .env("HOME", &s.root)
-        .env("PATH", format!("{}:/usr/bin:/bin", stub.display()))
-        .env("HERDR_RELEASES_URL", releases)
-        .env_remove("HC_VERSION")
-        .env("HC_INSTALL_DIR", &bin)
-        .output()
-        .unwrap();
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("download failed"),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    std::fs::read_to_string(log).unwrap().lines().last().unwrap().to_owned()
-}
-
-/// The download counter on releases.herdr.dev: plain release URLs say install
-/// or update; a mirror's query (a signed URL) or fragment, or another host,
-/// is fetched exactly as the list gives it.
-#[test]
-fn the_install_script_marks_only_plain_release_downloads() {
-    let s = Session::new();
-    let r = "https://releases.example";
-    let tarball = format!("{r}/core/1.0.0/herdr-core-{}.tar.gz", here());
-    assert_eq!(install_script_downloads(&s, &tarball, r, false), format!("{tarball}?src=install"));
-    assert_eq!(install_script_downloads(&s, &tarball, r, true), format!("{tarball}?src=update"));
-    for url in [
-        format!("{tarball}?sig=a%2Fb&exp=1"),
-        format!("{tarball}?src=install"),
-        format!("{tarball}#x"),
-        "https://mirror.example/core/1.0.0/hc.tar.gz".to_owned(),
-        "https://releases.example.evil/core/1.0.0/hc.tar.gz".to_owned(),
-    ] {
-        assert_eq!(install_script_downloads(&s, &url, r, false), url);
-    }
+    let path = format!("{}:/usr/bin:/bin", stub.display());
+    let home = "https://github.com/ForYouzi/apollo-core/releases";
+    let mut asked = |mut cmd: Command| {
+        let _ = std::fs::remove_file(&log);
+        let out = cmd.env("PATH", &path).env_remove("HERDR_RELEASES_URL").output().unwrap();
+        assert!(!out.status.success());
+        std::fs::read_to_string(&log).unwrap().trim().to_owned()
+    };
+    let install = |version: Option<&str>| {
+        let mut cmd = s.program("sh");
+        cmd.arg(format!("{ROOT}/../../distribution/install.sh")).env("HC_INSTALL_DIR", s.root.join("bin"));
+        cmd.env_remove("HC_VERSION").envs(version.map(|v| ("HC_VERSION", v)));
+        cmd
+    };
+    assert_eq!(asked(install(None)), format!("{home}/latest/download/manifest.json"));
+    assert_eq!(asked(install(Some("0.0.2"))), format!("{home}/download/v0.0.2/manifest.json"));
+    let update = |args: &[&str]| {
+        let mut cmd = s.cmd();
+        cmd.arg("update").args(args);
+        cmd
+    };
+    assert_eq!(asked(update(&[])), format!("{home}/latest/download/manifest.json"));
+    assert_eq!(asked(update(&["--version", "9.9.9"])), format!("{home}/download/v9.9.9/manifest.json"));
 }
 
 #[test]
@@ -662,8 +633,19 @@ fn hc_update_to_a_version_takes_at_least_that_one() {
     let up = s.json(&["update", "--version", NEWER]);
     assert_eq!((up["restarted"].as_bool(), up["release"].as_str()), (Some(true), Some(NEWER)), "{up}");
     // Already that or newer: nothing changes, nothing is downloaded.
-    let same = s.json(&["update", "--version", "0.0.1"]);
-    assert_eq!((same["updated"].as_bool(), same["release"].as_str()), (Some(false), Some("0.0.1")), "{same}");
+    // An app asks for the herdr-core it needs: this one matches it.
+    for enough in [RELEASE, THIS, "0.1.11"] {
+        let same = s.json(&["update", "--version", enough]);
+        assert_eq!((same["updated"].as_bool(), same["release"].as_str()), (Some(false), Some(enough)), "{same}");
+    }
+    // As apc it is a release that is asked for, and there is none of that number.
+    let hc = std::mem::replace(&mut s.bin, dir.join("apc"));
+    if !s.bin.exists() {
+        std::os::unix::fs::symlink("herdr-core", &s.bin).unwrap();
+    }
+    assert_eq!(s.err(&["--json", "update", "--version", THIS]).1["error"]["kind"], "unavailable");
+    assert_eq!(s.json(&["update", "--version", RELEASE])["updated"], false);
+    s.bin = hc;
     let (_, e) = s.err(&["--json", "update", "--version", "9.9.10"]);
     assert_eq!(e["error"]["kind"], "unavailable", "no such release: {e}");
     let (_, e) = s.err(&["--json", "update", "--version", "../x"]);
@@ -704,7 +686,7 @@ fn a_machine_of_another_cpu_gets_the_released_build_for_it() {
     let mut s = Session::new();
     // The "other CPU" build is this binary, so it runs on the fake machine.
     let target = format!("{}-{other}", std::env::consts::OS);
-    let r = Releases::new(&s, THIS, &[&target]);
+    let r = Releases::new(&s, RELEASE, &[&target]);
     s.env.push(fake_ssh(&s, &[("odd", &odd)]));
     s.env.push(("HERDR_RELEASES_URL".into(), r.url.clone()));
     let t = run(&s, &["sh", "-c", &format!("{BIN} machine add odd; echo added-$?; sleep 100")]);

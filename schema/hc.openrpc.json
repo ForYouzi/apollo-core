@@ -361,6 +361,10 @@
             },
             "type": "array"
           },
+          "release": {
+            "description": "apollo-core's own version. A core of Herdr's has none.",
+            "type": "string"
+          },
           "stream_session": {
             "description": "Only on a verified network control line.",
             "type": [
@@ -369,12 +373,14 @@
             ]
           },
           "version": {
+            "description": "The herdr-core version this core matches: what an app checks.",
             "type": "string"
           }
         },
         "required": [
           "generation",
           "version",
+          "release",
           "core",
           "framed",
           "methods",
@@ -1710,18 +1716,24 @@
             "minimum": 0,
             "type": "integer"
           },
+          "release": {
+            "description": "apollo-core's own version. A core of Herdr's has none.",
+            "type": "string"
+          },
           "uptime_ms": {
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
           },
           "version": {
+            "description": "The herdr-core version this core matches: what an app checks.",
             "type": "string"
           }
         },
         "required": [
           "core",
           "version",
+          "release",
           "pid",
           "uptime_ms",
           "holders",

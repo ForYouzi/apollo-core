@@ -1,0 +1,130 @@
+# API
+
+[English](API)
+
+`schema/hc.openrpc.json` 是以 [OpenRPC](https://open-rpc.org) 文档形式描述的完整请求/响应 API：其中以 JSON Schema 定义了每个方法的参数、结果和错误。该文件由 Rust 类型生成（过期时测试会失败），且 `apc schema` 或 `rpc.discover` 方法会从运行中的 core 返回同一份文档。
+
+本页涵盖 OpenRPC 未描述的内容：两种连接模式、附着流以及事件通知。
+
+状态：预览版（协议代际 1，版本 0.x）。
+
+`hello` 和 `server.status` 会返回两个版本。`version` 是本 core 对应的 herdr-core 版本：请像对 herdr-core 那样检查它。`release` 是 apollo-core 自己的版本；不带该字段的 core 属于 Herdr。
+
+API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API；任何可能破坏既有客户端的变更都会导致测试失败：移除方法、参数或结果字段，新增必填输入，收窄输入接受范围，或让响应能够携带新类型的值或丢失原有类型。每次发布时，将 `hc.openrpc.json` 复制覆盖该文件。真正的破坏性变更需要有意识地决定引入新的协议代际。
+
+## 连接
+
+在 Unix 上，core 监听 Unix 套接字；在 Windows 上，它使用命名管道。默认路径、回退路径和覆盖规则见[端点规则](Security-zh-CN#状态与端点)。`apc connect` 通过 stdin/stdout 使用相同协议，因此 `ssh box hc connect` 即为远端 core。
+
+连接以**纯文本模式**启动：JSON-RPC 2.0，每行一条消息。任何语言或 `socat` 都可以使用。
+
+```
+→ {"jsonrpc":"2.0","id":1,"method":"terminal.list","params":{}}
+← {"jsonrpc":"2.0","id":1,"result":{"terminals":[...],"hidden_finished":0,"machines":[]}}
+```
+
+错误为 JSON-RPC 错误，带有稳定的类型（kind）和提示：
+
+```
+{"code":-32000,"message":"no terminal t9","data":{"kind":"not_found","hint":"..."}}
+```
+
+`hello` 传入 `{"framed": true}` 会在其回复后将连接切换为**帧模式**。请对 `terminal.attach` 以及四个上传方法 `terminal.put_begin`、`terminal.put_chunk`、`terminal.put_finish` 和 `terminal.put_abort` 使用帧模式。`stream.check` 和 `stream.open` 需要一个只发送过 `hello` 的本地普通连接。其他方法在两种模式下均可使用。
+
+## 帧模式
+
+每个帧的格式为：`[channel u32 LE][kind u8][len u32 LE][payload]`，载荷最大 16 MiB。
+
+| kind | name | payload |
+|---|---|---|
+| 0 | DATA | 通道 0：一条 JSON-RPC 消息；其他通道：流字节 |
+| 1 | CREDIT | u32 LE：接收方已消费的字节数 |
+| 2 | CLOSE | 通道结束；由 core 发来时携带一个 JSON 原因 |
+| 3 | RESIZE | u16 LE cols、u16 LE rows：查看端 → core，core → 观察者 |
+| 4 | FOCUS | 查看端 → core：1 获得焦点，0 失去焦点 |
+| 5 | FACTS | 查看端 → core：JSON 显示信息（schema 中的 `Display`） |
+| 6 | AUTOMATIC_INPUT | 查看端 → core：终端生成的回复字节，不属于人工操作 |
+| 7 | SIZE_CONTROL | core → 查看端：u16 LE cols、u16 LE rows、u8 flags（bit 0 表示该查看端为主控） |
+
+通道 0 双向承载 JSON-RPC。其上的调用并发执行。
+
+### 附着流
+
+`terminal.attach` 返回一个 `channel`。core 会在其上发送首次重绘内容（当前屏幕、可选历史、最新状态报告与标题，以及 `CSI ?9001h` 或 `l`：表示程序是否请求了 win32-input-mode，正如 Windows 的 ConPTY 启动时所做的那样），随后发送程序的原始输出，但不包含 core 已经应答的终端查询。core 从不编码按键：遵循 9001 的查看端需自行以该格式发送按键事件。查看端在同一通道上以 DATA 发送按键，并在状态变化时发送 RESIZE、FOCUS 和 FACTS。主动附着、输入、调整尺寸或获得焦点都会取得网格和显示信息的控制权。分离会保持已应用的网格和显示信息不变。若主控端离开，控制权保持空缺，直到另一个查看端取得它。观察者从不输入或调整尺寸。自动查询应答（包括 mode 2048 报告、kitty 图形和 XTGETTCAP 回复）使用 AUTOMATIC_INPUT，而非 DATA。这些回复不会取得尺寸/显示所有权，也不会重置人工静默期。它们与 DATA 遵循相同的输入序列化顺序。应在来源处标记回复，绝不要通过检查字节来判断；任意拆分都是合法的。core 会通告 `automatic_input`（位于 `hello.features` 中）；`terminal.attach` 仅在整条路径都支持时才确认 `automatic_input: true`。客户端必须同时要求两者满足后才能发送 kind 6；缺省或为 false 时表示发送 DATA（沿用旧版活跃度行为）。旧版 core 会忽略未知的本地帧类型，因此未经协商就发送 kind 6 会丢失输入。中继会保留该标记，且若重连时失去支持，会关闭先前支持该能力的流；重新附着即可协商回退方案。
+
+### 有序尺寸控制
+
+查看端可以请求 `size_control: true`（在 `terminal.attach` 中），前提是 `hello.features` 包含 `size_control`。使用此约定前，必须确认 attach 回复中包含 `size_control: true`。每个中继都会检查双向 hello 以及下游的 attach 回复。如果中继通道在重连期间失去支持，会以 `{"reason":"size_control_lost"}` 关闭。重新附着即可协商当前可用的行为。
+
+在字节流中按 SIZE_CONTROL 所处的位置应用它，早于随后的 DATA。首条通知会在附着重绘内容之前给出实际的网格和控制状态。每次已应用的尺寸变更都会发送通知，即使程序没有任何输出。相同尺寸下的控制权交接会向原主控端和新主控端各发送一条通知。普通尺寸变更没有替换重绘内容。重连或输出丢失时，core 会先发送最新通知，随后发送恢复重绘内容。经协商的重绘内容会保留软换行，使查看端与 core 能按同一网格重排。通知不消耗 DATA 信用额度。
+
+查看端可以将 `"size":{"cols":80,"rows":24}` 与 FACTS 的显示字段一并附上。这会更新其偏好网格，而不会取得控制权。在该查看端为主控时，core 会应用该偏好。RESIZE、获得焦点以及人工 DATA 会取得控制权。附着时传入 `resumed: true` 可被动加入。被动查看端仅在以下情况下取得控制权：当前没有主控端，且终端尚未有显式指定或先前声明过的尺寸，或已与该查看端的网格一致。
+
+当存在经协商的主控端时，core 会在程序订阅时以及网格或单元格像素变化时发送 mode 2048 几何信息。当控制权空缺且至少有一个非观察者跟随端时，core 会以当前几何信息应答新的订阅。如果程序订阅时无人能够应答，core 会推迟报告，直到某个经协商的查看端取得控制权为止，即使几何尺寸相同也是如此。经协商的查看端应抑制本地生成的 mode 2048 回复。旧版主控端自行发送报告。
+
+### 旧版观察者尺寸变更通知
+
+观察者可以通过 `resize_notifications: true`（在 `terminal.attach` 中）启用此功能：客户端必须先应用收到的 RESIZE，再消费随后的 DATA。仅当路径上的每个 core 都支持时，回复才会确认 `resize_notifications: true`。该字段为 false 或缺省时，客户端必须改为通过 size 事件跟踪尺寸；此时不会为此请求注入替换重绘内容。core 在 hello 请求和回复中均通告 `resize_notifications`，从而避免较旧的中间中继静默丢弃网格通告。如果先前支持该能力的路径在重连时失去支持，其流会被关闭；重新附着即可协商回退方案。这些已确认的观察者会在首次重绘内容之前收到终端的实际网格。当该网格变化时，待发送输出会被 RESIZE 以及紧随其后的权威重绘内容取代（以 CAN 开头以取消任何未完成的序列）。尺寸/重绘内容对共享流顺序并等待 DATA 信用额度；RESIZE 本身不消耗信用额度。中间尚未发送的网格会被合并，且仅在观察者有信用额度时才会序列化重绘内容。attach 回复总是先于流帧到达，包括在 core 到 core 的中继和重连中。不启用此选项时，现有的事件驱动型观察者保持原有输出行为：不会产生额外的尺寸变更重绘内容或 RESIZE 帧。
+
+### 流量控制与关闭
+
+流初始拥有 256 KiB 信用额度。查看端针对已写出的字节发送 CREDIT。落后超过 4 MiB 的查看端会收到一次全新重绘，而非积压数据。阻塞的流绝不会阻塞通道 0 或其他流。
+
+查看端通过发送 CLOSE 分离。core 会丢弃排队中的输出并回复一个空的 CLOSE，在中继流上同样如此。程序结束时，core 会发送 CLOSE，载荷为 `{"reason":"exited","exit_code":0,"signal":null}`（`reason` 同终端记录中的取值：exited、killed、server_stop 等）。
+
+## 事件
+
+`events.subscribe` 返回一份快照（`seq` 及匹配的终端），并在帧模式下返回一个通道；在纯文本模式下，该连接随后仅承载通知。通知是不带 id 的 JSON-RPC 消息：
+
+```
+{"jsonrpc":"2.0","method":"event","params":{"seq":42,"type":"status","terminal":"t7","data":{...}}}
+{"jsonrpc":"2.0","method":"heartbeat","params":{"seq":42}}
+{"jsonrpc":"2.0","method":"missed","params":{"seq":57,"terminals":[...]}}
+```
+
+每种事件的 `data` 以及如何将其应用到快照：
+
+| type | data | 应用方式 |
+|---|---|---|
+| `created` | 完整的 `Terminal` 记录 | 添加该记录 |
+| `lost` | `{reason, exit_code, signal, finished_ms: null}` | 保留终端仍为 `live`；设置这些字段，清除 `pid` 并移除 `foreground` |
+| `restarted` | 完整的 `Terminal` 记录 | 替换该记录；重新附着到新的 shell |
+| `keep` | `{keep}` | 设置 `keep` |
+| `finished` | `{reason, exit_code, signal, finished_ms}` | 设置 `state: "finished"` 和这些字段，并移除 `foreground`；状态会在此前刚被清除（一条 `status` 事件） |
+| `removed` | `{}` | 移除该记录 |
+| `status` | `{status, records, reported, status_ms}`：根状态（清除时为 null）、按键索引的全部记录、是否曾报告过状态，以及有效状态最后一次变更的时间（epoch 毫秒，或为 null） | 替换所有出现的字段；对于省略时间戳的旧版对端，保留上次已知的时间戳 |
+| `turn` | `{turn, state}`：回合结束后的回合计数，以及结束时的状态词 | 设置 `turn` |
+| `title` | `{title}` | 设置 `title` |
+| `labels` | `{labels}`：当前的全部标签；当终端新匹配你的过滤条件时，还会附带 `record`（完整的 `Terminal`） | 替换 `labels`；带有 `record` 时添加该记录；使用标签过滤器时，不再匹配的终端会离开你的视图（你仍会收到此事件） |
+| `size` | `{cols, rows}` | 同时设置两者 |
+| `foreground` | `{pid, name, argv, cwd}`，或为 null：当前在其中运行的进程（前台进程组组长）及其目录；大约每秒读取两次 | 设置 `foreground` |
+
+在 Linux 上，如果 core 能识别进程但无权访问其工作目录，只要终端最近的 OSC 7 目录报告指向本机的一个绝对路径，core 就会采用该路径。这只是终端提供的提示；只要能读取到操作系统目录，后者始终优先。
+
+本 core 添加的其他机器上的终端也在同一事件流中，按本地视角寻址（`rohan/t7`），并沿用相同的顺序和过滤条件（`terminal`、`children_of`、标签）。当某台机器的连接恢复时，期间发生变化的终端会再次以 `created` 到达（替换原记录），消失的终端则以 `removed` 到达；忘记该机器会移除其终端。
+
+`run --keep` 或 `terminal.keep {terminal, keep}` 会让丢失的终端在没有程序的情况下保持存活，直到它能在最后观测到的目录中恢复（随后依次回退到启动目录、主目录）：优先使用其程序报告的继续命令（OSC 7577），否则使用本机的 shell。原始命令绝不会被重新运行。丢失会以对应的原因关闭现有的附着流；等待 `restarted` 后再重新附着。带退出码的退出与显式终止仍为终态。对于保留终端，无退出码的信号终止属于丢失（`signaled`）；非保留终端的行为不变。Windows 不报告信号，因此 `signaled` 在该平台从不触发：原生终止通常会报告退出码。若替代程序被关机信号终止，它会再次进入丢失状态，而不会关闭其记录。连续失败会按 1.5、3、6、12、30 秒退避，之后永久保持 60 秒；存活至少 10 秒的程序会重置该延迟。恢复会在每个操作系统上经过一段宽限延迟后执行，但在 core 停止/重启期间，或 Windows 报告会话关机时不会执行。恢复期间，send/keys/interrupt/attach 会返回 `unavailable`："lost, waiting for its new shell"；请在 `restarted` 后重试。服务器停止会暂存保留终端；下次 core 启动时会以同样的方式恢复它们。等待操作在 `lost` 时会像在 `finished` 时一样结束：它们跟踪的是程序，而不是保留记录。
+
+初始启动超时时，该终端仍保持被占位状态，原因为 `reason: "spawn_pending"`；在 holder 应答之前，输入与附着均不可用。它可能已经在运行，因此 core 不会凭猜测清除占位或启动另一个程序。显式终止会取消该占位；重启 core 会与 holder 重新对账。延迟到达的启动失败会清除占位：若启用了保留则重试，若已关闭保留则结束终端。
+
+已结束终端上的 `reason`：`exited`、`killed`、`server_stop`、`host_shutdown`、`holder_lost`、`stopped_by_restart`。存活的保留记录在等待新 shell 期间也可能带有 `reason: "signaled"`。`seq` 按顺序每条事件递增一。`heartbeat` 每 15 s 到达一次，携带当前 `seq`（当队列中没有发给你的事件时）。落后的订阅者会收到 `missed` 及一份新快照：丢弃 `seq` 不大于该快照的所有事件。`seq` 会随每个 core 进程重新计数；重连后需获取新的快照。
+
+## 文档
+
+`doc.get {name, on?}` 读取不透明的 JSON 及其版本号。未写入过的名称会返回 `{value: null, version: 0}`。`doc.set {name, value, version, on?}` 仅在版本号匹配时写入，并返回新版本号。过期的写入会以 `conflict` 类型失败，并在消息中附带当前版本号；重试前请重新读取。写入 null 会删除值但保留版本号，使旧的写入方无法在无人察觉的情况下重新创建它。
+
+名称遵循终端命名规则。每个值的序列化 JSON 上限为 1 MiB。文档会以原子方式持久化在 core 状态中的 `docs.json` 里，在重启与交接后保留，并在清空该状态时消失。core 从不解释其内容。损坏的文档文件会触发警告并被重命名为 `docs.json.bad`；core 会以空文档启动，而不会导致终端不可用。这些方法仅通过 API 提供，没有 CLI 子命令。
+
+未过滤的事件订阅者会收到如下形式的变更：
+
+```
+{"jsonrpc":"2.0","method":"event","params":{"seq":43,"type":"doc","data":{"name":"herdr-app","version":2}}}
+```
+
+doc 事件上没有 `terminal` 字段。来自已添加机器的变更会在同一事件流中到达，并带有 `machine: "rohan"`（本 core 对该机器的命名）。终端、父级与标签过滤器会排除 doc 事件。订阅也可以指定所需的文档——`docs: ["name", "prefix*"]`，其中以 `*` 结尾的名称表示前缀——并接收对应变更；与其他维度一样，指定名称会缩小范围。仅指定文档时，初始快照和每次 `missed` 快照中的终端列表均为空。同时指定文档与终端过滤器时，会同时接收两类事件。该事件不携带值；请调用 `doc.get` 读取，读取其他机器上的文档时需使用 `on`。
+
+先订阅，再读取。订阅、重连、收到 `missed` 通知或远端机器重连后，都应读取文档：快照只包含终端而不包含文档，断连期间的变更也不会重放。远端流的 `missed`，以及每次成功建立其事件订阅（包括首次连接），都会使用本地序号在本地以 `missed` 的形式上报给未过滤的订阅者和文档订阅者。收到后请重新获取所有关注机器上的文档。
+
+## 状态
+
+终端的状态就是其程序通过 OSC 7501，即程序状态协议（`idle`、`working`、`done`、`blocked`、`error` 等）所报告的内容，原样存储。apc 从不根据屏幕推断状态。不支持 7501 的程序没有状态。

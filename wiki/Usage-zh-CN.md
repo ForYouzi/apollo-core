@@ -1,0 +1,106 @@
+# 用法
+
+[English](Usage)
+
+## 运行并随时回来
+
+```sh
+apc run cargo test                  # wait for it, then print the end of its output
+apc run --bg --name web bun dev     # start it and return
+apc ls                             # see live terminals
+apc attach web                     # take over; Ctrl+\ detaches
+apc read web --lines 100            # read without attaching
+```
+
+关闭查看器不会结束程序。默认情况下，等待中的运行会在 180 秒后返回并汇报状态，程序继续运行。它会输出该终端的地址，方便你读取输出或再次等待。
+
+如果希望即使程序意外丢失也保留终端，请使用 `apc run --keep`。恢复时会优先使用程序提供的继续命令，若未提供则启动一个新的 shell，绝不会重新执行原任务。正常退出或显式终止仍会结束该终端。
+
+若想在新 shell 上方显示已丢失的保留程序最后保存的屏幕内容，可在下文提到的 config.toml 中设置 `restore_screen = true`。该选项默认为 false。修改在下一次恢复时生效。一条分隔线会标出旧程序结束的位置；在 Windows 上，旧屏幕内容位于历史记录中。`apc read` 包含这部分旧输出，因此读取输出的脚本可以匹配到已丢失程序的文本。每份已保存的屏幕只会被使用或丢弃一次，即使该选项处于关闭状态也是如此。若因断电未能保存任何内容，恢复后将从空白屏幕开始。
+
+## 默认 shell
+
+不指定程序时，`apc run --bg` 会启动本机的默认 shell：Unix 上为 `$SHELL`（或 `/bin/sh`），Windows 上若有 PowerShell 7 则使用它，否则使用 Windows PowerShell。可在 `~/.config/herdr-core/config.toml` 中覆盖此设置（Windows 上为 `%APPDATA%\herdr-core\config.toml`）。在这两类系统上，设置 `XDG_CONFIG_HOME` 后，都以它代替最前面的目录：
+
+```toml
+shell = ["nu"]
+# Windows Git Bash (literal strings keep backslashes):
+# shell = ['C:\Program Files\Git\bin\bash.exe', '--login', '-i']
+```
+
+列表第一项是可执行文件，后面依次是独立参数，无需对路径额外加引号。可执行文件不能为空。修改会在下一次新建 shell 或 `keep` 恢复时生效，包括重启后的恢复；无需重启。正在运行的终端、显式指定的程序以及带引号的命令行行为不变。无效配置会报告配置错误；无法启动的 shell 会报告 `spawn_failed`。恢复会保持待处理状态并重试，错误记录在 `core.log`（配置错误）或 `holder.log`（启动失败）中，绝不会静默回退到其他 shell。
+
+## 草稿等待
+
+发送的消息和父终端通知会等待你发出或清空未完成的草稿，最长至最后一次按键后的 60 秒。在同一个 config.toml 中配置：
+
+```toml
+notes_quiet = 3 # seconds of quiet before a parent note
+draft_wait = 60 # seconds a draft holds sends and notes; 0 keeps only the quiet pause
+```
+
+两项设置均在下一次投递时生效，无需重启 core。数值必须是可表示为时间段的有限秒数（负值表示 0）。如果配置无效，投递会使用默认值，并在 `core.log` 中记录一次配置错误。反向发送至少允许默认的 60 秒草稿等待。如果父终端配置的时长超过 60 秒，仍可能比配置低于该父终端上限的子终端等待更久，从而导致子终端的反向发送超时。
+
+## 智能体运行智能体
+
+把 `apc --skill` 提供给智能体。它会一次性输出智能体文档，包含如何委派任务、等待、回报结果和清理。
+
+[模板](Templates-zh-CN)可为智能体指定命令和角色。保存该页面中的 reviewer 示例后：
+
+```sh
+apc templates
+apc run --bg --name review reviewer "Review src/x.rs. Read-only."
+apc send review "Focus on the error path."
+apc read review --lines 100
+```
+
+在 apc 终端中启动的智能体会成为其子终端。它们可以用 `apc send` 回报结果，用 `apc wait --children all` 等待自己的子终端。当子终端需要关注或结束时，父终端会收到通知。除非启动时指定了 `--outlive-parent`，否则子终端会随父终端一同结束。在 Unix 上，结束终端会向其主程序和前台作业发送挂断信号，而不会追杀已脱离的程序。使用 `nohup` 或 `setsid` 刻意脱离的程序可以继续运行，包括后台服务（其端口仍会被占用）。发生意外的 holder 丢失时，仍会通过继承的清理令牌结束遗留程序，包括已脱离的程序。Windows 则继续使用作业对象清理。在更新过程中存活下来的终端在重新创建前会保留旧 holder 的行为。
+
+## 名称
+
+`--name` 为终端指定地址：先运行 `apc run --bg --name review ...`，再运行 `apc send review ...`。名称长度为 1 到 32 个字符，允许 `a-z 0-9 - _ .`，以字母或数字开头，不能形似地址（`t7`），在存活终端中唯一且不可更改。
+
+人用来称呼智能体的名字是另一回事，应用会以两个标签的形式保存在终端上：
+
+| 标签 | 含义 |
+| --- | --- |
+| `herdr.name` | 按用户输入原样保存的名称，支持任意语言 |
+| `herdr.name-kind` | 该名称对应的智能体类型，例如 `claude` |
+
+核心会将标签随终端一同保存。重启、更新、系统重启或保留终端恢复后，标签依然存在，且每个客户端都可以读取：
+
+```sh
+apc label t7 "herdr.name=Fix Login" herdr.name-kind=claude
+apc get t7
+```
+
+仅在对应类型的智能体运行于该终端时才显示此名称。请在一次调用中同时写入两个标签；要移除名称，则将两个标签均设为空。
+
+## 程序看到的终端类型
+
+程序通过读取 `TERM`、`COLORTERM`、`TERM_PROGRAM` 和 `TERM_PROGRAM_VERSION` 来了解终端的能力，也可能直接向终端查询（XTVERSION）。核心返回的结果始终与这些变量一致。
+
+- 启动程序的应用可以自行指定这些值。恢复后这些值仍会保留。
+- 该程序通过 `apc run` 启动的程序也会获得相同的值，使用 `--on` 时同样如此。这样，帮手智能体的行为会与启动它的智能体保持一致。
+- 显式传给新程序的值优先。程序名和版本号成对处理：只要指定了其中之一，另一项就不会取自启动它的终端。
+- 否则，程序看到的将是 `xterm-256color`、`truecolor` 和 `ghostty`，版本号为 core 内置的 Ghostty 版本。调用 `apc` 的 shell 中的这些变量不会被传递下去。
+
+## 在另一台机器上
+
+```sh
+apc machine add my-ssh-host --name box
+apc run --on box --cwd /srv/app cargo test
+apc attach box/t3
+```
+
+请使用你实际运行返回的地址，不要照抄示例中的 `box/t3`。程序和文件都留在该机器上。本地 core 会将其终端汇总到同一个列表中。[机器](Machines-zh-CN)介绍了 SSH、自定义连接、远程文件和重新连接。
+
+## 状态由程序上报
+
+智能体可以通过 OSC 7501（Program Status Protocol）上报自己处于工作中、已完成、受阻或出错状态。核心只保存程序上报的内容，不会根据屏幕文本猜测，也不会识别智能体品牌。不上报状态的程序就没有状态。
+
+使用 `apc get review` 获取当前快照，或使用 `apc events` 持续跟踪状态变化。
+
+## 构建自己的客户端
+
+`apc schema` 会以带有 JSON Schema 的 OpenRPC 格式输出请求/响应 API。[API 文档](API-zh-CN)介绍了连接方式、终端数据流、事件和状态。使用 `apc connect` 可通过 stdin 和 stdout 传输协议，包括经由 SSH 传输。

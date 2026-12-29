@@ -1,9 +1,9 @@
 # Security and trust
 
+[简体中文](Security-zh-CN)
+
 Core runs commands with your account's access. It is not a sandbox or a permission broker for agents.
 Anyone who can connect to its API can run commands, read and change files, and control its terminals with that access.
-
-[Back to the README](../README.md) · [API](../schema/README.md) · [Report a vulnerability](../SECURITY.md)
 
 ## What runs
 
@@ -26,17 +26,17 @@ Other programs running as your account are part of the trust boundary.
 
 On Windows, core uses named pipes. Their access rules allow the current account and SYSTEM.
 The integrity label prevents a lower-integrity process from controlling an elevated core.
-State files use the filesystem's directory permissions; core does not install a separate Windows state-directory ACL.
+A state directory that core creates is open only to that account and SYSTEM. It does not change one that already exists.
 
 Do not expose the socket or forward the raw API to people you would not trust with a shell on that machine.
 
 ## Sessions
 
 The default session is named default.
-Setting `HC_SESSION` selects a separate core, terminals, and state directory:
+Setting `HC_SESSION` selects a separate core, terminals, and state directory. A socket set with `HC_SOCKET` or in the config is used for every session, so leave it unset when you need them apart:
 
 ```sh
-HC_SESSION=scratch hc ls
+HC_SESSION=scratch apc ls
 ```
 
 Sessions are useful for tests and separate sets of work.
@@ -50,11 +50,11 @@ SSH handles login, host keys, and encryption. Core carries its protocol through 
 A custom connection command must provide its own trust and transport guarantees.
 Core does not add another encryption layer or authenticate a remote user itself.
 
-Adding a machine gives local clients access to its hc account's commands, files, and terminals.
+Adding a machine gives local clients access to its apc account's commands, files, and terminals.
 Trust the destination, the SSH target, and any custom connection command.
 Machine installation or update copies executable code there and restarts that session's core.
-Forgetting a machine removes the connection here, not its remote programs or state.
-See [machines](machines.md).
+Forgetting a machine removes the connection here, not its remote programs or state. For a device of a Herdr Network, `apc machine rm` also revokes its membership; `--ssh` removes only an SSH entry.
+See [machines](Machines).
 
 ## State and endpoints
 
@@ -83,29 +83,35 @@ State is not encrypted by core. Removing state is destructive, not a way to stop
 ## Updates and signing
 
 ```sh
-hc update
-hc update --version 0.1.5
+apc update
+apc update --version 0.0.1
 ```
 
-The version form means at least that version, not an exact downgrade.
+The version form takes at least that version. It never goes back: a newer one stays.
 Updates restart the core while holders keep the terminals running.
 An update may also restart an older running core when the installed binary is already current.
 
 Release installers and updates download a manifest and check the archive's SHA-256 against it.
-The default release service is HTTPS at releases.herdr.dev.
+The default release service is GitHub Releases of `ForYouzi/apollo-core`, over HTTPS.
 This trusts the release service and HTTPS; a checksum is not an independently signed release manifest.
 The manifest is not verified with a separate signing key.
 
-Windows release signing is conditional in the release workflow.
-When the signing profile is configured, the workflow signs and verifies the executable with Azure Artifact Signing.
-If the profile is unset, it publishes unsigned builds. Windows may block those builds.
-Do not assume every downloaded build is signed.
+Windows builds are not signed. Windows may warn about them or block them.
 
-`hc update --from /path/to/herdr-core` installs a local build instead of downloading one.
+`apc update --from /path/to/herdr-core` installs a local build instead of downloading one.
 Only use a build you trust. The updater's compatibility checks are not a review of its code.
 
-On macOS, a release that ships `Herdr Core.app` installs as that bundle when hc is installed under your home folder and not as root.
-With the default release service, the installer and `hc update` refuse the bundle unless `codesign` finds it signed by Herdr's Apple team (`2W9652Q7QR`) with identifier `dev.herdr.core`.
-Once hc runs from the bundle, an update will not replace it with a bare executable.
-As root or outside your home folder, they install the plain `herdr-core` executable, checked only by its SHA-256.
-With another `HERDR_RELEASES_URL`, or `hc update --from` a bundle, an ad-hoc signature with that identifier is enough, so that service or file is trusted as it is.
+On macOS, a release installs as `Herdr Core.app` when it goes under your home folder and you are not root. The app is signed ad hoc: `codesign` checks that it is whole and has the identifier `dev.herdr.core`, but the signature does not say who made it. The checksum does the rest, so you trust GitHub and this repository.
+A build signed with another team's certificate is refused, except Herdr's own.
+Once core runs from the app, an update will not replace it with a bare executable.
+As root or outside your home folder, the plain `herdr-core` executable is installed, checked by its SHA-256.
+
+`HERDR_RELEASES_URL` names another server. That server is trusted as it is.
+
+## Report a vulnerability
+
+Please report security bugs privately through GitHub's [Report a vulnerability](https://github.com/ForYouzi/apollo-core/security/advisories/new). Don't open a public issue with exploit details.
+
+Include `apc --version`, your OS, whether the problem is local or remote, steps to reproduce, and the impact you expect. Remove secrets from logs and examples.
+
+Only the latest release is supported. A bug that herdr-core has too is also theirs to know: we pass it on privately.

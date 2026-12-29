@@ -218,6 +218,16 @@ pub fn main() -> i32 {
             print!("{}", as_run(SKILL));
             return 0;
         }
+        // `hc --version` stays the one line apps read: the herdr-core this one matches.
+        [Some("--version" | "-V")] if run_as_apc() => {
+            println!("apc {} (herdr-core {})", crate::releases::RELEASE, env!("CARGO_PKG_VERSION"));
+            return 0;
+        }
+        // How one build asks another which release it is; Herdr's own don't know it.
+        [Some("--release")] => {
+            println!("{}", crate::releases::RELEASE);
+            return 0;
+        }
         [Some("--licenses")] => {
             print!("{}", include_str!("../THIRD-PARTY-NOTICES"));
             return 0;
@@ -240,7 +250,7 @@ pub fn main() -> i32 {
             return 0;
         }
         Err(e) if !e.use_stderr() || !(piped || args.iter().any(|a| a == "--json")) => e.exit(),
-        Err(e) => return fail(&RpcError::new("usage", usage_message(&e), "see `hc --help`"), true),
+        Err(e) => return fail(&RpcError::new("usage", usage_message(&e), as_run("see `hc --help`")), true),
     };
     // A template's trailing flags may include --json: parse them before choosing how to print.
     let (cmd, asked) = match cli.cmd {
@@ -672,27 +682,27 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
         }
         Cmd::Server { action: ServerCmd::Stop } => stop(&paths)?,
         Cmd::Update { from: None, version, force } => {
-            let this = format!("hc {}", env!("CARGO_PKG_VERSION"));
+            let this = crate::releases::RELEASE;
+            // `apc` takes a release. An app runs `hc`, and asks for the herdr-core it needs.
+            let has = |v: &str| !older(this, v) || (!run_as_apc() && !older(env!("CARGO_PKG_VERSION"), v));
             if let Some(v) = &version
                 && !force
-                && !older(&this, &format!("hc {v}"))
+                && has(v)
                 && !crate::platform::needs_bundle_update()
             {
-                let human = format!("{this} is already {v} or newer");
+                let human = format!("v{this} is already {v} or newer");
                 return Ok(Some(up_to_date(&paths, v, human)?));
             }
             // Only when asked: hc never checks for updates on its own.
             let scratch = crate::releases::Scratch::new()?;
-            let requested = version
-                .as_deref()
-                .map(|v| if !force && !older(&this, &format!("hc {v}")) { env!("CARGO_PKG_VERSION") } else { v });
+            let requested = version.as_deref().map(|v| if !force && has(v) { this } else { v });
             let m = crate::releases::manifest(requested, &scratch.0)?;
             // Apps and scripts built for this generation would break on another one.
             if m.generation != crate::api::GENERATION && !force {
                 return Err(RpcError::new(
                     "refused",
                     format!(
-                        "hc {} speaks protocol generation {}, this hc {}: apps built for it would stop working",
+                        "v{} speaks protocol generation {}, this one {}: apps built for it would stop working",
                         m.version,
                         m.generation,
                         crate::api::GENERATION
@@ -700,12 +710,8 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                     "update the apps that use hc first, then hc update --force",
                 ));
             }
-            if version.is_none()
-                && !force
-                && !older(&this, &format!("hc {}", m.version))
-                && !crate::platform::needs_bundle_update()
-            {
-                let human = format!("{this} is up to date (latest release: {})", m.version);
+            if version.is_none() && !force && !older(this, &m.version) && !crate::platform::needs_bundle_update() {
+                let human = format!("v{this} is up to date (latest release: v{})", m.version);
                 up_to_date(&paths, &m.version, human)?
             } else {
                 let file = crate::releases::download(

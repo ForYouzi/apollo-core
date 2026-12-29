@@ -50,11 +50,21 @@ async fn loopback_prefers_v4_then_retries_only_when_unavailable() {
     let port = v6.local_addr().unwrap().port();
     let v4 = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
     assert!(bridge::connect(port).await.unwrap().peer_addr().unwrap().is_ipv4());
+    // macOS takes a moment to close a listener: until then it may still accept, or reset.
+    let soon = |done: fn(&Result<std::net::SocketAddr, String>) -> bool| async move {
+        for _ in 0..200 {
+            let result = bridge::connect(port).await.map(|s| s.peer_addr().unwrap()).map_err(|e| e.message);
+            if done(&result) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the closed listener still answers");
+    };
     drop(v4);
-    assert!(bridge::connect(port).await.unwrap().peer_addr().unwrap().is_ipv6());
+    soon(|r| r.as_ref().is_ok_and(|peer| peer.is_ipv6())).await;
     drop(v6);
-    let error = bridge::connect(port).await.unwrap_err();
-    assert!(error.message.contains("127.0.0.1") && error.message.contains("::1"));
+    soon(|r| r.as_ref().is_err_and(|e| e.contains("127.0.0.1") && e.contains("::1"))).await;
 }
 
 #[tokio::test(start_paused = true)]

@@ -34,7 +34,7 @@ pub(crate) fn link_apc(exe: &std::path::Path) {
     }
     let usual = default_install_candidates().into_iter().filter_map(|p| Some(p.parent()?.to_path_buf()));
     let chosen = std::env::var_os("HC_INSTALL_DIR").map(std::path::PathBuf::from);
-    for dir in usual.chain(chosen).chain(path) {
+    for dir in exe.parent().map(Into::into).into_iter().chain(usual).chain(chosen).chain(path) {
         if dir.join(APC).symlink_metadata().is_err() && link_like_hc(&dir, exe) {
             return;
         }
@@ -353,9 +353,8 @@ pub fn legacy_bundle_notice(state: &std::path::Path) {
 pub fn verify_release_bundle(path: &std::path::Path) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     if macos_bundle::source_is_bundle(path) {
-        let local = std::env::var("HERDR_RELEASES_URL")
-            .is_ok_and(|url| url.trim_end_matches('/') != "https://releases.herdr.dev");
-        macos_bundle::verify(path.parent().unwrap().parent().unwrap().parent().unwrap(), local)?;
+        // Ours are signed ad hoc: the checksum in the release's list says a download is whole.
+        macos_bundle::verify(path.parent().unwrap().parent().unwrap().parent().unwrap(), true)?;
     }
     Ok(())
 }

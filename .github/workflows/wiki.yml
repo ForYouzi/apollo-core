@@ -1,0 +1,44 @@
+# wiki/ is the only documentation: every push to master makes the GitHub wiki the same as it.
+name: wiki
+
+on:
+  push:
+    branches: [master]
+    paths: [wiki/**, .github/workflows/wiki.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wiki
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The tip, also when an older run is started again.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          persist-credentials: false
+      - run: python3 scripts/check-wiki.py
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          git clone -q "https://github.com/$GITHUB_REPOSITORY.wiki.git" published
+          git -C published rm -q --ignore-unmatch -- '*.md'
+          cp wiki/*.md published/
+          git -C published add -A
+          if git -C published diff --cached --quiet; then echo "nothing changed"; exit 0; fi
+          git -C published -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -qm "wiki at $(git rev-parse --short HEAD)"
+          git -C published push -q origin HEAD

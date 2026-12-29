@@ -1,9 +1,11 @@
-# herdr-core API
+# API
 
-`hc.openrpc.json` is the whole request/response API as an
+[简体中文](API-zh-CN)
+
+`schema/hc.openrpc.json` is the whole request/response API as an
 [OpenRPC](https://open-rpc.org) document: every method with its params,
 result and errors in JSON Schema. It is generated from the Rust types (a
-test fails when it is stale), and `hc schema` or the `rpc.discover` method
+test fails when it is stale), and `apc schema` or the `rpc.discover` method
 returns the same document from a running core.
 
 This file covers what OpenRPC does not describe: the two connection modes,
@@ -11,7 +13,11 @@ the attach stream, and event notifications.
 
 Status: preview (protocol generation 1, version 0.x).
 
-The API only grows. `released.openrpc.json` is the API as last released;
+`hello` and `server.status` answer with two versions. `version` is the
+herdr-core this core matches: check that one, as for herdr-core. `release` is
+apollo-core's own; a core without it is Herdr's.
+
+The API only grows. `schema/released.openrpc.json` is the API as last released;
 a test fails on any change that would break a client of it: a removed
 method, param or result field, a new required input, an input that accepts
 less, or an answer that can carry a new kind of value or loses its type.
@@ -21,8 +27,8 @@ protocol generation, decided on purpose.
 ## Connecting
 
 On Unix, core listens on a Unix socket; on Windows, it uses a named pipe.
-See [endpoint rules](../docs/security.md#state-and-endpoints) for default paths,
-fallbacks, and overrides. `hc connect` speaks the same protocol over
+See [endpoint rules](Security#state-and-endpoints) for default paths,
+fallbacks, and overrides. `apc connect` speaks the same protocol over
 stdin/stdout, so `ssh box hc connect` is a remote core.
 
 A connection starts in **plain mode**: JSON-RPC 2.0, one message per line.
@@ -42,7 +48,8 @@ Errors are JSON-RPC errors with a stable kind and a hint:
 `hello` with `{"framed": true}` switches the connection to **framed mode**
 after its reply. Use framed mode for `terminal.attach` and the four upload
 methods `terminal.put_begin`, `terminal.put_chunk`, `terminal.put_finish` and
-`terminal.put_abort`. Other methods work in both modes.
+`terminal.put_abort`. `stream.check` and `stream.open` need a plain local
+connection that has only sent `hello`. Other methods work in both modes.
 
 ## Framed mode
 
@@ -141,7 +148,9 @@ frames, including on core-to-core relays and reconnects.
 Without this opt-in, existing event-driven observers keep their previous output
 behavior: no additional resize paints or RESIZE frames.
 
-Flow control: a stream starts with 256 KiB of credit. The viewer sends
+### Flow control and closing
+
+A stream starts with 256 KiB of credit. The viewer sends
 CREDIT for the bytes it has written out. A viewer that falls more than
 4 MiB behind gets a fresh repaint instead of the backlog. A stalled stream
 never blocks channel 0 or other streams.
@@ -193,8 +202,9 @@ changed meanwhile arrive as `created` again (replace the record) and those
 that went as `removed`; forgetting the machine removes its terminals.
 
 `run --keep` or `terminal.keep {terminal, keep}` keeps a lost terminal live
-without a program until this machine's shell can start in its last observed
-folder (then its start folder, then home). The original command is never
+without a program until it can come back in its last observed folder (then its
+start folder, then home): with the resume command its program reported
+(OSC 7577), or else with this machine's shell. The original command is never
 re-run. Loss closes existing attach streams with its reason; wait for
 `restarted` and attach again. An exit with a code and explicit kill stay final.
 Death by signal without an exit code is loss (`signaled`) for kept terminals;
@@ -206,7 +216,7 @@ program that lived at least 10 seconds resets the delay. Recovery
 runs on every OS after a grace delay, but not while the core stops/restarts
 or Windows reports session shutdown. During recovery, send/keys/interrupt/attach
 return `unavailable`: "lost, waiting for its new shell"; retry after `restarted`.
-Server stop parks kept terminals; the next core start gives them fresh shells.
+Server stop parks kept terminals; the next core start brings them back the same way.
 Waits end on `lost` as on `finished`: they follow the program, not the kept record.
 
 An initial spawn that times out remains claimed with `reason: "spawn_pending"`;
@@ -267,5 +277,5 @@ watched machines after it.
 
 A terminal's status is whatever its program reported through OSC 7501, the
 Program Status Protocol (`idle`, `working`,
-`done`, `blocked`, `error`, ...), stored as reported. hc never infers status
+`done`, `blocked`, `error`, ...), stored as reported. apc never infers status
 from the screen. Programs that don't speak 7501 have no status.

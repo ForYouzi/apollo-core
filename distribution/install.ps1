@@ -1,13 +1,13 @@
-# Installs herdr-core (hc) on Windows, or updates it:
+# Installs apollo-core (apc) on Windows, or updates it:
 #
-#   powershell -c "irm https://releases.herdr.dev/core/install.ps1 | iex"
+#   powershell -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex"
 #
 # Into %LOCALAPPDATA%\Programs\herdr-core (herdr-core.exe, Microsoft's
-# ConPTY beside it), added to your PATH, with hc.exe linked to it only if no
-# `hc` exists. An hc that is already there is swapped the planned way (hc
+# ConPTY beside it), added to your PATH, with apc.exe and hc.exe linked to it, each
+# only if no program of that name exists. An hc that is already there is swapped the planned way (hc
 # update --from): running terminals keep running. No admin needed.
-# HC_VERSION=0.2.0 picks a version; HERDR_RELEASES_URL points elsewhere
-# (tests); HC_INSTALL_DIR installs elsewhere.
+# HC_VERSION=0.0.1 picks a version; HERDR_RELEASES_URL points at another server
+# (tests, mirrors); HC_INSTALL_DIR installs elsewhere.
 #
 # `-File install.ps1 <release zip> [session]` installs from a zip already
 # here, checked by whoever put it here, and removes both files after
@@ -23,7 +23,7 @@ $ProgressPreference = "SilentlyContinue"
 # throw, not exit: under `irm | iex`, exit would close the person's window.
 function Fail($why) { throw "hc: $why" }
 
-$releases = if ($env:HERDR_RELEASES_URL) { $env:HERDR_RELEASES_URL.TrimEnd("/") } else { "https://releases.herdr.dev" }
+$releases = "https://github.com/ForYouzi/apollo-core/releases"
 $dir = if ($env:HC_INSTALL_DIR) { $env:HC_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\herdr-core" }
 $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
 if ($arch -ne "AMD64") { Fail "no build for $arch Windows yet (x64 only)" }
@@ -40,21 +40,16 @@ try {
   if ($zip) {
     Copy-Item $zip "$tmp\hc.zip"
   } else {
-    $manifest = if ($env:HC_VERSION) { "$releases/core/$($env:HC_VERSION)/manifest.json" } else { "$releases/core/latest.json" }
+    $manifest = if ($env:HERDR_RELEASES_URL) {
+        "$($env:HERDR_RELEASES_URL.TrimEnd("/"))/core/$(if ($env:HC_VERSION) { "$($env:HC_VERSION)/manifest.json" } else { "latest.json" })"
+    } elseif ($env:HC_VERSION) { "$releases/download/v$($env:HC_VERSION)/manifest.json" } else { "$releases/latest/download/manifest.json" }
     curl.exe -fsSL $manifest -o "$tmp\manifest.json"
     if ($LASTEXITCODE) { Fail "cannot reach $manifest" }
     $m = Get-Content -Raw "$tmp\manifest.json" | ConvertFrom-Json
     $t = $m.targets.$target
     if (-not $t.url -or -not $t.sha256) { Fail "no build for $target in $manifest" }
 
-    # Tells the release server's download counter a new install from an
-    # update; the file is the same either way. Only plain URLs on the release
-    # server in use are marked: one with a query or fragment (a mirror's
-    # signed URL) is fetched exactly as the manifest gives it.
-    $src = if (Test-Path (Join-Path $dir "herdr-core.exe")) { "update" } else { "install" }
-    $plain = $t.url.StartsWith("$releases/", [StringComparison]::Ordinal) -and $t.url.IndexOfAny([char[]]"?#") -lt 0
-    $download = if ($plain) { "$($t.url)?src=$src" } else { $t.url }
-    curl.exe -fsSL $download -o "$tmp\hc.zip"
+    curl.exe -fsSL $t.url -o "$tmp\hc.zip"
     if ($LASTEXITCODE) { Fail "download failed: $($t.url)" }
     # .NET, not Get-FileHash: that one fails when PowerShell 7 starts 5.1.
     $stream = [IO.File]::OpenRead("$tmp\hc.zip")
@@ -65,7 +60,7 @@ try {
     & $tar -xf "$tmp\hc.zip" -C "$tmp\hc"
     $new = "$tmp\hc\herdr-core.exe"
     if ($LASTEXITCODE -or -not (Test-Path "$tmp\hc\conpty\conpty.dll")) { Fail "the download holds no complete hc" }
-    $version = (& $new --version) -replace "^hc ", ""
+    $version = & $new --release
     if ($LASTEXITCODE) { Fail "the downloaded hc does not run on this machine" }
 
     New-Item -ItemType Directory -Force $dir | Out-Null
@@ -74,10 +69,10 @@ try {
         # Swapped the planned way, so its terminals keep running.
         & $exe update --from $new | Out-Null
         if ($LASTEXITCODE) { Fail "updating $exe failed (see above)" }
-        Write-Host "hc updated to $version."
+        Write-Host "apc updated to $version."
     } else {
         Copy-Item -Recurse -Force "$tmp\hc\herdr-core.exe", "$tmp\hc\conpty" $dir
-        Write-Host "hc $version installed into $dir."
+        Write-Host "apc $version installed into $dir."
     }
     Copy-Item -Recurse -Force "$tmp\hc\THIRD-PARTY-NOTICES" $dir -ErrorAction SilentlyContinue
     if (-not (Get-Command hc -ErrorAction SilentlyContinue) -and -not (Test-Path (Join-Path $dir "hc.exe"))) {
@@ -98,11 +93,11 @@ try {
         # Setting any user variable tells running programs the environment changed.
         [Environment]::SetEnvironmentVariable("HC_INSTALLING", "1", "User")
         [Environment]::SetEnvironmentVariable("HC_INSTALLING", $null, "User")
-        Write-Host "Added $dir to your PATH: new terminals have hc."
+        Write-Host "Added $dir to your PATH: new terminals have apc."
     }
     $key.Close()
     if (($env:Path -split ";") -notcontains $dir) { $env:Path += ";$dir" }
-    Write-Host "Agents: hc --skill. People: hc --help."
+    Write-Host "Agents: hc --skill. People: apc --help (hc is the same command)."
 } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     if ($zip) { Remove-Item -Force $zip, $PSCommandPath -ErrorAction SilentlyContinue }

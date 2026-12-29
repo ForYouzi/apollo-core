@@ -1,6 +1,7 @@
-//! Released builds on releases.herdr.dev: the list (`core/latest.json`, or
-//! `core/<version>/manifest.json` for one version) and its checked
-//! downloads. curl, sha256sum/shasum (Windows: its own crypto) and tar do
+//! Released builds, on this repository's GitHub Releases: each has a list
+//! (`manifest.json`) of its files and their checksums. A server named by
+//! `HERDR_RELEASES_URL` has them as `core/latest.json` and
+//! `core/<version>/manifest.json` (tests, mirrors). curl, sha256sum/shasum (Windows: its own crypto) and tar do
 //! the work: no HTTP or crypto code in hc for something run this rarely.
 
 use crate::rpc::RpcError;
@@ -8,6 +9,12 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// This project's own version: what is released, tagged and updated to. The crate's version is the
+/// herdr-core it matches, which apps check before they use a core.
+pub const RELEASE: &str = include_str!("../../../distribution/version").trim_ascii();
+
+const HOME: &str = "https://github.com/ForYouzi/apollo-core/releases";
 
 #[derive(Deserialize)]
 pub struct Manifest {
@@ -22,15 +29,18 @@ pub struct Target {
     pub sha256: String,
 }
 
-fn base() -> String {
-    std::env::var("HERDR_RELEASES_URL")
-        .unwrap_or_else(|_| "https://releases.herdr.dev".into())
-        .trim_end_matches('/')
-        .into()
+fn list(version: Option<&str>) -> String {
+    let named = std::env::var("HERDR_RELEASES_URL").ok();
+    match (named.as_deref().map(|url| url.trim_end_matches('/')), version) {
+        (Some(base), Some(v)) => format!("{base}/core/{v}/manifest.json"),
+        (Some(base), None) => format!("{base}/core/latest.json"),
+        (None, Some(v)) => format!("{HOME}/download/v{v}/manifest.json"),
+        (None, None) => format!("{HOME}/latest/download/manifest.json"),
+    }
 }
 
 fn unavailable(why: String) -> RpcError {
-    RpcError::new("unavailable", why, "check your connection; the releases are at releases.herdr.dev")
+    RpcError::new("unavailable", why, format!("check your connection; the releases are at {HOME}"))
 }
 
 fn curl(url: &str, to: &Path) -> Result<(), RpcError> {
@@ -49,10 +59,7 @@ fn curl(url: &str, to: &Path) -> Result<(), RpcError> {
 
 /// The latest release's list, or one version's.
 pub fn manifest(version: Option<&str>, scratch: &Path) -> Result<Manifest, RpcError> {
-    let url = match version {
-        Some(v) => format!("{}/core/{v}/manifest.json", base()),
-        None => format!("{}/core/latest.json", base()),
-    };
+    let url = list(version);
     let file = scratch.join("manifest.json");
     curl(&url, &file)?;
     let bytes = std::fs::read(&file).map_err(|e| unavailable(e.to_string()))?;
@@ -96,7 +103,7 @@ pub fn download(m: &Manifest, target: &str, scratch: &Path, bundle: bool) -> Res
     if !ok || !bin.is_file() {
         return Err(RpcError::new(
             "refused",
-            format!("hc {}'s download for {target} holds no herdr-core", m.version),
+            format!("v{}'s download for {target} holds no herdr-core", m.version),
             "",
         ));
     }
@@ -109,7 +116,7 @@ pub fn download(m: &Manifest, target: &str, scratch: &Path, bundle: bool) -> Res
 /// the list: its path, still packed.
 pub fn fetch(m: &Manifest, target: &str, scratch: &Path) -> Result<PathBuf, RpcError> {
     let t = m.targets.get(target).ok_or_else(|| {
-        RpcError::new("refused", format!("hc {} has no build for {target}", m.version), "install hc there yourself")
+        RpcError::new("refused", format!("v{} has no build for {target}", m.version), "install hc there yourself")
     })?;
     let archive = if target.starts_with("windows") { "zip" } else { "tar.gz" };
     let file = scratch.join(format!("herdr-core-{target}.{archive}"));
@@ -117,7 +124,7 @@ pub fn fetch(m: &Manifest, target: &str, scratch: &Path) -> Result<PathBuf, RpcE
     if sha256(&file).as_deref() != Some(t.sha256.as_str()) {
         return Err(RpcError::new(
             "refused",
-            format!("the download of hc {} for {target} is damaged (checksum mismatch)", m.version),
+            format!("the download of v{} for {target} is damaged (checksum mismatch)", m.version),
             "try again",
         ));
     }

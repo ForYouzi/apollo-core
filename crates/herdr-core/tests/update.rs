@@ -10,21 +10,29 @@ use std::os::unix::net::UnixListener;
 #[test]
 fn an_up_to_date_binary_restarts_only_an_older_running_core() {
     let mut s = Session::new();
-    let version = env!("CARGO_PKG_VERSION");
+    let (version, release) = (env!("CARGO_PKG_VERSION"), herdr_core::releases::RELEASE);
     std::fs::create_dir_all(s.root.join("core")).unwrap();
     std::fs::write(
         s.root.join("core/latest.json"),
-        json!({"version": version, "generation": herdr_core::api::GENERATION, "targets": {}}).to_string(),
+        json!({"version": release, "generation": herdr_core::api::GENERATION, "targets": {}}).to_string(),
     )
     .unwrap();
     s.env.push(("HERDR_RELEASES_URL".into(), format!("file://{}", s.root.display())));
-    let args = ["update", "--version", version];
+    let args = ["update", "--version", release];
     assert_eq!(s.json(&args)["updated"], false);
     assert!(!s.connect_ok(), "checking an absent core must not start one");
     std::fs::create_dir_all(s.socket().parent().unwrap()).unwrap();
-    for (running, latest) in
-        [(version, false), ("999.0.0", false), ("unknown", false), ("0.0.0", false), ("0.0.0", true)]
-    {
+    // The herdr-core version decides first, then ours: one of Herdr's own has none.
+    for (running, its, latest) in [
+        (version, json!(release), false),
+        (version, json!("999.0.0"), false),
+        ("999.0.0", json!(null), false),
+        ("unknown", json!(release), false),
+        ("0.0.0", json!(null), false),
+        (version, json!("0.0.0"), false),
+        (version, json!(null), true),
+    ] {
+        let restarts = running == "0.0.0" || (running == version && (its.is_null() || its == "0.0.0"));
         let listener = UnixListener::bind(s.socket()).unwrap();
         let socket = s.socket();
         let server = std::thread::spawn(move || {
@@ -35,10 +43,10 @@ fn an_up_to_date_binary_restarts_only_an_older_running_core() {
             reader.read_line(&mut line).unwrap();
             let req: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(req["method"], "server.status");
-            writeln!(stream, "{}", json!({"id": 1, "result": {"version": running}})).unwrap();
+            writeln!(stream, "{}", json!({"id": 1, "result": {"version": running, "release": its}})).unwrap();
             line.clear();
             reader.read_line(&mut line).unwrap();
-            if running == "0.0.0" {
+            if restarts {
                 let req: Value = serde_json::from_str(&line).unwrap();
                 assert_eq!(req["method"], "server.restart");
                 writeln!(stream, "{}", json!({"id": 1, "result": {}})).unwrap();
@@ -51,9 +59,10 @@ fn an_up_to_date_binary_restarts_only_an_older_running_core() {
         let out = s.json(if latest { &["update"] } else { &args });
         server.join().unwrap();
         assert_eq!(out["updated"], false);
-        if running == "0.0.0" {
+        if restarts {
             assert_eq!(out["restarted"], true);
-            assert_eq!(s.json(&["server", "status"])["version"], version);
+            let status = s.json(&["server", "status"]);
+            assert_eq!((&status["version"], &status["release"]), (&json!(version), &json!(release)));
             s.json(&["server", "stop"]);
         } else {
             assert_ne!(out["restarted"], true);
@@ -143,10 +152,14 @@ fn update_from_a_file_swaps_hc_and_keeps_everything_running() {
     });
 
     let older = s.root.join("older");
-    std::fs::write(&older, "#!/bin/sh\necho 'hc 0.0.1'\n").unwrap();
-    std::fs::set_permissions(&older, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let (_, e) = s.err(&["--json", "update", "--from", older.to_str().unwrap()]);
-    assert_eq!(e["error"]["kind"], "refused", "never older by accident: {e}");
+    // One of Herdr's own, which knows no release, and then one of ours that matches the same herdr-core.
+    for says in ["--version) echo 'hc 0.0.1'", "--version) echo 'hc 999.0.0' ;; --release) echo 0.0.0"] {
+        std::fs::write(&older, format!("#!/bin/sh\ncase $1 in {says} ;; *) exit 2 ;; esac\n")).unwrap();
+        std::fs::set_permissions(&older, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let (_, e) = s.err(&["--json", "update", "--from", older.to_str().unwrap()]);
+        assert_eq!(e["error"]["kind"], "refused", "never older by accident: {e}");
+        assert!(e["error"]["message"].as_str().unwrap().contains("is older than"), "{e}");
+    }
     let junk = s.root.join("junk");
     std::fs::write(&junk, "not a program").unwrap();
     assert_eq!(s.err(&["--json", "update", "--from", junk.to_str().unwrap()]).1["error"]["kind"], "refused");
@@ -190,6 +203,7 @@ fn running_the_new_binary_with_from_itself_updates_installed_hc_or_refuses() {
     let custom = s.root.join("custom/herdr-core");
     std::fs::create_dir_all(custom.parent().unwrap()).unwrap();
     std::fs::copy(BIN, &custom).unwrap();
+    std::os::unix::fs::symlink("herdr-core", custom.with_file_name("hc")).unwrap();
     s.bin = custom.clone();
     s.json(&["server", "start"]);
     let pid_before = s.json(&["server", "status"])["pid"].clone();
@@ -199,6 +213,7 @@ fn running_the_new_binary_with_from_itself_updates_installed_hc_or_refuses() {
     assert_eq!(updated["path"], custom.canonicalize().unwrap().display().to_string(), "{updated}");
     assert_eq!(updated["restarted"], true, "{updated}");
     assert_ne!(updated["pid"], pid_before);
+    assert!(custom.with_file_name("apc").is_symlink(), "apc is added beside our hc in any folder");
     assert!(staged.is_file(), "source file must remain intact");
     assert_eq!(std::fs::read_to_string(&unrelated_path).unwrap(), "#!/bin/sh\necho not-hc\n");
     assert_eq!(std::fs::read_to_string(&unrelated_local).unwrap(), "#!/bin/sh\necho also-not-hc\n");

@@ -539,11 +539,11 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
     let bin = if there == here && (bundle || !current.ends_with("Herdr Core.app/Contents/MacOS/herdr-core")) {
         current
     } else {
-        let version = env!("CARGO_PKG_VERSION");
+        let version = crate::releases::RELEASE;
         let not_released = |_| {
             RpcError::new(
                 "install_failed",
-                format!("{target} is {there}, and hc {version} has no release to download"),
+                format!("{target} is {there}, and v{version} has no release to download"),
                 "install hc there yourself",
             )
         };
@@ -612,11 +612,11 @@ fn install_payload(bin: &Path, scratch: &Path) -> Result<(Vec<u8>, bool), RpcErr
 /// swaps an hc already there the planned way, so its terminals keep running.
 fn install_windows(paths: &crate::paths::Paths, target: &str, session: Option<&str>) -> Result<String, RpcError> {
     let scratch = crate::releases::Scratch::new()?;
-    let version = env!("CARGO_PKG_VERSION");
+    let version = crate::releases::RELEASE;
     let m = crate::releases::manifest(Some(version), &scratch.0).map_err(|_| {
         RpcError::new(
             "install_failed",
-            format!("{target} runs Windows, and hc {version} has no release to download"),
+            format!("{target} runs Windows, and v{version} has no release to download"),
             "install hc there yourself",
         )
     })?;

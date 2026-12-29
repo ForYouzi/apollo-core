@@ -5,19 +5,24 @@ use std::process::Command;
 
 type Reference = BTreeMap<String, String>;
 
+/// The built program under the name people type, which is the one its help uses.
+fn apc() -> std::path::PathBuf {
+    static APC: std::sync::LazyLock<std::path::PathBuf> = std::sync::LazyLock::new(|| {
+        let built = Path::new(env!("CARGO_BIN_EXE_herdr-core"));
+        let dir = built.with_file_name(format!("apc-docs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let apc = dir.join(format!("apc{}", std::env::consts::EXE_SUFFIX));
+        std::fs::hard_link(built, &apc).or_else(|_| std::fs::copy(built, &apc).map(drop)).unwrap();
+        apc
+    });
+    APC.clone()
+}
+
 fn read_help(words: &[&str]) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_herdr-core"))
-        .args(words)
-        .env("NO_COLOR", "1")
-        .env("COLUMNS", "100")
-        .output()
-        .unwrap();
+    let output = Command::new(apc()).args(words).env("NO_COLOR", "1").env("COLUMNS", "100").output().unwrap();
     assert!(output.status.success(), "help {words:?}: {}", String::from_utf8_lossy(&output.stderr));
-    String::from_utf8(output.stdout)
-        .unwrap()
-        .replace("\r\n", "\n")
-        .replace("Usage: herdr-core.exe", "Usage: hc")
-        .replace("Usage: herdr-core", "Usage: hc")
+    String::from_utf8(output.stdout).unwrap().replace("\r\n", "\n").replace("Usage: apc.exe", "Usage: apc")
 }
 
 fn reference() -> Reference {
@@ -54,14 +59,17 @@ fn flag_value(help: &str, name: &str) -> Option<bool> {
     })
 }
 
-fn render(reference: &Reference) -> String {
-    let mut doc = String::from(
-        "# Commands\n\nGenerated from the built binary's help. Do not edit by hand.\n\
-         Run `just docs` to refresh it and `just docs-check` to check it.\n\n\
-         [Start here](../README.md) for a short tour.\n",
-    );
+const ENGLISH: &str = "# Commands\n\n[简体中文](Commands-zh-CN)\n\n\
+    Generated from the program's own help by `just docs`. Do not edit it by hand. `hc` is the same command.\n\
+    [Usage](Usage) is a short tour.\n";
+const CHINESE: &str = "# 命令\n\n[English](Commands)\n\n\
+    由 `just docs` 根据程序自带的帮助生成，请勿手动编辑。`hc` 是同一个命令。帮助文本只有英文。\n\
+    [用法](Usage-zh-CN) 是简短的入门介绍。\n";
+
+fn render(reference: &Reference, intro: &str) -> String {
+    let mut doc = String::from(intro);
     for (path, help) in reference {
-        let title = format!("hc {path}").trim().to_owned();
+        let title = format!("apc {path}").trim().to_owned();
         let help = if path.is_empty() { read_help(&["--help"]) } else { help.clone() };
         doc.push_str(&format!("\n## {title}\n\n```text\n{help}```\n"));
     }
@@ -74,7 +82,7 @@ fn check_span(span: &str, reference: &Reference) -> Result<(), String> {
         span.split(['\'', '"']).enumerate().map(|(i, s)| if i % 2 == 0 { s } else { "_" }).collect::<Vec<_>>().join("");
     let tokens: Vec<_> = unquoted.split_whitespace().collect();
     let start = tokens.iter().enumerate().position(|(i, w)| {
-        *w == "hc" && (tokens[..i].iter().all(|w| w.contains('=')) || i > 0 && tokens[i - 1] == "|")
+        ["apc", "hc"].contains(w) && (tokens[..i].iter().all(|w| w.contains('=')) || i > 0 && tokens[i - 1] == "|")
     });
     if start.is_none() && !tokens.first().is_some_and(|w| w.starts_with("--") && *w != "---") {
         return Ok(());
@@ -93,7 +101,7 @@ fn check_span(span: &str, reference: &Reference) -> Result<(), String> {
             } else {
                 reference.values().find_map(|help| flag_value(help, flag))
             }
-            .or_else(|| ["--skill", "--licenses"].contains(&flag).then_some(false));
+            .or_else(|| ["--skill", "--licenses", "--release"].contains(&flag).then_some(false));
             let Some(takes_value) = known else {
                 return Err(format!("unknown flag {flag} for hc {path}"));
             };
@@ -134,24 +142,19 @@ fn check_markdown(path: &str, text: &str, reference: &Reference) -> Vec<String> 
 fn help_reference_and_examples_are_current() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let reference = reference();
-    let rendered = render(&reference);
-    let generated = root.join("docs/commands.md");
-    if std::env::var_os("HC_UPDATE_DOCS").is_some() {
-        std::fs::create_dir_all(generated.parent().unwrap()).unwrap();
-        std::fs::write(&generated, &rendered).unwrap();
+    for (page, intro) in [("wiki/Commands.md", ENGLISH), ("wiki/Commands-zh-CN.md", CHINESE)] {
+        let (generated, rendered) = (root.join(page), render(&reference, intro));
+        if std::env::var_os("HC_UPDATE_DOCS").is_some() {
+            std::fs::write(&generated, &rendered).unwrap();
+        }
+        let have = std::fs::read_to_string(generated).unwrap_or_default().replace("\r\n", "\n");
+        assert_eq!(have, rendered, "{page} is stale; run just docs");
     }
-    assert_eq!(
-        std::fs::read_to_string(generated).unwrap_or_default().replace("\r\n", "\n"),
-        rendered,
-        "docs/commands.md is stale; run just docs"
-    );
     let mut paths = vec![root.join("README.md")];
-    paths.extend(
-        std::fs::read_dir(root.join("docs"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|p| p.extension().is_some_and(|ext| ext == "md") && p.file_name().unwrap() != "commands.md"),
-    );
+    paths.extend(std::fs::read_dir(root.join("wiki")).unwrap().map(|entry| entry.unwrap().path()).filter(|p| {
+        let name = p.file_name().unwrap().to_str().unwrap();
+        name.ends_with(".md") && !name.starts_with("Commands")
+    }));
     paths.sort();
     let errors: Vec<_> = paths
         .into_iter()

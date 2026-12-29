@@ -1,16 +1,16 @@
 #!/bin/sh
-# Installs herdr-core (hc), or updates it:
+# Installs apollo-core (apc), or updates it:
 #
-#   curl -fsSL https://releases.herdr.dev/core/install.sh | sh
+#   curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh
 #
-# Into ~/.local/bin/herdr-core, with `hc` beside it only if no `hc` exists
-# (some window managers ship one). An hc that is already there is swapped
+# Into ~/.local/bin/herdr-core, with `apc` and `hc` beside it, each only if no
+# program of that name exists (some window managers ship an hc). An hc that is already there is swapped
 # the planned way (hc update --from): running terminals keep running. One
-# from a package manager is left to it. HC_VERSION=0.2.0 picks a version;
-# HERDR_RELEASES_URL points elsewhere (tests).
+# from a package manager is left to it. HC_VERSION=0.0.1 picks a version;
+# HERDR_RELEASES_URL points at another server (tests, mirrors).
 set -eu
 
-releases=${HERDR_RELEASES_URL:-https://releases.herdr.dev}
+releases=https://github.com/ForYouzi/apollo-core/releases
 bin=${HC_INSTALL_DIR:-$HOME/.local/bin}
 
 say() { printf '%s\n' "$*"; }
@@ -39,8 +39,14 @@ sha256() {
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp" "$bin/herdr-core.staged"' EXIT
 
-manifest="$releases/core/latest.json"
-[ -n "${HC_VERSION:-}" ] && manifest="$releases/core/$HC_VERSION/manifest.json"
+if [ -n "${HERDR_RELEASES_URL:-}" ]; then
+  manifest="${HERDR_RELEASES_URL%/}/core/latest.json"
+  [ -z "${HC_VERSION:-}" ] || manifest="${HERDR_RELEASES_URL%/}/core/$HC_VERSION/manifest.json"
+elif [ -n "${HC_VERSION:-}" ]; then
+  manifest="$releases/download/v$HC_VERSION/manifest.json"
+else
+  manifest="$releases/latest/download/manifest.json"
+fi
 curl -fsSL "$manifest" -o "$tmp/manifest.json" || fail "cannot reach $manifest"
 # Read without jq: the manifest is flat enough for sed once spaces are gone.
 flat=$(tr -d '\n ' < "$tmp/manifest.json")
@@ -50,18 +56,7 @@ want=$(printf '%s' "$entry" | sed -n 's/.*"sha256":"\([^"]*\)".*/\1/p')
 version=$(printf '%s' "$flat" | sed -n 's/^{"version":"\([^"]*\)".*/\1/p')
 [ -n "$url" ] && [ -n "$want" ] || fail "no build for $target in $manifest"
 
-# Tells the release server's download counter a new install from an update;
-# the file is the same either way. Only plain URLs on the release server in
-# use are marked: one with a query or fragment (a mirror's signed URL) is
-# fetched exactly as the manifest gives it.
-src=install
-if [ -x "$bin/herdr-core" ]; then src=update; fi
-case $url in
-  *[?#]*) download=$url ;;
-  "$releases"/*) download="$url?src=$src" ;;
-  *) download=$url ;;
-esac
-curl -fsSL "$download" -o "$tmp/hc.tar.gz" || fail "download failed: $url"
+curl -fsSL "$url" -o "$tmp/hc.tar.gz" || fail "download failed: $url"
 [ "$(sha256 "$tmp/hc.tar.gz")" = "$want" ] || fail "the download is damaged (checksum mismatch); try again"
 tar -xzf "$tmp/hc.tar.gz" -C "$tmp"
 core=$tmp/herdr-core
@@ -88,33 +83,32 @@ if [ "$bundle" = 1 ] && [ -x "$tmp/Herdr Core.app/Contents/MacOS/herdr-core" ]; 
   [ ! -x "$bin/herdr-core" ] || action=updated
   bundled="$tmp/Herdr Core.app/Contents/MacOS/herdr-core"
   if [ "$action" = updated ]; then
-    installed=$("$bin/herdr-core" --version)
-    candidate=$("$bundled" --version)
+    # Two of ours compare by release; one of Herdr's own by the herdr-core they match.
+    if installed=$("$bin/herdr-core" --release 2>/dev/null); then candidate=$("$bundled" --release)
+    else installed=$("$bin/herdr-core" --version) candidate=$("$bundled" --version); fi
     awk -v old="$installed" -v new="$candidate" 'BEGIN {
       sub(/^hc /, "", old); sub(/^hc /, "", new)
       split(old, a, /[.-]/); split(new, b, /[.-]/)
       for (i=1; i<=3; i++) { if (a[i]+0 > b[i]+0) exit 1; if (a[i]+0 < b[i]+0) exit 0 }
     }' || fail "$candidate is older than $installed; use hc update --from with --force to downgrade"
   fi
-  case "$releases" in
-    https://releases.herdr.dev | https://releases.herdr.dev/)
-      /usr/bin/codesign --verify --strict -R '=identifier "dev.herdr.core" and anchor apple generic and certificate leaf[subject.OU] = "2W9652Q7QR"' "$tmp/Herdr Core.app" || fail "not a signed Herdr release" ;;
-  esac
+  # Signed ad hoc: the checksum above says the download is whole.
+  /usr/bin/codesign --verify --strict -R '=identifier "dev.herdr.core"' "$tmp/Herdr Core.app" || fail "the download's signature is damaged"
   "$bundled" --hc-install-bundle "$bundled" "$bin/herdr-core" || fail "installing Herdr Core.app failed"
   # A fresh install must not start a core (especially not a system/root core).
   if [ "$action" = updated ]; then
     "$bin/herdr-core" server restart >/dev/null || fail "restarting the core failed"
   fi
-  say "hc $version $action as Herdr Core.app. Recreate pre-update terminals if macOS privacy access is broken; running terminals were kept."
+  say "apc $version $action as Herdr Core.app. Recreate pre-update terminals if macOS privacy access is broken; running terminals were kept."
 elif [ -x "$bin/herdr-core" ]; then
   # Swapped the planned way, so its terminals keep running.
   "$bin/herdr-core" update --from "$core" >/dev/null || fail "updating $bin/herdr-core failed (see above)"
-  say "hc updated to $version."
+  say "apc updated to $version."
 else
   cp "$core" "$bin/herdr-core.new"
   chmod 755 "$bin/herdr-core.new"
   mv -f "$bin/herdr-core.new" "$bin/herdr-core"
-  say "hc $version installed into $bin/herdr-core."
+  say "apc $version installed into $bin/herdr-core."
 fi
 if ! command -v hc >/dev/null 2>&1 && [ ! -e "$bin/hc" ]; then
   ln -s herdr-core "$bin/hc"
@@ -126,6 +120,6 @@ fi
 
 case ":$PATH:" in
   *":$bin:"*) ;;
-  *) say "Add $bin to your PATH to use hc." ;;
+  *) say "Add $bin to your PATH to use apc." ;;
 esac
 say "Agents: hc --skill. People: apc --help (hc is the same command)."

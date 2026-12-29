@@ -14,7 +14,10 @@ fn the_command_speaks_of_itself_by_the_name_it_was_run_as() {
     std::os::unix::fs::symlink(&s.bin, &apc).unwrap();
     s.bin = apc;
     let [version, help, skill] = ["--version", "--help", "--skill"].map(|arg| say(&s, arg));
-    assert_eq!(version.trim(), format!("apc {}", env!("CARGO_PKG_VERSION")));
+    assert_eq!(
+        version.trim(),
+        format!("apc {} (herdr-core {})", herdr_core::releases::RELEASE, env!("CARGO_PKG_VERSION"))
+    );
     assert_eq!(hc[0].trim(), format!("hc {}", env!("CARGO_PKG_VERSION")), "apps read this one");
     assert!(help.contains("Usage: apc <command>") && help.contains("  apc attach t3"), "{help}");
     assert!(hc[1].contains("Usage: hc <command>"));
@@ -31,6 +34,7 @@ fn the_command_speaks_of_itself_by_the_name_it_was_run_as() {
     for text in [&hc[1], &hc[2]] {
         assert!(text.contains("apc"), "either name leads to the other: {text}");
     }
+    assert_eq!(s.err(&["--json", "nope"]).1["error"]["hint"], "see `apc --help`");
     let usage = String::from_utf8(s.hc(&["run", "--help"]).stdout).unwrap();
     assert!(usage.contains("Usage: apc run") && !usage.contains("`hc "), "{usage}");
 }

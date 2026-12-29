@@ -1,0 +1,148 @@
+# Usage
+
+[简体中文](Usage-zh-CN)
+
+## Run it and come back
+
+```sh
+apc run cargo test                  # wait for it, then print the end of its output
+apc run --bg --name web bun dev     # start it and return
+apc ls                             # see live terminals
+apc attach web                     # take over; Ctrl+\ detaches
+apc read web --lines 100            # read without attaching
+```
+
+Closing your viewer does not end the program.
+A waiting run checks in after 180 seconds by default, leaving the program running.
+It prints the terminal's address so you can read it or wait again.
+
+For a terminal you want to keep even if its program is lost, use `apc run --keep`.
+Recovery uses the resume command the program gave, if it gave one, and else starts a fresh shell. It never reruns the task.
+A normal exit or an explicit kill still ends it.
+
+To show a lost kept program's last saved screen above the new shell, set
+`restore_screen = true` in the config.toml described below. It defaults
+to false. Changes apply at the next recovery. A divider marks where the old
+program ended; on Windows its screen is in history. `apc read` includes that
+old output, so scripts reading it can match text from the lost program. Each saved screen
+is consumed or discarded once, even with the setting off. A power cut that
+saves nothing starts blank.
+
+## Default shell
+
+With no program, `apc run --bg` starts the machine's shell: `$SHELL` (or
+`/bin/sh`) on Unix, PowerShell 7 on Windows if available, else Windows PowerShell.
+Override it in `~/.config/herdr-core/config.toml` (Windows:
+`%APPDATA%\herdr-core\config.toml`). On both, `XDG_CONFIG_HOME` replaces the first folder when it is set:
+
+```toml
+shell = ["nu"]
+# Windows Git Bash (literal strings keep backslashes):
+# shell = ['C:\Program Files\Git\bin\bash.exe', '--login', '-i']
+```
+
+The list is an executable followed by separate arguments, without extra path
+quoting. It must contain a nonempty executable. Changes apply to the next new
+shell or `keep` recovery, including recovery after a restart; no restart is
+needed. Running terminals, explicit programs, and quoted command lines keep
+their behavior. A bad setting reports a config error; a shell that cannot start
+reports `spawn_failed`. Recovery stays pending and retries, with errors in
+`core.log` (config) or `holder.log` (spawn); it never silently falls back to another shell.
+
+## Draft wait
+
+Sends and parent notes wait for you to send or clear an unfinished draft,
+up to 60 seconds after your last key. In the same config.toml:
+
+```toml
+notes_quiet = 3 # seconds of quiet before a parent note
+draft_wait = 60 # seconds a draft holds sends and notes; 0 keeps only the quiet pause
+```
+
+Both settings apply to the next delivery without restarting the core. Values must
+be finite seconds that fit in a duration (a negative value means 0). If the config is invalid,
+delivery uses defaults and logs the config error once in `core.log`.
+Reverse sends allow at least the default 60-second draft hold.
+A parent configured above 60 seconds can still outwait a child configured below
+that parent's limit and cause its reverse send to time out.
+
+## Agents run agents
+
+Give an agent `apc --skill`. It prints the agent docs in one read, including how to delegate, wait, report back, and clean up.
+
+[Templates](Templates) give an agent a command and a role.
+After saving the reviewer example from that page:
+
+```sh
+apc templates
+apc run --bg --name review reviewer "Review src/x.rs. Read-only."
+apc send review "Focus on the error path."
+apc read review --lines 100
+```
+
+Agents started inside an apc terminal become its children.
+They can report back with `apc send` and wait for their children with `apc wait --children all`.
+The parent gets notes when a child needs attention or ends.
+Children end with their parent unless started with `--outlive-parent`.
+On Unix, ending a terminal hangs up its program and foreground job, rather than
+hunting down detached programs. Programs deliberately detached with `nohup` or
+`setsid` can keep running, including background servers (their ports stay busy).
+An unexpected holder loss still uses inherited cleanup tokens to end abandoned
+programs, including detached ones. Windows keeps its job-object cleanup.
+Terminals kept alive through an update retain their old holder's behavior until
+recreated.
+
+## Names
+
+`--name` gives a terminal an address: `apc run --bg --name review ...`, then `apc send review ...`. It is 1 to 32 of `a-z 0-9 - _ .`, starts with a letter or digit, does not look like an address (`t7`), is unique among live terminals, and never changes.
+
+What a person calls an agent is something else, and an app keeps it as two labels on the terminal:
+
+| Label | Meaning |
+| --- | --- |
+| `herdr.name` | The name exactly as typed, in any language |
+| `herdr.name-kind` | The kind of agent it was given to, such as `claude` |
+
+Core keeps labels with the terminal. They are still there after a restart, an update, a reboot, or the recovery of a kept terminal, and every client can read them:
+
+```sh
+apc label t7 "herdr.name=Fix Login" herdr.name-kind=claude
+apc get t7
+```
+
+Show the name only while that kind of agent runs there. Write both labels in one call, and both empty to remove the name.
+
+## The terminal type programs see
+
+A program reads `TERM`, `COLORTERM`, `TERM_PROGRAM` and `TERM_PROGRAM_VERSION` to learn what its terminal can do, and may ask the terminal itself (XTVERSION). Core's answer is always the same as the variables.
+
+- An app that starts a program can choose them. They stay after a recovery.
+- What that program starts with `apc run` gets the same ones, also with `--on`. So a helper behaves like the agent that started it.
+- A value the new program is given wins. A program name and its version go together: if one is given, the other is not taken from the starter.
+- Otherwise programs see `xterm-256color`, `truecolor` and `ghostty`, with the version of Ghostty that core is built with. The variables of the shell that calls `apc` are not passed on.
+
+## On another machine
+
+```sh
+apc machine add my-ssh-host --name box
+apc run --on box --cwd /srv/app cargo test
+apc attach box/t3
+```
+
+Use the address returned by your run, not the example's `box/t3`.
+Programs and files stay on that machine. Your local core brings its terminals into the same list.
+[Machines](Machines) covers SSH, custom connections, remote files, and reconnecting.
+
+## Status comes from the program
+
+An agent can say it is working, done, blocked, or in error through OSC 7501, the Program Status Protocol.
+Core stores what it reports. It does not guess from screen text or recognize agent brands.
+A program that does not report status has none.
+
+Use `apc get review` for a snapshot or `apc events` to follow changes.
+
+## Build your own client
+
+`apc schema` prints the request/response API as OpenRPC with JSON Schema.
+[The API docs](API) cover connecting, terminal streams, events, and status.
+Use `apc connect` to carry the protocol over stdin and stdout, including through SSH.

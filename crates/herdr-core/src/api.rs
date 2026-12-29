@@ -258,6 +258,7 @@ async fn hello(core: Ctx<'_>, p: HelloParams) -> Result<HelloResult, RpcError> {
         stream_session: None,
         generation: GENERATION,
         version: version(),
+        release: crate::releases::RELEASE.into(),
         core: core.info.clone(),
         framed: p.framed,
         methods: METHOD_NAMES.iter().map(|m| m.to_string()).collect(),
@@ -290,6 +291,7 @@ async fn server_status(core: Ctx<'_>, _: Empty) -> Result<StatusResult, RpcError
     Ok(StatusResult {
         core: core.info.clone(),
         version: version(),
+        release: crate::releases::RELEASE.into(),
         pid: std::process::id(),
         uptime_ms: core.started.elapsed().as_millis() as u64,
         holder: holders.iter().find(|h| h.current).cloned(),

@@ -191,7 +191,10 @@ pub struct HelloResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stream_session: Option<String>,
     pub generation: u32,
+    /// The herdr-core version this core matches: what an app checks.
     pub version: String,
+    /// apollo-core's own version. A core of Herdr's has none.
+    pub release: String,
     pub core: CoreInfo,
     pub framed: bool,
     pub methods: Vec<String>,
@@ -219,7 +222,10 @@ pub struct HolderInfo {
 #[derive(Serialize, JsonSchema)]
 pub struct StatusResult {
     pub core: CoreInfo,
+    /// The herdr-core version this core matches: what an app checks.
     pub version: String,
+    /// apollo-core's own version. A core of Herdr's has none.
+    pub release: String,
     pub pid: u32,
     pub uptime_ms: u64,
     /// The holder new terminals go to.
