@@ -3,21 +3,18 @@
 //! the screen answered itself: a viewer seeing them would answer a second time.
 //! Images (APC: kitty graphics) are the other way round while a viewer shows
 //! them: the screen takes them (they move the cursor) but the viewer answers.
-//! The screen's own answer is kept, and given when no viewer can answer or none
-//! does: the program gets one, whatever happens to the viewers. Programs read
-//! replies in order (DA1 or DSR's `0n` after kitty's query is how they learn
-//! images don't work), so the screen's DA1 and `0n` after an image wait for it.
+//! The program gets one answer to each, in order (`relay/owed.rs`).
 //! An image given as a file or shared memory is on the program's machine, which
 //! may not be the viewer's: it is left out, and the screen says it can't take it.
 
 use ghostty_vt::Terminal as Screen;
-use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 mod graphics;
+mod owed;
 pub(crate) use graphics::Answers;
+pub(crate) use owed::waiting_reply_len;
 
 /// How long DA1 and `0n` wait behind an image for a viewer's answer.
 pub fn image_answer_wait() -> Duration {
@@ -54,26 +51,10 @@ pub struct Relay {
     pub win32_input: bool,
     /// Mode 2048 was enabled with no viewer to report the grid.
     pub(crate) geometry_owed: bool,
-    /// What the program is still to get, in this order. It begins with an answer.
-    owed: VecDeque<Owed>,
-    /// Images a viewer answers since the screen's replies were taken: how many
-    /// reply bytes came before, and the screen's own answer.
-    began: Vec<(usize, Arc<graphics::Query>, Vec<u8>)>,
-    /// Counts waits, so a deadline only ends the wait it was set for.
-    wait: u64,
-    wait_started: bool,
-    /// The last image that wait is for; later ones get a wait of their own.
-    wait_for: u64,
+    owed: owed::Owed,
     graphics: graphics::Parser,
     query: u64,
     asked: Vec<Asked>,
-}
-
-enum Owed {
-    /// Of a viewer, or else `ours`.
-    Answer { query: Arc<graphics::Query>, ours: Vec<u8>, given: bool },
-    /// The screen's DA1 or `0n` behind it.
-    Reply(Vec<u8>),
 }
 
 /// An image command that viewers may answer.
@@ -111,119 +92,9 @@ impl Relay {
         without_resize_reports(&screen.take_responses())
     }
 
-    /// Only DA1 and `0n` after an image wait until a viewer answers or the wait ends.
-    /// `attached`: a viewer could tell the program its grid. Returns the wait that
-    /// began, which the caller ends with `expire` after `image_answer_wait()`.
-    pub fn take_replies(
-        &mut self,
-        screen: &mut Screen,
-        attached: bool,
-        report_geometry: bool,
-    ) -> (Vec<u8>, Option<u64>) {
-        let replies = screen.take_responses();
-        if self.geometry_owed
-            && (!screen.dec_mode(2048) || (report_geometry && without_resize_reports(&replies).len() != replies.len()))
-        {
-            self.geometry_owed = false;
-        }
-        let filter = |bytes: &[u8]| if report_geometry { bytes.to_vec() } else { without_resize_reports(bytes) };
-        self.geometry_owed |= !attached && filter(&replies).len() != replies.len() && screen.dec_mode(2048);
-        // An APC cut by this read has all replies before it taken.
-        self.apc = self.apc.map(|_| 0);
-        let (mut now, mut from) = (Vec::new(), 0);
-        for (at, query, ours) in std::mem::take(&mut self.began) {
-            self.queue(&filter(&replies[from..at]), &mut now);
-            from = at;
-            let first = self.owed.is_empty();
-            self.owed.push_back(Owed::Answer { query, ours, given: false });
-            if first {
-                self.begin_wait();
-            }
-        }
-        self.queue(&filter(&replies[from..]), &mut now);
-        (now, self.take_wait())
-    }
-
-    fn begin_wait(&mut self) {
-        self.wait += 1;
-        self.wait_started = true;
-        self.wait_for = self.query;
-    }
-
-    /// A wait that began since the last call.
-    pub(crate) fn take_wait(&mut self) -> Option<u64> {
-        std::mem::take(&mut self.wait_started).then_some(self.wait)
-    }
-
-    /// Replies that must not overtake an answer wait behind it; the rest goes `now`.
-    fn queue(&mut self, replies: &[u8], now: &mut Vec<u8>) {
-        let mut i = 0;
-        while i < replies.len() {
-            if let Some(n) = waiting_reply_len(&replies[i..]).filter(|_| !self.owed.is_empty()) {
-                self.owed.push_back(Owed::Reply(replies[i..i + n].to_vec()));
-                i += n;
-            } else {
-                now.push(replies[i]);
-                i += 1;
-            }
-        }
-    }
-
     /// The image commands fed since the last call.
     pub(crate) fn take_asked(&mut self) -> Vec<Asked> {
         std::mem::take(&mut self.asked)
-    }
-
-    /// Only complete, correlated answers count. Returns the replies behind them.
-    pub(crate) fn answered(&mut self, queries: &[(usize, u64)]) -> Vec<u8> {
-        for owed in &mut self.owed {
-            if let Owed::Answer { query, given, .. } = owed {
-                *given |= queries.iter().any(|(_, number)| *number == query.number);
-            }
-        }
-        self.release()
-    }
-
-    /// Gives the screen's answer to each image that no viewer is `expected` to answer any more.
-    pub(crate) fn give_up(&mut self, expected: impl Fn(u64) -> bool) -> Vec<u8> {
-        for owed in &mut self.owed {
-            if let Owed::Answer { query, ours, given: false } = owed
-                && !expected(query.number)
-                && !query.replied.swap(true, Ordering::Relaxed)
-            // or `answered` is about to be told
-            {
-                *owed = Owed::Reply(std::mem::take(ours));
-            }
-        }
-        self.release()
-    }
-
-    fn release(&mut self) -> Vec<u8> {
-        let mut now = Vec::new();
-        while let Some(owed) = self.owed.pop_front_if(|owed| !matches!(owed, Owed::Answer { given: false, .. })) {
-            if let Owed::Reply(reply) = owed {
-                now.extend(reply);
-            }
-        }
-        now
-    }
-
-    /// Ends `wait` if it is still going: no viewer answered in time. Images that
-    /// came later get another wait.
-    pub fn expire(&mut self, wait: u64) -> Vec<u8> {
-        if self.wait != wait {
-            return Vec::new();
-        }
-        let last = self.wait_for;
-        let now = self.give_up(|number| number > last);
-        if !self.owed.is_empty() {
-            self.begin_wait();
-        }
-        now
-    }
-
-    pub(crate) fn end_wait(&mut self) -> Vec<u8> {
-        self.give_up(|_| false)
     }
 
     /// Feeds program output; returns what viewers should get. Replies the
@@ -340,14 +211,18 @@ impl Relay {
         // Without one, a viewer may still have an error to tell.
         let silent = command.filter(|command| ours.is_empty() && graphics::only_errors(command));
         let Some(key) = graphics::key(silent.unwrap_or(&ours)) else { return };
-        let optional = silent.is_some() || command.is_some_and(graphics::is_feature_probe);
+        let probe = command.is_some_and(graphics::is_feature_probe);
+        let optional = silent.is_some() || probe;
         self.query += 1;
         let query = graphics::Query::new(self.query, !self.viewer_answers);
         if self.viewer_answers {
             screen.drop_responses_after(keep);
-            if !optional {
-                self.began.push((keep, query.clone(), ours));
-            }
+            let due = match silent {
+                Some(_) => owed::Due::Error,
+                None if probe => owed::Due::Probe,
+                None => owed::Due::Answer(ours),
+            };
+            self.owed.began(keep, query.clone(), due);
         }
         self.asked.push(Asked { at, key, query, optional });
     }
@@ -471,17 +346,6 @@ fn cancels(byte: u8) -> bool {
     matches!(byte, 0x18 | 0x1a)
 }
 
-/// Replies that must not overtake a viewer's answer to an earlier image.
-pub(crate) fn waiting_reply_len(bytes: &[u8]) -> Option<usize> {
-    let image = || bytes.strip_prefix(b"\x1b_G")?.windows(2).position(|w| w == b"\x1b\\").map(|at| at + 5);
-    end_marker_len(bytes).or_else(image)
-}
-
-/// The replies programs read up to after a query: DA1, or DSR's `0n`.
-fn end_marker_len(bytes: &[u8]) -> Option<usize> {
-    if bytes.starts_with(b"\x1b[0n") { Some(4) } else { da1_len(bytes) }
-}
-
 pub(crate) fn da1_len(bytes: &[u8]) -> Option<usize> {
     let rest = bytes.strip_prefix(b"\x1b[?")?;
     let n = rest.iter().take_while(|b| b.is_ascii_digit() || **b == b';').count();
@@ -533,6 +397,14 @@ fn win32_input(seq: &[u8]) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Relay {
+        /// Answers of which the text went another way.
+        fn answered(&mut self, queries: &[(usize, u64)]) -> Vec<u8> {
+            queries.iter().for_each(|(_, number)| self.answer(*number, Vec::new()));
+            self.release()
+        }
+    }
 
     /// What a core does after `feed`: these viewers were sent what it returned.
     fn ask<'a>(relay: &mut Relay, viewers: impl IntoIterator<Item = &'a mut Answers>) {
@@ -656,7 +528,7 @@ mod tests {
         relay.feed(&mut screen, b"\x1b_Gi=9,s=1,v=1,a=q,f=24;AAAA\x1b\\");
         assert_eq!(relay.take_replies(&mut screen, true, false), (Vec::new(), None));
         assert_eq!(relay.expire(first.unwrap()), b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c");
-        assert_eq!(relay.expire(relay.wait), b"\x1b_Gi=9;OK\x1b\\");
+        assert_eq!(relay.expire(relay.owed.wait), b"\x1b_Gi=9;OK\x1b\\");
     }
 
     #[test]

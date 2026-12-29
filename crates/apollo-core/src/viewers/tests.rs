@@ -101,6 +101,10 @@ impl Rig {
     }
 
     fn attach(&self, graphics: bool, snapshot: bool) -> Screen {
+        self.attach_as(graphics, snapshot, false)
+    }
+
+    fn attach_as(&self, graphics: bool, snapshot: bool, resumed: bool) -> Screen {
         let conn = Arc::new(Conn::default());
         let display = Display { graphics: graphics.then_some(true), ..Default::default() };
         let request = AttachRequest {
@@ -111,7 +115,7 @@ impl Rig {
             history: 0,
             size: (80, 24),
             display,
-            resumed: false,
+            resumed,
         };
         let channel = self.core.attach(&conn, self.id, request).unwrap();
         conn.with(|out| out.resume(channel));
@@ -127,6 +131,10 @@ impl Rig {
 
     fn answers(&self, from: &Screen, bytes: &str) {
         self.core.viewer_input(&from.conn, from.channel, bytes.as_bytes(), true);
+    }
+
+    fn types(&self, from: &Screen, bytes: &str) {
+        self.core.viewer_input(&from.conn, from.channel, bytes.as_bytes(), false);
     }
 
     /// What the program was given since the last look.
@@ -292,6 +300,184 @@ async fn core_answers_for_a_viewer_that_leaves_or_stays_silent() {
     rig.core.detach(&silent.conn, None);
     assert_eq!(rig.input(), format!("{OK}{DA1}"));
     timer.abort();
+}
+
+const PROBE: &str = "\x1b_Ga=q,i=31,e=T,U=1\x1b\\";
+const NO: &str = "\x1b_Gi=31;EINVAL:no\x1b\\";
+
+/// Lets a timer that is due run.
+async fn pass(time: std::time::Duration) {
+    tokio::task::yield_now().await;
+    tokio::time::advance(time + std::time::Duration::from_millis(1)).await;
+    tokio::task::yield_now().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_feature_probe_is_answered_in_its_place_or_not_at_all() {
+    let rig = Rig::new();
+    let timer = tokio::spawn(rig.core.clone().expire_image_answers());
+    rig.prints(format!("{PROBE}\x1b[c"));
+    assert!(rig.input().ends_with(&format!("dimensions required\x1b\\{DA1}")), "nobody else is there to ask");
+    let viewer = rig.attach(true, false);
+    rig.input();
+    rig.prints(format!("{PROBE}\x1b[c"));
+    assert_eq!(rig.input(), "", "DA1 waits");
+    rig.answers(&viewer, NO);
+    assert_eq!(rig.input(), format!("{NO}{DA1}"));
+    // Silence is an answer too: what comes later is too late.
+    rig.prints(format!("{PROBE}\x1b[c"));
+    pass(image_answer_wait()).await;
+    assert_eq!(rig.input(), DA1);
+    rig.answers(&viewer, NO);
+    assert_eq!(rig.input(), "", "it would come behind DA1");
+    rig.prints(PROBE);
+    rig.answers(&viewer, NO);
+    assert_eq!(rig.input(), NO);
+    rig.prints(PROBE);
+    pass(image_answer_wait()).await;
+    rig.answers(&viewer, NO);
+    assert_eq!(rig.input(), "", "too late, with nothing behind it as well");
+    // An ordinary query with the same id: two answers are for both, one is for the query.
+    rig.prints(format!("{PROBE}{QUERY}\x1b[c"));
+    rig.answers(&viewer, &format!("{NO}{OK}"));
+    assert_eq!(rig.input(), format!("{NO}{OK}{DA1}"));
+    rig.prints(format!("{PROBE}{QUERY}\x1b[c"));
+    rig.answers(&viewer, OK);
+    assert_eq!(rig.input(), format!("{OK}{DA1}"));
+    // An error that an upload with q=1 has to tell doesn't hold anything up.
+    let upload = "\x1b_Ga=T,i=31,q=1,f=24,s=1,v=1;AAAA\x1b\\";
+    rig.prints(format!("{upload}\x1b[c"));
+    assert_eq!(rig.input(), DA1);
+    rig.answers(&viewer, NO);
+    assert_eq!(rig.input(), "", "too late");
+    rig.prints(upload);
+    rig.answers(&viewer, NO);
+    assert_eq!(rig.input(), NO);
+    timer.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_is_for_the_oldest_query_that_has_none() {
+    let rig = Rig::new();
+    let viewer = rig.attach(true, false);
+    let timer = tokio::spawn(rig.core.clone().expire_image_answers());
+    rig.input();
+    let mine = "\x1b_Gi=31;EPERM:mine\x1b\\";
+    for answers in [mine.to_string(), format!("{NO}{mine}")] {
+        rig.prints(format!("{QUERY}\x1b[c"));
+        pass(image_answer_wait()).await;
+        assert_eq!(rig.input(), format!("{OK}{DA1}"), "core's");
+        rig.prints(format!("{QUERY}\x1b[c"));
+        // One answer is for the query that is open. Of two, the first is the late one.
+        rig.answers(&viewer, &answers);
+        assert_eq!(rig.input(), format!("{mine}{DA1}"));
+        rig.answers(&viewer, mine);
+        assert_eq!(rig.input(), if answers == mine { "" } else { mine }, "nothing is expected of it any more");
+    }
+    rig.prints(format!("{QUERY}{QUERY}\x1b[c"));
+    rig.answers(&viewer, NO);
+    assert_eq!(rig.input(), NO);
+    rig.answers(&viewer, mine);
+    assert_eq!(rig.input(), format!("{mine}{DA1}"));
+    timer.abort();
+}
+
+#[test]
+fn a_viewer_that_comes_back_answers_nothing_twice() {
+    let rig = Rig::new();
+    let before = rig.attach(true, false);
+    rig.input();
+    rig.prints(format!("{QUERY}\x1b[c"));
+    // The line to it is lost, so core answers; its own answer comes over the next line.
+    rig.core.detach(&before.conn, None);
+    assert_eq!(rig.input(), format!("{OK}{DA1}"));
+    let back = rig.attach_as(true, false, true);
+    rig.input();
+    rig.answers(&back, OK);
+    assert_eq!(rig.input(), "");
+    rig.prints(format!("{QUERY}\x1b[c"));
+    rig.answers(&back, NO);
+    assert_eq!(rig.input(), format!("{NO}{DA1}"));
+}
+
+#[test]
+fn typing_goes_between_the_parts_of_an_answer_without_touching_it() {
+    let rig = Rig::new();
+    let viewer = rig.attach(true, false);
+    for cut in 1..OK.len() {
+        rig.prints(format!("{QUERY}\x1b[c"));
+        rig.input();
+        rig.answers(&viewer, &OK[..cut]);
+        assert_eq!(rig.input(), "");
+        rig.types(&viewer, "x\x1b[A");
+        assert_eq!(rig.input(), "x\x1b[A", "typing never waits");
+        rig.answers(&viewer, &OK[cut..]);
+        assert_eq!(rig.input(), format!("{OK}{DA1}"), "cut at {cut}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_number_of_unanswered_queries_makes_core_answer_one_twice() {
+    for same in [false, true] {
+        let rig = Rig::new();
+        let viewer = rig.attach(true, false);
+        let timer = tokio::spawn(rig.core.clone().expire_image_answers());
+        let ids: Vec<_> = (1..=5000).map(|n| if same { 31 } else { n }).collect();
+        for ids in ids.chunks(500) {
+            rig.prints(ids.iter().map(|id| format!("\x1b_Gi={id},s=1,v=1,a=q,f=24;AAAA\x1b\\")).collect::<String>());
+        }
+        pass(image_answer_wait()).await;
+        pass(image_answer_wait()).await;
+        assert_eq!(rig.input().matches("OK").count(), 5000);
+        for ids in ids.chunks(500) {
+            rig.answers(&viewer, &ids.iter().map(|id| format!("\x1b_Gi={id};OK\x1b\\")).collect::<String>());
+        }
+        let input = rig.input();
+        assert!(input.is_empty(), "the same id: {same}: {} more", input.matches("OK").count());
+        timer.abort();
+    }
+}
+
+#[test]
+fn an_answer_waits_for_the_ones_before_it_and_shows_which_will_not_come() {
+    let rig = Rig::new();
+    let first = rig.attach(true, false);
+    rig.input();
+    let second = |answer: &str| answer.replace("31", "32");
+    let (query, mine) = (second(QUERY), second(NO));
+    // A viewer answers in order: this one has nothing to say to the first query.
+    rig.prints(format!("{QUERY}\x1b[c{query}\x1b[c"));
+    rig.answers(&first, &mine);
+    assert_eq!(rig.input(), format!("{OK}{DA1}{mine}{DA1}"));
+    rig.answers(&first, OK);
+    assert_eq!(rig.input(), "", "it had one");
+    // Another viewer can still answer it.
+    let other = rig.attach(true, false);
+    rig.input();
+    rig.prints(format!("{QUERY}\x1b[c{query}\x1b[c"));
+    rig.answers(&first, &mine);
+    assert_eq!(rig.input(), "");
+    rig.answers(&other, NO);
+    assert_eq!(rig.input(), format!("{NO}{DA1}{mine}{DA1}"));
+}
+
+#[test]
+fn an_answer_among_typed_keys_goes_with_the_program_it_was_for() {
+    let rig = Rig::new();
+    let viewer = rig.attach(true, false);
+    rig.input();
+    let held = || {
+        let mut st = rig.core.lock();
+        let gate = st.gates.get_mut(&rig.id).unwrap();
+        gate.forget_replies();
+        String::from_utf8(gate.set_busy(false)).unwrap()
+    };
+    // An agent's text is going in, and the program ends before the end of it.
+    rig.core.lock().gates.entry(rig.id).or_default().set_busy(true);
+    rig.prints(format!("{QUERY}\x1b[c"));
+    rig.types(&viewer, &format!("a{OK}b"));
+    assert_eq!(rig.input(), "");
+    assert_eq!(held(), "ab");
 }
 
 #[test]

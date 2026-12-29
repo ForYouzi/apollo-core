@@ -318,9 +318,9 @@ impl Gate {
         }
     }
 
-    pub(crate) fn image_answer(&mut self, bytes: &[u8], human: bool, viewer: Option<(&Arc<Conn>, u32)>) -> Vec<u8> {
+    pub(crate) fn image_answer(&mut self, bytes: &[u8]) -> Vec<u8> {
         self.held_image_answer |= self.busy && !bytes.is_empty();
-        self.viewer_from(bytes, human, viewer)
+        self.viewer(bytes, false)
     }
 
     pub(crate) fn viewer_from(&mut self, bytes: &[u8], human: bool, viewer: Option<(&Arc<Conn>, u32)>) -> Vec<u8> {

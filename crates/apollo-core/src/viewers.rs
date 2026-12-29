@@ -234,7 +234,7 @@ impl Core {
             display: req.display,
             recovering,
             missed_upload: false,
-            answers: Default::default(),
+            answers: crate::relay::Answers::of_returning_viewer(req.resumed),
             unfinished_report: Vec::new(),
         });
         if claim {
@@ -280,7 +280,7 @@ impl Core {
                         st.image_deadlines.insert(id, (wait, now + image_answer_wait()));
                     }
                     let Some(gate) = st.gates.get_mut(&id) else { continue };
-                    let late = gate.image_answer(&late, false, None);
+                    let late = gate.image_answer(&late);
                     if let Some(link) = st.link(id) {
                         link.input(id, &late);
                     }
@@ -316,7 +316,7 @@ impl Core {
             viewers.into_iter().flatten().any(|v| v.shows_images() && !v.observe && v.answers.expects(number))
         });
         if !answers.is_empty() {
-            let answers = gates.entry(id).or_default().image_answer(&answers, false, None);
+            let answers = gates.entry(id).or_default().image_answer(&answers);
             if let Some(link) = st.link(id) {
                 link.input(id, &answers);
             }
@@ -540,34 +540,44 @@ impl Core {
         if viewer.observe || bytes.is_empty() {
             return;
         }
-        // Typing must not overtake what came before it.
-        let held = if automatic { Vec::new() } else { std::mem::take(&mut viewer.unfinished_report) };
         let (bytes, answered) = if automatic {
             // The core reports the grid: a follower's local one can differ from it.
             let bytes = crate::relay::without_split_resize_reports(&mut viewer.unfinished_report, bytes);
-            if bytes.is_empty() {
-                return;
-            }
             viewer.answers.input(&bytes, true)
         } else {
-            let input = viewer.answers.input(&[held.as_slice(), bytes].concat(), false);
+            let input = viewer.answers.input(bytes, false);
             self.apply_size(&mut st, id, index);
             input
         };
-        let mut now = Vec::new();
-        let mut from = 0;
-        let viewer = Some((conn, channel));
-        // Insert at the complete answer, before any trailing unfinished APC.
-        // Queue both through the gate so expiry cannot overtake them.
-        for (end, query) in answered {
-            now.extend(st.gates.entry(id).or_default().image_answer(&bytes[from..end], !automatic, viewer));
-            let waited = st.relays.get_mut(&id).map(|r| r.answered(&[(end, query)])).unwrap_or_default();
-            now.extend(st.gates.entry(id).or_default().image_answer(&waited, false, None));
+        let State { relays, gates, .. } = &mut *st;
+        let relay = relays.entry(id).or_default();
+        let gate = gates.entry(id).or_default();
+        let (mut other, mut from, mut before) = (Vec::new(), 0, None);
+        for &(end, query) in &answered {
+            let part = &bytes[from..end];
+            // Without its start, it went to the program as it came.
+            let start = part.windows(3).rposition(|w| w == b"\x1b_G").unwrap_or(part.len());
+            other.extend_from_slice(&part[..start]);
+            before.get_or_insert(other.len());
+            relay.answer(query, part[start..].to_vec());
             from = end;
         }
-        now.extend(st.gates.entry(id).or_default().viewer_from(&bytes[from..], !automatic, viewer));
+        other.extend_from_slice(&bytes[from..]);
+        // Through the gate, so that nothing overtakes what waits there.
+        let mut now = Vec::new();
+        let (before, after) = other.split_at(before.unwrap_or(0));
+        for (part, answers) in [(before, relay.release()), (after, Vec::new())] {
+            if !part.is_empty() {
+                now.extend(gate.viewer_from(part, !automatic, Some((conn, channel))));
+            }
+            now.extend(gate.image_answer(&answers));
+        }
         if let Some(link) = st.link(id) {
             link.input(id, &now);
+        }
+        // It may have shown that it won't answer what came before.
+        if !answered.is_empty() {
+            self.settle_images(&mut st, id);
         }
     }
 
