@@ -617,3 +617,37 @@ fn a_snapshot_after_a_dropped_backlog_has_links_the_keyboard_and_the_unfinished_
         }
     }
 }
+
+#[test]
+fn effects_are_what_a_program_does_now_and_big_ones_never_pile_up() {
+    use crate::events::{Filter, Sink};
+    let rig = Rig::new();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(crate::events::PLAIN_QUEUE);
+    let behind = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut st = rig.core.lock();
+    let filter = Filter { effects: true, ..Default::default() };
+    rig.core.subscribe(&mut st, filter, Sink::Plain { tx, behind: behind.clone() });
+    let mut said = |st: &mut State, bytes: &[u8]| -> Vec<serde_json::Value> {
+        rig.core.output(st, rig.id, bytes);
+        let lines = std::iter::from_fn(|| rx.try_recv().ok()).filter(|line| line.contains("effect"));
+        lines.map(|line| serde_json::from_str::<serde_json::Value>(&line).unwrap()["params"]["data"].clone()).collect()
+    };
+    let bell = serde_json::json!({"kind": "bell"});
+    // Replayed into it, as after a crash.
+    st.screens.get_mut(&rig.id).unwrap().write(b"\x07\x1b]9;half ");
+    assert_eq!(said(&mut st, b"done\x07\x07"), [serde_json::json!({"kind": "notify", "body": "half done"}), bell]);
+    // A read scrolls it: a ring is an answer to that, the rest is not.
+    st.stitching.insert(rig.id);
+    assert_eq!(said(&mut st, b"\x07\x1b]9;done\x07"), [serde_json::json!({"kind": "notify", "body": "done"})]);
+    st.stitching.clear();
+    let many: Vec<_> = (0..20).flat_map(|_| said(&mut st, b"\x07")).collect();
+    assert_eq!(many.len(), 7, "ten in this second");
+
+    let record = serde_json::json!({});
+    let clipboard = serde_json::json!({"kind": "clipboard", "data": "A".repeat(1 << 20)});
+    for n in 0..17 {
+        assert!(!behind.load(std::sync::atomic::Ordering::SeqCst), "{n}");
+        rig.core.effect_event(&mut st, "t1", clipboard.clone(), &record);
+    }
+    assert!(behind.load(std::sync::atomic::Ordering::SeqCst), "it gets `missed`, not all of them");
+}

@@ -5,6 +5,7 @@ pub mod cli;
 pub mod client;
 pub mod config;
 pub mod documents;
+pub mod effects;
 pub mod events;
 pub mod exec;
 pub mod files;

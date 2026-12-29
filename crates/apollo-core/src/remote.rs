@@ -63,6 +63,8 @@ pub struct Line {
     /// The events subscription that keeps this machine's mirror: its call id,
     /// then its channel, and a line of events not yet whole.
     mirror: Mutex<(u64, Option<u32>, Vec<u8>)>,
+    /// Whether that subscription asks for effects.
+    effects: AtomicBool,
     network_peer: Option<crate::network::Peer>,
     /// The core there knows `rows` and `scroll` of `terminal.read`; an older one would ignore them.
     read_modes: AtomicBool,
@@ -87,9 +89,20 @@ impl Line {
             streams: Mutex::default(),
             next: AtomicU64::new(2),
             mirror: Mutex::default(),
+            effects: AtomicBool::new(false),
             bulk: Default::default(),
             retired: Default::default(),
         })
+    }
+
+    /// Asks the other core to send effects, or to stop. An older one ignores it. Until its
+    /// subscription is answered nothing goes out: whoever takes the answer asks again.
+    pub(crate) fn ask_for_effects(&self, on: bool) {
+        if let Some(channel) = lock(&self.mirror).1
+            && self.effects.swap(on, Ordering::Relaxed) != on
+        {
+            self.message(&json!({"jsonrpc": "2.0", "method": "$/effects", "params": {"channel": channel, "on": on}}));
+        }
     }
 
     fn close(&self) {
@@ -520,6 +533,7 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
                             // Docs are not in terminal snapshots: readers must refetch after a gap.
                             core.documents_missed(&mut core.lock());
                         }
+                        core.ask_for_effects(&core.lock());
                     }
                     None => line.take_reply(message),
                     Some("$/cancelRequest") => {
@@ -651,7 +665,8 @@ fn lost_notice(machine: &str, cols: u64) -> String {
 }
 
 const MAX_MIRROR_TERMINALS: usize = 1024;
-const MAX_MIRROR_LINE_BYTES: usize = 1024 * 1024;
+/// Room for a clipboard write, 1 MiB in base64.
+const MAX_MIRROR_LINE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_MIRROR_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CALLBACK_TASKS: usize = 16;
 const MAX_AFAR_NOTES_PER_PARENT: usize = 32;
@@ -796,6 +811,15 @@ fn mirror_event(core: &Core, m: &Machine, p: Value) {
         return;
     };
     let address = format!("{name}/{raw}");
+    if kind == "effect" {
+        // It changes nothing in the record, and who asked may be gone by now.
+        if core.effects_asked(&st)
+            && let Some(record) = st.mirrors.get(&m.id).and_then(|mirror| mirror.get(&address)).cloned()
+        {
+            core.effect_event(&mut st, &address, p["data"].clone(), &record);
+        }
+        return;
+    }
     let p = localize_in(core, &st, &name, &[], p);
     let mut data = p["data"].clone();
     let used_bytes = st.mirror_bytes.get(&m.id).copied().unwrap_or(0);

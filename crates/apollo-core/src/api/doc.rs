@@ -158,6 +158,7 @@ pub(super) async fn events_subscribe(core: Ctx<'_>, p: SubscribeParams) -> Resul
         docs: p.docs,
         topics: p.topics,
         machines: p.machines,
+        effects: p.effects,
         here_only,
     };
     if filter.machines {

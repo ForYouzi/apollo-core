@@ -339,6 +339,7 @@ impl Core {
         let State { screens, relays, viewers, holders, output_watch, gates, .. } = st;
         let holder = holders.iter().find(|l| Some(&l.instance) == instance);
         let Some(screen) = screens.get_mut(&id) else { return };
+        screen.take_effects(); // of what was replayed into it: those aren't live
         let relay = relays.entry(id).or_default();
         relay.win32_input = terminal.as_ref().is_some_and(|t| t.win32_input);
         let viewers_here = viewers.get(&id);
@@ -374,8 +375,11 @@ impl Core {
             self.image_due.notify_one();
         }
         let reports = screen.take_status_reports();
+        let mut title = screen.take_title_changed().then(|| screen.title());
         let progress = screen.take_progress();
-        let title = screen.take_title_changed().then(|| screen.title());
+        let mut effects = screen.take_effects();
+        // Nobody hears a program ring because a read scrolls it past its end.
+        effects.retain(|effect| !scrolling || effect.what != ghostty_vt::Effect::Bell);
         let full_screen = screen.alt_screen();
         // Before any repaint below, so it carries the mode this output just set.
         if let Some(t) = terminal.filter(|t| t.win32_input != relay.win32_input) {
@@ -385,11 +389,9 @@ impl Core {
         if full_screen && let Some(t) = st.reg.terminals.get_mut(&id) {
             t.full_screen = true;
         }
-        if !reports.is_empty() {
-            self.report_status(st, id, &reports, None);
-            if crate::foreground::unsure(&st.reg.terminals[&id]) && st.looks.insert(id) {
-                let _ = self.jobs.send(crate::notes::Job::Look(id));
-            }
+        self.tell_said(st, id, &reports, effects, &mut title);
+        if !reports.is_empty() && crate::foreground::unsure(&st.reg.terminals[&id]) && st.looks.insert(id) {
+            let _ = self.jobs.send(crate::notes::Job::Look(id));
         }
         if let Some(progress) = progress {
             self.set_progress(st, id, crate::progress::Progress::sent(progress));
@@ -450,10 +452,14 @@ impl Core {
         }
         self.settle_images(st, id);
         if let Some(title) = title {
-            st.reg.terminals.get_mut(&id).expect("live terminal").title = title.clone();
-            self.save_soon();
-            self.emit(st, "title", id, serde_json::json!({"title": title}));
+            self.tell_title(st, id, title);
         }
+    }
+
+    pub(crate) fn tell_title(&self, st: &mut State, id: u32, title: String) {
+        st.reg.terminals.get_mut(&id).expect("live terminal").title = title.clone();
+        self.save_soon();
+        self.emit(st, "title", id, serde_json::json!({"title": title}));
     }
 
     /// Applies 7501 reports, or those of a `source` outside the terminal, and tells

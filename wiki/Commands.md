@@ -64,7 +64,8 @@ No terminal
 More
   templates                   list templates
   events                      follow changes live: status, suspended, progress and more
-                              (--topic 'tui.*': what clients send, --machines: machines too)
+                              (--topic 'tui.*': what clients send, --machines: machines too,
+                              --effects: bells, notifications and clipboard writes)
   emit <topic> [json]         send a topic to clients of this core that follow it
   server start|stop|status|restart|ls|rm
                               stop parks kept terminals; next start resumes them or opens shells
@@ -172,6 +173,7 @@ Options:
       --doc <NAME>                 Documents by name (repeatable); a name ending in `*` is a prefix. Naming narrows, so documents alone hear only them — name a terminal for both
       --topic <NAME>               Topics other clients send with `events.emit`, named like documents (repeatable). Only named ones are heard
       --machines                   Changes of machines too: added, renamed, their line, removed
+      --effects                    Bells, notifications and clipboard writes of these terminals too, while they happen
   -h, --help                       Print help
 ```
 

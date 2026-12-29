@@ -719,3 +719,39 @@ fn a_row_says_whether_the_terminal_wrapped_it_and_where_its_padding_begins() {
     assert!(t.rows().iter().all(|row| row.text.chars().count() == 6));
     assert_eq!(t.plain_rows(), "ab cd\nef\nxxxxx\n修y\nend");
 }
+
+#[test]
+fn bells_notifications_and_clipboard_writes_reach_us_in_order_with_status_and_title() {
+    let mut t = Terminal::new(80, 24, 1 << 20);
+    let mut said = |text: &str| {
+        text.as_bytes().chunks(3).for_each(|part| t.write(part));
+        let effects = t.take_effects();
+        t.take_status_reports();
+        t.take_title_changed();
+        (effects, String::from_utf8(t.take_responses()).unwrap())
+    };
+    let at_start = |what| PlacedEffect { what, after_reports: 0, after_title: false };
+    let notify = |title: &str, body: &str| at_start(Effect::Notify { title: title.into(), body: body.into() });
+    let place = |list: Vec<PlacedEffect>| (list, String::new());
+    assert_eq!(said("a\x07b"), place(vec![at_start(Effect::Bell)]));
+    assert_eq!(said("\x1b]9;tests: pass\x07"), place(vec![notify("", "tests: pass")]), "its end is no bell");
+    assert_eq!(said("\x1b]777;notify;Build;done; ok\x1b\\"), place(vec![notify("Build", "done; ok")]));
+    let clipboard = |data: Option<&[u8]>| at_start(Effect::Clipboard(data.map(<[u8]>::to_vec)));
+    assert_eq!(said("\x1b]52;c;aGkAIQ==\x07"), place(vec![clipboard(Some(b"hi\0!"))]));
+    assert_eq!(said("\x1b]52;;aGk\x07"), place(vec![clipboard(Some(b"hi"))]));
+    let long = |raw: usize| format!("\x1b]52;c;{}\x07", "AAAA".repeat(raw.div_ceil(3)));
+    assert_eq!(said(&long(CLIPBOARD_MAX_BYTES - 1)).0, [clipboard(Some(&vec![0; CLIPBOARD_MAX_BYTES / 3 * 3]))]);
+    assert_eq!(said(&long(CLIPBOARD_MAX_BYTES + 1)), place(vec![clipboard(None)]));
+    // Progress, a question, the X selection, clearing it, and what isn't base64.
+    for nothing in ["9;4;1;40", "52;c;?", "52;p;aGk=", "52;c;", "52;c;a", "99;;hello", "2;title"] {
+        assert_eq!(said(&format!("\x1b]{nothing}\x07")), place(vec![]), "{nothing}");
+    }
+    // Kitty's clipboard is refused at once, as before.
+    let (none, reply) = said("\x1b]5522;type=write:id=7\x1b\\");
+    assert!(none.is_empty() && reply.contains("ENOSYS"), "{reply:?}");
+
+    let (placed, _) = said("\x07\x1b]7501;state=working\x07\x1b]7501;state=done\x07\x07\x1b]2;done\x07\x07");
+    let places: Vec<_> = placed.iter().map(|e| (e.after_reports, e.after_title)).collect();
+    assert_eq!(places, [(0, false), (2, false), (2, true)]);
+    assert_eq!(said(&"\x07".repeat(1000)).0.len(), MAX_EFFECTS, "no more than anyone is told");
+}

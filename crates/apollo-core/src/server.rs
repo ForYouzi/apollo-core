@@ -233,6 +233,8 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, write: Writer) -
     let plain = std::sync::Mutex::new(None);
     let result = messages(core.clone(), &plain, read, write).await;
     api::plain_ended(&core, &plain);
+    drop(plain);
+    core.unsubscribe_closed(&mut core.lock());
     result
 }
 
@@ -546,6 +548,11 @@ async fn read_frames(
                 if request["method"] == "$/cancelRequest" {
                     let id = request["params"]["id"].to_string();
                     inflight.cancel(Some(&id));
+                    continue;
+                }
+                // Another core: at once, so what it asks last is what counts.
+                if request["method"] == "$/effects" {
+                    core.effects_wanted(conn, &request["params"]);
                     continue;
                 }
                 let pending = crate::api::begin_read(conn, &request);

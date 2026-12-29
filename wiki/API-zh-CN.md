@@ -238,6 +238,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 | `size` | `{cols, rows}` | 同时设置两者 |
 | `machine` | 仅在指定 `machines: true` 时：机器的完整记录，或 `{name, id, removed: true}` | 按 `id` 替换或添加该记录，或将其移除 |
 | `foreground` | `{pid, name, argv, cwd}`，或为 null：当前在其中运行的进程（前台进程组组长）及其目录；大约每秒读取两次 | 设置 `foreground` |
+| `effect` | 程序对用户机器所做的事情，仅在 `effects: true` 时发送，参见[效果](#效果) | 无需操作：没有记录发生变化 |
 
 在 Linux 上，如果 core 能识别进程但无权访问其工作目录，只要终端最近的 OSC 7 目录报告指向本机的一个绝对路径，core 就会采用该路径。这只是终端提供的提示；只要能读取到操作系统目录，后者始终优先。
 
@@ -259,6 +260,34 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 初始启动超时时，该终端仍保持被占位状态，原因为 `reason: "spawn_pending"`；在 holder 应答之前，输入与附着均不可用。它可能已经在运行，因此 core 不会凭猜测清除占位或启动另一个程序。显式终止会取消该占位；重启 core 会与 holder 重新对账。延迟到达的启动失败会清除占位：若启用了保留则重试，若已关闭保留则结束终端。
 
 已结束终端上的 `reason`：`exited`、`killed`、`server_stop`、`host_shutdown`、`holder_lost`、`stopped_by_restart`。存活的保留记录在等待新 shell 期间也可能带有 `reason: "signaled"`。`seq` 按顺序每条事件递增一。`heartbeat` 每 15 s 到达一次，携带当前 `seq`（当队列中没有发给你的事件时）。落后的订阅者会收到 `missed` 及一份新快照：丢弃 `seq` 不大于该快照的所有事件。`seq` 会随每个 core 进程重新计数；重连后需获取新的快照。
+
+### 效果
+
+响铃、通知和剪贴板写入都在原始数据流中，因此只有该终端的查看者会注意到它们，而两个查看者会注意到两次。使用 `effects: true` 时，`events.subscribe` 还会以事件的形式告知它们，无论是否有人附着：
+
+```
+{"jsonrpc":"2.0","method":"event","params":{"seq":45,"type":"effect","terminal":"t7","data":{"kind":"bell"}}}
+```
+
+| `data` | 程序输出了什么 |
+|---|---|
+| `{kind: "bell"}` | BEL |
+| `{kind: "notify", title?, body}` | 带文本的 OSC 9，或 OSC 777 |
+| `{kind: "clipboard", data}` | 写入剪贴板的 OSC 52；`data` 为 base64，最多 1 MiB |
+| `{kind: "clipboard", too_big: true}` | 同上，但内容超过该上限 |
+
+- 一个效果就是一个事件，带有一个 `seq`，对所有订阅者都相同。它在该终端的其他事件中处于正确的位置：在状态之后输出的响铃，会在该 `status` 之后到达。
+- 由哪个客户端采取行动，由客户端决定。core 不显示任何内容，也没有自己的剪贴板。
+- 效果只在发生时告知。它们绝不会出现在快照中，不会在 `missed` 之后补发，也不会因 core 在计划重启或崩溃后重新读取输出而再次告知。
+- core 对每个终端每秒最多告知 10 个效果，其余的会被丢弃。
+- `effects` 只会增加你收到的内容，不会缩小范围。终端过滤器对它同样有效；仅指定文档或主题不会关闭它。
+- [其他机器](Machines-zh-CN)的效果也会到达。只有当本机有客户端请求时，机器才会发送它们；较旧的 core 不会发送。
+- 查看者收到的内容不变：原始数据流中仍包含全部内容。
+- 不会告知的内容：进度（OSC 9;4）、Kitty 通知（OSC 99，Ghostty 的终端库不报告它）、读取剪贴板的请求、对 X 选区的写入，以及清空剪贴板的写入。`terminal.read` 滚动全屏程序期间的响铃也不会告知。
+
+剪贴板中可能有机密。每个以 `effects: true` 订阅的客户端都能看到被复制的内容。
+
+在 shell 中：`apc events --effects`。
 
 ## 机器
 

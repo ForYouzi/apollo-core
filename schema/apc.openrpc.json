@@ -7090,7 +7090,7 @@
       }
     },
     {
-      "description": "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, suspended, progress, turn, title, labels, size, foreground, doc, topic if named, and machine with `machines`) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Naming only documents or topics gives empty terminal snapshots.",
+      "description": "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, suspended, progress, turn, title, labels, size, foreground, doc, topic if named, machine with `machines`, and effect with `effects`) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Naming only documents or topics gives empty terminal snapshots.",
       "errors": [
         {
           "code": -32000,
@@ -7140,6 +7140,16 @@
               "type": "string"
             },
             "type": "array"
+          }
+        },
+        {
+          "description": "Bells, notifications and clipboard writes of these terminals too, while they happen.",
+          "name": "effects",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Bells, notifications and clipboard writes of these terminals too, while they happen.",
+            "type": "boolean"
           }
         },
         {

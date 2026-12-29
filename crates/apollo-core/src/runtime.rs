@@ -73,6 +73,7 @@ pub struct State {
     pub progress_told: HashMap<u32, crate::progress::Told>,
     pub viewers: HashMap<u32, Vec<Viewer>>,
     pub events: crate::events::Events,
+    pub effects_told: HashMap<u32, crate::effects::Told>,
     pub gates: HashMap<u32, crate::input::Gate>,
     pub queues: HashMap<u32, Arc<tokio::sync::Mutex<()>>>,
     pub sends: HashMap<u32, Arc<tokio::sync::Mutex<()>>>,
@@ -576,6 +577,7 @@ impl Core {
         self.forget_saved_screen(id);
         self.forget_live_screen(st, id);
         st.foreground.remove(&id);
+        st.effects_told.remove(&id);
         crate::api::forget_puts(st, |t| matches!(t.to, crate::put::Target::Here(terminal) if terminal == id));
         let _ = std::fs::remove_dir_all(crate::put::dir(&self.paths.state, id));
         self.save(st);

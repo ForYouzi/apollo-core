@@ -434,6 +434,7 @@ Each event's `data`, and how to apply it to a snapshot:
 | `size` | `{cols, rows}` | set both |
 | `machine` | only with `machines: true`: the machine's whole record, or `{name, id, removed: true}` | replace or add it by `id`, or drop it |
 | `foreground` | `{pid, name, argv, cwd}`, or null: what runs in it now (the foreground process group's leader) and its folder; read about twice a second | set `foreground` |
+| `effect` | what the program did to the person's machine, only with `effects: true`, see [Effects](#effects) | nothing: no record changes |
 
 On Linux, if the core can identify the process but is denied access to its
 working directory, it uses the terminal's latest OSC 7 directory report if it
@@ -500,6 +501,42 @@ arrives every 15 s with the current `seq` (when no events are queued for you). A
 gets `missed` with a fresh snapshot: drop events whose `seq` is not above
 it. `seq` restarts with each core process; take a fresh snapshot after
 reconnecting.
+
+### Effects
+
+A bell, a notification and a clipboard write are in the raw stream, so only a viewer of the
+terminal notices them, and two viewers notice them twice. With `effects: true`,
+`events.subscribe` also tells them as events, whether or not anybody is attached:
+
+```
+{"jsonrpc":"2.0","method":"event","params":{"seq":45,"type":"effect","terminal":"t7","data":{"kind":"bell"}}}
+```
+
+| `data` | the program printed |
+|---|---|
+| `{kind: "bell"}` | BEL |
+| `{kind: "notify", title?, body}` | OSC 9 with text, or OSC 777 |
+| `{kind: "clipboard", data}` | OSC 52 that writes the clipboard; `data` is base64 of at most 1 MiB |
+| `{kind: "clipboard", too_big: true}` | the same with more than that |
+
+- One effect is one event with one `seq`, the same for every subscriber. It is in its place among
+  the terminal's other events: a bell printed after a status comes after that `status`.
+- Clients decide which of them acts. Core shows nothing and has no clipboard of its own.
+- Effects are only live. They are never in a snapshot, never sent again after `missed`, and never
+  told for output that core reads again after a planned restart or a crash.
+- Core tells at most 10 effects a second for each terminal, and drops the rest.
+- `effects` adds to what you hear and narrows nothing. The filters for terminals apply to it;
+  naming only documents or topics does not turn it off.
+- Effects of [other machines](Machines) come too. A machine sends them only while a client here asks,
+  and an older core sends none.
+- What viewers get stays the same: the raw stream still has all of it.
+- Not told: progress (OSC 9;4), Kitty notifications (OSC 99), which Ghostty's terminal library
+  doesn't report, a question for the clipboard, a write to the X selection, and one that empties
+  the clipboard. Neither is a bell that rings while `terminal.read` scrolls a full-screen program.
+
+A clipboard can hold a secret. Every client that subscribes with `effects: true` sees what is copied.
+
+From a shell: `apc events --effects`.
 
 ## Machines
 

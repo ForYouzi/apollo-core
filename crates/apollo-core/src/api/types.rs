@@ -862,6 +862,10 @@ pub struct SubscribeParams {
     #[arg(long)]
     #[serde(default)]
     pub machines: bool,
+    /// Bells, notifications and clipboard writes of these terminals too, while they happen.
+    #[arg(long)]
+    #[serde(default)]
+    pub effects: bool,
 }
 
 #[derive(Serialize, JsonSchema)]

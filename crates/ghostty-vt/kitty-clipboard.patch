@@ -1,0 +1,16 @@
+Core only tells its clients of clipboard writes (OSC 52): it has no clipboard, so
+nothing it could promise a program that asks for an answer (OSC 5522). With a write
+callback, Ghostty would take such a write and keep up to 64 MiB of it. This refuses
+it at once, as without a callback.
+
+--- a/src/terminal/stream_terminal.zig
++++ b/src/terminal/stream_terminal.zig
+@@ -1398,7 +1398,7 @@
+         // Without a clipboard_write effect a commit can never succeed,
+         // so fail the transaction up front instead of spooling data
+         // we'd only throw away. Later wdata packets are ignored.
+-        if (self.effects.clipboard_write == null) {
++        if (true) {
+             self.kittyClipboardRespond(&.{
+                 .op = .write,
+                 .status = .ENOSYS,
