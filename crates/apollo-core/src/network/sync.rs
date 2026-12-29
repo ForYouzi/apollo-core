@@ -817,7 +817,7 @@ impl Network {
         Ok(())
     }
 
-    pub(super) async fn sync_peer(&self, core: &Arc<Core>, peer_key: EndpointId, allow_fallback: bool) {
+    pub(super) async fn sync_peer(&self, core: &Arc<Core>, peer_key: EndpointId) {
         let me = self.endpoint.id();
         if peer_key == me {
             return;
@@ -834,7 +834,7 @@ impl Network {
             Some(conn) => conn,
             None => {
                 let dial = self
-                    .connect_with_fallback(peer_key, allow_fallback, SYNC_TIMEOUT, |addr| async move {
+                    .connect_with_fallback(peer_key, true, SYNC_TIMEOUT, |addr| async move {
                         self.endpoint.connect(addr, NET_SYNC_ALPN).await.map_err(io::Error::other)
                     })
                     .await;

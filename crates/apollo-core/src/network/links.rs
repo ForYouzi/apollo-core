@@ -552,7 +552,7 @@ impl Network {
                 tokio::spawn(self.clone().serve_shared(core.clone(), conn.clone()));
                 if self.lock_view().can_sync_peer(me, key) {
                     let (net, c) = (self.clone(), core.clone());
-                    tokio::spawn(async move { net.sync_peer(&c, key, true).await });
+                    tokio::spawn(async move { net.sync_peer(&c, key).await });
                 }
                 return Ok(conn);
             }

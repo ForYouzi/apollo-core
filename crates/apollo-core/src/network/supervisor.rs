@@ -771,7 +771,7 @@ fn spawn_hello_peers(
                 let _ = batch.join_next().await;
             }
             let (network, core) = (network.clone(), core.clone());
-            batch.spawn(async move { network.sync_peer(&core, peer, true).await });
+            batch.spawn(async move { network.sync_peer(&core, peer).await });
         }
         while batch.join_next().await.is_some() {}
     });
