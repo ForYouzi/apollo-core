@@ -66,20 +66,15 @@ pub fn can_replace(path: &Path) -> bool {
     unsafe { libc::access(dir.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
 }
 
-/// The legacy holder and this session's generations (`<prefix><id>.sock`) in
-/// the holder's dir, sorted.
-pub(crate) fn holder_endpoints(legacy: &Path, prefix: &str) -> io::Result<Vec<PathBuf>> {
-    let dir = legacy.parent().expect("socket has a dir");
-    let legacy = legacy.display().to_string();
+/// This session's holders (`<prefix><id>.sock`), sorted.
+pub(crate) fn holder_endpoints(prefix: &str) -> io::Result<Vec<PathBuf>> {
+    let dir = Path::new(prefix).parent().expect("socket has a dir");
     let mut sockets: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| {
-            let p = p.display().to_string();
-            p == legacy || (p.starts_with(prefix) && p.ends_with(".sock"))
-        })
+        .filter(|path| crate::paths::is_holder_socket(path, prefix))
         .collect();
     sockets.sort();
     Ok(sockets)
@@ -494,6 +489,18 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "display socket stayed live after listener drop");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn finds_only_the_holders_of_its_session() {
+        let dir = crate::test_tmp().join(format!("apc-holders-{}", crate::platform::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["me.holder.sock", "me.holder.01234567.sock", "me2.holder.01234567.sock", "me.sock"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        let found = holder_endpoints(&dir.join("me.holder.").display().to_string()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, [dir.join("me.holder.01234567.sock")]);
     }
 
     #[cfg(not(target_os = "macos"))]

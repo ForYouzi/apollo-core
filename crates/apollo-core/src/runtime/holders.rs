@@ -26,8 +26,7 @@ impl Core {
             .map(drop)
     }
 
-    /// Holder sockets are `<session>.holder.<id>.sock`, next to `<session>.holder.sock`
-    /// (older holders: a 32-hex id).
+    /// Holder sockets are `<session>.holder.<id>.sock`.
     pub(super) fn holder_prefix(&self) -> String {
         let base = self.paths.holder_socket.display().to_string();
         format!("{}.", base.strip_suffix(".sock").unwrap_or(&base))
@@ -37,7 +36,7 @@ impl Core {
     /// runs any more ended with it (a reboot, a killed holder).
     pub(super) fn attach_all(self: &Arc<Self>) -> io::Result<()> {
         let prefix = self.holder_prefix();
-        let sockets = platform::holder_endpoints(&self.paths.holder_socket, &prefix)?;
+        let sockets = platform::holder_endpoints(&prefix)?;
         let mut adopted = HashSet::new();
         for socket in sockets {
             let connected = match platform::connect(&socket) {
@@ -118,7 +117,7 @@ impl Core {
         path: &std::path::Path,
         answered: Option<mpsc::Sender<()>>,
     ) -> io::Result<Option<Vec<u32>>> {
-        let mut hello = serde_json::to_vec(&proto::Hello { version: proto::VERSION, tail_offsets: true })?;
+        let mut hello = serde_json::to_vec(&proto::Hello { version: proto::VERSION })?;
         // Trailing JSON whitespace lets an aliased line-based core reply without changing holder compatibility.
         if platform::HOLDER_CAN_ALIAS_CORE {
             hello.push(b'\n');
@@ -211,10 +210,7 @@ impl Core {
     ) -> (Vec<u32>, Vec<(u32, u16, u16)>) {
         let instance = welcome.instance.as_str();
         let handover = welcome.previous == "handover";
-        // Records from before holders were tracked per terminal name one holder for all.
-        let legacy = st.reg.holder.clone();
-        let ours =
-            |t: &crate::terminals::Terminal| t.is_live() && t.holder.as_deref().or(legacy.as_deref()) == Some(instance);
+        let ours = |t: &crate::terminals::Terminal| t.is_live() && t.holder.as_deref() == Some(instance);
         let mut nudge = Vec::new();
         let mut exited = Vec::new();
         let mut adopted = Vec::new();
@@ -233,7 +229,6 @@ impl Core {
             {
                 st.gates.insert(id, crate::input::Gate::restore(saved));
             }
-            st.reg.terminals.get_mut(&id).expect("ours").holder = Some(instance.to_string());
             let replies = st.reg.replies.remove(&id).unwrap_or_default();
             if handover {
                 let mut held = st.gates.entry(id).or_default().set_busy(false);
@@ -368,7 +363,7 @@ impl Core {
         };
         if relink {
             drop(st);
-            // Fully closed first (its writer holds a copy): an older holder stuck
+            // Fully closed first (its writer holds a copy): a holder stuck
             // writing to us only lets go when our end is gone, not just shut down.
             drop(link);
             drop(reader);

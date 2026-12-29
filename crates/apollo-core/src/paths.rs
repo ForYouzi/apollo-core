@@ -104,6 +104,13 @@ fn write_with(
 /// Hex digits in a holder's socket name.
 pub const HOLDER_ID: usize = 8;
 
+/// Whether `path` is a holder's socket of the session with this prefix.
+pub(crate) fn is_holder_socket(path: &Path, prefix: &str) -> bool {
+    let path = path.to_string_lossy();
+    let id = path.strip_prefix(prefix).and_then(|rest| rest.strip_suffix(".sock"));
+    id.is_some_and(|id| id.len() == HOLDER_ID && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 pub(crate) fn session_name() -> Result<String, RpcError> {
     session(std::env::var("APC_SESSION").ok())
 }

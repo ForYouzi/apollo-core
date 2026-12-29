@@ -293,31 +293,17 @@ pub struct Listener {
     next: std::sync::Mutex<Option<Pipe>>,
 }
 
-/// Discover only the legacy holder and the generations belonging to this session.
-pub(crate) fn holder_endpoints(legacy: &Path, prefix: &str) -> io::Result<Vec<PathBuf>> {
-    let dir = legacy.parent().expect("holder socket has a parent");
-    let pattern = format!("{prefix}*.sock");
-    let legacy_name = legacy.as_os_str();
-    let mut sockets = Vec::new();
-    for query in [legacy_name, OsStr::new(&pattern)] {
-        let names = find_names(query).map_err(|error| {
-            io::Error::new(error.kind(), format!("cannot discover holders for {}: {error}", legacy.display()))
-        })?;
-        for name in names {
-            let path = dir.join(name);
-            let text = path.to_string_lossy();
-            let generation = text.strip_prefix(prefix).and_then(|rest| rest.strip_suffix(".sock"));
-            if path == legacy
-                || generation.is_some_and(|id| {
-                    matches!(id.len(), crate::paths::HOLDER_ID | 32) && id.bytes().all(|byte| byte.is_ascii_hexdigit())
-                })
-            {
-                sockets.push(path);
-            }
-        }
-    }
+/// This session's holders (`<prefix><id>.sock`), sorted.
+pub(crate) fn holder_endpoints(prefix: &str) -> io::Result<Vec<PathBuf>> {
+    let dir = Path::new(prefix).parent().expect("holder socket has a parent");
+    let names = find_names(OsStr::new(&format!("{prefix}*.sock")))
+        .map_err(|error| io::Error::new(error.kind(), format!("cannot discover holders at {prefix}: {error}")))?;
+    let mut sockets: Vec<PathBuf> = names
+        .into_iter()
+        .map(|name| dir.join(name))
+        .filter(|path| crate::paths::is_holder_socket(path, prefix))
+        .collect();
     sockets.sort();
-    sockets.dedup();
     Ok(sockets)
 }
 
@@ -951,31 +937,28 @@ mod holder_discovery_tests {
     use super::*;
 
     #[test]
-    fn discovers_only_the_named_sessions_legacy_and_current_holders() -> io::Result<()> {
+    fn discovers_only_the_named_sessions_holders() -> io::Result<()> {
         let stem = format!(r"\\.\pipe\apollo-test-{}", crate::platform::random_hex());
-        let legacy = PathBuf::from(format!("{stem}.holder.sock"));
+        let without_id = PathBuf::from(format!("{stem}.holder.sock"));
         let prefix = format!("{stem}.holder.");
         let current = PathBuf::from(format!("{prefix}01234567.sock"));
-        let older = PathBuf::from(format!("{prefix}0123456789abcdef0123456789abcdef.sock"));
+        let long_id = PathBuf::from(format!("{prefix}0123456789abcdef0123456789abcdef.sock"));
         let other_session = PathBuf::from(format!("{stem}-other.holder.01234567.sock"));
         let overlapping_session = PathBuf::from(format!("{prefix}dev.holder.01234567.sock"));
         let non_hex_generation = PathBuf::from(format!("{prefix}not-hex0.sock"));
         let wrong_suffix = PathBuf::from(format!("{prefix}01234567.other"));
 
-        assert!(holder_endpoints(&legacy, &prefix)?.is_empty());
+        assert!(holder_endpoints(&prefix)?.is_empty());
         let _listeners = [
-            listen(&legacy)?,
+            listen(&without_id)?,
             listen(&current)?,
-            listen(&older)?,
+            listen(&long_id)?,
             listen(&other_session)?,
             listen(&overlapping_session)?,
             listen(&non_hex_generation)?,
             listen(&wrong_suffix)?,
         ];
-        let found = holder_endpoints(&legacy, &prefix)?;
-        let mut expected = vec![legacy, current, older];
-        expected.sort();
-        assert_eq!(found, expected);
+        assert_eq!(holder_endpoints(&prefix)?, [current]);
         Ok(())
     }
 
