@@ -406,6 +406,7 @@ fn topics_and_ephemeral_documents_stay_between_this_cores_own_clients() {
     let write = json!({"name": "app", "value": 1, "version": 0, "emit": [{"topic": "tui.focus", "data": 1}]});
     assert_eq!(kind(&afar.call("doc.set", write)), "denied");
     assert_eq!(kind(&afar.call("events.subscribe", json!({"topics": ["*"]}))), "denied");
+    assert_eq!(kind(&afar.call("events.subscribe", json!({"machines": true}))), "denied");
     let named = afar.call("events.subscribe", json!({"docs": ["*"]}));
     let channel = named["result"]["channel"].as_u64().unwrap() as u32;
     let mut c = s.connect();

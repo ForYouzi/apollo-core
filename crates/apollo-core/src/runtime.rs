@@ -94,9 +94,13 @@ pub struct State {
     pub pending: HashMap<u32, oneshot::Sender<Result<crate::terminals::Terminal, String>>>,
     pub killing: HashSet<u32>,
     pub stopping: bool,
-    pub machines: Vec<crate::machines::Machine>,
+    pub machines: Tracked<Vec<crate::machines::Machine>>,
+    /// The step of each machine's update that runs now, by its core id.
+    pub updating: Tracked<HashMap<String, &'static str>>,
+    /// What the network adds to the list of machines.
+    pub(crate) members: Tracked<Option<crate::network::Members>>,
     /// The line to each machine, by its core id, and the task keeping it up.
-    pub lines: HashMap<String, crate::remote::LineState>,
+    pub lines: Tracked<HashMap<String, crate::remote::LineState>>,
     pub line_tasks: HashMap<String, tokio::task::AbortHandle>,
     /// Viewers here on terminals there, by (connection, channel here).
     pub relayed: HashMap<(usize, u32), crate::remote::Relayed>,
@@ -126,6 +130,28 @@ pub struct State {
     pub puts: HashMap<String, crate::put::Transfer>,
 }
 
+/// What the records of machines are made of. Whatever may have changed it leaves a mark,
+/// and the lock tells subscribers when it is let go: no change can be forgotten.
+#[derive(Default)]
+pub struct Tracked<T> {
+    value: T,
+    touched: bool,
+}
+
+impl<T> std::ops::Deref for Tracked<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T> std::ops::DerefMut for Tracked<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.touched = true;
+        &mut self.value
+    }
+}
+
 pub struct Link {
     /// Frames for the holder, written by their own thread: the core never
     /// blocks on the socket while holding its lock (the holder writes to us
@@ -140,6 +166,17 @@ pub struct Link {
 }
 
 impl State {
+    /// Whether a machine's record may differ from when this was last asked.
+    pub(crate) fn machines_touched(&mut self) -> bool {
+        let marks = [
+            &mut self.machines.touched,
+            &mut self.updating.touched,
+            &mut self.members.touched,
+            &mut self.lines.touched,
+        ];
+        marks.into_iter().fold(false, |any, mark| std::mem::take(mark) || any)
+    }
+
     /// The holder that runs terminal `id`.
     pub fn link(&self, id: u32) -> Option<&Link> {
         let instance = self.reg.terminals.get(&id)?.holder.as_deref()?;
@@ -190,8 +227,9 @@ pub(crate) fn holding_state_lock() -> bool {
     }
 }
 
-/// Guard for `Core.state` that tracks lock nesting in debug builds to catch lock-order inversions.
-pub struct StateGuard<'a>(MutexGuard<'a, State>);
+/// Guard for `Core.state`: tells of changed machines when let go, and tracks lock nesting in
+/// debug builds to catch lock-order inversions.
+pub struct StateGuard<'a>(MutexGuard<'a, State>, &'a Core);
 
 impl std::ops::Deref for StateGuard<'_> {
     type Target = State;
@@ -206,9 +244,12 @@ impl std::ops::DerefMut for StateGuard<'_> {
     }
 }
 
-#[cfg(debug_assertions)]
 impl Drop for StateGuard<'_> {
     fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.1.tell_machines(&mut self.0);
+        }
+        #[cfg(debug_assertions)]
         STATE_LOCK_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
     }
 }
@@ -264,7 +305,13 @@ impl Core {
             registry_writer: RegistryWriter::new(paths.state.join("terminals.json"))?,
             ssh_agents: platform::SshAgents::new(paths.ssh_agent()),
             paths,
-            state: Mutex::new(State { reg, docs, machines, peers, ..Default::default() }),
+            state: Mutex::new(State {
+                reg,
+                docs,
+                machines: Tracked { value: machines, touched: false },
+                peers,
+                ..Default::default()
+            }),
             changed: Notify::new(),
             jobs,
             jobs_rx: Mutex::new(Some(jobs_rx)),
@@ -294,7 +341,7 @@ impl Core {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         #[cfg(debug_assertions)]
         STATE_LOCK_DEPTH.with(|depth| depth.set(depth.get() + 1));
-        StateGuard(guard)
+        StateGuard(guard, self)
     }
 
     /// What a program starts with, before what its run asks for.

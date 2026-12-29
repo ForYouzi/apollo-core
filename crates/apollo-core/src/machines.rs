@@ -24,6 +24,9 @@ pub struct Machine {
     /// machines that stay. apc treats it like any other.
     #[serde(default)]
     pub temporary: bool,
+    /// Kept, but not dialed until `machine.connect`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
     /// The apc session there (null: its default).
     pub session: Option<String>,
     /// The other core's permanent id.
@@ -81,12 +84,8 @@ impl Reach<'_> {
             return crate::platform::via_command(self.target, line).map_err(|e| unreachable(*self, &e.to_string()));
         }
         let mut cmd = ssh(paths, self.target, extra);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            // A pipe from the detached core must not open a console of its own.
-            cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-        }
+        // A pipe from the detached core must not open a console of its own.
+        crate::platform::no_window(&mut cmd);
         if std::env::var_os("APC_SSH").is_none() {
             cmd.arg("-T");
         }
@@ -281,12 +280,14 @@ fn pipe(
             "sh -c 'p=$(command -v apc) || p=$HOME/.local/bin/apc; [ -x \"$p\" ] || {{ echo \"{NOT_HERE}\" >&2; exit 127; }}; {session}{scope}={REMOTE_SCOPE} exec \"$p\" connect'"
         )
     };
-    let options = ["BatchMode=yes", "ConnectTimeout=10", "ServerAliveInterval=15", "ServerAliveCountMax=4"];
-    let mut cmd = tokio::process::Command::from(to.command(paths, &options, &remote)?);
+    let mut cmd = tokio::process::Command::from(to.command(paths, &OPTIONS, &remote)?);
     cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     cmd.kill_on_drop(true);
     Ok(cmd)
 }
+
+/// Never asks a person, and notices a connection that died.
+const OPTIONS: [&str; 4] = ["BatchMode=yes", "ConnectTimeout=10", "ServerAliveInterval=15", "ServerAliveCountMax=4"];
 
 /// What the pipe's line says when there is no apc there.
 const NOT_HERE: &str = "apollo-core is not installed here";
@@ -306,6 +307,22 @@ fn wants_login(err: &str) -> bool {
     err.contains("Too many authentication failures")
         || err.contains("Permission denied")
             && ["publickey", "keyboard-interactive", "password"].iter().any(|k| err.contains(k))
+}
+
+fn needs_login(to: Reach) -> RpcError {
+    let target = to.target;
+    if cfg!(windows) && !to.via {
+        return RpcError::new(
+            "needs_login",
+            format!("SSH authentication to {target} failed"),
+            format!("check that `ssh {target}` logs in without a password prompt (keys or an agent)"),
+        );
+    }
+    RpcError::new(
+        "needs_login",
+        format!("{target} wants a login typed by a person (a password or a code)"),
+        format!("run `{}` in a terminal", to.add()),
+    )
 }
 
 /// An open pipe to the core there, past its hello.
@@ -408,18 +425,7 @@ async fn dial_once(
                 ));
             }
             if wants_login(&err) {
-                if cfg!(windows) && !to.via {
-                    return Err(RpcError::new(
-                        "needs_login",
-                        format!("SSH authentication to {target} failed"),
-                        format!("check that `ssh {target}` logs in without a password prompt (keys or an agent)"),
-                    ));
-                }
-                return Err(RpcError::new(
-                    "needs_login",
-                    format!("{target} wants a login typed by a person (a password or a code)"),
-                    format!("run `{}` in a terminal", to.add()),
-                ));
+                return Err(needs_login(to));
             }
             let why = err.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("the connection closed");
             return Err(unreachable(to, why.trim()));
@@ -467,7 +473,17 @@ fn platform(uname: &str) -> String {
 /// Runs `command` there as its login shell takes it (riding the shared
 /// login), feeding it `input`: the last line it printed.
 fn run_there(paths: &crate::paths::Paths, to: Reach, command: &str, input: &[u8]) -> Result<String, RpcError> {
-    let out = run_raw(paths, to, command, input)?;
+    run_line_there(paths, to, command, input, &|_| ())
+}
+
+fn run_line_there(
+    paths: &crate::paths::Paths,
+    to: Reach,
+    command: &str,
+    input: &[u8],
+    heard: &(dyn Fn(&str) + Sync),
+) -> Result<String, RpcError> {
+    let out = run_raw(paths, to, command, input, heard)?;
     match out.status.success() {
         true => Ok(last_line(&out.stdout)),
         false => Err(RpcError::new(
@@ -482,41 +498,73 @@ fn last_line(b: &[u8]) -> String {
     String::from_utf8_lossy(b).lines().rfind(|l| !l.trim().is_empty()).unwrap_or_default().trim().to_string()
 }
 
+/// Runs `command` there with `input`; `heard` gets each line it prints, as it comes.
+/// shortcut: a `via` command that hangs is waited for, for good (ssh gives up on a
+/// dead connection by itself); give it a limit when one is seen to.
 fn run_raw(
     paths: &crate::paths::Paths,
     to: Reach,
     command: &str,
     input: &[u8],
+    heard: &(dyn Fn(&str) + Sync),
 ) -> Result<std::process::Output, RpcError> {
-    use std::io::Write;
-    let mut cmd = to.command(paths, &["BatchMode=yes", "ConnectTimeout=10"], command)?;
+    use std::io::{BufRead, Write};
+    let mut cmd = to.command(paths, &OPTIONS, command)?;
     cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| unreachable(to, &format!("cannot run it: {e}")))?;
-    let mut stdin = child.stdin.take().expect("piped");
-    let input = input.to_vec();
-    let feeder = std::thread::spawn(move || stdin.write_all(&input));
-    let out = child.wait_with_output().map_err(|e| unreachable(to, &e.to_string()))?;
-    let _ = feeder.join();
+    let (mut stdin, stdout) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"));
+    let out = std::thread::scope(|s| {
+        s.spawn(move || stdin.write_all(input));
+        let printed = s.spawn(move || {
+            let (mut lines, mut all) = (io::BufReader::new(stdout), Vec::new());
+            loop {
+                let start = all.len();
+                match lines.read_until(b'\n', &mut all) {
+                    Ok(1..) => heard(String::from_utf8_lossy(&all[start..]).trim()),
+                    _ => return all,
+                }
+            }
+        });
+        let out = child.wait_with_output();
+        out.map(|out| std::process::Output { stdout: printed.join().unwrap_or_default(), ..out })
+    })
+    .map_err(|e| unreachable(to, &e.to_string()))?;
+    // Never a question here: a core has nobody to answer it.
+    if !out.status.success() && wants_login(&String::from_utf8_lossy(&out.stderr)) {
+        return Err(needs_login(to));
+    }
     Ok(out)
 }
 
 /// Copies this very apc to `target` (same OS and CPU only), swaps it in at
 /// ~/.local/bin/apc (adding `apc` beside it only if there is none),
 /// and restarts apc there in `session`, so terminals there keep running.
-/// Returns what the installed one says it is.
-pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) -> Result<String, RpcError> {
+/// Returns what the installed one says it is. `step` hears what it does now: it starts by
+/// checking, then `downloading` (another OS or CPU), `copying`, `restarting`.
+pub fn install(
+    paths: &crate::paths::Paths,
+    to: Reach,
+    session: Option<&str>,
+    step: &(dyn Fn(&'static str) + Sync),
+) -> Result<String, RpcError> {
     check_target(to)?;
+    // A core runs on after an update swapped its file: that build is not this one.
+    let replaced =
+        || RpcError::new("refused", "apc was replaced here since its core started", "first run: apc server restart");
+    if !crate::client::exe_unchanged() {
+        return Err(replaced());
+    }
     let target = to.target;
     if let Some(s) = session {
         check_name(s)?;
     }
     let here = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
-    let probe = run_raw(paths, to, "uname -sm", b"")?;
+    let probe = run_raw(paths, to, "uname -sm", b"", &|_| ())?;
     let there = platform(&last_line(&probe.stdout));
     let windows = if probe.status.success() {
         there.starts_with("windows ")
     } else {
-        let native = run_raw(paths, to, "cmd /d /c \"echo apollo-core-windows\"", b"")?;
+        let native = run_raw(paths, to, "cmd /d /c \"echo apollo-core-windows\"", b"", &|_| ())?;
         native.status.success() && last_line(&native.stdout) == "apollo-core-windows"
     };
     if windows {
@@ -528,7 +576,7 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
             ));
         }
         WINDOWS.lock().unwrap_or_else(|p| p.into_inner()).push(target.to_string());
-        return install_windows(paths, target, session);
+        return install_windows(paths, target, session, step);
     }
     if !probe.status.success() {
         return Err(RpcError::new(
@@ -544,12 +592,14 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
     let scratch = crate::releases::Scratch::new()?;
     let macos = there.starts_with("macos ");
     let bundle = !macos || run_there(paths, to, "id -u", b"")? != "0";
-    let current = std::env::current_exe()
+    let current = crate::client::exe()
         .and_then(|path| path.canonicalize())
         .map_err(|e| RpcError::internal(format!("cannot find this apc: {e}")))?;
-    let bin = if there == here && (bundle || !current.ends_with("Apollo Core.app/Contents/MacOS/apc")) {
+    let same = there == here && (bundle || !current.ends_with("Apollo Core.app/Contents/MacOS/apc"));
+    let bin = if same {
         current
     } else {
+        step("downloading");
         let version = env!("CARGO_PKG_VERSION");
         let not_released = |_| {
             RpcError::new(
@@ -561,7 +611,22 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
         let m = crate::releases::manifest(Some(version), &scratch.0).map_err(not_released)?;
         crate::releases::download(&m, &there.replace(' ', "-"), &scratch.0, bundle)?
     };
+    step("copying");
     let (exe, bundled) = install_payload(&bin, &scratch.0)?;
+    if same && !crate::client::exe_unchanged() {
+        return Err(replaced());
+    }
+    let in_place = std::sync::atomic::AtomicBool::new(false);
+    let heard = |line: &str| {
+        if line == RESTARTING {
+            in_place.store(true, std::sync::atomic::Ordering::SeqCst);
+            step("restarting");
+        }
+    };
+    let not_restarted = |e: RpcError| match in_place.load(std::sync::atomic::Ordering::SeqCst) {
+        true => e.with_hint("the new apc is in place there, but its core may still be the old one"),
+        false => e,
+    };
     let n = exe.len();
     let session = session.map(|s| format!("APC_SESSION={s} ")).unwrap_or_default();
     if bundled {
@@ -569,10 +634,10 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
             "set -e; d=$HOME/.local/bin; mkdir -p \"$d\"; t=$(mktemp -d); trap \"rm -rf \\\"$t\\\"\" EXIT; \
              head -c {n} > \"$t/core.tar\"; [ $(wc -c < \"$t/core.tar\") -eq {n} ]; \
              tar -xf \"$t/core.tar\" -C \"$t\"; b=\"$t/Apollo Core.app/Contents/MacOS/apc\"; \
-             \"$b\" --apc-install-bundle \"$b\" \"$d/apc\"; \
+             \"$b\" --apc-install-bundle \"$b\" \"$d/apc\"; echo {RESTARTING}; \
              {session}\"$d/apc\" server restart > /dev/null; \"$d/apc\" --version"
         );
-        return run_there(paths, to, &format!("sh -c '{script}'"), &exe);
+        return run_line_there(paths, to, &format!("sh -c '{script}'"), &exe, &heard).map_err(not_restarted);
     }
     let guard = if macos {
         "case $(readlink \"$d/apc\" || true) in */Contents/MacOS/apc) \
@@ -580,8 +645,11 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
     } else {
         ""
     };
-    run_there(paths, to, &swap_line(n, guard, &session), &exe)
+    run_line_there(paths, to, &swap_line(n, guard, &session), &exe, &heard).map_err(not_restarted)
 }
+
+/// What the lines below print once the new apc is in place, before they restart core with it.
+const RESTARTING: &str = "apollo-core-restarting";
 
 /// The shell line that puts the `n` bytes it reads in place of `~/.local/bin/apc`: into a temp
 /// file beside it, checked whole and running, then swapped. Quoted: a home folder can have spaces.
@@ -590,7 +658,7 @@ fn swap_line(n: usize, guard: &str, session: &str) -> String {
         "sh -c 'set -e; d=\"$HOME/.local/bin\"; mkdir -p \"$d\"; {guard}t=\"$d/.apc.new.$$\"; trap \"rm -f \\\"$t\\\"\" EXIT; \
          head -c {n} > \"$t\"; [ $(($(wc -c < \"$t\"))) -eq {n} ] || {{ echo \"the copy arrived incomplete\" >&2; exit 3; }}; \
          chmod 755 \"$t\"; \"$t\" --version > /dev/null || {{ echo \"this apc does not run there\" >&2; exit 4; }}; \
-         mv -f \"$t\" \"$d/apc\"; \
+         mv -f \"$t\" \"$d/apc\"; echo {RESTARTING}; \
          {session}\"$d/apc\" server restart > /dev/null; \"$d/apc\" --version'"
     )
 }
@@ -640,7 +708,13 @@ fn install_payload(bin: &Path, scratch: &Path) -> Result<(Vec<u8>, bool), RpcErr
 /// Windows there: this version's release zip and the installer go to its
 /// home folder, and the installer runs from them (no download there). It
 /// swaps an apc already there the planned way, so its terminals keep running.
-fn install_windows(paths: &crate::paths::Paths, target: &str, session: Option<&str>) -> Result<String, RpcError> {
+fn install_windows(
+    paths: &crate::paths::Paths,
+    target: &str,
+    session: Option<&str>,
+    step: &(dyn Fn(&'static str) + Sync),
+) -> Result<String, RpcError> {
+    step("downloading");
     let scratch = crate::releases::Scratch::new()?;
     let version = env!("CARGO_PKG_VERSION");
     let m = crate::releases::manifest(Some(version), &scratch.0).map_err(|_| {
@@ -655,7 +729,9 @@ fn install_windows(paths: &crate::paths::Paths, target: &str, session: Option<&s
     std::fs::write(&script, include_str!("../../../distribution/install.ps1"))
         .map_err(|e| RpcError::internal(e.to_string()))?;
     std::fs::copy(&zip, scratch.0.join("apc-install.zip")).map_err(|e| RpcError::internal(e.to_string()))?;
+    step("copying");
     let mut scp = std::process::Command::new("scp");
+    crate::platform::no_window(&mut scp);
     scp.arg("-q");
     #[cfg(unix)]
     scp.arg("-o")
@@ -674,6 +750,7 @@ fn install_windows(paths: &crate::paths::Paths, target: &str, session: Option<&s
     }
     // No quotes or $ in it: cmd and PowerShell read it the same.
     let session = session.map(|s| format!(" {s}")).unwrap_or_default();
+    step("restarting");
     run_there(
         paths,
         to,
@@ -709,7 +786,8 @@ mod tests {
         let cut = install(program, program.len() + 1);
         assert_eq!((cut.status.code(), home.join(".local/bin/apc").exists()), (Some(3), false), "{cut:?}");
         let done = install(program, program.len());
-        assert!(done.status.success() && done.stdout == b"apollo-core 9.9.9\n", "{done:?}");
+        let said = format!("{RESTARTING}\napollo-core 9.9.9\n");
+        assert!(done.status.success() && done.stdout == said.as_bytes(), "{done:?}");
         assert_eq!(std::fs::read(home.join(".local/bin/apc")).unwrap(), program);
         assert_eq!(std::fs::read_dir(home.join(".local/bin")).unwrap().count(), 2, "nothing left, nothing else gone");
         assert!(root.join("a").exists());

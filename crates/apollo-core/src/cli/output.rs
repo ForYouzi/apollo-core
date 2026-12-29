@@ -284,6 +284,9 @@ pub(super) fn line_state(m: &Value) -> String {
             let hint = crate::machines::update_hint(m["name"].as_str().unwrap_or("?"), m["network"] == true);
             format!("needs an apc update: {hint}")
         }
+        Some("disconnected") => {
+            format!("disconnected: apc machine connect {}", m["name"].as_str().unwrap_or("?"))
+        }
         Some(state) => format!("{state}{}{why}", since.unwrap_or_default()),
         None => "?".into(),
     }

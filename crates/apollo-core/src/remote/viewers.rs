@@ -136,8 +136,14 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
                 params,
                 active_at: Instant::now(),
             };
+            let mut st = core.lock();
+            if route::paused(&st, &m.id) {
+                conn.with(|out| out.close(here, b""));
+                return Err(disconnected(&m.name));
+            }
             conn.outbox().set_relayed(here, true);
-            core.lock().relayed.insert((conn_key(conn), here), viewer);
+            st.relayed.insert((conn_key(conn), here), viewer);
+            drop(st);
             r["channel"] = here.into();
             Ok(localize(core, &m.name, &[], r))
         }

@@ -17,6 +17,8 @@ pub const PLAIN_QUEUE: usize = 1024;
 pub struct Events {
     pub seq: u64,
     pub(crate) subs: Vec<Sub>,
+    /// The machines as subscribers know them: by id and target.
+    machines: BTreeMap<(String, String), Value>,
 }
 
 #[derive(Clone, Default)]
@@ -32,6 +34,8 @@ pub struct Filter {
     pub docs: Vec<String>,
     /// Topics it asked for, by the same rule. Nobody hears a topic unasked.
     pub topics: Vec<String>,
+    /// Changes of machines too. It adds to the rest and narrows nothing.
+    pub machines: bool,
     /// A core that dialed in: only what is here. What it hears from us it
     /// passes on, so two machines that added each other would echo forever.
     pub here_only: bool,
@@ -84,7 +88,7 @@ impl Filter {
 }
 
 /// What a delivered event is about, which is what a subscriber's filter is read
-/// against: a terminal (with the record it had, when it changed), a document or a topic.
+/// against: a terminal (with the record it had, when it changed), a document, a topic or a machine.
 pub(crate) enum Target<'a> {
     Terminal {
         record: &'a Value,
@@ -98,10 +102,16 @@ pub(crate) enum Target<'a> {
     },
     /// Something a client told the others that asked for it.
     Topic(&'a str),
+    Machine,
 }
 
 fn record(t: &Terminal) -> Value {
     json!(crate::terminals::Public(t.clone()))
+}
+
+fn known_machines(st: &State) -> BTreeMap<(String, String), Value> {
+    let records = crate::remote::records(st).into_iter();
+    records.map(|m| ((m.machine.id.clone(), m.machine.target.clone()), json!(m))).collect()
 }
 
 pub enum Sink {
@@ -147,7 +157,12 @@ impl Core {
 
     /// Every terminal the filter matches, with the sequence it is current at.
     pub fn snapshot(&self, st: &State, filter: &Filter) -> Value {
-        json!({"seq": st.events.seq, "terminals": self.matching(st, filter), "docs": self.named_docs(st, filter)})
+        let mut snapshot =
+            json!({"seq": st.events.seq, "terminals": self.matching(st, filter), "docs": self.named_docs(st, filter)});
+        if filter.machines {
+            snapshot["machines"] = json!(crate::remote::records(st));
+        }
+        snapshot
     }
 
     /// The documents here that the filter names, so a subscriber sees which changed while it was away.
@@ -156,6 +171,9 @@ impl Core {
     }
 
     pub fn subscribe(&self, st: &mut State, filter: Filter, sink: Sink) {
+        if filter.machines {
+            st.events.machines = known_machines(st);
+        }
         st.events.subs.push(Sub { filter, sink });
     }
 
@@ -218,6 +236,23 @@ impl Core {
         st.events.seq
     }
 
+    /// Every machine that is new, changed or gone since subscribers last heard. The state's lock
+    /// calls it when it is let go, so a change and what follows from it are told once.
+    pub(crate) fn tell_machines(&self, st: &mut State) {
+        if !st.machines_touched() || !st.events.subs.iter().any(|sub| sub.filter.machines) {
+            return;
+        }
+        let now = known_machines(st);
+        let was = std::mem::replace(&mut st.events.machines, now.clone());
+        // What went first: another may have its name now.
+        let gone = was.iter().filter(|(key, _)| !now.contains_key(*key));
+        let gone = gone.map(|(_, m)| json!({"name": m["name"], "id": m["id"], "removed": true}));
+        let changed = now.iter().filter(|(key, m)| was.get(*key) != Some(*m)).map(|(_, m)| m.clone());
+        for data in gone.chain(changed) {
+            self.deliver_event(st, json!({"type": "machine", "data": data}), Target::Machine);
+        }
+    }
+
     fn deliver_event(&self, st: &mut State, mut params: Value, target: Target<'_>) {
         st.events.seq += 1;
         params["seq"] = st.events.seq.into();
@@ -236,6 +271,7 @@ impl Core {
                 Target::Doc { name, own } => {
                     (sub.filter.wants_doc(name) && !(own && sub.filter.here_only), false, None)
                 }
+                Target::Machine => (sub.filter.machines && !sub.filter.here_only, false, None),
                 Target::Topic(name) => (named(&sub.filter.topics, name) && !sub.filter.here_only, false, None),
             };
             if !now && !before {

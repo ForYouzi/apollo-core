@@ -7,8 +7,6 @@ use crate::machines::Machine;
 use crate::rpc::RpcError;
 use crate::runtime::{Core, State, now_ms};
 use crate::wire::{self, Conn};
-use schemars::JsonSchema;
-use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -32,12 +30,14 @@ type Waiting = (oneshot::Sender<Value>, Option<Sink>);
 
 mod peers;
 mod put;
+mod records;
 mod route;
 mod run;
 mod viewers;
 pub use peers::Peer;
 pub(crate) use peers::forget_network_peers;
 use peers::save_peers;
+pub use records::*;
 pub use route::*;
 use route::{deadline_for, line, line_lost, localize_in, map_addresses};
 use run::forward_once;
@@ -211,64 +211,6 @@ pub enum LineState {
     },
 }
 
-/// A machine as `machine ls` and `ls` show it: its profile and its line now.
-#[derive(Serialize, JsonSchema, Clone)]
-pub struct MachineView {
-    #[serde(flatten)]
-    pub machine: Machine,
-    /// This machine is a member of your network.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub network: bool,
-    /// connecting, connected, needs_login, needs_update, unreachable, blocked or inbound_only.
-    pub state: String,
-    /// Since when it is not connected (ms since the epoch).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub since_ms: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub why: Option<String>,
-    /// When this local SSH entry hides a network member with the same core id, that member's name.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub shadows_network: Option<String>,
-    /// Member public key (hex), for network devices.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key: Option<String>,
-    /// Whether this network member is an admin.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub admin: Option<bool>,
-    /// Inbound access scope, for network devices.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inbound: Option<String>,
-    /// Outbound access scope, for network devices.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outbound: Option<String>,
-    /// Member expiry (Unix seconds), for temporary network devices.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<u64>,
-}
-
-pub fn view(st: &State, m: &Machine) -> MachineView {
-    let (state, since_ms, why) = match st.lines.get(&m.id) {
-        None | Some(LineState::Connecting) => ("connecting", None, None),
-        Some(LineState::Connected(_)) => ("connected", None, None),
-        Some(LineState::NeedsLogin { since_ms }) => ("needs_login", Some(*since_ms), None),
-        Some(LineState::NeedsUpdate { since_ms }) => ("needs_update", Some(*since_ms), None),
-        Some(LineState::Unreachable { since_ms, why }) => ("unreachable", Some(*since_ms), Some(why.clone())),
-    };
-    MachineView {
-        machine: m.clone(),
-        network: m.is_network(),
-        state: state.into(),
-        since_ms,
-        why,
-        shadows_network: None,
-        key: None,
-        admin: None,
-        inbound: None,
-        outbound: None,
-        expires_at: None,
-    }
-}
-
 const NETWORK_RECONNECT_MAX: Duration = Duration::from_secs(300);
 const NETWORK_RECONNECT_JITTER_MS: u64 = 60_000;
 const NETWORK_FALLBACK_INTERVAL: u32 = 6;
@@ -304,9 +246,12 @@ pub fn start_all(core: &Arc<Core>) {
 }
 
 /// Dials the machine, holds the line, and dials again after a drop (backing
-/// off to 30 s, or more slowly when a login is needed) until it is removed.
+/// off to 30 s, or more slowly when a login is needed) until it is paused or removed.
 pub fn keep_up(core: &Arc<Core>, id: String) {
     let mut st = core.lock();
+    if st.machines.iter().any(|m| m.id == id && m.paused) {
+        return;
+    }
     if let Some(LineState::Connected(old)) = st.lines.insert(id.clone(), LineState::Connecting) {
         old.close();
     }
@@ -316,6 +261,7 @@ pub fn keep_up(core: &Arc<Core>, id: String) {
     }
 }
 
+/// Ends the line to a machine for good: it was paused or removed.
 pub fn forget(core: &Core, st: &mut State, id: &str) {
     st.mirror_bytes.remove(id);
     for (address, record) in st.mirrors.remove(id).unwrap_or_default() {

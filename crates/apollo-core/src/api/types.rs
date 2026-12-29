@@ -826,6 +826,10 @@ pub struct SubscribeParams {
     #[arg(long = "topic", value_name = "NAME")]
     #[serde(default)]
     pub topics: Vec<String>,
+    /// Changes of machines too: added, renamed, their line, removed.
+    #[arg(long)]
+    #[serde(default)]
+    pub machines: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -838,6 +842,9 @@ pub struct SubscribeResult {
     pub terminals: Vec<serde_json::Value>,
     /// This core's documents that `docs` names, without deleted ones.
     pub docs: Vec<DocVersion>,
+    /// With `machines`: what `machine.list` gives.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machines: Option<Vec<crate::remote::MachineView>>,
     /// Framed mode: the channel events arrive on (JSON lines, with credit).
     /// Plain mode: none; this connection now carries only notifications.
     pub channel: Option<u32>,

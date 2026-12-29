@@ -291,7 +291,7 @@ impl Network {
         Ok(view.state.is_live_member(remote, now))
     }
 
-    pub(super) async fn persist_view(&self, core: &Arc<Core>) -> io::Result<()> {
+    pub(crate) async fn persist_view(&self, core: &Arc<Core>) -> io::Result<()> {
         let core = core.clone();
         let snapshot = self.lock_view().local.clone();
         tokio::task::spawn_blocking(move || store::save_matching_network(&core.paths, &snapshot))

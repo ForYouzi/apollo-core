@@ -120,6 +120,9 @@ pub(super) async fn events_subscribe(core: Ctx<'_>, p: SubscribeParams) -> Resul
     if here_only && !p.topics.is_empty() {
         return Err(own_clients_only("topics are"));
     }
+    if here_only && p.machines {
+        return Err(own_clients_only("changes of machines are"));
+    }
     // A terminal on a machine is named as it is here; one here, by its id.
     let address = |t: &str| match t.split_once('/').filter(|(m, _)| core.lock().machines.iter().any(|x| x.name == *m)) {
         Some(_) => Ok(t.to_string()),
@@ -127,7 +130,10 @@ pub(super) async fn events_subscribe(core: Ctx<'_>, p: SubscribeParams) -> Resul
     };
     let terminal = p.terminal.as_deref().map(address).transpose()?;
     let children_of = p.children_of.as_deref().map(address).transpose()?;
-    let filter = Filter { terminal, children_of, labels: labels(&p.labels), docs: p.docs, topics: p.topics, here_only };
+    let filter = Filter { terminal, children_of, labels: labels(&p.labels), docs: p.docs, topics: p.topics, machines: p.machines, here_only };
+    if filter.machines {
+        crate::network::refresh_members(core);
+    }
     let (sink, channel) = match (core.conn, core.plain) {
         (Some(conn), _) => {
             let channel = conn.new_channel();
@@ -143,16 +149,17 @@ pub(super) async fn events_subscribe(core: Ctx<'_>, p: SubscribeParams) -> Resul
         }
         (None, None) => return Err(RpcError::internal("no connection to deliver events on")),
     };
-    let (seq, terminals, docs) = {
+    let (seq, terminals, docs, machines) = {
         let mut st = core.lock();
         let (terminals, docs) = (core.matching(&st, &filter), core.named_docs(&st, &filter));
+        let machines = filter.machines.then(|| crate::remote::records(&st));
         core.subscribe(&mut st, filter, sink);
-        (st.events.seq, terminals, docs)
+        (st.events.seq, terminals, docs, machines)
     };
     if let (Some(channel), Some(conn)) = (channel, core.conn)
         && !conn.network
     {
         crate::server::heartbeat(core.core.clone(), conn.clone(), channel);
     }
-    Ok(SubscribeResult { seq, terminals, docs, channel })
+    Ok(SubscribeResult { seq, terminals, docs, machines, channel })
 }

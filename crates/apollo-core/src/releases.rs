@@ -41,7 +41,9 @@ fn unavailable(why: String) -> RpcError {
 
 fn curl(url: &str, to: &Path) -> Result<(), RpcError> {
     // Quiet: our error says what failed, and piped stderr is one JSON error.
-    let ok = Command::new("curl")
+    let mut curl = Command::new("curl");
+    crate::platform::no_window(&mut curl);
+    let ok = curl
         .args(["-fsL", "--retry", "2", "--connect-timeout", "10", "-o"])
         .arg(to)
         .arg(url)
@@ -90,8 +92,9 @@ fn sha256(file: &Path) -> Option<String> {
 pub fn download(m: &Manifest, target: &str, scratch: &Path, bundle: bool) -> Result<PathBuf, RpcError> {
     let tar = fetch(m, target, scratch)?;
     let exe = if target.starts_with("windows") { "apc.exe" } else { "apc" };
-    let ok =
-        Command::new(tar_program()).arg("-xf").arg(&tar).arg("-C").arg(scratch).status().is_ok_and(|s| s.success());
+    let mut unpack = Command::new(tar_program());
+    crate::platform::no_window(&mut unpack);
+    let ok = unpack.arg("-xf").arg(&tar).arg("-C").arg(scratch).status().is_ok_and(|s| s.success());
     // macOS archives hold the signed bundle, and a bare executable for installs that take no bundle.
     let bundled = scratch.join("Apollo Core.app/Contents/MacOS/apc");
     let bin = if bundle && target.starts_with("macos-") && bundled.is_file() { bundled } else { scratch.join(exe) };

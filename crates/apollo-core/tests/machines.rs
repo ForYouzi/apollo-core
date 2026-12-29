@@ -558,3 +558,259 @@ fn a_machine_whose_core_was_newer_when_last_seen_is_not_set_back() {
     assert_eq!(e["error"]["kind"], "refused", "{e}");
     assert!(e["error"]["message"].as_str().unwrap().contains("99.0.0"), "{e}");
 }
+
+/// An ssh like `fake_ssh` that notes each connection in `<root>/dials`, and waits while
+/// `<root>/hold` exists if the command matches `held`.
+fn gated_ssh(s: &Session, hosts: &[(&str, &Session)], held: &str) -> (String, String) {
+    let (_, ssh) = fake_ssh(s, hosts);
+    let gate = executable(
+        s,
+        &format!(
+            "#!/bin/sh\necho $$ >> {root}/dials\ncase \"$2\" in {held}) while [ -e {root}/hold ]; do touch {root}/held; sleep 0.02; done;; esac\nexec {ssh} \"$@\"\n",
+            root = s.root.display()
+        ),
+    );
+    ("APC_SSH".into(), gate)
+}
+
+fn dials(s: &Session) -> Vec<i64> {
+    let dials = std::fs::read_to_string(s.root.join("dials")).unwrap_or_default();
+    dials.lines().filter_map(|pid| pid.parse().ok()).collect()
+}
+
+fn state(s: &Session) -> serde_json::Value {
+    s.json(&["machine", "ls"])["machines"][0]["state"].clone()
+}
+
+#[test]
+fn a_paused_machine_is_left_alone_until_it_is_connected_again() {
+    let rohan = Session::new();
+    let mut s = Session::new();
+    s.env.push(gated_ssh(&s, &[("rohan", &rohan)], "never"));
+    s.env.push(("APC_RECONNECT_MS".into(), "50".into()));
+    let added = s.json(&["machine", "add", "rohan"]);
+    let t = run(&s, &["--on", "rohan", "cat"]);
+    let pid = get(&s, &t)["pid"].clone();
+    let mut viewer = framed::Viewer::attach(&s, &t, 80, 24, json!({}));
+
+    let paused = s.json(&["machine", "disconnect", "rohan"]);
+    assert_eq!((&paused["state"], &paused["id"]), (&json!("disconnected"), &added["id"]), "{paused}");
+    viewer.until("the viewer's end", |v| v.closed.is_some());
+    assert_eq!(s.json(&["ls"])["terminals"], json!([]));
+    let (_, error) = s.err(&["--json", "get", &t]);
+    assert_eq!(error["error"]["kind"], "unavailable", "{error}");
+    assert_eq!(error["error"]["hint"], "apc machine connect rohan", "{error}");
+    assert_eq!(s.json(&["machine", "disconnect", "rohan"])["state"], "disconnected", "twice is fine");
+
+    s.apc(&["server", "restart"]);
+    let before = dials(&s).len();
+    assert_eq!(state(&s), "disconnected");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(dials(&s).len(), before, "not dialed after a restart of core");
+
+    s.json(&["machine", "rename", "rohan", "vps"]);
+    assert_eq!(s.json(&["machine", "connect", "vps"])["state"], "connected");
+    assert_eq!(get(&s, &t.replace("rohan", "vps"))["pid"], pid, "it kept running there");
+    s.apc(&["server", "restart"]);
+    wait_until("the end of the pause is kept too", || state(&s) == "connected");
+
+    s.json(&["machine", "disconnect", "vps"]);
+    s.json(&["machine", "rm", "vps"]);
+    assert_eq!(s.json(&["machine", "ls"])["machines"], json!([]));
+    assert_eq!(s.err(&["--json", "machine", "disconnect", "vps"]).1["error"]["kind"], "machine_unknown");
+}
+
+#[test]
+fn a_pause_while_a_dial_is_on_its_way_leaves_no_line() {
+    let rohan = Session::new();
+    let mut s = Session::new();
+    s.env.push(gated_ssh(&s, &[("rohan", &rohan)], "*"));
+    s.json(&["machine", "add", "rohan"]);
+    wait_until("connected", || state(&s) == "connected");
+    touch(&s, "hold");
+    rohan.apc(&["server", "stop"]);
+    wait_until("dialing", || s.root.join("held").exists());
+    s.json(&["machine", "disconnect", "rohan"]);
+    wait_until("the dial's end", || dials(&s).iter().all(|pid| !pid_alive(*pid)));
+    std::fs::remove_file(s.root.join("hold")).unwrap();
+    assert_eq!(state(&s), "disconnected");
+}
+
+/// The `machine` events up to one that is `done`: each says something new, in order.
+fn machine_events(c: &mut Conn, done: impl Fn(&serde_json::Value) -> bool) -> Vec<serde_json::Value> {
+    let mut heard: Vec<serde_json::Value> = Vec::new();
+    loop {
+        let event = next_event(c, |m| m["method"] == "event")["params"].clone();
+        if event["type"] != "machine" {
+            continue;
+        }
+        if let Some(last) = heard.last() {
+            assert!(last["seq"].as_u64() < event["seq"].as_u64(), "{last} {event}");
+            assert_ne!(last["data"], event["data"], "told twice");
+        }
+        heard.push(event);
+        if done(&heard[heard.len() - 1]["data"]) {
+            return heard;
+        }
+    }
+}
+
+/// The events of one update, from its first step to the record without one.
+fn update_events(c: &mut Conn) -> Vec<serde_json::Value> {
+    let mut heard = machine_events(c, |m| m.get("updating").is_some());
+    heard.drain(..heard.len() - 1);
+    heard.extend(machine_events(c, |m| m.get("updating").is_none()));
+    heard
+}
+
+/// `field` as it changed over these events.
+fn changes(events: &[serde_json::Value], field: &str) -> Vec<serde_json::Value> {
+    let mut values: Vec<_> = events.iter().map(|e| e["data"][field].clone()).collect();
+    values.dedup();
+    values
+}
+
+#[test]
+fn a_subscriber_that_asks_hears_every_change_of_a_machine() {
+    let rohan = Session::new();
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
+    s.env.push(("APC_RECONNECT_MS".into(), "50".into()));
+    s.json(&["server", "status"]);
+    let (mut asked, mut others) = (s.connect(), s.connect());
+    let snapshot = asked.call(1, "events.subscribe", json!({"machines": true}))["result"].clone();
+    assert_eq!(snapshot["machines"], json!([]), "{snapshot}");
+    let snapshot = others.call(1, "events.subscribe", json!({}))["result"].clone();
+    assert!(snapshot.get("machines").is_none(), "{snapshot}");
+
+    let id = s.json(&["machine", "add", "rohan"])["id"].clone();
+    let mut heard = machine_events(&mut asked, |m| m["state"] == "connected");
+    touch(&s, "down");
+    rohan.apc(&["server", "stop"]);
+    heard.extend(machine_events(&mut asked, |m| m["state"] == "unreachable"));
+    std::fs::remove_file(s.root.join("down")).unwrap();
+    heard.extend(machine_events(&mut asked, |m| m["state"] == "connected"));
+    s.json(&["machine", "disconnect", "rohan"]);
+    let now = s.connect().call(1, "events.subscribe", json!({"machines": true}))["result"]["machines"].clone();
+    assert_eq!(now, s.json(&["machine", "ls"])["machines"], "as machine.list gives them");
+    s.json(&["machine", "rename", "rohan", "vps"]);
+    s.json(&["machine", "rm", "vps"]);
+    heard.extend(machine_events(&mut asked, |m| m["removed"] == true));
+
+    let states = ["connecting", "connected", "connecting", "unreachable", "connected", "disconnected"];
+    let mut expected: Vec<_> = states.iter().map(|s| json!(s)).collect();
+    expected.push(json!(null));
+    assert_eq!(changes(&heard, "state"), expected, "{heard:?}");
+    assert_eq!(changes(&heard, "name"), [json!("rohan"), json!("vps")]);
+    assert_eq!(heard[heard.len() - 2]["data"]["state"], "disconnected", "renamed while paused: {heard:?}");
+    assert_eq!(heard[heard.len() - 1]["data"], json!({"name": "vps", "id": id, "removed": true}));
+
+    run(&s, &["cat"]);
+    next_event(&mut others, |m| {
+        assert_ne!(m["params"]["type"], "machine", "{m}");
+        m["params"]["type"] == "created"
+    });
+}
+
+/// A machine with an apc of its own to replace.
+fn with_own_apc() -> Session {
+    let mut there = Session::new();
+    there.bin = there.root.join(".local/bin/apc");
+    std::fs::create_dir_all(there.bin.parent().unwrap()).unwrap();
+    std::fs::copy(BIN, &there.bin).unwrap();
+    there
+}
+
+#[test]
+fn core_updates_a_machine_and_says_how_far_it_is() {
+    let bare = with_own_apc();
+    let mut s = Session::new();
+    s.env.push(gated_ssh(&s, &[("bare", &bare)], "uname*"));
+    s.env.push(("APC_RELEASES_URL".into(), format!("file://{}/none", s.root.display())));
+    touch(&s, "otp-ok");
+    s.json(&["machine", "add", "otp-bare", "--name", "bare"]);
+    let t = run(&s, &["--on", "bare", "cat"]);
+    let (pid, core) = (get(&s, &t)["pid"].clone(), bare.json(&["server", "status"])["pid"].clone());
+    let mut events = s.connect();
+    events.call(1, "events.subscribe", json!({"machines": true}));
+
+    // One at a time, and it goes on when who asked for it is gone.
+    touch(&s, "hold");
+    let mut asked = s.connect();
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "machine.update", "params": {"machine": "bare"}});
+    std::io::Write::write_all(&mut asked.writer, format!("{request}\n").as_bytes()).unwrap();
+    wait_until("the update asks what runs there", || s.root.join("held").exists());
+    drop(asked);
+    assert_eq!(s.err(&["--json", "machine", "update", "bare"]).1["error"]["kind"], "busy");
+    assert_eq!(s.json(&["machine", "ls"])["machines"][0]["updating"], "checking");
+    assert_eq!(get(&s, &t)["pid"], pid, "other calls go on");
+    std::fs::remove_file(s.root.join("hold")).unwrap();
+    let heard = update_events(&mut events);
+    assert_eq!(changes(&heard, "updating"), [json!("checking"), json!("copying"), json!("restarting"), json!(null)]);
+    assert_eq!(heard[heard.len() - 1]["data"]["state"], "connected", "{heard:?}");
+    assert_ne!(bare.json(&["server", "status"])["pid"], core, "its core restarted on the new binary");
+    assert_eq!(get(&s, &t)["pid"], pid, "its terminals kept running");
+
+    let updated = s.json(&["machine", "update", "bare"]);
+    assert_eq!(updated, json!({"machine": "bare", "version": format!("apollo-core {}", env!("CARGO_PKG_VERSION"))}));
+    update_events(&mut events);
+
+    // Whatever ends it, the record doesn't keep the step.
+    let mut refused = |kind: &str, steps: &[&str]| {
+        let (_, error) = s.err(&["--json", "machine", "update", "bare"]);
+        assert_eq!(error["error"]["kind"], kind, "{error}");
+        let heard = update_events(&mut events);
+        let mut expected: Vec<_> = steps.iter().map(|s| json!(s)).collect();
+        expected.push(json!(null));
+        assert_eq!(changes(&heard, "updating"), expected, "{heard:?}");
+        error.to_string()
+    };
+    std::fs::remove_file(s.root.join("otp-ok")).unwrap();
+    assert!(refused("needs_login", &["checking"]).contains("apc machine login bare"));
+    touch(&s, "otp-ok");
+    std::fs::create_dir(bare.root.join("fakebin")).unwrap();
+    std::fs::write(bare.root.join("fakebin/uname"), "#!/bin/sh\necho Linux riscv64\n").unwrap();
+    std::fs::set_permissions(bare.root.join("fakebin/uname"), std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .unwrap();
+    refused("install_failed", &["checking", "downloading"]);
+    s.json(&["machine", "disconnect", "bare"]);
+    assert_eq!(s.err(&["--json", "machine", "update", "bare"]).1["error"]["kind"], "unavailable");
+}
+
+#[test]
+fn a_core_whose_file_was_replaced_sends_no_other_build() {
+    let rohan = with_own_apc();
+    let mut s = with_own_apc();
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
+    s.json(&["machine", "add", "rohan"]);
+    let next = s.root.join("next");
+    write_new_build(&next);
+    std::fs::rename(&next, &s.bin).unwrap();
+    let before = std::fs::metadata(&rohan.bin).unwrap().modified().unwrap();
+    let (_, error) = s.err(&["--json", "machine", "update", "rohan"]);
+    assert_eq!(error["error"]["kind"], "refused", "{error}");
+    assert!(error.to_string().contains("apc server restart"), "{error}");
+    assert_eq!(std::fs::metadata(&rohan.bin).unwrap().modified().unwrap(), before);
+    s.apc(&["server", "restart"]);
+    s.json(&["machine", "update", "rohan"]);
+}
+
+#[test]
+fn an_apc_too_old_to_talk_to_is_updated_and_connected() {
+    let bare = with_own_apc();
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("bare", &bare)]));
+    s.json(&["machine", "add", "bare"]);
+    bare.apc(&["server", "stop"]);
+    let old = r#"#!/bin/sh
+[ "$1" = --version ] && echo apollo-core 0.0.1 && exit
+echo '{"jsonrpc":"2.0","id":1,"error":{"data":{"kind":"unsupported_generation"}}}'
+"#;
+    std::fs::remove_file(&bare.bin).unwrap();
+    std::fs::write(&bare.bin, old).unwrap();
+    std::fs::set_permissions(&bare.bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    s.apc(&["server", "restart"]);
+    wait_until("too old", || state(&s) == "needs_update");
+    s.json(&["machine", "update", "bare"]);
+    assert_eq!(state(&s), "connected", "it answers once the new core is connected");
+}

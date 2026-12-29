@@ -40,6 +40,9 @@ pub fn via_add_hint(target: &str) -> String {
     format!("apc machine add --via '{}' --name <name>", target.replace('\'', r"'\''"))
 }
 
+/// Only Windows gives a program a window for its console.
+pub fn no_window(_: &mut Command) {}
+
 pub fn via_command(target: &str, line: &str) -> io::Result<Command> {
     let mut cmd = Command::new("sh");
     cmd.arg("-c").arg(format!("{target} \"$1\"")).arg("sh").arg(line);

@@ -34,6 +34,7 @@ pub const IDENTITY_VARS: &[&str] = &["TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSI
 
 mod doc;
 mod io;
+mod machines;
 mod processes;
 mod put;
 mod report;
@@ -43,6 +44,8 @@ mod types;
 use self::io::*;
 pub(crate) use doc::versions as doc_versions;
 use doc::*;
+pub use machines::MachineUpdateResult;
+use machines::*;
 use processes::*;
 use put::*;
 pub use put::{begin_read, forget_puts};
@@ -226,7 +229,7 @@ methods! { Ctx<'_>;
         "Tell this core's other clients something: a `topic` event to subscribers that named the topic. Nothing keeps it, and it never leaves this core: put what must not be lost in a document.",
         errors ["invalid_params", "denied"];
     "events.subscribe" => events_subscribe, SubscribeParams => SubscribeResult,
-        "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, doc, and topic if named) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Naming only documents or topics gives empty terminal snapshots.",
+        "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, doc, topic if named, and machine with `machines`) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Naming only documents or topics gives empty terminal snapshots.",
         errors ["not_found", "machine_unknown", "denied"];
     "ssh_agent.register" => ssh_agent_register, SshAgentParams => SshAgentResult,
         "Lend this session's programs an SSH agent until this connection ends (not on Windows). The newest that answers is used. `apc connect` does this in an SSH login. Local only.",
@@ -238,8 +241,14 @@ methods! { Ctx<'_>;
         "The machines this core has added.",
         errors ["denied"];
     "machine.connect" => machine_connect, MachineParams => crate::remote::MachineView,
-        "Dial a machine now instead of at its next retry (after a login), and report its line.",
-        errors ["machine_unknown", "denied"];
+        "Dial a machine now instead of at its next retry (after a login), and report its line. Ends a pause.",
+        errors ["machine_unknown", "denied", "internal"];
+    "machine.disconnect" => machine_disconnect, MachineParams => crate::remote::MachineView,
+        "Pause a machine: close the line to it and don't dial it, also after a restart, until machine.connect. It keeps its name and id, a network device its membership. Calls to it fail with unavailable. Its terminals keep running there.",
+        errors ["machine_unknown", "denied", "internal"];
+    "machine.update" => machine_update, MachineParams => MachineUpdateResult,
+        "Copy this core's apc to an SSH machine and restart core there; its terminals keep running. Answers once the new core is connected, and goes on when the caller leaves. Meanwhile the machine's record has `updating`. Asks nobody: a login that needs a person fails.",
+        errors ["machine_unknown", "denied", "refused", "busy", "needs_login", "unreachable", "install_failed", "unavailable", "internal"];
     "machine.rename" => machine_rename, MachineRenameParams => crate::machines::Machine,
         "Give a machine a new name here. Only this core's name for it changes.",
         errors ["invalid_params", "name_taken", "machine_unknown", "denied"];
@@ -681,6 +690,7 @@ async fn machine_add(core: Ctx<'_>, p: MachineAddParams) -> Result<crate::machin
         target,
         via,
         temporary: p.temporary,
+        paused: false,
         session: p.session,
         id,
         host: text("name"),
@@ -822,34 +832,6 @@ async fn machine_access(core: Ctx<'_>, p: MachineAccessParams) -> Result<Network
 async fn machine_block(core: Ctx<'_>, p: MachineBlockParams) -> Result<NetworkBlockResult, RpcError> {
     let net = require_local_network(core, "change blocks")?;
     net.block(core.core, &p.machine, p.off)
-}
-
-async fn machine_list(core: Ctx<'_>, _: Empty) -> Result<MachineListResult, RpcError> {
-    let mut machines: Vec<_> = {
-        let st = core.lock();
-        st.machines.iter().map(|m| crate::remote::view(&st, m)).collect()
-    };
-    if let Some(net) = core.network() {
-        net.merge_machine_views(&mut machines);
-    }
-    Ok(MachineListResult { machines })
-}
-
-async fn machine_connect(core: Ctx<'_>, p: MachineParams) -> Result<crate::remote::MachineView, RpcError> {
-    let m = {
-        let st = core.lock();
-        st.machines
-            .iter()
-            .find(|m| m.name == p.machine)
-            .cloned()
-            .ok_or_else(|| crate::machines::unknown(&st.machines, &p.machine))?
-    };
-    let connected = matches!(core.lock().lines.get(&m.id), Some(crate::remote::LineState::Connected(_)));
-    if !connected {
-        crate::remote::keep_up(core.core, m.id.clone());
-        crate::remote::dialed(core, &m.id).await;
-    }
-    Ok(crate::remote::view(&core.lock(), &m))
 }
 
 async fn machine_rename(core: Ctx<'_>, p: MachineRenameParams) -> Result<crate::machines::Machine, RpcError> {

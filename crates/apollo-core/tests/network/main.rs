@@ -325,6 +325,52 @@ fn hosted_login_invite_join_remote_run_access_narrowing_and_p2p_revoke_while_mir
 }
 
 #[test]
+fn a_paused_network_device_stays_a_member_and_keeps_its_own_line_here() {
+    let rt = TestRuntime::new();
+    let relay = SelfHostedRelay::start(&rt.handle());
+    let (a, b) = (Session::new(), Session::new());
+    let (url, ca, claim) = (&relay.url, &relay.ca_sha256, &relay.claim_token);
+    a.json(&["network", "new", "--relay", url, "--ca-sha256", ca, "--claim", claim, "--name", "admin"]);
+    let invite = a.json(&["invite", "--no-admin"]);
+    join_via_stdin(&b, invite["token"].as_str().unwrap(), "worker");
+    wait_connected(&a, "worker");
+    wait_connected(&b, "admin");
+    let mut events = a.connect();
+    events.call(1, "events.subscribe", json!({"machines": true}));
+    let mut hear = |field: &str, value: Value| {
+        common::next_event(&mut events, |m| m["params"]["type"] == "machine" && m["params"]["data"][field] == value)
+    };
+
+    let paused = a.json(&["machine", "disconnect", "worker"]);
+    assert_eq!((&paused["state"], &paused["network"]), (&json!("disconnected"), &json!(true)), "{paused}");
+    let heard = hear("state", json!("disconnected"));
+    assert_eq!(heard["params"]["data"]["key"], paused["key"], "the whole record: {heard}");
+    let (_, error) = a.err(&["--json", "exec", "--on", "worker", "--", "echo", "no"]);
+    assert_eq!(error["error"]["kind"], "unavailable", "{error}");
+    let member = |s: &Session| {
+        let status = s.json(&["network", "status"]);
+        status["members"].as_array().unwrap().iter().any(|m| m["name"] == "worker" && m["blocked"] == false)
+    };
+    assert!(member(&a));
+    // Its line to us is its own.
+    assert_eq!(exec_stdout(&b, "admin", &["echo", "still-there"]).trim(), "still-there");
+    assert_eq!(machine_state(&b, "admin").as_deref(), Some("connected"));
+
+    // A change in the network, and a restart, don't end the pause.
+    a.json(&["machine", "access", "worker", "--outbound", "nobody"]);
+    hear("outbound", json!("nobody"));
+    assert_eq!(machine_state(&a, "worker").as_deref(), Some("disconnected"));
+    a.json(&["machine", "access", "worker", "--outbound", "everyone"]);
+    a.json(&["server", "restart"]);
+    wait_until("the network is back", || a.json(&["network", "status"])["sync_state"] == "connected");
+    wait_connected(&b, "admin");
+    assert_eq!(machine_state(&a, "worker").as_deref(), Some("disconnected"));
+    a.json(&["machine", "connect", "worker"]);
+    wait_connected(&a, "worker");
+    assert_eq!(exec_stdout(&a, "worker", &["echo", "back"]).trim(), "back");
+}
+
+#[test]
 fn mutual_peer_names_survive_network_restart() {
     let rt = TestRuntime::new();
     let relay = SelfHostedRelay::start(&rt.handle());

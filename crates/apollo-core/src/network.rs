@@ -23,7 +23,7 @@ pub(crate) use login_rpc::LoginFlow;
 pub use login_rpc::{
     NetworkLoginCancelResult, NetworkLoginStartParams, NetworkLoginStartResult, NetworkLoginWaitResult,
 };
-pub(crate) use rpc::{leave, leave_offline, status, status_offline};
+pub(crate) use rpc::{Members, leave, leave_offline, refresh_members, status, status_offline};
 pub(crate) use supervisor::reload;
 pub use sync::PendingInviteSummary;
 
@@ -465,15 +465,6 @@ impl Network {
         view.peer_cores.iter().any(|(key, info)| info.id == id && view.state.is_live_member(*key, now))
     }
 
-    pub(crate) fn shadowed_name(&self, core_id: &str) -> Option<String> {
-        let view = self.lock_view();
-        let me = self.endpoint.id();
-        view.peer_cores
-            .iter()
-            .find(|(key, info)| info.id == core_id && (view.trusts(me, **key, true) || view.trusts(me, **key, false)))
-            .map(|(key, _)| view.local.display_name_for(&view.state, *key))
-    }
-
     pub(crate) fn sync_machines(&self, core: &Arc<Core>) {
         self.reconcile(core, self.lock_view());
     }
@@ -517,15 +508,15 @@ impl Network {
         }
 
         let mut added = Vec::new();
-        let outgoing: Vec<(EndpointId, bool)> = view
+        let outgoing: Vec<(EndpointId, bool, bool)> = view
             .state
             .members
             .values()
             .filter(|m| m.key != me && view.trusts(me, m.key, true))
-            .map(|m| (m.key, view.local.hidden.contains(&m.key)))
+            .map(|m| (m.key, view.local.hidden.contains(&m.key), view.local.paused.contains(&m.key)))
             .collect();
 
-        for (key, temporary) in outgoing {
+        for (key, temporary, paused) in outgoing {
             let learned = view.peer_cores.get(&key);
             if learned.is_some_and(|c| c.id == core.info.id || ssh_ids.contains(&c.id)) {
                 continue;
@@ -550,6 +541,7 @@ impl Network {
                 let (old_name, old_id) = (st.machines[pos].name.clone(), st.machines[pos].id.clone());
                 st.machines[pos].host = expected_host;
                 st.machines[pos].temporary = temporary;
+                st.machines[pos].paused = paused;
                 if old_id != expected_id {
                     st.machines[pos].id = expected_id.clone();
                     migrate_machine_id(&mut st, &old_id, &expected_id);
@@ -564,6 +556,7 @@ impl Network {
                     target,
                     via: false,
                     temporary,
+                    paused,
                     session: None,
                     id: expected_id.clone(),
                     host: expected_host,
@@ -583,6 +576,7 @@ impl Network {
             .filter_map(|key| view.peer_cores.get(key).map(|info| info.id.as_str()))
             .collect();
         crate::remote::forget_network_peers(core, &mut st, &inbound);
+        *st.members = Some(self.members(&view));
         drop(st);
         drop(view);
         for id in added {
@@ -611,6 +605,7 @@ impl Network {
             crate::remote::forget(core, &mut st, &id);
         }
         crate::remote::forget_network_peers(core, &mut st, &BTreeSet::new());
+        *st.members = None;
         drop(st);
         drop(view);
         core.changed.notify_waiters();
