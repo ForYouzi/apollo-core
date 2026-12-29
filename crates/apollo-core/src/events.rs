@@ -396,8 +396,8 @@ impl Core {
     }
 
     /// The line a plain subscriber that fell behind gets instead of its backlog.
-    pub fn missed_line(&self, filter: &Filter) -> String {
-        notification("missed", self.snapshot(&self.lock(), filter))
+    pub fn missed_line(&self, st: &State, filter: &Filter) -> String {
+        notification("missed", self.snapshot(st, filter))
     }
 }
 

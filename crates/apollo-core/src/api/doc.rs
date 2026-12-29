@@ -9,6 +9,10 @@ pub(super) fn own_clients_only(what: &str) -> RpcError {
     RpcError::new("denied", format!("{what} only for this core's own clients"), "ask on the machine itself")
 }
 
+fn unreadable(why: String) -> RpcError {
+    RpcError::new("unavailable", format!("the documents can't be read: {why}"), "nothing was changed")
+}
+
 /// Looks again whether the saved documents can be read. While they can't, nobody knows what is
 /// saved, and nothing may be written over it.
 pub(super) fn readable(core: &Core, st: &mut State) -> Result<(), RpcError> {
@@ -17,8 +21,7 @@ pub(super) fn readable(core: &Core, st: &mut State) -> Result<(), RpcError> {
     }
     let (docs, documents) = crate::documents::load(&core.paths.state);
     if documents.state == DocumentsState::Unreadable {
-        let why = documents.why.unwrap_or_default();
-        return Err(RpcError::new("unavailable", format!("the documents can't be read: {why}"), "nothing was changed"));
+        return Err(unreadable(documents.why.unwrap_or_default()));
     }
     (st.docs, st.documents) = (docs, documents);
     core.documents_missed(st);
@@ -72,10 +75,13 @@ pub(super) async fn doc_set(core: Ctx<'_>, p: DocSetParams) -> Result<DocSetResu
         ));
     }
     let version = current.checked_add(1).ok_or_else(|| RpcError::internal("document version exhausted"))?;
-    let before = if p.ephemeral { Vec::new() } else { crate::documents::serialized(docs) };
+    if !p.ephemeral {
+        crate::documents::readable(&core.paths.state).map_err(unreadable)?;
+    }
+    let before = (!p.ephemeral && !docs.is_empty()).then(|| crate::documents::serialized(docs));
     let previous = docs.insert(name.clone(), DocGetResult { value: p.value, version });
     if !p.ephemeral
-        && let Err(e) = crate::documents::save(&core.paths.state, &before, docs)
+        && let Err(e) = crate::documents::save(&core.paths.state, before.as_deref(), docs)
     {
         match previous {
             Some(doc) => {

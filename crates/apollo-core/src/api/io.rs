@@ -72,6 +72,7 @@ fn pieces(data: Option<&str>, steps: Option<&[WriteStep]>) -> Result<Vec<Piece>,
     };
     let mut pause = MAX_PAUSE;
     let piece = |step: &WriteStep| match (&step.data, step.pause_ms) {
+        (Some(data), None) if data.is_empty() => Err(RpcError::invalid_params("a step has no data")),
         (Some(data), None) => bytes(data),
         (None, Some(ms)) => {
             let wait = Duration::from_millis(ms);

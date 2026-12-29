@@ -55,7 +55,7 @@ mod ipc;
 mod tcp;
 
 pub use ipc::{
-    AsyncListener, AsyncRead, AsyncWrite, BoundListener, Listener, Stream, connect, listen, remove_agent_link,
+    AsyncListener, AsyncRead, AsyncWrite, BoundListener, Listener, Stream, connect, is_endpoint, listen,
     remove_dead_endpoint, remove_endpoint, reply_closed,
 };
 
@@ -69,18 +69,37 @@ pub fn can_replace(path: &Path) -> bool {
     unsafe { libc::access(dir.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
 }
 
-/// This session's holders (`<prefix><id>.sock`), sorted.
+/// This session's holders (`<prefix><id>.sock`), sorted. Where the folder can't be listed, a core
+/// starts all the same: without them.
 pub(crate) fn holder_endpoints(prefix: &str) -> io::Result<Vec<PathBuf>> {
+    let (sockets, failed) = search_holders(prefix);
+    if let Some(e) = failed {
+        crate::logs::error!("cannot look for running programs: {e}");
+    }
+    Ok(sockets)
+}
+
+/// The same, or an error if some may be missing.
+pub(crate) fn all_holder_endpoints(prefix: &str) -> io::Result<Vec<PathBuf>> {
+    let (sockets, failed) = search_holders(prefix);
+    failed.map_or(Ok(sockets), Err)
+}
+
+fn search_holders(prefix: &str) -> (Vec<PathBuf>, Option<io::Error>) {
     let dir = Path::new(prefix).parent().expect("socket has a dir");
-    let at = |e: io::Error| io::Error::new(e.kind(), format!("{} can't be searched: {e}", dir.display()));
-    let entries = match std::fs::read_dir(dir) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        entries => entries.map_err(at)?,
+    let mut failed = None;
+    let mut fail = |e: io::Error| {
+        failed = Some(io::Error::new(e.kind(), format!("{} can't be searched: {e}", dir.display())));
     };
-    let mut sockets = entries.map(|e| Ok(e?.path())).collect::<io::Result<Vec<PathBuf>>>().map_err(at)?;
+    let mut sockets = Vec::new();
+    match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => fail(e),
+        Ok(entries) => entries.for_each(|entry| entry.map_or_else(&mut fail, |entry| sockets.push(entry.path()))),
+    }
     sockets.retain(|path| crate::paths::is_holder_socket(path, prefix));
     sockets.sort();
-    Ok(sockets)
+    (sockets, failed)
 }
 
 /// Takes a stopped session's folder out of the way. Its locks are held until it is.

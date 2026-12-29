@@ -170,7 +170,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 {"terminal":"t7","steps":[{"data":"aGVsbG8="},{"pause_ms":200},{"data":"DQ=="}],"if_front":4242,"if_not_blocked":true}
 ```
 
-- 每一步是 `data` 或 `pause_ms`。共 1 到 16 步，数据合计最多 1 MiB，停顿合计最多 2 秒。core 会先检查所有步骤，再输入第一步。
+- 每一步是非空的 `data` 或 `pause_ms`。共 1 到 16 步，数据合计最多 1 MiB，停顿合计最多 2 秒。core 会先检查所有步骤，再输入第一步。
 - 步骤之间不会插入任何其他输入。智能体会等待；人在查看端中输入的内容会被暂存，在最后一步之后送入。一旦开始，即使调用方离开，步骤也会继续。
 - 与 `terminal.send` 期间一样，焦点变化以及 core 自己对程序的应答仍可能出现在步骤之间。
 - `if_front: <pid>`：仅当该进程是前台进程时才输入，即终端 `foreground` 中的 `pid`。`if_not_blocked: true`：状态为 `blocked` 时不输入。两者也可与 `data` 一起使用。
@@ -293,7 +293,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 | `{kind: "clipboard", data}` | 写入剪贴板的 OSC 52；`data` 为 base64，最多 1 MiB |
 | `{kind: "clipboard", too_big: true}` | 同上，但内容超过该上限 |
 
-- 一个效果就是一个事件，带有一个 `seq`，对所有订阅者都相同。它在该终端的其他事件中处于正确的位置：排在程序此前输出的内容之后。对于 core 一次读到的输出，`title` 和 `progress` 排在所有 `status` 之后，在它们之后输出的效果也是如此。
+- 一个效果就是一个事件，带有一个 `seq`，对所有订阅者都相同。它在该终端的其他事件中处于正确的位置：排在程序此前输出的内容之后。对于 core 一次读到的输出，`title` 和 `progress` 排在所有 `status` 之后，在它们之后输出的效果也是如此。如果响铃前后各有一个标题，响铃会排在两者之后。
 - 由哪个客户端采取行动，由客户端决定。core 不显示任何内容，也没有自己的剪贴板。
 - 效果只在发生时告知。它们绝不会出现在快照中，不会在 `missed` 之后补发，也不会因 core 在计划重启或崩溃后重新读取输出而再次告知。
 - core 对每个终端每秒最多告知 10 个效果，其余的会被丢弃。
@@ -406,7 +406,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 名称为 1 到 128 个 `a-z 0-9 - _ .` 字符，以字母或数字开头。每个值的序列化 JSON 上限为 1 MiB。文档会以原子方式持久化在 core 状态中的 `docs.json` 里，在重启与交接后保留，并在清空该状态时消失。core 从不解释其内容。这些方法仅通过 API 提供，没有 CLI 子命令。
 
-每次保存都会先把更改之前的文档写入 `docs.json.bak`。如果写入失败，保存也会失败。core 启动时会读回文档，`server.status` 中的 `documents` 说明结果如何。不是 `ok` 时，`documents_why` 会给出供人阅读的原因。
+每次保存都会先把更改之前的文档写入 `docs.json.bak`。如果写入失败，保存也会失败。首次保存之前以及丢失之后，没有可保留的内容。core 启动时会读回文档，`server.status` 中的 `documents` 说明结果如何。不是 `ok` 时，`documents_why` 会给出供人阅读的原因。
 
 | `documents` | 发生了什么 | 你会看到什么 |
 |---|---|---|
@@ -420,6 +420,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 - `recovered` 和 `lost` 会一直保留，直到保存过文档后 core 再次启动。
 - 它们只说明本 core 自己的文档。其他机器的文档状态只在那台机器自己的 `server.status` 中。
 - 处于 `unreadable` 时，`doc.get`、`doc.list` 和 `doc.set`（包括临时文档）会以 `unavailable` 失败，core 不会更改任何文件。每次执行这些调用或 `server.status` 时，它都会重新检查。一旦能够读取，文档订阅者会收到 `missed`。
+- 如果 core 运行期间 `docs.json` 变得无法读取，保存同样会以 `unavailable` 失败。
 - 对于不存在的名称，`doc.get` 会返回版本 0，文档丢失之后也是如此。因此在把它当作首次启动之前，请先查看 `documents`。
 
 `doc.set` 带 `ephemeral: true` 时，文档只保存在 core 的内存中，用于不得写入磁盘的内容，例如访问令牌。

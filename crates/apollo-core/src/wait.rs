@@ -200,8 +200,14 @@ impl Core {
             if let Some(from) = waiter.and_then(|w| self.lock().take_message(w)) {
                 return WaitResult { from, ..result(false, "message", None) };
             }
+            // A turn that was counted while the holder was away has no event of its own.
+            let ended =
+                |t: &crate::terminals::Terminal| t.is_live() && !t.program_lost() && Some(t.turn) > spec.after_turn;
+            if spec.only_turn && events.is_empty() && self.lock().reg.terminals.get(&id).is_some_and(ended) {
+                return result(true, "status", None);
+            }
             tokio::select! {
-                _ = changed, if waiter.is_some() => {}
+                _ = changed, if waiter.is_some() || spec.only_turn => {}
                 event = events.recv() => {
                     let Some(event) = event else { return result(true, "exit", None) };
                     // A finish clears the status just before it says how the program

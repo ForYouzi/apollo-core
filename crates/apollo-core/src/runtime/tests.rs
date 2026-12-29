@@ -467,6 +467,21 @@ pub(crate) fn test_core() -> (Arc<Core>, PathBuf) {
     (core, root)
 }
 
+#[tokio::test(start_paused = true)]
+async fn paused_time_waits_for_the_disk() {
+    let (mut core, root) = test_core();
+    core.flush_saved().await.unwrap();
+    Arc::get_mut(&mut core).unwrap().registry_writer = RegistryWriter::start(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        Ok(())
+    })
+    .unwrap();
+    core.save(&core.lock());
+    core.flush_saved().await.unwrap();
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[tokio::test]
 async fn label_and_kill_reply_with_the_record_observed_before_flushing() {
     for method in ["terminal.kill", "terminal.label"] {

@@ -69,6 +69,17 @@ fn tree(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// Everything there once each core has made its first save, which a start doesn't wait for.
+fn settled(all: &Sessions) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    wait_until("the first saves", || {
+        found = tree(&all.s.root);
+        let saved = |p: &PathBuf| p.file_name().unwrap() != "core.json" || p.with_file_name("terminals.json").exists();
+        found.iter().all(|p| saved(p) && p.extension().is_none_or(|e| e != "tmp"))
+    });
+    found
+}
+
 #[test]
 fn server_ls_shows_running_stopped_and_killed_sessions_and_starts_nothing() {
     let mut all = Sessions::new();
@@ -77,6 +88,7 @@ fn server_ls_shows_running_stopped_and_killed_sessions_and_starts_nothing() {
     all.start(&session("stopped"));
     all.json(&session("stopped"), &["server", "stop"]);
     let killed = all.start(&session("killed"))["pid"].as_i64().unwrap();
+    settled(&all); // killed before its first save, it would leave half of one
     unsafe { libc::kill(killed as i32, libc::SIGKILL) };
     wait_until("it is dead", || !pid_alive(killed));
     let sockets = all.s.root.join("run/apollo-core");
@@ -90,7 +102,7 @@ fn server_ls_shows_running_stopped_and_killed_sessions_and_starts_nothing() {
     // Not a session: no core ever ran on it.
     std::fs::create_dir_all(all.s.root.join("state/apollo-core/other")).unwrap();
 
-    let before = tree(&all.s.root);
+    let before = settled(&all);
     let started = Instant::now();
     let list = all.json(&session("elsewhere"), &["server", "ls"]);
     assert!(slow_runner() || started.elapsed() < Duration::from_secs(3), "took {:?}", started.elapsed());
@@ -129,7 +141,7 @@ fn row(all: &Sessions, name: &str) -> Value {
 
 /// `server rm` must refuse, leaving everything as it is: the kind and message of its error.
 fn refused(all: &Sessions, args: &[&str]) -> (String, String) {
-    let before = tree(&all.s.root);
+    let before = settled(all);
     let out = common::output(&mut all.cmd(&session("elsewhere"), &[&["server", "rm"], args].concat())).unwrap();
     assert!(!out.status.success(), "{args:?} was removed");
     assert_eq!(tree(&all.s.root), before, "{args:?}");
@@ -398,6 +410,115 @@ fn a_removal_that_broke_off_leaves_no_half_session_and_the_next_one_ends_it() {
     std::fs::set_permissions(stuck.unwrap(), std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(all.json(&session("elsewhere"), &["server", "rm", "s"]), json!({"removed": "s"}));
     assert_eq!(tree(&sessions), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn server_rm_leaves_a_folder_with_a_socket_of_another_session_in_it() {
+    let mut all = Sessions::new();
+    all.start(&session("s"));
+    all.json(&session("s"), &["server", "stop"]);
+    let within = |name: &str| ("APC_SOCKET", all.s.root.join("state/apollo-core/s").join(name).display().to_string());
+    let guest = [session("guest"), vec![within("g.sock")]].concat();
+    // This one is in another state home: nothing here tells of it but its socket.
+    let far = ("XDG_STATE_HOME", all.s.root.join("far").display().to_string());
+    let stranger = [session("stranger"), vec![within("f.sock"), far]].concat();
+    let check = |all: &Sessions, socket: &str| {
+        for force in [&["s"][..], &["s", "--force"]] {
+            let (kind, message) = refused(all, force);
+            assert!(kind == "refused" && message.contains(socket), "{kind} {message}");
+        }
+    };
+    all.start(&stranger);
+    all.json(&stranger, &["run", "--bg", "sleep", "100"]);
+    check(&all, "f.sock");
+    all.json(&stranger, &["server", "stop"]);
+    all.start(&guest);
+    check(&all, "g.sock");
+    all.json(&guest, &["server", "stop"]);
+    check(&all, "g.sock"); // it would listen there again
+    // It may be there and not be seen.
+    if unsafe { libc::geteuid() } != 0 {
+        let sessions = all.s.root.join("state/apollo-core");
+        let mode = |mode| std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o300);
+        let out = common::output(&mut all.cmd(&session("elsewhere"), &["server", "rm", "s", "--force"])).unwrap();
+        mode(0o700);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("cannot tell"), "{out:?}");
+    }
+    all.json(&session("elsewhere"), &["server", "rm", "guest"]);
+    assert_eq!(all.json(&session("elsewhere"), &["server", "rm", "s"]), json!({"removed": "s"}));
+}
+
+#[test]
+fn server_rm_deletes_only_what_is_surely_a_session() {
+    let mut all = Sessions::new();
+    let state = all.s.root.join("state/apollo-core");
+    // Another program's folder with a lock of the same name.
+    std::fs::create_dir_all(state.join("other")).unwrap();
+    std::fs::write(state.join("other/notes"), "mine").unwrap();
+    for lock in ["", "12345\n"] {
+        std::fs::write(state.join("other/core.lock"), lock).unwrap();
+        let (kind, message) = refused(&all, &["other", "--force"]);
+        assert!(kind == "refused" && message.contains("core's"), "{kind} {message}");
+    }
+    // State and config in one folder: a session can be called like the folder of the templates.
+    let both =
+        [session("templates"), vec![("XDG_CONFIG_HOME", all.s.root.join("state").display().to_string())]].concat();
+    all.start(&both);
+    all.json(&both, &["server", "stop"]);
+    std::fs::write(state.join("templates/reviewer.md"), "---\ncommand: cat\n---\n").unwrap();
+    let out = common::output(&mut all.cmd(&both, &["server", "rm", "templates", "--force"])).unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("refused"), "{out:?}");
+    assert!(state.join("templates/reviewer.md").exists() && state.join("templates/core.json").exists());
+}
+
+#[test]
+fn what_only_looks_like_a_broken_off_removal_stays() {
+    let mut all = Sessions::new();
+    let state = all.s.root.join("state/apollo-core");
+    let folder = state.join(" removing s");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("notes"), "mine").unwrap();
+    assert_eq!(all.json(&session("elsewhere"), &["server", "ls"]), json!({"sessions": []}));
+    assert_eq!(refused(&all, &["s"]).0, "not_found");
+    all.start(&session("s"));
+    all.json(&session("s"), &["server", "stop"]);
+    let (kind, message) = refused(&all, &["s", "--force"]);
+    assert!(kind == "refused" && message.contains("in the way"), "{kind} {message}");
+    std::fs::remove_dir_all(&folder).unwrap();
+
+    // Killed right after the mark: it is whole, and stays a session.
+    std::fs::write(state.join("s/removing"), "s").unwrap();
+    assert_eq!(row(&all, "s")["state"], "stopped");
+    assert_eq!(all.start(&session("s"))["live"], 0);
+    all.json(&session("s"), &["server", "stop"]);
+    // Killed after everything but the folder was gone, and no name is not the default one.
+    std::fs::create_dir(state.join(" removing default")).unwrap();
+    assert_eq!(refused(&all, &[""]).0, "not_found");
+    assert!(row(&all, "default")["why"].is_string());
+    for name in ["default", "s"] {
+        assert_eq!(all.json(&session("elsewhere"), &["server", "rm", name]), json!({"removed": name}));
+    }
+    assert_eq!(tree(&state), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_core_starts_where_it_cannot_list_the_folder_of_its_socket() {
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root lists everything
+    }
+    let mut all = Sessions::new();
+    all.start(&session("s"));
+    all.json(&session("s"), &["server", "stop"]);
+    let sockets = all.s.root.join("run/apollo-core");
+    let mode = |mode| std::fs::set_permissions(&sockets, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o300);
+    let started = common::output(&mut all.cmd(&session("s"), &["server", "start"])).unwrap();
+    all.started.push(session("s"));
+    mode(0o700);
+    assert!(started.status.success(), "{}", String::from_utf8_lossy(&started.stderr));
+    let log = std::fs::read_to_string(all.s.root.join("state/apollo-core/s/core.log")).unwrap();
+    assert_eq!(log.lines().filter(|line| line.contains(sockets.to_str().unwrap())).count(), 1, "{log}");
 }
 
 #[test]

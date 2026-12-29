@@ -42,6 +42,8 @@ pub(crate) struct Session {
     /// The id of its core, unless only its socket is known.
     pub core: Option<String>,
     pub state: PathBuf,
+    /// Surely core's own folder: it has an identity, or a core wrote where it listens.
+    pub marked: bool,
 }
 
 impl Session {
@@ -59,11 +61,35 @@ impl Session {
         let listens = std::fs::read_to_string(lock).unwrap_or_default();
         let socket = match listens.is_empty() {
             true => Paths::of(name, None).ok()?.socket,
-            false => listens.into(),
+            false => listens.clone().into(),
         };
         let core = read_state::<serde_json::Value>(&state.join("core.json"));
         let core = core.ok().and_then(|core| core["id"].as_str().map(String::from));
-        Some(Session { name: name.into(), socket, core, state })
+        let id = |id: &String| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
+        let marked = core.as_ref().is_some_and(id) || (!listens.contains('\n') && Path::new(&listens).is_absolute());
+        Some(Session { name: name.into(), socket, core, state, marked })
+    }
+
+    /// What isn't this session's and lies in its folder: config, templates, this program, or where
+    /// another session listens, now or when it runs again.
+    pub fn others_inside(&self) -> Result<Option<PathBuf>, RpcError> {
+        let unreadable = |e: io::Error| RpcError::internal(format!("{}: {e}", self.state.display()));
+        let folder = self.state.canonicalize().map_err(unreadable)?;
+        // Not the file itself: a pipe would take that for a client.
+        let place = |path: &Path| Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?));
+        let config = config_path(crate::platform::data_dirs().1);
+        let templates = config.with_file_name("templates");
+        let mut files = [Some(config), Some(templates), crate::client::exe().ok()].into_iter().flatten();
+        let found = files.find(|path| {
+            let real = path.canonicalize().ok();
+            [place(path), real].into_iter().flatten().any(|path| path.starts_with(&folder))
+        });
+        if found.is_some() {
+            return Ok(found);
+        }
+        let _all = std::fs::read_dir(sessions_dir()).map_err(unreadable)?; // or some may be missing
+        let others = sessions()?.into_iter().filter(|o| o.state.canonicalize().ok().as_ref() != Some(&folder));
+        Ok(others.map(|o| o.socket).find(|socket| place(socket).is_some_and(|path| path.starts_with(&folder))))
     }
 
     /// Its start lock and its core's: while core's is held, no core of it starts. Makes neither.
@@ -99,6 +125,20 @@ pub(crate) fn saved_session(name: &str) -> Result<Session, RpcError> {
 
 /// What a session's folder is called while it is deleted. No session's name begins with a space.
 const REMOVING: &str = " removing ";
+/// The file that says core gave it that name. It goes in before, and is deleted last.
+pub(crate) const REMOVAL: &str = "removing";
+const BY_CORE: &str = "apc server rm";
+
+pub(crate) fn mark_removal(state: &Path) -> io::Result<()> {
+    write_atomic(&state.join(REMOVAL), BY_CORE.as_bytes())
+}
+
+/// Whether a removal that broke off left this folder, maybe with nothing in it.
+pub(crate) fn is_leftover(folder: &Path) -> bool {
+    folder.symlink_metadata().is_ok_and(|found| found.is_dir())
+        && (std::fs::read_to_string(folder.join(REMOVAL)).is_ok_and(|text| text == BY_CORE)
+            || std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_none()))
+}
 
 pub(crate) fn removing(name: &str) -> Result<PathBuf, RpcError> {
     Ok(sessions_dir().join(format!("{REMOVING}{}", session(Some(name.into()))?)))
@@ -107,6 +147,7 @@ pub(crate) fn removing(name: &str) -> Result<PathBuf, RpcError> {
 /// The sessions whose removal broke off.
 pub(crate) fn half_removed() -> Vec<String> {
     let entries = std::fs::read_dir(sessions_dir()).into_iter().flatten().flatten();
+    let entries = entries.filter(|entry| is_leftover(&entry.path()));
     entries.filter_map(|entry| entry.file_name().to_str()?.strip_prefix(REMOVING).map(String::from)).collect()
 }
 
@@ -126,7 +167,7 @@ pub(crate) fn sessions() -> Result<Vec<Session>, RpcError> {
         && chosen_socket(&own.config).is_some()
         && !found.iter().any(|s| s.socket == own.socket)
     {
-        found.push(Session { name: session_name()?, socket: own.socket, core: None, state: own.state });
+        found.push(Session { name: session_name()?, socket: own.socket, core: None, state: own.state, marked: false });
     }
     found.sort_by(|a, b| (&a.name, &a.socket).cmp(&(&b.name, &b.socket)));
     Ok(found)

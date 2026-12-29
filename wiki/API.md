@@ -334,7 +334,7 @@ Give `steps` in place of `data` for input that must go in as one piece, like a p
 {"terminal":"t7","steps":[{"data":"aGVsbG8="},{"pause_ms":200},{"data":"DQ=="}],"if_front":4242,"if_not_blocked":true}
 ```
 
-- A step has `data` or `pause_ms`. There are 1 to 16 steps, with at most 1 MiB and 2 seconds of pauses together.
+- A step has `data`, which isn't empty, or `pause_ms`. There are 1 to 16 steps, with at most 1 MiB and 2 seconds of pauses together.
   Core checks all of them before it types the first one.
 - No other typing goes in between. Agents wait, and what people type in a viewer is held and goes in after the last step.
   Once begun, the steps go on when the caller leaves.
@@ -560,6 +560,7 @@ terminal notices them, and two viewers notice them twice. With `effects: true`,
 - One effect is one event with one `seq`, the same for every subscriber. It is in its place among
   the terminal's other events: it comes after what the program printed before it. Of output that core reads
   at once, `title` and `progress` come after every `status`, and so does an effect printed after one of them.
+  With a title before and after a bell, the bell comes after both.
 - Clients decide which of them acts. Core shows nothing and has no clipboard of its own.
 - Effects are only live. They are never in a snapshot, never sent again after `missed`, and never
   told for output that core reads again after a planned restart or a crash.
@@ -765,7 +766,7 @@ serialized JSON. Documents persist atomically in `docs.json` in core state,
 survive restart and handover, and disappear when that state is wiped. Core
 never interprets their contents. These methods are API-only, with no CLI verb.
 
-Each save first writes the documents before the change to `docs.json.bak`. If that fails, the save fails. When core starts, it reads the
+Each save first writes the documents before the change to `docs.json.bak`. If that fails, the save fails. Before the first save, and after a loss, there is nothing to keep. When core starts, it reads the
 documents back, and `documents` in `server.status` says how that went. When it isn't `ok`,
 `documents_why` has the reason, for a person.
 
@@ -784,6 +785,7 @@ documents back, and `documents` in `server.status` says how that went. When it i
 - While they are `unreadable`, `doc.get`, `doc.list` and `doc.set`, also of an ephemeral document, fail with
   `unavailable`, and core changes no file. It looks again at each of these calls and at
   `server.status`. Once it can read them, document subscribers get `missed`.
+- A save also fails with `unavailable` when `docs.json` can't be read any more while core runs.
 - `doc.get` answers version 0 for a name that isn't there, also after documents were lost.
   So read `documents` before you take that for a first start.
 

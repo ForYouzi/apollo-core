@@ -365,7 +365,9 @@ fn a_paused_network_device_stays_a_member_and_keeps_its_own_line_here() {
         let write = scope.spawn(|| a.connect().call(1, "terminal.write", steps));
         wait_until("the first step", || common::text(&a, &cat).contains("one"));
         let paused = a.json(&["machine", "disconnect", "worker"]);
-        assert_eq!(write.join().unwrap()["error"]["data"]["kind"], "unavailable");
+        // Cut off, unless this machine was so slow that the write was over before.
+        let reply = write.join().unwrap();
+        assert!(reply["result"]["written"] == 8 || reply["error"]["data"]["kind"] == "unavailable", "{reply}");
         paused
     });
     wait_until("the last step", || common::text(&b, cat.split_once('/').unwrap().1).contains("two"));

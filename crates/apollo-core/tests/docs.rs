@@ -213,6 +213,45 @@ fn the_backup_is_what_core_saved_and_no_save_goes_without_one() {
 }
 
 #[test]
+fn a_save_replaces_no_file_that_became_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root reads everything
+    }
+    let s = Session::new();
+    s.json(&["server", "start"]);
+    set(&s, "app", json!("first"), 0);
+    let file = state(&s).join("docs.json");
+    let saved = std::fs::read(&file).unwrap();
+    let mode = |mode| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    assert_eq!(kind(&set(&s, "app", json!("second"), 1)), "unavailable");
+    mode(0o600);
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+    assert_eq!(set(&s, "app", json!("second"), 1)["result"]["version"], 2);
+    // One that is gone is simply written again.
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(set(&s, "app", json!("third"), 2)["result"]["version"], 3);
+    assert_eq!(started(&s), ("ok".into(), String::new()));
+}
+
+#[test]
+fn a_save_that_fails_after_a_loss_makes_nothing_of_it() {
+    let s = Session::new();
+    s.json(&["server", "start"]);
+    set(&s, "app", json!("first"), 0);
+    assert!(!state(&s).join("docs.json.bak").exists(), "there was nothing before it");
+    std::fs::write(state(&s).join("docs.json"), "{broken").unwrap();
+    assert_eq!(started(&s).0, "lost");
+    std::fs::create_dir(state(&s).join("docs.tmp")).unwrap(); // where the new file is written first
+    assert_eq!(kind(&set(&s, "app", json!("second"), 0)), "internal");
+    assert_eq!(started(&s).0, "lost");
+    std::fs::remove_dir(state(&s).join("docs.tmp")).unwrap();
+    assert_eq!(set(&s, "app", json!("second"), 0)["result"]["version"], 1);
+    assert_eq!(started(&s), ("ok".into(), String::new()));
+}
+
+#[test]
 fn exactly_one_client_can_write_a_version() {
     let s = Session::new();
     s.json(&["server", "status"]);
