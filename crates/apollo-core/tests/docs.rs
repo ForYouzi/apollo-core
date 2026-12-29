@@ -64,17 +64,125 @@ fn documents_are_versioned_persisted_and_evented() {
     assert_eq!(s.connect().call(7, "doc.get", json!({"name": "app"}))["result"]["version"], 2);
 }
 
+fn state(s: &Session) -> std::path::PathBuf {
+    s.root.join("state/apollo-core/test")
+}
+
+fn set(s: &Session, name: &str, value: Value, version: u64) -> Value {
+    s.connect().call(1, "doc.set", json!({"name": name, "value": value, "version": version}))
+}
+
+fn doc(s: &Session, name: &str) -> Value {
+    s.connect().call(1, "doc.get", json!({"name": name}))["result"].clone()
+}
+
+/// How the documents of a new core came back, and what it says about them.
+fn started(s: &Session) -> (String, String) {
+    s.json(&["server", "stop"]);
+    let status = s.json(&["server", "start"]);
+    let text = |key: &str| status[key].as_str().unwrap_or_default().to_string();
+    (text("documents"), text("documents_why"))
+}
+
 #[test]
-fn corrupt_documents_are_quarantined_without_stopping_the_core() {
+fn a_broken_document_file_is_put_aside_and_the_one_before_it_is_used() {
     let s = Session::new();
-    let state = s.root.join("state/apollo-core/test");
-    std::fs::create_dir_all(&state).unwrap();
-    std::fs::write(state.join("docs.json"), b"{broken").unwrap();
-    s.json(&["server", "status"]);
-    assert_eq!(std::fs::read(state.join("docs.json.bad")).unwrap(), b"{broken");
-    let mut c = s.connect();
-    assert_eq!(c.call(1, "doc.get", json!({"name": "app"}))["result"], json!({"value": null, "version": 0}));
-    assert_eq!(c.call(2, "doc.set", json!({"name": "app", "value": true, "version": 0}))["result"]["version"], 1);
+    assert_eq!(s.json(&["server", "start"])["documents"], "ok");
+    set(&s, "app", json!("first"), 0);
+    set(&s, "app", json!("second"), 1);
+    assert_eq!(started(&s), ("ok".into(), String::new()));
+    s.json(&["server", "stop"]);
+    // Half of it, as after a full disk; then no text at all.
+    for broken in [&b"{\"app\":"[..], b"\xff\xfe", b""] {
+        std::fs::write(state(&s).join("docs.json"), broken).unwrap();
+        let (documents, why) = started(&s);
+        assert_eq!(documents, "recovered");
+        assert!(why.contains("docs.json.bad"), "{why}");
+        assert_eq!(std::fs::read(state(&s).join("docs.json.bad")).unwrap(), broken);
+        assert_eq!(doc(&s, "app"), json!({"value": "first", "version": 1}));
+    }
+    assert_eq!(started(&s).0, "recovered", "until somebody has written, the next core says so too");
+    assert_eq!(set(&s, "app", json!("third"), 1)["result"]["version"], 2);
+    assert_eq!(started(&s).0, "ok");
+    assert_eq!(doc(&s, "app"), json!({"value": "third", "version": 2}));
+}
+
+#[test]
+fn documents_without_a_good_file_are_said_to_be_lost() {
+    let s = Session::new();
+    std::fs::create_dir_all(state(&s)).unwrap();
+    // Without a backup, as v0.0.1 leaves it, and with one that is broken too.
+    for (backup, names) in [(None, vec!["docs.json.bad"]), (Some("[1]"), vec!["docs.json.bad", "docs.json.bak.bad"])] {
+        std::fs::write(state(&s).join("docs.json"), "{broken").unwrap();
+        let _ = std::fs::remove_file(state(&s).join("docs.json.bak"));
+        backup.inspect(|bytes| std::fs::write(state(&s).join("docs.json.bak"), bytes).unwrap());
+        for start in ["first", "next"] {
+            let (documents, why) = started(&s);
+            assert_eq!(documents, "lost", "{start}");
+            assert!(names.iter().all(|name| why.contains(&state(&s).join(name).display().to_string())), "{why}");
+        }
+        assert_eq!(std::fs::read(state(&s).join("docs.json.bad")).unwrap(), b"{broken");
+        assert_eq!(doc(&s, "app"), json!({"value": null, "version": 0}));
+        assert_eq!(set(&s, "app", json!(true), 0)["result"]["version"], 1);
+        assert_eq!(started(&s).0, "ok");
+        s.json(&["server", "stop"]);
+    }
+}
+
+#[test]
+fn documents_that_cannot_be_read_are_never_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root reads everything
+    }
+    let s = Session::new();
+    s.json(&["server", "start"]);
+    set(&s, "app", json!("first"), 0);
+    set(&s, "app", json!("second"), 1);
+    let file = state(&s).join("docs.json");
+    let saved = std::fs::read(&file).unwrap();
+    s.json(&["server", "stop"]);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let (documents, why) = started(&s);
+    assert_eq!(documents, "unreadable");
+    assert!(why.contains(&file.display().to_string()), "{why}");
+    let mut events = s.connect();
+    events.call(1, "events.subscribe", json!({"docs": ["app"]}));
+    assert_eq!(kind(&set(&s, "app", json!("new"), 0)), "unavailable");
+    for (method, params) in [("doc.get", json!({"name": "app"})), ("doc.list", json!({}))] {
+        assert_eq!(kind(&s.connect().call(1, method, params)), "unavailable", "{method}: nobody knows");
+    }
+    let secret = json!({"name": "key", "value": 1, "version": 0, "ephemeral": true});
+    assert_eq!(s.connect().call(1, "doc.set", secret)["result"]["version"], 1);
+
+    // From when it can be read, it is as it was.
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+    assert_eq!(kind(&set(&s, "app", json!("new"), 0)), "conflict");
+    let missed = next_event(&mut events, |m| m["method"] == "missed");
+    assert_eq!(missed["params"]["docs"], json!([{"name": "app", "version": 2}]));
+    assert_eq!(doc(&s, "app"), json!({"value": "second", "version": 2}));
+    assert_eq!(s.json(&["server", "status"])["documents"], "ok");
+}
+
+#[test]
+fn a_crash_between_the_backup_and_the_new_file_loses_nothing_that_was_saved() {
+    let s = Session::new();
+    s.json(&["server", "start"]);
+    set(&s, "app", json!("first"), 0);
+    let saved = std::fs::read(state(&s).join("docs.json")).unwrap();
+    set(&s, "app", json!("second"), 1);
+    assert_eq!(std::fs::read(state(&s).join("docs.json.bak")).unwrap(), saved, "the file before");
+    s.json(&["server", "stop"]);
+    // The new one was only half written, beside the old one; or the old one has gone already.
+    std::fs::write(state(&s).join("docs.tmp"), "{\"app\":{\"val").unwrap();
+    std::fs::write(state(&s).join("docs.json"), &saved).unwrap();
+    assert_eq!(started(&s).0, "ok");
+    assert_eq!(doc(&s, "app")["value"], "first");
+    s.json(&["server", "stop"]);
+    std::fs::remove_file(state(&s).join("docs.json")).unwrap();
+    assert_eq!(started(&s).0, "recovered");
+    assert_eq!(doc(&s, "app"), json!({"value": "first", "version": 1}));
 }
 
 #[test]

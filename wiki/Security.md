@@ -60,14 +60,24 @@ Setting `APC_SESSION` selects a separate core, terminals, and state directory. A
 APC_SESSION=scratch apc ls
 ```
 
-`apc server ls` lists every session of your account: whether its core runs, its socket, and how many terminals are live.
+`apc server ls` lists every session of your account: its state, its socket, and how many terminals are live.
 It starts no core and creates nothing. It works over SSH too:
 
 ```sh
 ssh box apc server ls --json
 ```
 
-A core that does not answer within a second counts as stopped.
+- `running`: its core answers.
+- `stopped`: nobody listens on its socket, and no core has its lock.
+- `unknown`: that can't be told, and `why` says what is in the way: you have no access to it, nothing answered within a second, or a core is just starting or stopping.
+
+`apc server rm <session>` deletes a stopped session: its state folder and what is left of its sockets.
+That includes its documents, its saved screens, the machines it added, and its credentials for an Apollo Network, but not its membership there. It can't be undone.
+
+- It first takes the locks a core needs to start, so none can start meanwhile.
+- It refuses a session that is running, starting or `unknown`, and one whose programs still run although its core is gone.
+- It refuses the default session, and a session with kept terminals that wait to come back, unless you add `--force`. That option helps with nothing else.
+- A socket that another session uses too stays.
 
 Sessions are useful for tests and separate sets of work.
 They are not security boundaries: another process under the same account can select the same session.
@@ -99,7 +109,7 @@ It ends with your connection. Root on that machine can always use it.
 Core accepts only a socket of its own account, with no other user's folder on the way.
 Programs reach it through a link beside core's socket, `<session>.sock.ssh-agent`.
 Core uses no agent when others can enter that folder.
-A login from the same machine brings no agent, since the two could then lead to each other. A core started by `apc connect` in such a login doesn't get it either.
+A login from the same machine brings no agent, since the two could then lead to each other. It isn't lent to other programs, but a core which that login started has it in its environment, and so have its programs.
 Core connects to an agent to see whether it is there, waits up to a second whether it hangs up, and closes the connection. It never sends it a request.
 It does so when it chooses an agent, when a program starts, and every 30 seconds, since an agent can die while its connection stays up.
 A `--via` command is yours, and core doesn't change it: two machines that forward core's link to each other that way lead to each other, and requests to that agent never end.

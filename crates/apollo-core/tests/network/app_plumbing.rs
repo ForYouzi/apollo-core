@@ -53,6 +53,36 @@ fn login_uses_the_cloud_it_is_given_or_configured_and_knows_no_other() {
 }
 
 #[test]
+fn network_status_says_whether_an_address_for_logins_is_set_and_not_which() {
+    let rt = TestRuntime::new();
+    let signer = SecretKey::generate();
+    let relay = HostedRelay::start(&rt.handle(), signer.public());
+    let cloud = MockCloud::start(&rt.handle(), relay.url.clone(), signer);
+    let session = Session::new();
+    let config = session.root.join("config/apollo-core/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let check = |joined: bool| {
+        let kinds = [("", false), ("cloud_url = \" \"\n", false), ("cloud_url = \"https://login.example\"\n", true)];
+        for (text, configured) in kinds {
+            std::fs::write(&config, text).unwrap();
+            let status = session.json(&["network", "status"]);
+            assert_eq!(
+                (&status["joined"], &status["login_configured"]),
+                (&json!(joined), &json!(configured)),
+                "{text}"
+            );
+            assert!(!status.to_string().contains("login.example"), "{status}");
+        }
+    };
+    check(false); // read from the files: no core runs
+    session.json(&["server", "start"]);
+    check(false);
+    session.json(&["network", "login", "start", "--cloud", &cloud.url]);
+    session.json(&["network", "login", "wait"]);
+    check(true);
+}
+
+#[test]
 fn app_login_cancel_unblocks_wait_and_cloud_conflict_gives_join_hint() {
     let rt = TestRuntime::new();
     let cloud = MockCloud::start(&rt.handle(), "http://127.0.0.1:1".into(), SecretKey::generate());

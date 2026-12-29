@@ -181,6 +181,23 @@ fn an_agent_that_hangs_up_is_passed_over_until_it_is_back() {
 }
 
 #[test]
+fn the_only_agent_can_come_back() {
+    static GONE: AtomicBool = AtomicBool::new(false);
+    let s = Session::new();
+    s.json(&["server", "start"]);
+    let mut conn = s.connect();
+    register(&mut conn, &forwarded(&s, "only", &GONE));
+    asks(&s);
+    reaches(&s, "only");
+    GONE.store(true, SeqCst);
+    reaches(&s, "");
+    assert_eq!(given(&s), stable(&s).display().to_string());
+    std::thread::sleep(Duration::from_millis(1500)); // core has looked since
+    GONE.store(false, SeqCst);
+    reaches(&s, "only");
+}
+
+#[test]
 fn an_agent_that_is_slow_or_busy_is_kept() {
     let s = Session::new();
     s.json(&["server", "start"]);

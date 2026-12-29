@@ -191,6 +191,9 @@ pub struct NetworkMemberView {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct NetworkStatusResult {
     pub joined: bool,
+    /// Whether `cloud_url` is set in this core's config, so that `network.login.start` needs no address.
+    #[serde(default)]
+    pub login_configured: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

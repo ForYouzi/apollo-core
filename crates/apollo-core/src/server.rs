@@ -60,11 +60,12 @@ pub fn serve() -> io::Result<()> {
     platform::raise_nofile_limit();
     let paths = Paths::from_env().map_err(|e| io::Error::other(e.message))?;
     paths.create_dirs()?;
-    let mut lock =
-        std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(paths.state.join("core.lock"))?;
+    let path = paths.state.join("core.lock");
+    let mut lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path)?;
     // Someone else holds the lock: they serve (or are handing over to whoever
-    // starts the next core). Waiting here would start an unwanted core after a stop.
-    if !platform::try_lock(&lock) {
+    // starts the next core), or delete this session. Waiting here would start
+    // an unwanted core after a stop.
+    if !crate::paths::lock(&lock, &path) {
         return Ok(());
     }
     // A core of another state on this socket (another HOME or XDG_STATE_HOME):
@@ -232,6 +233,8 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, write: Writer) -
     let plain = std::sync::Mutex::new(None);
     let result = messages(core.clone(), &plain, read, write).await;
     api::plain_ended(&core, &plain);
+    drop(plain);
+    core.unsubscribe_closed(&mut core.lock());
     result
 }
 
@@ -545,6 +548,11 @@ async fn read_frames(
                 if request["method"] == "$/cancelRequest" {
                     let id = request["params"]["id"].to_string();
                     inflight.cancel(Some(&id));
+                    continue;
+                }
+                // Another core: at once, so what it asks last is what counts.
+                if request["method"] == "$/effects" {
+                    core.effects_wanted(conn, &request["params"]);
                     continue;
                 }
                 let pending = crate::api::begin_read(conn, &request);

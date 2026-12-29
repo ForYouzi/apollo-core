@@ -4,8 +4,10 @@ use std::ffi::c_void;
 use std::ptr;
 
 mod clear;
+mod effects;
 mod images;
 mod styled;
+pub use effects::{CLIPBOARD_MAX_BYTES, Effect, MAX_EFFECTS, PlacedEffect};
 pub use images::{Image, Kept, Parent, Placement, PlacementKey};
 
 /// The version from the vendored Ghostty manifest.
@@ -401,6 +403,7 @@ struct Hooks {
     statuses: Vec<StatusReport>,
     progress: Option<Progress>,
     title_changed: bool,
+    effects: Vec<PlacedEffect>,
     xtversion: String,
     cell: (u32, u32),
     dark: bool,
@@ -517,6 +520,7 @@ impl Terminal {
             statuses: Vec::new(),
             progress: None,
             title_changed: false,
+            effects: Vec::new(),
             xtversion: String::new(),
             cell: DEFAULT_CELL,
             dark: true,
@@ -543,6 +547,7 @@ impl Terminal {
             set(ffi::OPT_PROGRESS_REPORT, on_progress_report as *const c_void);
             set(ffi::OPT_TITLE_CHANGED, on_title_changed as *const c_void);
         }
+        effects::listen(raw);
         term
     }
 

@@ -57,6 +57,9 @@ fn find_detach(input: &[u8], key: DetachKey) -> Option<usize> {
 
 pub(crate) use crate::platform::console::{RawMode, catch_termination, out, read_stdin, terminated, window_size};
 
+/// How long the outer terminal may stop in the middle of an answer.
+const ANSWER_PAUSE: Duration = Duration::from_secs(1);
+
 /// How long the escape sequence at the start of `input` is. None: the rest hasn't arrived.
 fn sequence_len(input: &[u8]) -> Option<usize> {
     let rest = &input[1..];
@@ -92,6 +95,16 @@ pub(crate) fn incomplete_tail(input: &[u8]) -> usize {
         }
     }
     input.len()
+}
+
+/// Whether an unfinished sequence is part of an answer: more of it than alt and a key send.
+fn begins_answer(tail: &[u8]) -> bool {
+    match tail {
+        [_, b'_', b'G', ..] | [_, b'[', b'?' | b'>' | b'=', ..] => true,
+        [_, b']', c, ..] => c.is_ascii_digit(),
+        [_, b'P', c, ..] => matches!(c, b'0'..=b'9' | b'>' | b'!'),
+        _ => false,
+    }
 }
 
 /// Tells what the outer terminal says by itself from what a person types.
@@ -340,6 +353,7 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
     let mut sent = facts.clone();
     let (mut pending, mut carry) = (early, Vec::new());
     let mut sorter = Sorter::default();
+    let mut heard = Instant::now();
     while !done.load(Ordering::SeqCst) {
         // A sequence cut off at the end of a read waits for its rest; nothing
         // more within 50 ms (tmux's escape-time) means it was a lone Esc after all.
@@ -347,8 +361,16 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
         let mut input = std::mem::take(&mut carry);
         input.extend(std::mem::take(&mut pending));
         match read_stdin(wait) {
-            Some(chunk) if chunk.is_empty() => sorter.answering = false, // it came in one go
+            // An answer can stop for a moment on a slow line.
+            Some(chunk) if chunk.is_empty() && heard.elapsed() < ANSWER_PAUSE => {
+                let at = incomplete_tail(&input);
+                if begins_answer(&input[at..]) || sorter.answering {
+                    carry = input.split_off(at);
+                }
+            }
+            Some(chunk) if chunk.is_empty() => sorter.answering = false,
             Some(chunk) => {
+                heard = Instant::now();
                 input.extend(chunk);
                 carry = input.split_off(incomplete_tail(&input));
             }

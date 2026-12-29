@@ -157,7 +157,8 @@ it, and it is not kept. To talk to an agent, use `apc send`.
   `apc ls` shows everyone's work, not just yours.
 - Never stop or restart the user's core (`apc server ...`) unless asked; it
   affects every terminal. `apc server ls` only looks: it lists every session
-  and whether its core runs, and starts none.
+  and whether its core runs, and starts none. `apc server rm <session>` deletes
+  all a stopped session saved: only for sessions you made.
 - Tests that need their own core use their own `APC_SESSION` and scratch
   XDG folders.
 - Errors come as `{error: {kind, message, hint}}`; the hint says what to do.

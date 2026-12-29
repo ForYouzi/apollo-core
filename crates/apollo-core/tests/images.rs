@@ -209,8 +209,16 @@ fn what_the_terminal_around_apc_attach_answers_is_not_typing() {
     v.conn.send(v.channel, wire::DATA, format!("{long}{OK}").as_bytes());
     gets(&input, &format!("{long}{OK}{DA1}"));
     assert_eq!(get(&s, &t)["cols"], 100, "answers don't take the size");
+    // A slow line can hold up the rest of an answer.
+    let late = "\x1b]52;c;aGk=\x1b\\";
+    for part in [&long[..9], &long[9..700], &long[700..], &late[..7], &late[7..]] {
+        v.conn.send(v.channel, wire::DATA, part.as_bytes());
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    gets(&input, &format!("{long}{OK}{DA1}{long}{late}"));
+    assert_eq!(get(&s, &t)["cols"], 100, "nor do the parts of one");
     v.typed(b"key");
-    gets(&input, &format!("{long}{OK}{DA1}key"));
+    gets(&input, &format!("{long}{OK}{DA1}{long}{late}key"));
     assert_eq!(get(&s, &t)["cols"], 80, "keys do");
     leader.drain(Duration::from_millis(50));
 }

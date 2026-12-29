@@ -44,8 +44,10 @@ pub struct Gate {
     held_human: bool,
     /// Which of the held bytes answer the program.
     held_replies: Vec<std::ops::Range<usize>>,
-    held_image_answer: bool,
+    held_reply: bool,
     draft: usize,
+    /// How much of the draft was there before the agent's input.
+    draft_before: usize,
     pasting: bool,
     sequence: Vec<u8>,
     draft_ended: bool,
@@ -117,6 +119,7 @@ impl Gate {
         match (code, modifiers + 1) {
             (13 | 3 | 21, 1) | (99 | 117, 5) => {
                 self.draft = 0;
+                self.draft_before = 0;
                 self.draft_ended = true;
             }
             (8 | 127, 1) => self.draft = self.draft.saturating_sub(1),
@@ -291,13 +294,21 @@ impl Gate {
     pub fn set_busy(&mut self, busy: bool) -> Vec<u8> {
         self.busy = busy;
         if busy {
+            self.draft_before = self.draft;
             Vec::new()
         } else {
             self.held_human = false;
             self.held_replies.clear();
-            self.held_image_answer = false;
+            self.held_reply = false;
             std::mem::take(&mut self.held)
         }
+    }
+
+    /// An Enter of the agent went in and took the draft along, but not what is held for after it.
+    pub(crate) fn submitted(&mut self) {
+        self.draft = self.draft.saturating_sub(std::mem::take(&mut self.draft_before));
+        self.draft_ended |= !self.held_human;
+        self.reply = self.reply.take().filter(|_| self.held_human);
     }
 
     /// Viewer bytes: straight through, or held while an agent types.
@@ -306,23 +317,24 @@ impl Gate {
         self.viewer_from(bytes, human, None)
     }
 
-    pub(crate) fn has_queued_image_answer(&self) -> bool {
-        self.held_image_answer
+    pub(crate) fn has_queued_reply(&self) -> bool {
+        self.held_reply
     }
 
     /// The program is gone: replies held for it must not reach the next one. Typing may.
     pub(crate) fn forget_replies(&mut self) {
-        self.held_image_answer = false;
+        self.held_reply = false;
         for replies in std::mem::take(&mut self.held_replies).into_iter().rev() {
             self.held.drain(replies);
         }
     }
 
-    pub(crate) fn image_answer(&mut self, bytes: &[u8]) -> Vec<u8> {
+    /// An answer about an image, DA1 or `0n`: what programs read in order.
+    pub(crate) fn reply(&mut self, bytes: &[u8]) -> Vec<u8> {
         if bytes.is_empty() {
             return Vec::new();
         }
-        self.held_image_answer |= self.busy;
+        self.held_reply |= self.busy;
         self.viewer(bytes, false)
     }
 
@@ -450,6 +462,15 @@ impl Drop for BusyGuard<'_> {
     }
 }
 
+/// Alone in typing into a terminal, until it is dropped: agents wait, and what viewers type is held.
+pub(crate) struct Alone<'a> {
+    /// An agent whose status stands was in front as it began.
+    agent: bool,
+    _busy: BusyGuard<'a>, // goes first: the next agent comes after what was held
+    _queue: tokio::sync::OwnedMutexGuard<()>,
+    _sends: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
 impl Core {
     /// Types `steps` (built by `prepare` from the live state) into terminal `id`.
     /// `quiet`: how long a person must have stopped typing first.
@@ -463,12 +484,60 @@ impl Core {
         for_agent: bool,
         prepare: impl FnOnce(&State, &Terminal) -> Result<(T, Vec<Step>), RpcError>,
     ) -> Result<T, RpcError> {
+        let (out, steps, alone) = self.alone(id, quiet, submits, for_agent, prepare).await?;
+        for step in steps {
+            match step {
+                Step::FirstTask(bytes) => {
+                    let mut st = self.lock();
+                    if st.link(id).is_some() {
+                        if let Some(t) = st.reg.terminals.get_mut(&id) {
+                            t.first_task_turn = Some(t.turn);
+                        }
+                        st.link(id).expect("delivery link").input(id, &bytes);
+                        self.save(&st);
+                        self.changed.notify_waiters();
+                    }
+                }
+                Step::Write(bytes) | Step::EndDraft(bytes) => {
+                    if let Some(link) = self.lock().link(id) {
+                        link.input(id, &bytes);
+                    }
+                }
+                Step::Submit(bytes) => {
+                    if alone.agent {
+                        self.look_in_front(id).await;
+                    }
+                    let mut st = self.lock();
+                    if alone.agent
+                        && let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.pid.is_some())
+                    {
+                        check_submit(t)?;
+                    }
+                    if let Some(link) = st.link(id) {
+                        link.input(id, &bytes);
+                    }
+                }
+                Step::Pause(d) => tokio::time::sleep(d).await,
+            }
+        }
+        Ok(out)
+    }
+
+    /// Waits as `type_in` says, and leaves the typing to the caller.
+    pub(crate) async fn alone<T>(
+        &self,
+        id: u32,
+        quiet: Duration,
+        submits: bool,
+        for_agent: bool,
+        prepare: impl FnOnce(&State, &Terminal) -> Result<(T, Vec<Step>), RpcError>,
+    ) -> Result<(T, Vec<Step>, Alone<'_>), RpcError> {
         let draft = draft_timeout(&self.paths.config);
         let queue = self.lock().queues.entry(id).or_default().clone();
         let sends = self.lock().sends.entry(id).or_default().clone();
-        let _send_turn = if submits { Some(sends.lock().await) } else { None };
+        let send_turn = if submits { Some(sends.lock_owned().await) } else { None };
         let mut prepare = Some(prepare);
-        let (out, steps, agent, _turn, _busy) = 'waiting: loop {
+        'waiting: loop {
             if submits {
                 loop {
                     crate::server::check_cancelled()?;
@@ -479,7 +548,7 @@ impl Core {
                     tokio::time::sleep(left.min(Duration::from_millis(25))).await;
                 }
             }
-            let turn = queue.lock().await;
+            let turn = queue.clone().lock_owned().await;
             loop {
                 if submits {
                     crate::server::check_cancelled()?;
@@ -502,7 +571,7 @@ impl Core {
                         let agent = crate::status::stands(t) && t.front.is_some();
                         let (out, steps) = prepare.take().expect("prepare runs once")(&st, t)?;
                         let gate = st.gates.entry(id).or_default();
-                        gate.busy = true;
+                        gate.set_busy(true);
                         let ends_draft = steps.iter().any(|step| matches!(step, Step::EndDraft(_)));
                         if submits || ends_draft {
                             gate.draft = 0;
@@ -517,7 +586,9 @@ impl Core {
                     }
                 };
                 match ready {
-                    Ok((out, steps, agent, busy)) => break 'waiting (out, steps, agent, turn, busy),
+                    Ok((out, steps, agent, busy)) => {
+                        return Ok((out, steps, Alone { agent, _busy: busy, _queue: turn, _sends: send_turn }));
+                    }
                     Err(left) => {
                         if submits {
                             drop(turn);
@@ -527,42 +598,7 @@ impl Core {
                     }
                 }
             }
-        };
-        for step in steps {
-            match step {
-                Step::FirstTask(bytes) => {
-                    let mut st = self.lock();
-                    if st.link(id).is_some() {
-                        if let Some(t) = st.reg.terminals.get_mut(&id) {
-                            t.first_task_turn = Some(t.turn);
-                        }
-                        st.link(id).expect("delivery link").input(id, &bytes);
-                        self.save(&st);
-                        self.changed.notify_waiters();
-                    }
-                }
-                Step::Write(bytes) | Step::EndDraft(bytes) => {
-                    if let Some(link) = self.lock().link(id) {
-                        link.input(id, &bytes);
-                    }
-                }
-                Step::Submit(bytes) => {
-                    if agent {
-                        self.look_in_front(id).await;
-                    }
-                    let mut st = self.lock();
-                    if agent && let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.pid.is_some()) {
-                        check_submit(t)?;
-                    }
-                    if let Some(link) = st.link(id) {
-                        link.input(id, &bytes);
-                    }
-                }
-                Step::Pause(d) => tokio::time::sleep(d).await,
-            }
         }
-        drop(_busy);
-        Ok(out)
     }
 
     /// Paste + Enter, after a person has paused typing. Refuses a suspended

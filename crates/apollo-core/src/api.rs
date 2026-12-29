@@ -26,6 +26,7 @@ pub const FEATURES: &[&str] = &[
     "put_chunks",
     "read_modes",
     "recovery",
+    "write_steps",
     crate::network::FEATURE,
     crate::stream::FEATURE,
 ];
@@ -46,6 +47,7 @@ mod run;
 mod send;
 mod ssh_agent;
 mod types;
+pub(crate) use self::io::MAX_PAUSE;
 use self::io::*;
 pub(crate) use doc::versions as doc_versions;
 use doc::*;
@@ -195,8 +197,8 @@ methods! { Ctx<'_>;
         "Press named keys, encoded for the program's current keyboard modes, after ~3 s of quiet. Does not wait for an unsent draft.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params", "denied"];
     "terminal.write" => terminal_write, WriteParams => WriteResult,
-        "Give the program exactly these bytes: no paste, no Enter. In order with send and keys, but waits for no person. Changes no size or colors. Answers once the bytes are on their way to the program.",
-        errors ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params", "denied"];
+        "Give the program exactly these bytes: no paste, no Enter. In order with send and keys, but waits for no person. Changes no size or colors. Answers once the bytes are on their way to the program. `steps` go in as one piece, with pauses: agents wait and what viewers type is held. A condition (`if_front`, `if_not_blocked`) is looked at before each step; when it fails, the error's `data.steps` says how many steps went in.",
+        errors ["not_found", "machine_unknown", "finished", "unavailable", "refused", "invalid_params", "needs_update", "denied"];
     "terminal.interrupt" => terminal_interrupt, InterruptParams => InterruptResult,
         "Press the stop key (esc if it reports status, else ctrl+c), then report what was observed. Never escalates. Refuses a suspended program: its shell would get the key.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "refused", "invalid_params", "denied"];
@@ -252,7 +254,7 @@ methods! { Ctx<'_>;
         "Tell this core's other clients something: a `topic` event to subscribers that named the topic. Nothing keeps it, and it never leaves this core: put what must not be lost in a document.",
         errors ["invalid_params", "denied"];
     "events.subscribe" => events_subscribe, SubscribeParams => SubscribeResult,
-        "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, suspended, progress, turn, title, labels, size, foreground, doc, topic if named, and machine with `machines`) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Naming only documents or topics gives empty terminal snapshots.",
+        "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, suspended, progress, turn, title, labels, size, foreground, doc, topic if named, machine with `machines`, and effect with `effects`) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Naming only documents or topics gives empty terminal snapshots.",
         errors ["not_found", "machine_unknown", "denied"];
     "ssh_agent.register" => ssh_agent_register, SshAgentParams => SshAgentResult,
         "Lend this session's programs an SSH agent until this connection ends (not on Windows). The newest that answers is used. `apc connect` does this in an SSH login. Local only.",
@@ -340,7 +342,8 @@ async fn hello(core: Ctx<'_>, p: HelloParams) -> Result<HelloResult, RpcError> {
 async fn server_status(core: Ctx<'_>, _: Empty) -> Result<StatusResult, RpcError> {
     let (keeps_running_after_logout, logout_linger_user) = crate::platform::logout_linger();
     let resume_commands = crate::resume::available(&core.paths.state);
-    let st = core.lock();
+    let mut st = core.lock();
+    let _ = readable(core, &mut st); // what it says of them is as of now
     let live = st.reg.terminals.values().filter(|t| t.is_live()).count();
     let holders: Vec<HolderInfo> = st
         .holders
@@ -371,6 +374,8 @@ async fn server_status(core: Ctx<'_>, _: Empty) -> Result<StatusResult, RpcError
         logout_linger_user,
         unelevated_clients: crate::platform::unelevated_clients(),
         resume_commands,
+        documents: st.documents.state,
+        documents_why: st.documents.why.clone(),
     })
 }
 

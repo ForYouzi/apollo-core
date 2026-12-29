@@ -60,7 +60,8 @@ pub struct Core {
 #[derive(Default)]
 pub struct State {
     pub reg: Registry,
-    pub docs: std::collections::BTreeMap<String, crate::api::DocGetResult>,
+    pub docs: crate::documents::Docs,
+    pub documents: crate::documents::Documents,
     /// Documents that must never reach the disk or another machine: apart from
     /// `docs`, so nothing that saves those can take them along.
     pub ephemeral_docs: std::collections::BTreeMap<String, crate::api::DocGetResult>,
@@ -72,6 +73,7 @@ pub struct State {
     pub progress_told: HashMap<u32, crate::progress::Told>,
     pub viewers: HashMap<u32, Vec<Viewer>>,
     pub events: crate::events::Events,
+    pub effects_told: HashMap<u32, crate::effects::Told>,
     pub gates: HashMap<u32, crate::input::Gate>,
     pub queues: HashMap<u32, Arc<tokio::sync::Mutex<()>>>,
     pub sends: HashMap<u32, Arc<tokio::sync::Mutex<()>>>,
@@ -308,14 +310,10 @@ impl Core {
     pub fn start(paths: Paths, info: CoreInfo) -> io::Result<Arc<Core>> {
         let mut reg: Registry = read_state(&paths.state.join("terminals.json"))?;
         crate::resume::prepare_state(&paths.state, &mut reg);
-        let docs_path = paths.state.join("docs.json");
-        let docs = read_state(&docs_path).unwrap_or_else(|e| {
-            let _ = writeln!(io::stderr(), "core: cannot load documents, starting empty: {e}");
-            if let Err(e) = std::fs::rename(&docs_path, paths.state.join("docs.json.bad")) {
-                let _ = writeln!(io::stderr(), "core: cannot quarantine documents: {e}");
-            }
-            Default::default()
-        });
+        let (docs, documents) = crate::documents::load(&paths.state);
+        if let Some(why) = &documents.why {
+            let _ = writeln!(io::stderr(), "core: documents {:?}: {why}", documents.state);
+        }
         std::fs::create_dir_all(paths.state.join("screens"))?;
         let mut machines: Vec<crate::machines::Machine> = read_state(&paths.state.join("machines.json"))?;
         machines.retain(|machine| !machine.is_network());
@@ -337,6 +335,7 @@ impl Core {
             state: Mutex::new(State {
                 reg,
                 docs,
+                documents,
                 machines: Tracked { value: machines, touched: false },
                 peers,
                 ..Default::default()
@@ -592,6 +591,7 @@ impl Core {
         self.emit_from(st, "removed", id, serde_json::json!({}), Some(&was));
         self.forget_saved_screen(id);
         st.foreground.remove(&id);
+        st.effects_told.remove(&id);
         crate::api::forget_puts(st, |t| matches!(t.to, crate::put::Target::Here(terminal) if terminal == id));
         let _ = std::fs::remove_dir_all(crate::put::dir(&self.paths.state, id));
         self.save(st);

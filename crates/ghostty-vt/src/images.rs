@@ -50,6 +50,7 @@ unsafe extern "C" {
         placement: *const [u32; PLACEMENT_WORDS],
         id: *mut u32,
     ) -> i32;
+    fn apc_kitty_graphics_waiting_images(storage: Storage, out: *mut u32, len: usize) -> usize;
     fn apc_kitty_graphics_placement_parent(it: Placements, out: *mut Parent) -> i32;
     fn apc_kitty_graphics_restore_parent(
         t: ffi::Terminal,
@@ -125,7 +126,8 @@ impl Terminal {
         images.filter(|image| !image.placements.is_empty()).collect()
     }
 
-    /// The same with all placements and what each hangs on, beside their image.
+    /// The same with all placements and what each hangs on, beside their image, and with
+    /// the images that have none, as the program can still place them.
     pub fn kept_images(&self, alternate: bool) -> Vec<(Image<'_>, Vec<Kept>)> {
         const PLACEMENT_ITERATOR: i32 = 1;
         let (mut storage, mut it) = (ptr::null_mut(), ptr::null_mut());
@@ -151,6 +153,14 @@ impl Terminal {
                 }
             }
             ghostty_kitty_graphics_placement_iterator_free(it);
+            let mut waiting = Vec::new();
+            let count = apc_kitty_graphics_waiting_images(storage, waiting.as_mut_ptr(), 0);
+            waiting.resize(count, 0);
+            apc_kitty_graphics_waiting_images(storage, waiting.as_mut_ptr(), waiting.len());
+            images.extend(waiting.into_iter().filter_map(|id| {
+                let (age, image) = self.image(storage, id)?;
+                Some((age, image, Vec::new()))
+            }));
         }
         images.sort_by_key(|(age, ..)| *age);
         for (.., kept) in &mut images {

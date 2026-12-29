@@ -453,20 +453,39 @@ fn a_program_there_uses_the_agent_here_again_after_the_line_was_cut() {
 }
 
 #[test]
-fn a_program_there_has_no_agent_unless_another_machine_forwards_one() {
-    // Without BindAddress both ends are 127.0.0.1: a login from the very same machine.
-    for forward in [false, true] {
-        let Some([mut here, there]) = hosts(forward) else { continue };
-        let agent = Agent::new(&here.s);
-        agent.give(&mut here.s);
-        here.reaches(&there, "box", if forward { "ForwardAgent yes" } else { "ForwardAgent no" });
-        // The core there is started by a login that stays, so an agent it brought would work.
-        add_from_a_terminal(&here.s, "box");
+fn a_program_there_has_no_agent_when_forwarding_is_off() {
+    let Some(from) = from_another_machine() else { return };
+    let Some([mut here, there]) = hosts(false) else { return };
+    let agent = Agent::new(&here.s);
+    agent.give(&mut here.s);
+    here.reaches(&there, "box", &(from + "ForwardAgent no"));
+    // Core's own connection, then a person's login that core shares.
+    for from_a_terminal in [false, true] {
+        if from_a_terminal {
+            here.s.json(&["machine", "rm", "box"]);
+            add_from_a_terminal(&here.s, "box");
+        } else {
+            here.s.json(&["machine", "add", "box"]);
+        }
         connected(&here.s);
         let out = here.s.apc(&["exec", "--on", "box", "ssh-add -L; echo \"agent: $SSH_AUTH_SOCK\""]);
-        let out = String::from_utf8_lossy(&out.stdout).into_owned();
-        assert_eq!(out, "agent: \n", "forwarded: {forward}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "agent: \n", "from a terminal: {from_a_terminal}");
     }
+}
+
+#[test]
+fn a_login_from_the_same_machine_lends_no_agent() {
+    let Some([mut here, there]) = hosts(true) else { return };
+    let agent = Agent::new(&here.s);
+    agent.give(&mut here.s);
+    here.reaches(&there, "box", "ForwardAgent yes"); // from 127.0.0.1 to 127.0.0.1
+    add_from_a_terminal(&here.s, "box");
+    connected(&here.s);
+    let out = here.s.apc(&["exec", "--on", "box", "ssh-add -L; echo \"agent: $SSH_AUTH_SOCK\""]);
+    let out = String::from_utf8_lossy(&out.stdout).into_owned();
+    // That login started the core there, which has the agent in its environment. It isn't lent to others.
+    assert!(out.contains(&agent.key) && !out.contains("test.sock.ssh-agent"), "{out}");
+    assert!(!there.s.root.join("run/apollo-core/test.sock.ssh-agent").is_symlink());
 }
 
 #[test]
@@ -519,7 +538,8 @@ fn an_agent_that_came_back_and_died_gives_way_to_the_one_here() {
     two.s.json(&["machine", "add", "one"]);
     connected(&two.s);
     let link = one.s.root.join("run/apollo-core/test.sock.ssh-agent");
-    assert_ne!(link.read_link().unwrap(), agent.socket.canonicalize().unwrap(), "programs here use the one from `two`");
+    let (came_back, line_back) = (link.read_link().unwrap(), one.sshd.connections());
+    assert_ne!(came_back, agent.socket.canonicalize().unwrap(), "programs here use the one from `two`");
 
     // That login ends, but not the one back: the socket it brought still takes connections.
     two.sshd.stop();
@@ -527,4 +547,7 @@ fn an_agent_that_came_back_and_died_gives_way_to_the_one_here() {
         let out = one.s.apc(&["exec", "ssh-add -L 2>&1"]);
         String::from_utf8_lossy(&out.stdout).contains(&agent.key)
     });
+    // Not because the line back ended, and its registration with it.
+    assert!(!line_back.is_empty() && one.sshd.connections() == line_back, "{line_back:?}");
+    assert!(std::os::unix::net::UnixStream::connect(came_back).is_ok());
 }

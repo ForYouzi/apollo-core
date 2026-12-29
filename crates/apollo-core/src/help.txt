@@ -58,11 +58,13 @@ No terminal
 More
   templates                   list templates
   events                      follow changes live: status, suspended, progress and more
-                              (--topic 'tui.*': what clients send, --machines: machines too)
+                              (--topic 'tui.*': what clients send, --machines: machines too,
+                              --effects: bells, notifications and clipboard writes)
   emit <topic> [json]         send a topic to clients of this core that follow it
-  server start|stop|status|restart|ls
+  server start|stop|status|restart|ls|rm
                               stop parks kept terminals; next start resumes them or opens shells
                               ls: every session and whether its core runs
+                              rm <session>: delete a stopped one and all it saved
                               start --allow-unelevated-clients: Windows, gives every
                               program of this account the rights of an elevated core
   update [--version X|--from <file>]   latest release, at least X, or a build

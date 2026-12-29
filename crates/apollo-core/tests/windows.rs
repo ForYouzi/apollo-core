@@ -545,14 +545,25 @@ fn server_ls_finds_a_running_core_on_a_pipe_of_its_own() {
     };
     let started = ask(&s.name, true, &["server", "start"]);
     let listed = ask("elsewhere", false, &["--json", "server", "ls"]);
+    let running = ask("elsewhere", false, &["server", "rm", &s.name]);
     ask(&s.name, true, &["server", "stop"]);
+    let stopped = ask("elsewhere", false, &["--json", "server", "ls"]);
+    let removed = ask("elsewhere", false, &["server", "rm", &s.name]);
+    let left = ask("elsewhere", false, &["--json", "server", "ls"]);
     let started: Value = serde_json::from_slice(&started.stdout).unwrap_or_else(|e| panic!("{e}: {started:?}"));
     let listed: Value = serde_json::from_slice(&listed.stdout).unwrap_or_else(|e| panic!("{e}: {listed:?}"));
     assert_eq!(
         listed,
-        json!({"sessions": [{"session": s.name, "running": true, "socket": pipe, "pid": started["pid"],
-            "version": started["version"], "terminals": 0}]})
+        json!({"sessions": [{"session": s.name, "running": true, "state": "running", "socket": pipe,
+            "pid": started["pid"], "version": started["version"], "terminals": 0}]})
     );
+    // And it can be removed, but only once it has stopped.
+    assert!(String::from_utf8_lossy(&running.stderr).contains("is running"), "{running:?}");
+    let stopped: Value = serde_json::from_slice(&stopped.stdout).unwrap_or_else(|e| panic!("{e}: {stopped:?}"));
+    assert_eq!(stopped["sessions"][0]["state"], "stopped", "{stopped}");
+    assert!(removed.status.success(), "{removed:?}");
+    let left: Value = serde_json::from_slice(&left.stdout).unwrap_or_else(|e| panic!("{e}: {left:?}"));
+    assert_eq!(left, json!({"sessions": []}));
 }
 
 #[test]

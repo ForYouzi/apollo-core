@@ -3,6 +3,7 @@ use crate::events::{Filter, Sink};
 use crate::paths::Paths;
 use std::sync::atomic::AtomicBool;
 
+mod clients;
 mod peers;
 
 #[tokio::test]

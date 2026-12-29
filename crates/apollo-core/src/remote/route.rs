@@ -551,8 +551,10 @@ pub(super) fn deadline_for(core: &Core, method: &str, params: &Value) -> Duratio
     };
     // Only the remote core knows whether argv names one of its templates.
     let ready = if method == "terminal.run" { crate::templates::ready_timeout() } else { Duration::ZERO };
+    let pauses = if params["steps"].is_array() { crate::api::MAX_PAUSE } else { Duration::ZERO };
     config.machine_timeout()
         + ready
+        + pauses
         + if waits { Duration::from_secs_f64(wait.clamp(0.0, 86_400.0)) } else { Duration::ZERO }
 }
 
@@ -606,7 +608,8 @@ async fn forward_waiting(core: &Core, m: &Machine, method: &str, mut params: Val
         }
         let Some(local) = target.as_deref() else { return Err(first) };
         let left = deadline.saturating_duration_since(tokio::time::Instant::now()).as_secs_f64();
-        let wait = json!({"terminal": local, "timeout": left, "caller": caller, "children": params["children"]});
+        let wait = json!({"terminal": local, "timeout": left, "caller": caller, "children": params["children"],
+            "after_turn": params["after_turn"]});
         let r = match forward_once(core, m, "terminal.wait", wait).await {
             Err(e) if line_lost(&e) => continue,
             other => other?,

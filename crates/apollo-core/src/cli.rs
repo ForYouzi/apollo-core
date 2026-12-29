@@ -394,8 +394,11 @@ fn bare(paths: &Paths, json: bool) -> Result<Option<Out>, RpcError> {
 /// `json`: print JSON (asked, or piped). `asked`: `--json` itself, not a
 /// program's argument that happens to read `--json`.
 fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcError> {
-    if matches!(cmd, Some(Cmd::Server { action: ServerCmd::Ls })) {
-        return Ok(Some(sessions()?)); // even where this shell's own session could not be
+    // These two even where this shell's own session could not be.
+    match &cmd {
+        Some(Cmd::Server { action: ServerCmd::Ls }) => return Ok(Some(sessions()?)),
+        Some(Cmd::Server { action: ServerCmd::Rm { session, force } }) => return Ok(Some(remove(session, *force)?)),
+        _ => {}
     }
     let paths = Paths::from_env()?;
     let Some(cmd) = cmd else {
@@ -727,10 +730,13 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                     eprintln!("apc: {warning}");
                 }
             }
+            if let Some(why) = r["documents_why"].as_str() {
+                human.push_str(&format!("\ndocuments {}: {why}", r["documents"].as_str().unwrap_or("?")));
+            }
             Out { json: r, human }
         }
         Cmd::Server { action: ServerCmd::Stop } => stop(&paths)?,
-        Cmd::Server { action: ServerCmd::Ls } => unreachable!("done above"),
+        Cmd::Server { action: ServerCmd::Ls | ServerCmd::Rm { .. } } => unreachable!("done above"),
         Cmd::Update { from: None, version, force } => {
             let this = format!("apollo-core {}", env!("CARGO_PKG_VERSION"));
             if let Some(v) = &version
@@ -870,9 +876,8 @@ fn follow_events(paths: &Paths, params: Value, json: bool) -> Result<(), RpcErro
 
 /// Copies bytes between stdin/stdout and the core: plain or framed, untouched.
 fn connect(paths: &Paths) -> Result<(), RpcError> {
-    let agent = crate::platform::forwarded_ssh_agent(); // first: it also counts for a core started now
     let stream = crate::platform::connect_for_app(paths)?;
-    if let Some(path) = agent {
+    if let Some(path) = crate::platform::forwarded_ssh_agent() {
         // Without an id the core doesn't answer: the caller gets only its own replies.
         let register = json!({"jsonrpc": "2.0", "method": "ssh_agent.register", "params": {"path": path}});
         let _ = std::io::Write::write_all(&mut &stream, format!("{register}\n").as_bytes());
@@ -1009,6 +1014,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("server start", "server.status"),
     ("server status", "server.status"),
     ("server ls", "server.status"),
+    ("server rm", "server.status"),
     ("server stop", "server.stop"),
     ("server restart", "server.restart"),
     ("invite", "network.invite.create"),
