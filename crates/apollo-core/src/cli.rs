@@ -843,8 +843,9 @@ fn follow_events(paths: &Paths, params: Value, json: bool) -> Result<(), RpcErro
 
 /// Copies bytes between stdin/stdout and the core: plain or framed, untouched.
 fn connect(paths: &Paths) -> Result<(), RpcError> {
+    let agent = crate::platform::forwarded_ssh_agent(); // first: it also counts for a core started now
     let stream = crate::platform::connect_for_app(paths)?;
-    if let Some(path) = crate::platform::forwarded_ssh_agent() {
+    if let Some(path) = agent {
         // Without an id the core doesn't answer: the caller gets only its own replies.
         let register = json!({"jsonrpc": "2.0", "method": "ssh_agent.register", "params": {"path": path}});
         let _ = std::io::Write::write_all(&mut &stream, format!("{register}\n").as_bytes());

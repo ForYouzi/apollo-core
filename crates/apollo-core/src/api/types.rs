@@ -622,7 +622,7 @@ pub struct SshAgentParams {
 pub struct SshAgentResult {
     /// What programs started from now on get as `SSH_AUTH_SOCK`.
     pub path: String,
-    /// Whether it leads to this agent now; false when that didn't answer.
+    /// Whether it leads to this agent now; false when that took no connection.
     pub used: bool,
 }
 
