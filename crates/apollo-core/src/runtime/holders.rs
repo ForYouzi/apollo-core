@@ -66,6 +66,7 @@ impl Core {
                 }
                 Err(err) => {
                     eprintln!("core: kept holder endpoint {} after transient error: {err}", socket.display());
+                    self.lock().unknown_holder = true;
                 }
             }
         }
