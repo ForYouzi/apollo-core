@@ -143,7 +143,9 @@ fn clear_loses_nothing_a_program_prints_meanwhile_and_cuts_no_sequence_in_two() 
     let first = 100_001 - numbers.len() as u32;
     assert!(cleared > 0 && first > 1, "cleared {cleared} times, left from {first}");
     assert_eq!(numbers, (first..=100_000).collect::<Vec<_>>());
-    v.until("the end", |v| v.text().trim_end().ends_with("100000\nend"));
+    // The last clear can come after the last number: then only the end is left, there and here.
+    let left: Vec<_> = text.trim_end().lines().rev().take(2).collect();
+    v.until("the end", |v| v.text().trim_end().lines().rev().take(2).eq(left.iter().copied()));
 
     // Now it stopped inside a color: the rest still counts.
     assert_eq!(call(&s, "terminal.clear", json!({"terminal": t}))["result"]["cleared"], true);
