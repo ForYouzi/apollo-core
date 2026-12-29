@@ -316,10 +316,19 @@ fn a_new_program_that_reports_replaces_the_suspended_one() {
 fn a_suspended_pipeline_counts_after_its_leader_is_gone() {
     let mut s = Session::new();
     s.env.push(("APC_FOREGROUND_MS".into(), "50".into()));
+    let agent = working_agent(&s);
     let t = run(&s, &["sh", "-i"]);
-    s.json(&["send", &t, &format!("true | {}", working_agent(&s))]);
+    s.json(&["send", &t, &format!("true | {agent}")]);
     wait_until("agent status", || get(&s, &t)["status"]["state"] == "working");
-    still_working_after_samples(&s, &t);
+    // Its leader, `true`, gave the group its number and is gone: nothing by that number is left.
+    let mut group = Value::Null;
+    wait_until("the leader's end", || {
+        let all = s.json(&["ps", &t])["processes"].as_array().unwrap().clone();
+        let of_agent = all.iter().find(|p| p["argv"].as_array().is_some_and(|argv| argv.contains(&json!(agent))));
+        group = of_agent.map_or(Value::Null, |p| p["group"].clone());
+        !group.is_null() && all.iter().all(|p| p["pid"] != group) && !pid_alive(group.as_i64().unwrap())
+    });
+    saw_in_front(&s, &t, &group);
     s.json(&["keys", &t, "ctrl+z"]);
     wait_until("suspended", || get(&s, &t)["suspended"] == true);
     s.json(&["server", "restart"]);
@@ -328,6 +337,144 @@ fn a_suspended_pipeline_counts_after_its_leader_is_gone() {
     s.json(&["send", "--force", &t, "fg"]);
     wait_until("it runs again", || get(&s, &t)["suspended"] == false);
     still_working_after_samples(&s, &t);
+}
+
+/// Waits until core has seen this process group in front, which only its saved record tells.
+fn saw_in_front(s: &Session, t: &str, group: &Value) {
+    let id = apollo_core::terminals::parse_id(t).unwrap().to_string();
+    wait_until("core saw it in front", || {
+        let saved = std::fs::read(s.root.join("state/apollo-core/test/terminals.json")).unwrap();
+        serde_json::from_slice::<Value>(&saved).is_ok_and(|saved| saved["terminals"][&id]["front"] == *group)
+    });
+}
+
+/// Core looks by itself never: only when something makes it.
+fn looks_only_when_asked() -> Session {
+    let mut s = Session::new();
+    s.env.push(("APC_FOREGROUND_MS".into(), "3600000".into()));
+    s.env.push(("APC_QUIET_MS".into(), "0".into()));
+    s.env.push(("APC_STARTED_MS".into(), "100".into()));
+    s
+}
+
+fn shell_in_front(s: &Session, t: &str) {
+    let shell = get(s, t)["pid"].clone();
+    wait_until("the shell in front", || {
+        let all = s.json(&["ps", t])["processes"].as_array().unwrap().clone();
+        all.iter().any(|p| p["pid"] == shell && p["foreground"] == true)
+    });
+}
+
+#[test]
+fn a_report_makes_core_look_who_is_in_front() {
+    let s = looks_only_when_asked();
+    let agent = working_agent(&s);
+    let t = shell_with(&s, &agent); // in front as its own report made core look
+    let first = get(&s, &t)["foreground"]["pid"].clone();
+    s.json(&["keys", &t, "ctrl+z"]);
+    shell_in_front(&s, &t);
+    assert_eq!(s.err(&["send", &t, "typed into the shell"]).1["error"]["kind"], "refused");
+
+    // Another agent starts, and prints nothing: its hook reports.
+    let second = executable(&s, &format!("#!/bin/sh\n{}", script(&s, "touch $HOME/started; w end")));
+    s.json(&["send", "--force", &t, &second]);
+    wait_until("the second runs", || s.root.join("started").exists());
+    let hook = json!({"terminal": t, "state": "idle", "app": "second", "source": "hook"});
+    let now = s.connect().call(1, "terminal.report", hook)["result"]["terminal"].clone();
+    assert_eq!((&now["status"]["app"], &now["suspended"]), (&json!("second"), &json!(false)), "{now}");
+    assert_eq!(now.get("records"), None, "those were the first's: {now}");
+    touch(&s, "end");
+    unsafe { libc::killpg(first.as_i64().unwrap() as i32, libc::SIGKILL) };
+}
+
+/// A shell started from a template that waits this long between a text and its Enter.
+fn shell_with_a_gap(s: &Session) -> String {
+    let templates = s.root.join("config/apollo-core/templates");
+    std::fs::create_dir_all(&templates).unwrap();
+    std::fs::write(templates.join("gap.md"), "---\ncommand: exec sh -i\npaste_gap_ms: 3000\n---\n").unwrap();
+    let t = run(s, &["gap"]);
+    let body = "r state=idle; while :; do read -r line && echo \"got:$line\"; done";
+    let agent = executable(s, &format!("#!/bin/sh\n{}", script(s, body)));
+    s.json(&["send", &t, &agent]);
+    wait_until("agent status", || get(s, &t)["status"]["state"] == "idle");
+    in_front(s, &t, &agent);
+    t
+}
+
+/// Stops the agent without a key: those wait while something is typed.
+fn suspend(s: &Session, t: &str) {
+    let group = get(s, t)["foreground"]["pid"].as_i64().unwrap() as i32;
+    unsafe { libc::killpg(group, libc::SIGTSTP) };
+    shell_in_front(s, t);
+}
+
+#[test]
+fn an_agent_suspended_between_a_text_and_its_enter_gets_no_enter() {
+    let s = looks_only_when_asked();
+    let t = shell_with_a_gap(&s);
+    std::thread::scope(|scope| {
+        let send = scope.spawn(|| s.err(&["send", &t, "echo ran-$((40+2))"]).1);
+        wait_until("the text", || text(&s, &t).contains("echo ran-"));
+        suspend(&s, &t);
+        let refused = send.join().unwrap();
+        assert_eq!(refused["error"]["kind"], "refused", "{refused}");
+        assert!(refused["error"]["message"].as_str().unwrap().contains("Enter"), "{refused}");
+    });
+    s.json(&["send", "--force", &t, "echo then"]);
+    let shown = text(&s, &t);
+    assert!(!shown.contains("got:echo ran-"), "{shown}");
+    assert_eq!(get(&s, &t)["suspended"], true);
+}
+
+#[test]
+fn an_interrupt_looks_when_its_turn_to_type_comes() {
+    let s = looks_only_when_asked();
+    let t = shell_with_a_gap(&s);
+    std::thread::scope(|scope| {
+        let send = scope.spawn(|| s.json(&["send", "--force", &t, "first"]));
+        wait_until("the text", || text(&s, &t).contains("first"));
+        let interrupt = scope.spawn(|| s.err(&["interrupt", &t]).1);
+        std::thread::sleep(std::time::Duration::from_millis(300)); // it is waiting for its turn
+        suspend(&s, &t);
+        send.join().unwrap();
+        let refused = interrupt.join().unwrap();
+        assert_eq!(refused["error"]["kind"], "refused", "{refused}");
+    });
+}
+
+#[test]
+fn what_a_forced_send_gives_the_shell_the_suspended_agent_did_not_get() {
+    let s = looks_only_when_asked();
+    let t = shell_with(&s, &working_agent(&s));
+    let sender = run(&s, &["sh", "-c", &script(&s, "r state=idle; sleep 100")]);
+    wait_until("the sender reports", || get(&s, &sender)["reported"] == true);
+    s.json(&["keys", &t, "ctrl+z"]);
+    shell_in_front(&s, &t);
+    std::thread::scope(|scope| {
+        // The agent's own wait for something else: a message to it would end that.
+        let wait = scope.spawn(|| as_parent(&s, &t, &["wait", &sender, "--output", "never", "--timeout", "3"]));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let sent = as_parent(&s, &sender, &["send", "--force", "--wait", &t, "echo to-$((40+2))"]);
+        assert_eq!((&sent["status"], &sent["started"]), (&Value::Null, &json!(false)), "{sent}");
+        assert_eq!(sent["wait"]["reason"], "not_started", "{sent}");
+        wait_until("the shell ran it as it was", || text(&s, &t).contains("to-42"));
+        assert_eq!(wait.join().unwrap()["reason"], "timeout");
+    });
+}
+
+#[test]
+fn progress_goes_when_another_program_is_in_front() {
+    let mut s = Session::new();
+    s.env.push(("APC_FOREGROUND_MS".into(), "50".into()));
+    let program = |body: &str| executable(&s, &format!("#!/bin/sh\n{}", script(&s, body)));
+    let (first, second) = (program("printf '\\033]9;4;1;40\\007'; w next"), program("w end"));
+    let t = run(&s, &["sh", "-i"]);
+    s.json(&["send", &t, &format!("{first}; {second}")]);
+    in_front(&s, &t, &first);
+    wait_until("progress", || get(&s, &t)["progress"]["percent"] == 40);
+    touch(&s, "next");
+    in_front(&s, &t, &second);
+    assert_eq!(get(&s, &t)["progress"], Value::Null);
 }
 
 /// What the shell behind a suspended agent would do with a message is anyone's guess.

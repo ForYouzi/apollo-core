@@ -167,3 +167,28 @@ fn an_update_keeps_terminals_and_machines_running() {
     let list: Value = s.json(&["ls"]);
     assert!(list["terminals"].as_array().unwrap().iter().any(|t| t["address"] == live.as_str()), "{list}");
 }
+
+/// Its holder is of the old build, and answers what is in front as it always did.
+#[test]
+#[ignore = "needs another build: scripts/upgrade-test.sh"]
+fn an_agent_under_an_old_holder_is_refused_a_send_while_suspended() {
+    let mut s = Session::new();
+    s.env.push(("APC_QUIET_MS".into(), "0".into()));
+    s.env.push(("APC_FOREGROUND_MS".into(), "50".into()));
+    install(&mut s, &old_build());
+    let agent = executable(&s, &format!("#!/bin/sh\n{}", script(&s, "r state=idle; while :; do sleep 0.05; done")));
+    let t = start(&s, &["sh", "-i"]);
+    s.json(&["send", &t, &agent]);
+    wait_until("agent status", || get(&s, &t)["status"]["state"] == "idle");
+    install(&mut s, std::path::Path::new(BIN));
+    s.json(&["server", "restart"]);
+    wait_until("the agent in front", || {
+        get(&s, &t)["foreground"]["argv"].as_array().is_some_and(|argv| argv.contains(&agent.as_str().into()))
+    });
+    s.json(&["keys", &t, "ctrl+z"]);
+    wait_until("suspended", || get(&s, &t)["suspended"] == true);
+    assert_eq!(s.err(&["send", &t, "typed into the shell"]).1["error"]["kind"], "refused");
+    s.json(&["send", "--force", &t, "fg"]);
+    wait_until("it runs again", || get(&s, &t)["suspended"] == false);
+    assert_eq!(get(&s, &t)["status"]["state"], "idle");
+}

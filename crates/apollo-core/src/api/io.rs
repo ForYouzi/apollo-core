@@ -20,7 +20,7 @@ pub(super) async fn terminal_write(core: Ctx<'_>, p: WriteParams) -> Result<Writ
     }
     let id = resolve(core, &p.terminal)?;
     let written = bytes.len();
-    core.type_in(id, Duration::ZERO, false, |st, _| {
+    core.type_in(id, Duration::ZERO, false, false, |st, _| {
         if st.link(id).is_none() {
             return Err(RpcError::new(
                 "unavailable",

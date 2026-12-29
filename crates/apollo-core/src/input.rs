@@ -347,6 +347,8 @@ impl Gate {
 pub enum Step {
     FirstTask(Vec<u8>),
     Write(Vec<u8>),
+    /// The Enter after a text for an agent: only while that agent is in front.
+    Submit(Vec<u8>),
     Pause(Duration),
     EndDraft(Vec<u8>),
 }
@@ -390,6 +392,18 @@ fn check_running(t: &Terminal) -> Result<(), RpcError> {
     Ok(())
 }
 
+/// A text is in, but the agent it was for is suspended or gone since: its Enter would go to the shell.
+fn check_submit(t: &mut Terminal) -> Result<(), RpcError> {
+    if t.front.is_some() && !t.suspended {
+        return Ok(());
+    }
+    t.first_task_turn = None;
+    let what = if t.suspended { "was suspended" } else { "ended" };
+    let message = format!("{} {what} as the text went in: Enter was not pressed", t.address);
+    let hint = format!("the text can stand unsent in its input or at its shell's prompt: apc read {}", t.address);
+    Err(RpcError::new("refused", message, hint))
+}
+
 /// Whether these keys leave the input line empty (Enter, ctrl+c).
 pub(crate) fn ends_draft(bytes: &[u8]) -> bool {
     let mut keys = Gate::default();
@@ -408,6 +422,8 @@ pub struct Sent {
     pub turn: u64,
     /// Whether it went `working` soon after; None when it never reports status.
     pub started: Option<bool>,
+    /// The agent there is suspended: its shell got the text.
+    pub to_shell: bool,
 }
 
 pub enum Interrupted {
@@ -438,11 +454,13 @@ impl Core {
     /// Types `steps` (built by `prepare` from the live state) into terminal `id`.
     /// `quiet`: how long a person must have stopped typing first.
     /// `submits`: also wait for their unfinished draft, releasing immediately on send/clear.
+    /// `for_agent`: what an agent is to get must not go to the shell that is in front since, so look right before.
     pub async fn type_in<T>(
         &self,
         id: u32,
         quiet: Duration,
         submits: bool,
+        for_agent: bool,
         prepare: impl FnOnce(&State, &Terminal) -> Result<(T, Vec<Step>), RpcError>,
     ) -> Result<T, RpcError> {
         let draft = draft_timeout(&self.paths.config);
@@ -450,7 +468,7 @@ impl Core {
         let sends = self.lock().sends.entry(id).or_default().clone();
         let _send_turn = if submits { Some(sends.lock().await) } else { None };
         let mut prepare = Some(prepare);
-        let (out, steps, _turn, _busy) = 'waiting: loop {
+        let (out, steps, agent, _turn, _busy) = 'waiting: loop {
             if submits {
                 loop {
                     crate::server::check_cancelled()?;
@@ -465,11 +483,9 @@ impl Core {
             loop {
                 if submits {
                     crate::server::check_cancelled()?;
-                    // What an agent is to read must not run in the shell that is in front since: look again.
-                    let agent = self.lock().reg.terminals.get(&id).is_some_and(crate::status::stands);
-                    if agent {
-                        self.look_in_front(id).await;
-                    }
+                }
+                if for_agent && self.lock().reg.terminals.get(&id).is_some_and(crate::status::stands) {
+                    self.look_in_front(id).await;
                 }
                 let ready = {
                     let mut st = self.lock();
@@ -483,6 +499,7 @@ impl Core {
                     t.check_program()?;
                     let left = st.gates.get(&id).map_or(Duration::ZERO, |g| g.wait(quiet, submits, draft));
                     if left.is_zero() {
+                        let agent = crate::status::stands(t) && t.front.is_some();
                         let (out, steps) = prepare.take().expect("prepare runs once")(&st, t)?;
                         let gate = st.gates.entry(id).or_default();
                         gate.busy = true;
@@ -494,13 +511,13 @@ impl Core {
                         if ends_draft {
                             gate.draft_ended = true;
                         }
-                        Ok((out, steps, BusyGuard { core: self, id }))
+                        Ok((out, steps, agent, BusyGuard { core: self, id }))
                     } else {
                         Err(left)
                     }
                 };
                 match ready {
-                    Ok((out, steps, busy)) => break 'waiting (out, steps, turn, busy),
+                    Ok((out, steps, agent, busy)) => break 'waiting (out, steps, agent, turn, busy),
                     Err(left) => {
                         if submits {
                             drop(turn);
@@ -526,6 +543,18 @@ impl Core {
                 }
                 Step::Write(bytes) | Step::EndDraft(bytes) => {
                     if let Some(link) = self.lock().link(id) {
+                        link.input(id, &bytes);
+                    }
+                }
+                Step::Submit(bytes) => {
+                    if agent {
+                        self.look_in_front(id).await;
+                    }
+                    let mut st = self.lock();
+                    if agent && let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.pid.is_some()) {
+                        check_submit(t)?;
+                    }
+                    if let Some(link) = st.link(id) {
                         link.input(id, &bytes);
                     }
                 }
@@ -558,10 +587,11 @@ impl Core {
             t.check_program()?;
         }
         self.settle(id).await?;
-        let (status, turn, reported) = self
-            .type_in(id, quiet(), true, |st, t| {
+        let (status, turn, reported, to_shell) = self
+            .type_in(id, quiet(), true, true, |st, t| {
+                let to_shell = check_running(t);
                 if !force {
-                    check_running(t)?;
+                    to_shell.clone()?;
                 }
                 let word = state_word(t);
                 if word.as_deref() == Some("blocked") && !force {
@@ -597,10 +627,14 @@ impl Core {
                 let gap = t.paste_gap_ms.map_or(PASTE_GAP, Duration::from_millis);
                 let bytes = paste(screen.dec_mode(2004), text);
                 let paste = if first_task { Step::FirstTask(bytes) } else { Step::Write(bytes) };
-                let steps = vec![paste, Step::Pause(gap), Step::Write(submit)];
-                Ok(((word, t.turn, t.reported), steps))
+                let submit = if force { Step::Write(submit) } else { Step::Submit(submit) };
+                let steps = vec![paste, Step::Pause(gap), submit];
+                Ok(((word, t.turn, t.reported, to_shell.is_err()), steps))
             })
             .await?;
+        if to_shell {
+            return Ok(Sent { status: None, turn, started: Some(false), to_shell });
+        }
         let started = if reported {
             let went =
                 |st: &State| st.reg.terminals.get(&id).is_none_or(|t| t.turn > turn || working(t) || !t.is_live());
@@ -610,7 +644,7 @@ impl Core {
         } else {
             None
         };
-        Ok(Sent { status, turn, started })
+        Ok(Sent { status, turn, started, to_shell })
     }
 
     /// A starting agent can report before it is ready for a paste (Pi swaps its
@@ -647,7 +681,7 @@ impl Core {
 
     /// Named keys, after a person has paused typing.
     pub async fn keys(&self, id: u32, names: &[String]) -> Result<(Option<String>, u64), RpcError> {
-        self.type_in(id, quiet(), false, |st, t| {
+        self.type_in(id, quiet(), false, false, |st, t| {
             let screen = st.screens.get(&id).expect("live terminal has a screen");
             let mut steps = Vec::new();
             for name in names {
@@ -669,11 +703,8 @@ impl Core {
             (t.reported, t.pid.unwrap_or(0) as i32)
         };
         let before = if reported { -1 } else { self.foreground(id).await };
-        if reported {
-            self.look_in_front(id).await;
-        }
         let key = self
-            .type_in(id, Duration::ZERO, false, |st, t| {
+            .type_in(id, Duration::ZERO, false, true, |st, t| {
                 check_running(t)?;
                 let default = if reported { "esc" } else { "ctrl+c" };
                 let key = t.stop.clone().unwrap_or_else(|| default.into());
@@ -720,14 +751,12 @@ impl Core {
         let (tx, rx) = tokio::sync::oneshot::channel();
         {
             let mut st = self.lock();
-            if st.link(id).is_none() {
-                return proto::Foreground::UNKNOWN;
-            }
-            let asking = st.foreground.entry(id).or_default();
-            asking.retain(|tx| !tx.is_closed());
-            asking.push(tx);
-            let Some(link) = st.link(id) else { return proto::Foreground::UNKNOWN };
+            // Before its program runs, an answer could still be about the one before.
+            let running = st.reg.terminals.get(&id).is_some_and(|t| t.pid.is_some());
+            let Some(link) = st.link(id).filter(|_| running) else { return proto::Foreground::UNKNOWN };
             link.send(&proto::frame(proto::FOREGROUND, id, &[]));
+            // One that gives up stays: its answer comes too, before the next one's.
+            st.foreground.entry(id).or_default().push_back(tx);
         }
         let front = tokio::time::timeout(Duration::from_secs(1), rx).await;
         front.ok().and_then(Result::ok).unwrap_or(proto::Foreground::UNKNOWN)

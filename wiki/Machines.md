@@ -123,6 +123,7 @@ apc attach box/build
 
 A returned address such as `box/t3` points to a terminal on box.
 Use the full address when sending, reading, waiting, or attaching from here.
+A core of v0.0.1 there doesn't refuse a send to a suspended agent: update it with `apc machine update box`.
 Ctrl+\ leaves an attached terminal without ending its program.
 
 Remote paths start at the remote user's home unless you set a working directory.

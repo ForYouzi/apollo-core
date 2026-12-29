@@ -10,7 +10,8 @@ Terminals
                               started: unknown, look at its "terminal" before a retry
   ls                          list live terminals (--all: finished too)
                               --table prints a table even when piped
-  get <t>                     show one terminal
+  get <t>                     show one terminal (suspended: stopped with ctrl+z;
+                              progress: how far its program says it is)
   ps <t>                      its processes as a tree; a filled dot is in front
   attach [t]                  put this terminal on it (ctrl+\ detaches)
   read <t>                    print its screen and history (--ansi: with colors and links,
@@ -24,7 +25,8 @@ Terminals
                               signal death recovers too; streams end on loss, reattach
 
 Talk to programs
-  send <t> <text>             paste text and press enter
+  send <t> <text>             paste text and press enter (refused while the agent there is
+                              blocked or suspended; --force types anyway)
   keys <t> <keys...>          press keys: enter, esc, up, ctrl+c
   interrupt <t>               press the stop key, report what happened
   wait <t>                    wait until it stops working (--output X: until it prints X,
@@ -51,8 +53,8 @@ No terminal
 
 More
   templates                   list templates
-  events                      follow changes live (--topic 'tui.*': what clients send,
-                              --machines: machines too)
+  events                      follow changes live: status, suspended, progress and more
+                              (--topic 'tui.*': what clients send, --machines: machines too)
   emit <topic> [json]         send a topic to clients of this core that follow it
   server start|stop|status|restart|ls
                               stop parks kept terminals; next start resumes them or opens shells

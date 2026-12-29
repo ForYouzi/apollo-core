@@ -1,6 +1,8 @@
 use super::*;
 use serde_json::{Value, json};
 
+mod foreground;
+
 #[tokio::test(start_paused = true)]
 async fn expiring_an_ended_terminals_image_wait_does_not_recreate_its_gate() {
     let (core, root) = test_core();
@@ -854,6 +856,13 @@ async fn a_thousand_progress_changes_give_few_events_and_the_last_one() {
     core.output(&mut core.lock(), id, b"\x1b]9;4;1;99\x07");
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(rx.try_recv().is_err(), "nothing new to say");
+    // There and back between two events: someone may have seen the record in between.
+    for percent in [10, 20, 10] {
+        core.output(&mut core.lock(), id, format!("\x1b]9;4;1;{percent}\x07").as_bytes());
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let said: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).map(|e| e["data"]["percent"].clone()).collect();
+    assert_eq!(said, [json!(10), json!(10)]);
     // One that waits for its turn is dropped with its program.
     for percent in [1, 2] {
         core.output(&mut core.lock(), id, format!("\x1b]9;4;1;{percent}\x07").as_bytes());
