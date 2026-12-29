@@ -29,7 +29,8 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
         }
     }
     let (mut started, removal) = start(core, p, template, from_afar(core)).await.map_err(|e| {
-        // Everything else that stops it comes before the holder is asked.
+        // Everything else that stops it comes before the holder is asked. For the core that sent
+        // the run (`remote/run.rs`); not part of the published API.
         if e.kind == "spawn_failed" { e } else { e.with("started", "no") }
     })?;
     if started.parent.as_ref().is_some_and(|p| p.contains('/')) && from_afar(core) {

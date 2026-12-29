@@ -42,8 +42,6 @@ v0.0.1 的 core 不发送 `cause`：请视为 `unknown`。
 
 如果 holder 没有及时应答，或者已经结束，core 无法判断程序是否已启动：此时 `data.started` 为 `"unknown"`。程序确定没有启动时不会给出该字段。带 `keep` 的终端此时可能会保留，`data.terminal` 是你可以直接使用的地址（`box/t7`）：可以用 `terminal.get` 查看它，或终止它。没有 `keep` 时什么都不会保留：如果程序之后仍然启动，core 会结束它。
 
-如果 `terminal.run` 在启动任何东西之前以其他类型失败，`started` 为 `"no"`，例如 core 正在停止时的 `unavailable`。
-
 `hello` 传入 `{"framed": true}` 会在其回复后将连接切换为**帧模式**。请对 `terminal.attach` 以及四个上传方法 `terminal.put_begin`、`terminal.put_chunk`、`terminal.put_finish` 和 `terminal.put_abort` 使用帧模式。`stream.check` 和 `stream.open` 需要一个只发送过 `hello` 的本地普通连接。其他方法在两种模式下均可使用。
 
 ## 帧模式

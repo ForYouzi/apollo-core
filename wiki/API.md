@@ -62,9 +62,6 @@ surely did not start. A terminal with `keep` can stay then, and `data.terminal`
 is its address as you use it (`box/t7`): look at it with `terminal.get`, or kill
 it. Without `keep`, nothing stays: core ends the program if it still starts.
 
-`started` is `"no"` when `terminal.run` fails with another kind before anything
-was started, as with `unavailable` for a core that is stopping.
-
 `hello` with `{"framed": true}` switches the connection to **framed mode**
 after its reply. Use framed mode for `terminal.attach` and the four upload
 methods `terminal.put_begin`, `terminal.put_chunk`, `terminal.put_finish` and

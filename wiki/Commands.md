@@ -17,7 +17,7 @@ Terminals
   run <cmd|template> [task]   run it and wait like a shell (--bg: don't wait)
                               (--unset X: without that variable, --literal: no template)
                               failed? "cause" in the JSON error says why; if it has
-                              started: unknown, look at its "terminal" before a retry
+                              started: unknown, it may have run: look before a retry
   ls                          list live terminals (--all: finished too)
                               --table prints a table even when piped
   get <t>                     show one terminal (suspended: stopped with ctrl+z;
