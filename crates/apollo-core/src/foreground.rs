@@ -44,7 +44,13 @@ fn split_arguments(line: &[u8]) -> Vec<String> {
         return Vec::new();
     }
     let line = line.strip_suffix(b"\0").unwrap_or(line);
-    line.split(|b| *b == 0).map(|arg| String::from_utf8_lossy(arg).into_owned()).collect()
+    let mut args: Vec<_> = line.split(|b| *b == 0).map(|arg| String::from_utf8_lossy(arg).into_owned()).collect();
+    // A program that wrote its title over them (Node does) leaves the rest as zeros: no arguments.
+    let zeros = args.iter().rev().take_while(|a| a.is_empty()).count();
+    if zeros > 1 {
+        args.truncate(args.len() - zeros);
+    }
+    args
 }
 
 /// A pseudo console has no foreground group: this is the program the
@@ -237,6 +243,7 @@ mod tests {
     fn an_empty_argument_stays() {
         assert_eq!(split_arguments(b"sh\0\0two words\0bad\xff\0\0"), ["sh", "", "two words", "bad\u{fffd}", ""]);
         assert!(split_arguments(b"").is_empty());
+        assert_eq!(split_arguments(b"node: my title\0\0\0\0\0"), ["node: my title"], "zeros after a rewritten title");
     }
 
     #[test]
