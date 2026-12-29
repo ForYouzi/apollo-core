@@ -117,6 +117,7 @@ const CORE_INPUTS: &[&str] = &[
     "APC_HEARTBEAT_MS",
     "APC_HOLDER_GRACE_MS",
     "APC_IMAGE_ANSWER_MS",
+    crate::logs::VAR,
     "APC_LOGS_MS",
     "APC_QUIET_MS",
     "APC_READY_MS",
@@ -181,10 +182,8 @@ pub(crate) fn core_environment(cmd: &mut std::process::Command, state: &std::pat
             std::collections::BTreeMap::new()
         };
         if let Err(error) = windows_env::refresh(&mut env) {
-            use std::io::Write;
-            if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(state.join("core.log")) {
-                let _ = writeln!(log, "core: cannot read Windows user environment: {error}");
-            }
+            let text = format_args!("started without this account's environment, it can't be read: {error}");
+            crate::logs::error_of_new_core(state, text);
             for name in [
                 "SystemRoot",
                 "windir",
@@ -292,7 +291,7 @@ pub fn prepare_core() {
 pub fn prepare_holder() {
     #[cfg(target_os = "macos")]
     if let Err(error) = macos_appkit::check_in() {
-        eprintln!("holder: background app registration unavailable: {error}");
+        crate::logs::debug!("not registered as a background app: {error}");
     }
 }
 
@@ -331,7 +330,7 @@ pub fn holder_can_start_core(session: Option<LoginSession>) -> bool {
 pub(crate) fn raise_nofile_limit() {
     #[cfg(unix)]
     if let Err(error) = unix::raise_nofile_limit() {
-        eprintln!("cannot raise open file limit; using inherited limit: {error}");
+        crate::logs::info!("the limit of open files stays as low as it was: {error}");
     }
 }
 
@@ -552,8 +551,13 @@ pub async fn program_env() -> std::collections::BTreeMap<String, String> {
     #[cfg(windows)]
     {
         env = tokio::task::spawn_blocking(move || {
-            if let Err(error) = windows_env::refresh(&mut env) {
-                eprintln!("cannot refresh Windows environment; using inherited settings: {error}");
+            use crate::logs::{Level, ended, failing};
+            match windows_env::refresh(&mut env) {
+                Ok(()) => drop(ended("environment")),
+                Err(error) => {
+                    let text = format_args!("programs start with the environment core began with: {error}");
+                    failing("environment", Level::Info, text);
+                }
             }
             env
         })

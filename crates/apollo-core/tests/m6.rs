@@ -67,8 +67,8 @@ fn invalid_config_keeps_pending_parent_notes_responsive_and_uses_the_default_hol
         wait_until("note with invalid config", || text(&s, &p).contains(&format!("<apc>{kid} exited")));
         assert!(start.elapsed() >= Duration::from_millis(2400), "default draft hold was skipped");
         let log = std::fs::read_to_string(s.root.join("state/apollo-core/test/core.log")).unwrap();
-        assert_eq!(log.matches("using delivery defaults").count(), 1, "{log}");
-        assert!(log.contains(setting), "{log}");
+        assert_eq!(log.matches("the config is wrong").count(), 1, "{log}");
+        assert!(log.contains("config.toml: TOML parse error at line 1, column"), "{log}");
     }
 }
 

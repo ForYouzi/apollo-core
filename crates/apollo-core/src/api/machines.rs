@@ -55,6 +55,7 @@ async fn set_paused(core: &Arc<Core>, m: &Machine, paused: bool) -> Result<(), R
     *st.machines = machines;
     if paused {
         crate::remote::forget(core, &mut st, &id, br#"{"reason":"disconnected"}"#);
+        crate::logs::info!("machine {} paused", m.name);
     }
     Ok(())
 }
@@ -178,6 +179,7 @@ async fn update(updating: Arc<Updating>, m: Machine) -> Result<MachineUpdateResu
         let message = format!("{} has {version} now, but its core didn't come back: {why}", m.name);
         return Err(RpcError::new("unavailable", message, "apc machine ls shows its line"));
     }
+    crate::logs::info!("machine {} updated to {version}", m.name);
     Ok(MachineUpdateResult { machine: m.name, version })
 }
 

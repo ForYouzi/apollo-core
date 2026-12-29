@@ -407,6 +407,10 @@ mod tests {
         let [live, dead, file, missing] = ["live", "dead", "file", "missing"].map(|name| dir.join(name));
         let _listener = bind_private(&live, false).unwrap();
         drop(bind_private(&dead, false).unwrap());
+        // On macOS a program another test starts just now can hold it for a moment.
+        while connect(&dead).is_ok() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         std::fs::write(&file, "notes").unwrap();
         let removed = [&live, &dead, &file, &missing].map(|path| remove_dead_endpoint(path).is_ok());
         assert_eq!(removed, [false, true, false, true]);

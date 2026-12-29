@@ -25,6 +25,22 @@ pub enum DocumentsState {
     Unreadable,
 }
 
+impl DocumentsState {
+    /// What is wrong, for the log: not why, since that can quote a document.
+    pub(crate) fn trouble(self) -> Option<&'static str> {
+        Some(match self {
+            DocumentsState::Ok => return None,
+            DocumentsState::Recovered => {
+                "the documents are as before their last change: their file was broken or gone, see apc server status"
+            }
+            DocumentsState::Lost => "the documents are lost: their file is broken, see apc server status",
+            DocumentsState::Unreadable => {
+                "the documents can't be read, and none are saved until they can be, see apc server status"
+            }
+        })
+    }
+}
+
 /// The state of the documents, and why it isn't `ok`.
 #[derive(Clone, Default)]
 pub struct Documents {
@@ -108,7 +124,7 @@ pub fn load(state: &Path) -> (Docs, Documents) {
                 write_atomic(&mark(state), why.as_bytes()).and_then(|()| write_atomic(&file, &bytes))
             });
             if let Err(e) = put_back {
-                eprintln!("core: cannot put the documents back in {}: {e}", file.display());
+                crate::logs::error!("cannot put the documents back in {}: {e}", file.display());
             }
             (docs, not_ok(DocumentsState::Recovered, why))
         }

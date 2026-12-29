@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::terminals::Terminal;
+use std::io::Write;
 use std::path::Path;
 
 /// A capture holds the core's lock: after each, none for this many times as
@@ -174,6 +175,11 @@ impl Core {
             };
             if publish { std::fs::rename(&tmp, &path) } else { std::fs::remove_file(&tmp) }.map(|()| publish)
         });
+        let address = crate::terminals::address(id);
+        let failure = format!("screen of {address}");
+        if published.is_ok() {
+            crate::logs::ended(&failure);
+        }
         match published {
             Ok(true) => {
                 let mut st = self.lock();
@@ -186,8 +192,8 @@ impl Core {
             Ok(false) => {}
             Err(e) => {
                 let _ = std::fs::remove_file(&tmp);
-                let address = crate::terminals::address(id);
-                let _ = writeln!(io::stderr(), "core: cannot save screen of {address}: {e}");
+                let text = format_args!("cannot save the screen of {address}, a power loss would lose it: {e}");
+                crate::logs::failing(&failure, crate::logs::Level::Error, text);
             }
         }
         if off { Err(()) } else { Ok(()) }

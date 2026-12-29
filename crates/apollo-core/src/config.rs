@@ -2,7 +2,6 @@
 
 use crate::rpc::RpcError;
 use serde::Deserialize;
-use std::io::{self, Write};
 use std::path::Path;
 use std::time::Duration;
 
@@ -37,6 +36,8 @@ pub struct Config {
     pub machine_timeout: Option<f64>,
     /// The cloud server `apc login` uses, unless it is given with `--cloud`.
     pub cloud_url: Option<String>,
+    /// What core and holders log: `error`, `info` (default) or `debug`. `APC_LOG` wins.
+    pub log: Option<String>,
 }
 
 fn seconds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
@@ -100,15 +101,30 @@ pub fn load(path: &Path) -> Result<Config, RpcError> {
     }
 }
 
-/// Delivery must keep running even while the config is being fixed.
+/// Core must keep running even while the config is being fixed.
 pub fn delivery(path: &Path) -> Config {
-    load(path).unwrap_or_else(|error| {
-        static WARNED: std::sync::Once = std::sync::Once::new();
-        WARNED.call_once(|| {
-            let _ = writeln!(io::stderr(), "core: {}; using delivery defaults", error.message);
-        });
-        Config::default()
-    })
+    or_defaults(load(path))
+}
+
+/// Says once in the log that the config is wrong, and where. Its text can hold a program's arguments.
+pub(crate) fn or_defaults(config: Result<Config, RpcError>) -> Config {
+    match config {
+        Ok(config) => {
+            crate::logs::ended("config");
+            config
+        }
+        Err(e) => {
+            if crate::logs::began("config") {
+                crate::logs::error!("the config is wrong, defaults count until it is fixed: {}", in_short(&e));
+            }
+            Config::default()
+        }
+    }
+}
+
+/// The first line of what the parser says: file, line and column, without the text there.
+pub(crate) fn in_short(e: &RpcError) -> String {
+    crate::logs::unquoted(&e.message)
 }
 
 /// A detach chord: the control byte it sends, and its key code for the

@@ -143,7 +143,7 @@ pub fn startup() -> bool {
         return false;
     };
     if let Err(error) = result {
-        eprintln!("apc: launchd detach failed: {error}");
+        crate::logs::error!("launchd detach failed: {error}");
         std::process::exit(1);
     }
     true
@@ -164,16 +164,12 @@ pub fn prepare_core() {
         paths.create_dirs()?;
         let mut cmd = Command::new(std::env::current_exe()?);
         cmd.arg("serve");
-        launch(&cmd, &paths.state.join("core.log"), false)
+        launch(&cmd, &paths.state.join(crate::logs::CORE), false)
     })();
     match result {
         Ok(()) => std::process::exit(0),
         Err(error) => {
-            if let Ok(paths) = crate::paths::Paths::from_env() {
-                fallback(&paths.state.join("core.log"), &error);
-            } else {
-                eprintln!("apc: cannot move core startup to launchd: {error}");
-            }
+            fallback(&error);
         }
     }
 }
@@ -191,7 +187,10 @@ pub fn spawn(cmd: &mut Command, log: &Path, clean: bool) -> bool {
     match launch(cmd, log, clean) {
         Ok(()) => true,
         Err(error) => {
-            fallback(log, &error);
+            fallback(&error);
+            if let Some(state) = log.parent() {
+                crate::logs::error_of_new_core(state, format_args!("{DIRECTLY}: {error}"));
+            }
             // Do not retry in a directly spawned fixed binary after a failure.
             cmd.env(DIRECT, std::process::id().to_string());
             false
@@ -199,12 +198,10 @@ pub fn spawn(cmd: &mut Command, log: &Path, clean: bool) -> bool {
     }
 }
 
-fn fallback(log: &Path, error: &io::Error) {
-    let reason = format!("apc: launchd startup failed; starting directly (may end with the launching app): {error}");
-    eprintln!("{reason}");
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
-        let _ = writeln!(file, "{reason}");
-    }
+const DIRECTLY: &str = "launchd startup failed; starting directly (may end with the launching app)";
+
+fn fallback(error: &io::Error) {
+    crate::logs::error!("{DIRECTLY}: {error}");
 }
 
 fn launch(cmd: &Command, log: &Path, clean: bool) -> io::Result<()> {
@@ -393,7 +390,7 @@ fn job_state(output: &str) -> String {
 impl Drop for Job {
     fn drop(&mut self) {
         if let Err(error) = self.remove() {
-            eprintln!("apc: cannot remove launchd job {}: {error}", self.target);
+            crate::logs::debug!("cannot remove launchd job {}: {error}", self.target);
         }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -418,7 +415,7 @@ fn remove_stale(domain: &str, now: Duration) {
     for label in stale_labels(&list, now) {
         let target = format!("{domain}/{label}");
         if let Err(error) = launchctl(&[OsStr::new("bootout"), OsStr::new(&target)]) {
-            eprintln!("apc: cannot remove finished launchd job {target}: {error}");
+            crate::logs::debug!("cannot remove finished launchd job {target}: {error}");
         }
     }
 }
@@ -449,7 +446,7 @@ fn remove_stale_dirs(root: &Path, now: Duration) {
             continue;
         }
         if let Err(error) = std::fs::remove_dir_all(&path) {
-            eprintln!("apc: cannot remove abandoned launchd directory {}: {error}", path.display());
+            crate::logs::debug!("cannot remove abandoned launchd directory {}: {error}", path.display());
         }
     }
 }

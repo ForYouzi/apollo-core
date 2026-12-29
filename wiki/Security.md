@@ -138,7 +138,7 @@ A custom endpoint does not move the state directory.
 Keep Unix socket paths short; the OS limits their length.
 
 State includes terminal records, saved screens and history, machine connections, peer records, and API documents.
-Core and holder logs also live there. Treat the whole directory as private: terminal output and saved screens may contain secrets.
+Core and holder [logs](Usage#logs) also live there. They hold no terminal output, but other files there do. Treat the whole directory as private: terminal output and saved screens may contain secrets.
 A log over 8 MB is moved to `core.log.1` or `holder.log.1`, in place of the older one, and a new log begins. Core checks this when it starts and every five minutes, and moves a log at most once an hour. By then every holder has gone on to the new one. A holder that was stopped for longer than that can lose lines.
 A holder of v0.0.1 can't move to a new log. While one runs, or core can't reach one, `holder.log` stays as it is and can grow.
 State is not encrypted by core. Removing state is destructive, not a way to stop running programs safely.

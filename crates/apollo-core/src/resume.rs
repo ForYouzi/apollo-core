@@ -11,7 +11,7 @@ use crate::terminals::{Recovery, Terminal};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::{self, Write};
+use std::io;
 
 pub(crate) const TOKEN: &str = "OSC7577_TOKEN";
 const EXIT_GRACE_MS: u64 = 2000;
@@ -22,7 +22,7 @@ pub(crate) fn prepare_state(state: &std::path::Path, registry: &mut crate::termi
         .err()
         .or_else(|| platform::resume_user().is_none().then(|| io::Error::other("core must run as an unelevated user")));
     if let Some(error) = unavailable {
-        let _ = writeln!(io::stderr(), "core: OSC 7577 resume disabled: {error}");
+        crate::logs::info!("lost programs are not resumed (OSC 7577): {error}");
         for terminal in registry.terminals.values_mut() {
             terminal.resumes().for_each(|resume| *resume = None);
         }

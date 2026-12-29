@@ -76,7 +76,7 @@ pub(super) fn version() -> u32 {
     })
 }
 
-const NO_MANAGER: &str = "apc: no systemd user manager here: the core ends with whatever started it";
+const NO_MANAGER: &str = "no systemd user manager here: the core ends with whatever started it";
 
 /// Starts `cmd` as a user service with stderr appended to `log`. None: no
 /// user manager here, start it the plain way.
@@ -85,7 +85,7 @@ pub fn spawn(cmd: &Command, log: &Path, clean: bool) -> Option<io::Result<()>> {
         Ok(run) => run,
         Err(warn) => {
             if warn {
-                eprintln!("{NO_MANAGER}");
+                crate::logs::info!("{NO_MANAGER}");
             }
             return None;
         }
@@ -93,7 +93,7 @@ pub fn spawn(cmd: &Command, log: &Path, clean: bool) -> Option<io::Result<()>> {
     let guarded = match ensure_shutdown_guard(&run, log) {
         Ok(()) => true,
         Err(e) => {
-            eprintln!("apc: {e}; starting without shutdown ordering");
+            crate::logs::error!("a shutdown may end programs before core has saved them: {e}");
             false
         }
     };
@@ -137,7 +137,7 @@ pub fn spawn(cmd: &Command, log: &Path, clean: bool) -> Option<io::Result<()>> {
         Ok(out) => Err(io::Error::other(format!("systemd-run: {}", String::from_utf8_lossy(&out.stderr).trim()))),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let _ = std::fs::remove_dir_all(&dir);
-            eprintln!("{NO_MANAGER} (no systemd-run on PATH)");
+            crate::logs::info!("{NO_MANAGER} (no systemd-run on PATH)");
             return None;
         }
         Err(e) => Err(io::Error::new(e.kind(), format!("systemd-run: {e}"))),
@@ -445,10 +445,10 @@ fn enable_linger(mut command: Command, user: String) -> io::Result<std::thread::
             .is_ok_and(|s| s.success());
         LINGER_CHANGED.notify_one();
         if enabled {
-            eprintln!("apc: turned on linger for {user}, so the core outlives your logins");
+            crate::logs::info!("turned on linger for {user}, so the core outlives your logins");
         } else {
-            eprintln!(
-                "apc: the core may stop when your last login ends; `sudo loginctl enable-linger -- {user}` keeps it"
+            crate::logs::info!(
+                "the core may stop when your last login ends; `sudo loginctl enable-linger -- {user}` keeps it"
             );
         }
     })

@@ -1,11 +1,11 @@
 //! Lost kept terminals stay live without a holder until recovery starts.
 use crate::holder_proto as proto;
+use crate::logs::{Level, failing};
 use crate::runtime::screens::{Lost, mark};
 use crate::runtime::{Core, State, now_ms};
 use crate::terminals::{KEEP_RETRY_MS, Recovery, Terminal};
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -111,18 +111,21 @@ impl Core {
             return;
         }
         if let Err(e) = self.ensure_holder().await {
-            let _ = writeln!(io::stderr(), "core: kept terminals waiting for a holder: {e}");
+            failing("kept: holder", Level::Error, format_args!("kept terminals wait, no holder can be started: {e}"));
             return;
         }
+        crate::logs::ended("kept: holder");
         let (shell, restore_screen) = match crate::config::load(&self.paths.config)
             .and_then(|settings| settings.shell().map(|shell| (shell, settings.restore_screen.unwrap_or(false))))
         {
             Ok(settings) => settings,
             Err(e) => {
-                let _ = writeln!(io::stderr(), "core: kept terminals waiting for a shell: {}", e.message);
+                let why = crate::config::in_short(&e);
+                failing("kept: shell", Level::Error, format_args!("kept terminals wait, the config is wrong: {why}"));
                 return;
             }
         };
+        crate::logs::ended("kept: shell");
         let base_env = self.program_env().await;
         let due = |st: &crate::runtime::State| -> Vec<u32> {
             let due = |t: &&Terminal| t.comes_back() && (startup || t.restart_after_ms <= now_ms());

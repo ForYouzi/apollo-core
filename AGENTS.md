@@ -32,6 +32,7 @@ Change only this project. Work for the Apollo app or Apollo TUI is an issue here
 - Code for one OS goes in `platform/` behind one interface; shared code has no `#[cfg]`. A quirk gets a test on its platform.
 - A failing test first for every documented behavior. One good test each, and a few end to end with real PTYs. The suite runs in seconds; keep it so.
 - Source files under about 32 KB, never over 48 KB.
+- Logs go through the macros of `logs.rs`, in three levels: `error` (a person lost something or may have to act), `info` (the life of core, rare), `debug` (what helps to find a fault). What nobody needs isn't logged, and a retry is one line, not one each. Never at any level: what a program prints or a person types, arguments and variables of programs, documents, labels, clipboard text, notes, keys, tokens, invite and login codes, or an error that quotes them (parsers do).
 - `rustfmt.toml` width 120. CI uses Rust 1.95.0; a newer clippy complains about code that is fine.
 - When agent-facing behavior changes, change the manual in `crates/apollo-core/src/SKILL.md`. `skills/apollo-core/SKILL.md` only says when to use core.
 

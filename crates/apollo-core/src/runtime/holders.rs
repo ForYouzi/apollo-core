@@ -1,8 +1,17 @@
 use super::*;
+use crate::logs::{Level, debug, error, failing, info};
 use std::io::{BufRead, BufReader};
 
 fn nobody_listens(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound)
+}
+
+fn live(terminals: usize) -> String {
+    format!("{terminals} live terminal{}", if terminals == 1 { "" } else { "s" })
+}
+
+fn start_of(id: u32) -> String {
+    format!("start of {}", crate::terminals::address(id))
 }
 
 impl Core {
@@ -52,13 +61,14 @@ impl Core {
                 }
                 other => other,
             };
+            let at = socket.display();
             match connected {
                 Ok(stream) => adopted.extend(self.take_over(stream, false, &socket, None)?.unwrap_or_default()),
                 Err(err) if nobody_listens(&err) || err.kind() == io::ErrorKind::InvalidData => {
                     platform::remove_endpoint(&socket); // holder is gone or stale port reused
                 }
                 Err(err) => {
-                    eprintln!("core: kept holder endpoint {} after transient error: {err}", socket.display());
+                    error!("the holder at {at} doesn't answer: {err}");
                     self.lock().unknown_holder = true;
                 }
             }
@@ -75,7 +85,15 @@ impl Core {
             .filter(|t| t.is_live() && !(t.program_lost() && t.holder.is_none()) && !adopted.contains(&t.id()))
             .map(|t| t.id())
             .collect();
-        holder_log::startup(&st.reg, &lost);
+        let mut lost_by = std::collections::BTreeMap::new();
+        for id in &lost {
+            let pid = st.reg.terminals[id].holder.as_ref().and_then(|instance| st.reg.holder_pids.get(instance));
+            *lost_by.entry(pid.copied()).or_insert(0) += 1;
+        }
+        for (pid, lost) in lost_by {
+            let pid = pid.map_or("of an unknown pid".into(), |pid| pid.to_string());
+            error!("holder {pid} was lost with {} while no core ran", live(lost));
+        }
         let State { reg, holders, disconnected, .. } = &mut *st;
         reg.holder_pids
             .retain(|id, _| disconnected.contains_key(id) || holders.iter().any(|link| &link.instance == id));
@@ -137,6 +155,7 @@ impl Core {
                 _ => return Err(io::Error::other("holder sent no tail")),
             };
         }
+        let again = answered.is_some();
         drop(answered);
         let (bye, bye_rx) = mpsc::channel();
         let build = crate::client::build_id();
@@ -147,19 +166,11 @@ impl Core {
             self.login_session,
             welcome.login_session,
         );
-        if welcome.build == build && self.login_session.is_some() && welcome.login_session.is_none() {
-            let _ = writeln!(
-                io::stderr(),
-                "core: holder {} login identity unavailable; retaining build eligibility",
-                welcome.pid
-            );
-        }
         if require_current && !current {
             io::Write::write_all(reader.get_mut(), &proto::frame(proto::DRAIN, 0, &[]))?;
-            return Err(io::Error::other(format!(
-                "holder build {} / login {:?} is not current for core build {build} / login {:?} (draining={})",
-                welcome.build, welcome.login_session, self.login_session, welcome.draining
-            )));
+            let (pid, theirs) = (welcome.pid, &welcome.build);
+            let why = format!("holder {pid} of build {theirs} takes no terminals of this core, of build {build}");
+            return Err(io::Error::other(why));
         }
         let (writer, frames) = mpsc::channel::<Vec<u8>>();
         let mut socket = reader.get_ref().try_clone()?;
@@ -192,6 +203,11 @@ impl Core {
             self.save(&st);
             adopted
         };
+        match welcome.pid {
+            pid if require_current => info!("holder {pid} started"),
+            pid if !again => info!("holder {pid} runs on with {}", live(adopted.len())),
+            _ => {}
+        }
         for &id in &adopted {
             self.reconcile_resume(id);
         }
@@ -392,9 +408,9 @@ impl Core {
         let current = link.current;
         let pid = link.pid;
         let cause = match &ended {
-            Ok(Ok(_)) => std::borrow::Cow::Borrowed("EOF"),
-            Ok(Err(error)) => format!("read error: {error}").into(),
-            Err(_) => "reader panic".into(),
+            Ok(Ok(_)) => std::borrow::Cow::Borrowed("its connection ended"),
+            Ok(Err(error)) => format!("its connection broke: {error}").into(),
+            Err(_) => "reading from it failed".into(),
         };
         if relink {
             drop(st);
@@ -418,9 +434,11 @@ impl Core {
             .filter(|t| t.is_live() && t.holder.as_deref() == Some(instance.as_str()))
             .map(|t| t.id())
             .collect();
-        let expectation =
-            if !current && theirs.is_empty() && matches!(ended, Ok(Ok(_))) { "expected drain" } else { "unexpected" };
-        holder_log::ended(Some(pid), Some(&instance), cause, theirs.len(), expectation);
+        match theirs.len() {
+            0 if !current && matches!(ended, Ok(Ok(_))) => info!("holder {pid} ended: its last terminal is gone"),
+            0 => info!("holder {pid} lost, no terminal was live in it: {cause}"),
+            lost => error!("holder {pid} lost with {}: {cause}", live(lost)),
+        }
         st.reg.holder_pids.remove(&instance);
         // Its programs may have outlived it (closing the PTY is only a hangup).
         self.sweep_in_background(theirs.iter().filter_map(|id| st.reg.terminals[id].scope.clone()).collect());
@@ -464,16 +482,10 @@ impl Core {
                 Ok(Ok(Some(_)))
             );
         if taken {
-            holder_log::ended(Some(pid), Some(instance), format_args!("{cause}; reconnected"), 0, "unexpected");
+            info!("holder {pid} was lost for a moment and is back: {cause}");
             return;
         }
-        holder_log::ended(
-            Some(pid),
-            Some(instance),
-            format_args!("{cause}; relink failed; terminals wait for next core start"),
-            0,
-            "unexpected",
-        );
+        error!("holder {pid} doesn't answer, its terminals wait for the next core: {cause}");
         // Closed, so the holder sees us leave instead of waiting on a link nobody reads.
         if let Ok(ours) = ours {
             let _ = ours.shutdown(std::net::Shutdown::Both);
@@ -555,6 +567,13 @@ impl Core {
                 }
                 let public = serde_json::to_value(crate::terminals::Public(created.clone())).unwrap_or_default();
                 self.emit(st, if restarted { "restarted" } else { "created" }, id, public);
+                let address = crate::terminals::address(id);
+                if restarted && created.restart_delay_ms <= crate::terminals::KEEP_RETRY_MS {
+                    info!("{address} is back: its program was started again");
+                } else if restarted {
+                    debug!("{address} is back once more: its programs don't last");
+                }
+                crate::logs::ended(&start_of(id));
                 self.save(st);
                 Ok(created)
             }
@@ -569,6 +588,10 @@ impl Core {
             (Err(e), Some(t))
                 if t.is_live() && t.holder.as_deref() == Some(instance) && (t.reason.is_some() || !waiting) =>
             {
+                if t.reason.as_deref().is_some_and(|reason| reason != "spawn_pending") {
+                    let text = format_args!("cannot bring {} back: {}", crate::terminals::address(id), e.error);
+                    failing(&start_of(id), Level::Error, text);
+                }
                 self.spawn_failed(st, id);
                 Err(e)
             }

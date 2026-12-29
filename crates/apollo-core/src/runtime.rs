@@ -11,13 +11,12 @@ use crate::terminals::{Recovery, Registry};
 use crate::viewers::Viewer;
 use ghostty_vt::Terminal as Screen;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{Notify, oneshot};
 
-mod holder_log;
 mod holders;
 mod persistence;
 pub(crate) mod screens;
@@ -316,8 +315,8 @@ impl Core {
         let mut reg: Registry = read_state(&paths.state.join("terminals.json"))?;
         crate::resume::prepare_state(&paths.state, &mut reg);
         let (docs, documents) = crate::documents::load(&paths.state);
-        if let Some(why) = &documents.why {
-            let _ = writeln!(io::stderr(), "core: documents {:?}: {why}", documents.state);
+        if let Some(trouble) = documents.state.trouble() {
+            crate::logs::error!("{trouble}");
         }
         std::fs::create_dir_all(paths.state.join("screens"))?;
         let mut machines: Vec<crate::machines::Machine> = read_state(&paths.state.join("machines.json"))?;
@@ -564,7 +563,7 @@ impl Core {
             let saved = write_secret(&self.snapshot_path(id), &snapshot);
             st.reg.terminals.get_mut(&id).expect("just finished").screen_kept = saved.is_ok();
             if let Err(e) = saved {
-                let _ = writeln!(io::stderr(), "core: cannot save screen of {}: {e}", crate::terminals::address(id));
+                crate::logs::error!("cannot save the last screen of {}: {e}", crate::terminals::address(id));
             }
         }
         if !pending {
@@ -791,6 +790,7 @@ impl Core {
 
     /// Server stop: end every program, then let the holder exit.
     pub async fn shutdown(&self) -> Result<(), crate::rpc::RpcError> {
+        crate::logs::info!("stopping: a client asked for it, every program ends");
         let live: Vec<u32> = {
             let mut st = self.lock();
             st.stopping = true;

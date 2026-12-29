@@ -2,13 +2,14 @@
 //! (a named pipe on Windows).
 
 use crate::api::{self, CoreInfo};
+use crate::logs::{Level, debug, error, failing, info};
 use crate::paths::Paths;
 use crate::platform::{self, AsyncListener};
 use crate::rpc::{self, RpcError};
 use crate::runtime::Core;
 use crate::wire::{self, Conn};
 use serde_json::Value;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -64,8 +65,9 @@ type Reader = BufReader<platform::AsyncRead>;
 type Writer = platform::AsyncWrite;
 
 pub fn serve() -> io::Result<()> {
-    platform::raise_nofile_limit();
     let paths = Paths::from_env().map_err(|e| io::Error::other(e.message))?;
+    crate::logs::start("core", &paths);
+    platform::raise_nofile_limit();
     paths.create_dirs()?;
     let path = paths.state.join("core.lock");
     let mut lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path)?;
@@ -98,6 +100,8 @@ pub fn serve() -> io::Result<()> {
     let mut starts = None;
     let stopped = tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
         let mut listener = AsyncListener::serve(bound)?;
+        let session = core.paths.state.file_name().unwrap_or_default().to_string_lossy();
+        info!("started, apollo-core {}, session {session}", env!("CARGO_PKG_VERSION"));
         platform::start_logout_linger();
         crate::restart::discard(&core.paths);
         let kept = core.clone();
@@ -113,7 +117,7 @@ pub fn serve() -> io::Result<()> {
         }
         crate::remote::start_all(&core);
         if let Err(err) = crate::network::reload(&core) {
-            eprintln!("core: network unavailable: {err}");
+            error!("the network is off: {}", crate::logs::unquoted(err));
         }
         tokio::spawn(core.clone().watch_foreground());
         let agents = core.clone();
@@ -130,17 +134,24 @@ pub fn serve() -> io::Result<()> {
                 accepted = listener.accept() => {
                     match accepted {
                         Ok((read, write)) => {
+                            crate::logs::ended("accept");
                             tokio::spawn(connection(core.clone(), read, write));
                         }
                         Err(err) => {
-                            eprintln!("core: accept failed: {err}");
+                            failing("accept", Level::Error, format_args!("clients can't connect: {err}"));
                             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
                         }
                     }
                 }
-                _ = core.stop.notified() => break,
+                _ = core.stop.notified() => {
+                    if core.restart.load(std::sync::atomic::Ordering::SeqCst) {
+                        info!("restarting: a client asked for it, programs keep running");
+                    }
+                    break;
+                }
                 // Keep programs/screens, but only an explicit restart preserves environment.
                 _ = &mut term => {
+                    info!("stopping: the system asked for it, programs keep running");
                     crate::restart::on_sigterm(&core);
                     break;
                 }
@@ -160,7 +171,7 @@ pub fn serve() -> io::Result<()> {
         drop(lock); // The pipe closed with the runtime.
         let unelevated_clients = !core.restart_fresh.load(std::sync::atomic::Ordering::SeqCst);
         if let Err(e) = crate::client::spawn_core(&core.paths, true, unelevated_clients, starts) {
-            let _ = writeln!(io::stderr(), "core: cannot start the next core: {}", e.message);
+            error!("cannot start the next core: {}", e.message);
         }
     }
     stopped
@@ -178,7 +189,7 @@ pub(crate) async fn finish(core: &Core) -> io::Result<()> {
         core.handover().await?;
     }
     if let Err(e) = core.flush_saved().await {
-        let _ = writeln!(io::stderr(), "core: final registry flush failed: {}", e.message);
+        error!("the last changes to terminals are not saved: {}", e.message);
     }
     Ok(())
 }
@@ -208,9 +219,8 @@ fn load_identity(state: &Path, machine_id: Option<String>) -> io::Result<CoreInf
     let saved: Option<Identity> = crate::paths::read_state(&path)?;
     let info = match saved {
         Some(saved) if saved.machine_id.is_some() && machine_id.is_some() && saved.machine_id != machine_id => {
-            let _ = writeln!(
-                io::stderr(),
-                "core: this disk came from another machine: a new identity, its terminals forgotten"
+            info!(
+                "this disk came from another machine: core has a new identity, and that machine's terminals are gone"
             );
             // All gone before the new identity is written, or the next start tries again.
             for name in CLONE_FORGETS {
@@ -407,7 +417,7 @@ pub(crate) async fn framed_connection(
         _ = &mut writer => Ok(()),
         () = conn.end.notified() => Ok(()),
         () = conn.overflowed.notified() => {
-            let _ = writeln!(io::stderr(), "core: a client stopped reading its replies: disconnected");
+            debug!("a client stopped reading its replies: disconnected");
             Ok(())
         }
     };

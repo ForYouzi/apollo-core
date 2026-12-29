@@ -9,8 +9,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
-use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 pub(crate) const SHARED_CORE_ALPN: &[u8] = b"apollo-core/1";
 pub(crate) const NET_SYNC_ALPN: &[u8] = b"apollo-net/1";
@@ -72,13 +72,8 @@ pub(crate) fn tls_kx_mismatch(err: &(dyn std::error::Error + 'static)) -> bool {
 }
 
 pub(crate) fn log_kx_mismatch() {
-    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
-    let now = Instant::now();
-    if last.is_none_or(|prev| now.duration_since(prev) >= Duration::from_secs(5)) {
-        *last = Some(now);
-        eprintln!("Network TLS key exchange failed: {KX_UPDATE}");
-    }
+    let text = format_args!("a device of the network can't connect, {KX_UPDATE}");
+    crate::logs::failing("key exchange", crate::logs::Level::Error, text);
 }
 
 pub(crate) fn resolve_ipv6_alias(host: &str) -> Option<Ipv6Addr> {
@@ -142,7 +137,7 @@ fn env_extra_ca_certs() -> &'static [CertificateDer<'static>] {
         match load_ca_bundle(&path) {
             Ok(certs) => certs,
             Err(err) => {
-                eprintln!("network: ignoring SSL_CERT_FILE ({}): {err}", path.display());
+                crate::logs::error!("the certificates of SSL_CERT_FILE don't count, {}: {err}", path.display());
                 Vec::new()
             }
         }
@@ -554,7 +549,7 @@ pub(crate) fn log_paths(conn: Connection, peer: iroh::EndpointId) {
             let current: Vec<_> =
                 list.iter().filter(|path| path.is_selected()).map(|path| path.remote_addr().clone()).collect();
             if !current.is_empty() && current != last {
-                eprintln!("core: network line {peer}: {current:?}");
+                crate::logs::debug!("the network reaches device {} at {current:?}", peer.fmt_short());
                 last = current;
             }
         }

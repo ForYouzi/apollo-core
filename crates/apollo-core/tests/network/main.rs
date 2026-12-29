@@ -330,6 +330,10 @@ fn a_paused_network_device_stays_a_member_and_keeps_its_own_line_here() {
     let relay = SelfHostedRelay::start(&rt.handle());
     let (a, b) = (Session::new(), Session::new());
     let (url, ca, claim) = (&relay.url, &relay.ca_sha256, &relay.claim_token);
+    for s in [&a, &b] {
+        std::fs::create_dir_all(s.root.join("config/apollo-core")).unwrap();
+        std::fs::write(s.root.join("config/apollo-core/config.toml"), "log = \"debug\"\n").unwrap();
+    }
     a.json(&["network", "new", "--relay", url, "--ca-sha256", ca, "--claim", claim, "--name", "admin"]);
     // The core that starts now loads the network in the background.
     a.json(&["server", "status"]);
@@ -400,6 +404,16 @@ fn a_paused_network_device_stays_a_member_and_keeps_its_own_line_here() {
     a.json(&["machine", "connect", "worker"]);
     wait_connected(&a, "worker");
     assert_eq!(exec_stdout(&a, "worker", &["echo", "back"]).trim(), "back");
+
+    b.json(&["network", "leave"]);
+    let log = |s: &Session| std::fs::read_to_string(s.root.join("state/apollo-core/test/core.log")).unwrap();
+    let count = |s: &Session, text: &str| log(s).lines().filter(|line| line.ends_with(text)).count();
+    assert_eq!(count(&a, "]: the network is on"), 2, "once for each core: {}", log(&a));
+    wait_until("it left", || count(&b, "]: left the network") == 1);
+    for log in [log(&a), log(&b)] {
+        assert!(!log.contains(" error ") && log.contains(" debug "), "{log}");
+        assert!(!log.contains(invite["token"].as_str().unwrap()) && !log.contains(claim.as_str()), "{log}");
+    }
 }
 
 #[test]

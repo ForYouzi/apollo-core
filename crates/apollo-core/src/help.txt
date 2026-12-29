@@ -81,6 +81,7 @@ on its own (no notes to parent agents, no <apc> tags on messages).
 shell = ["nu"] overrides the shell for new terminals and keep recovery.
 draft_wait = 60: seconds a draft holds sends and notes after your last key;
 0 keeps only the quiet pause. Changes apply to the next delivery.
+log = "info": what core.log and holder.log hold: error, info or debug.
 
 Examples
   apc run --on vps "cd app && npm test"     like ssh, in a terminal that stays

@@ -505,7 +505,6 @@ fn losing_the_holder_finishes_everything() {
     let status = status(&s);
     let core = status["pid"].as_i64().unwrap();
     let holder = status["holder"]["pid"].as_i64().unwrap();
-    let instance = status["holder"]["instance"].as_str().unwrap();
     kill9(core);
     kill9(holder);
 
@@ -514,12 +513,7 @@ fn losing_the_holder_finishes_everything() {
     assert_eq!(rec["reason"], "stopped_by_restart");
     assert_eq!((rec["status"].clone(), rec["turn"].as_u64()), (Value::Null, Some(1)), "ended like any exit: {rec}");
     let log = std::fs::read_to_string(s.root.join("state/apollo-core/test/core.log")).unwrap();
-    assert!(
-        log.contains(&format!(
-            "holder pid={holder} instance={instance}: stopped_by_restart, live terminals lost=1, unexpected"
-        )),
-        "{log}"
-    );
+    assert!(log.contains(&format!("holder {holder} was lost with 1 live terminal while no core ran")), "{log}");
     assert_eq!(run(&s, &["true"]), "t2");
 }
 
@@ -564,7 +558,6 @@ fn an_update_rolls_new_terminals_onto_a_new_holder_while_the_old_one_drains() {
     let old = run(&s, &["sleep", "100"]);
     let holder = status(&s)["holder"].clone();
     let old_holder = holder["pid"].as_i64().unwrap();
-    let instance = holder["instance"].as_str().unwrap();
     let log_path = s.root.join("state/apollo-core/test/core.log");
 
     // Install a new build, then restart the planned way.
@@ -573,7 +566,7 @@ fn an_update_rolls_new_terminals_onto_a_new_holder_while_the_old_one_drains() {
     std::fs::rename(&staged, &s.bin).unwrap();
     s.json(&["server", "restart"]);
     let log = std::fs::read_to_string(&log_path).unwrap();
-    assert!(!log.contains("holder pid="), "{log}");
+    assert!(!log.contains(&format!("holder {old_holder} lost")) && !log.contains("ended:"), "{log}");
 
     let new = run(&s, &["sleep", "100"]);
     let new_holder = holder_pid(&s);
@@ -587,10 +580,12 @@ fn an_update_rolls_new_terminals_onto_a_new_holder_while_the_old_one_drains() {
 
     s.json(&["kill", &old]);
     wait_until("old holder drains and exits", || !pid_alive(old_holder));
-    let drain =
-        format!("core: holder pid={old_holder} instance={instance}: EOF, live terminals lost=0, expected drain");
+    let drain = format!("]: holder {old_holder} ended: its last terminal is gone");
     wait_until("old holder drain is logged", || {
-        std::fs::read_to_string(&log_path).unwrap().lines().any(|line| line == drain)
+        std::fs::read_to_string(&log_path)
+            .unwrap()
+            .lines()
+            .any(|line| line.contains(" info ") && line.ends_with(&drain))
     });
     assert_eq!(get(&s, &new)["state"], "live");
     assert_eq!(status(&s)["holders"].as_array().unwrap().len(), 1);
