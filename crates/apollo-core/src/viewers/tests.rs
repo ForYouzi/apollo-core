@@ -340,3 +340,33 @@ fn a_paint_has_the_status_that_came_in_the_same_read() {
     let states: Vec<_> = viewer.vt.take_status_reports().iter().map(|r| r.state).collect();
     assert_eq!(states, ["done"]);
 }
+
+#[test]
+fn a_snapshot_after_a_dropped_backlog_has_links_the_keyboard_and_the_unfinished_sequence() {
+    for (cut, rest, title) in [("\x1b]2;cut", " title\x07after", "cut title"), ("price \u{20ac}\x1b[3", "1mafter", "")]
+    {
+        let rig = Rig::new();
+        let mut viewer = rig.attach(false, true);
+        rig.prints(vec![b'x'; wire::WINDOW]);
+        viewer.reads();
+        rig.prints("\x1b]8;;https://example.com/target\x1b\\link\x1b]8;;\x1b\\\r\n\x1b[>1u\x1b[>1u");
+        PAINTS.set(0);
+        rig.prints(format!("{}\r\n{cut}", "\x1b[m".repeat(wire::MAX_PENDING / 3 + 1)));
+        assert_eq!(PAINTS.get(), 1, "its backlog was dropped");
+        viewer.gives_credit();
+        let find =
+            |vt: &ghostty_vt::Terminal, what: &[u8]| vt.snapshot().unwrap().windows(what.len()).any(|w| w == what);
+        assert!(find(&viewer.vt, b"https://example.com/target"));
+        rig.prints(rest);
+        viewer.reads();
+        let ours = rig.core.lock().screens[&rig.id].plain_text();
+        assert!(ours.ends_with("after"), "{:?}", &ours[ours.len() - 80..]);
+        assert_eq!(viewer.vt.plain_text(), ours);
+        assert_eq!(viewer.vt.title(), title);
+        let escape = |vt: &ghostty_vt::Terminal| vt.encode_key(120, 0, "", 0);
+        for level in [b"\x1b[27u".as_slice(), b"\x1b[27u", b"\x1b"] {
+            assert_eq!(escape(&viewer.vt), level);
+            viewer.vt.write(b"\x1b[<u");
+        }
+    }
+}
