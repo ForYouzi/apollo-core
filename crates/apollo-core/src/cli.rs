@@ -806,7 +806,7 @@ fn follow_events(paths: &Paths, params: Value, json: bool) -> Result<(), RpcErro
             Some("event") if p["type"] == "machine" => {
                 let (name, m) = (p["data"]["name"].as_str().unwrap_or("?"), &p["data"]);
                 let now = if m["removed"] == true { "removed".into() } else { line_state(m) };
-                let updating = m["updating"].as_str().map(|step| format!(", updating: {step}")).unwrap_or_default();
+                let updating = updating(m).map(|step| format!(", {step}")).unwrap_or_default();
                 println!("{name}  machine  {now}{updating}");
             }
             Some("event") => println!(

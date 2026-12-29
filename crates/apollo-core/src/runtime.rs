@@ -95,8 +95,8 @@ pub struct State {
     pub killing: HashSet<u32>,
     pub stopping: bool,
     pub machines: Tracked<Vec<crate::machines::Machine>>,
-    /// The step of each machine's update that runs now, by its core id.
-    pub updating: Tracked<HashMap<String, &'static str>>,
+    /// Each machine's update that runs now, by its core id.
+    pub updating: Tracked<HashMap<String, crate::remote::Update>>,
     /// What the network adds to the list of machines.
     pub(crate) members: Tracked<Option<crate::network::Members>>,
     /// The line to each machine, by its core id, and the task keeping it up.
@@ -174,7 +174,7 @@ impl State {
             &mut self.members.touched,
             &mut self.lines.touched,
         ];
-        marks.into_iter().fold(false, |any, mark| std::mem::take(mark) || any)
+        marks.map(std::mem::take).contains(&true)
     }
 
     /// The holder that runs terminal `id`.

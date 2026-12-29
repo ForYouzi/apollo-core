@@ -65,6 +65,8 @@ pub struct Line {
     mirror: Mutex<(u64, Option<u32>, Vec<u8>)>,
     network_peer: Option<crate::network::Peer>,
     closed: AtomicBool,
+    /// Closed for good: what still answers on it is too late.
+    over: AtomicBool,
     /// Puts in pieces take turns on it.
     bulk: put::Lane,
     /// Given up though it still hears from there (`remote/put.rs`): dialed again.
@@ -77,6 +79,7 @@ impl Line {
             network_peer,
             frames,
             closed: AtomicBool::new(false),
+            over: AtomicBool::new(false),
             pending: Mutex::default(),
             streams: Mutex::default(),
             next: AtomicU64::new(2),
@@ -219,7 +222,7 @@ fn reconnect_max_override() -> Option<Duration> {
     std::env::var("APC_RECONNECT_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis)
 }
 
-fn reconnect_max() -> Duration {
+pub(crate) fn reconnect_max() -> Duration {
     reconnect_max_override().unwrap_or(Duration::from_secs(30))
 }
 
@@ -261,13 +264,14 @@ pub fn keep_up(core: &Arc<Core>, id: String) {
     }
 }
 
-/// Ends the line to a machine for good: it was paused or removed.
-pub fn forget(core: &Core, st: &mut State, id: &str) {
+/// Ends the line to a machine for good: it was paused or removed. Viewers hear `why`.
+pub fn forget(core: &Core, st: &mut State, id: &str, why: &[u8]) {
     st.mirror_bytes.remove(id);
     for (address, record) in st.mirrors.remove(id).unwrap_or_default() {
         core.deliver(st, "removed", &address, json!({}), &record, Some(&record));
     }
     if let Some(LineState::Connected(line)) = st.lines.remove(id) {
+        line.over.store(true, Ordering::Relaxed);
         line.close();
     }
     if let Some(task) = st.line_tasks.remove(id) {
@@ -277,9 +281,10 @@ pub fn forget(core: &Core, st: &mut State, id: &str) {
     let waiting: Vec<(usize, u32)> = st.relayed.iter().filter(|(_, r)| r.machine == id).map(|(k, _)| *k).collect();
     for key in waiting {
         if let Some(r) = st.relayed.remove(&key) {
-            r.conn.with(|out| out.finish(key.1, b""));
+            r.conn.with(|out| out.finish(key.1, why));
         }
     }
+    core.changed.notify_waiters(); // whoever waits for the line
 }
 
 async fn supervise(core: Arc<Core>, mut id: String) {

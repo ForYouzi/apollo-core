@@ -22,6 +22,9 @@ pub struct MachineView {
     /// While it is updated: checking, downloading, copying or restarting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updating: Option<String>,
+    /// While copying: how much of it is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub percent: Option<u8>,
     /// When this local SSH entry hides a network member with the same core id, that member's name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shadows_network: Option<String>,
@@ -51,13 +54,15 @@ pub fn view(st: &State, m: &Machine) -> MachineView {
         Some(LineState::NeedsUpdate { since_ms }) => ("needs_update", Some(*since_ms), None),
         Some(LineState::Unreachable { since_ms, why }) => ("unreachable", Some(*since_ms), Some(why.clone())),
     };
+    let update = st.updating.get(&m.id);
     MachineView {
         machine: m.clone(),
         network: m.is_network(),
         state: state.into(),
         since_ms,
         why,
-        updating: st.updating.get(&m.id).map(|step| (*step).into()),
+        updating: update.map(|u| u.step.into()),
+        percent: update.and_then(|u| u.percent),
         shadows_network: None,
         key: None,
         admin: None,
@@ -65,6 +70,14 @@ pub fn view(st: &State, m: &Machine) -> MachineView {
         outbound: None,
         expires_at: None,
     }
+}
+
+/// An update that runs, by the machine's id: how far it is.
+pub struct Update {
+    /// What it installs to: two machines here can be two sessions on one.
+    pub target: (String, bool),
+    pub step: &'static str,
+    pub percent: Option<u8>,
 }
 
 /// Every machine: those added here, and what the network knows of its members.

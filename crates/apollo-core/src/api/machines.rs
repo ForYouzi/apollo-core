@@ -1,8 +1,9 @@
 //! The machines this core added: their list, pausing one, updating one.
 
+use super::doc::own_clients_only;
 use super::*;
 use crate::machines::Machine;
-use crate::remote::{Line, LineState, MachineView};
+use crate::remote::{Line, LineState, MachineView, Update};
 use std::sync::Mutex;
 
 #[derive(serde::Serialize, schemars::JsonSchema)]
@@ -30,33 +31,35 @@ fn record_of(core: &Core, m: &Machine) -> Result<MachineView, RpcError> {
     found.ok_or_else(|| crate::machines::unknown(&st.machines, &m.name))
 }
 
-async fn set_paused(core: &Arc<Core>, m: &Machine, paused: bool) -> Result<(), RpcError> {
+/// Saved first: a pause that would be gone after a restart is none.
+fn set_paused(core: &Core, m: &Machine, paused: bool) -> Result<(), RpcError> {
+    let not_saved = |e: std::io::Error| RpcError::internal(format!("cannot save it, nothing changed: {e}"));
     let net = core.network().filter(|_| m.is_network());
     if let Some(net) = &net {
-        net.set_paused(&m.target, paused);
+        net.set_paused(core, &m.target, paused).map_err(not_saved)?;
     }
-    {
-        let mut st = core.lock();
-        if let Some(saved) = st.machines.iter_mut().find(|saved| saved.id == m.id) {
-            saved.paused = paused;
-        }
-        if paused {
-            crate::remote::forget(core, &mut st, &m.id);
-        }
-        if net.is_none() {
-            crate::machines::save(&core.paths.state, &st.machines);
-        }
+    let mut st = core.lock();
+    let mut machines = st.machines.clone();
+    if let Some(saved) = machines.iter_mut().find(|saved| saved.id == m.id) {
+        saved.paused = paused;
     }
-    match net {
-        Some(net) => net.persist_view(core).await.map_err(|e| RpcError::internal(format!("cannot save it: {e}"))),
-        None => Ok(()),
+    if net.is_none() {
+        crate::machines::try_save(&core.paths.state, &machines).map_err(not_saved)?;
     }
+    *st.machines = machines;
+    if paused {
+        crate::remote::forget(core, &mut st, &m.id, br#"{"reason":"disconnected"}"#);
+    }
+    Ok(())
 }
 
 pub(super) async fn machine_connect(core: Ctx<'_>, p: MachineParams) -> Result<MachineView, RpcError> {
     let m = named(core, &p.machine)?;
     if m.paused {
-        set_paused(core, &m, false).await?;
+        if from_afar(core) {
+            return Err(own_clients_only("ending a pause is"));
+        }
+        set_paused(core, &m, false)?;
     }
     let connected = matches!(core.lock().lines.get(&m.id), Some(LineState::Connected(_)));
     if !connected {
@@ -67,8 +70,11 @@ pub(super) async fn machine_connect(core: Ctx<'_>, p: MachineParams) -> Result<M
 }
 
 pub(super) async fn machine_disconnect(core: Ctx<'_>, p: MachineParams) -> Result<MachineView, RpcError> {
+    if from_afar(core) {
+        return Err(own_clients_only("pausing a machine is"));
+    }
     let m = named(core, &p.machine)?;
-    set_paused(core, &m, true).await?;
+    set_paused(core, &m, true)?;
     record_of(core, &m)
 }
 
@@ -83,21 +89,24 @@ struct Updating {
 impl Updating {
     fn start(core: &Arc<Core>, m: &Machine) -> Result<Arc<Updating>, RpcError> {
         let mut st = core.lock();
-        if st.updating.contains_key(&m.id) {
-            return Err(RpcError::new("busy", format!("{} is being updated", m.name), "wait for it to end"));
+        let target = (m.target.clone(), m.via);
+        if st.updating.values().any(|update| update.target == target) {
+            return Err(RpcError::new("busy", format!("{} is being updated", m.target), "wait for it to end"));
         }
-        st.updating.insert(m.id.clone(), "checking");
+        st.updating.insert(m.id.clone(), Update { target, step: "checking", percent: None });
         Ok(Arc::new(Updating { core: core.clone(), id: m.id.clone(), old: Mutex::default() }))
     }
 
-    fn step(&self, step: &'static str) {
+    fn step(&self, step: &'static str, percent: Option<u8>) {
         let mut st = self.core.lock();
         if step == "restarting"
             && let Some(LineState::Connected(line)) = st.lines.get(&self.id)
         {
             *self.old.lock().unwrap() = Some(line.clone());
         }
-        st.updating.insert(self.id.clone(), step);
+        if let Some(update) = st.updating.get_mut(&self.id) {
+            (update.step, update.percent) = (step, percent);
+        }
     }
 }
 
@@ -108,6 +117,9 @@ impl Drop for Updating {
 }
 
 pub(super) async fn machine_update(core: Ctx<'_>, p: MachineParams) -> Result<MachineUpdateResult, RpcError> {
+    if from_afar(core) {
+        return Err(own_clients_only("updating a machine is"));
+    }
     let m = named(core, &p.machine)?;
     if m.is_network() {
         return Err(RpcError::new("denied", "update this machine from a terminal there", "apc update"));
@@ -119,7 +131,8 @@ pub(super) async fn machine_update(core: Ctx<'_>, p: MachineParams) -> Result<Ma
         return Err(RpcError::new("refused", message, "run apc update here first"));
     }
     if m.paused {
-        return Err(crate::remote::disconnected(&m.name));
+        let hint = format!("apc machine connect {}", m.name);
+        return Err(RpcError::new("refused", format!("{} is disconnected", m.name), hint));
     }
     let updating = Updating::start(core, &m)?;
     // A task of its own goes on when the caller leaves.
@@ -132,18 +145,28 @@ async fn update(updating: Arc<Updating>, m: Machine) -> Result<MachineUpdateResu
     // A thread, not `spawn_blocking`: a core that stops doesn't wait for it.
     std::thread::spawn(move || {
         let (paths, session) = (&working.core.paths, machine.session.as_deref());
-        let result = crate::machines::install(paths, machine.reach(), session, &|step| working.step(step));
+        let result =
+            crate::machines::install(paths, machine.reach(), session, &|step, percent| working.step(step, percent));
         drop(working); // the answer comes after its end
         let _ = done.send(result);
     });
-    let version = installed.await.map_err(|e| RpcError::internal(e.to_string()))?.map_err(|e| match e.kind.as_str() {
-        "needs_login" if !cfg!(windows) => e.with_hint(format!("in a terminal: apc machine login {}", m.name)),
-        _ => e,
-    })?;
+    let version =
+        installed.await.map_err(|e| RpcError::internal(e.to_string()))?.map_err(|e| match e.kind.as_str() {
+            "needs_login" if !cfg!(windows) => e.with_hint(format!("in a terminal: apc machine login {}", m.name)),
+            _ => e,
+        })?;
     let old = updating.old.lock().unwrap().take();
-    if !crate::remote::redialed(&updating.core, &m.id, old.as_ref()).await {
-        let message = format!("{} has {version} now, but its line isn't back", m.name);
-        return Err(RpcError::new("unavailable", message, "apc machine ls shows it"));
+    let back = crate::remote::redialed(&updating.core, &m.id, old.as_ref()).await;
+    // What its core said in the hello of the new line.
+    let answers = updating.core.lock().machines.iter().find(|now| now.id == m.id).map(|now| now.version.clone());
+    let not_back = match (back, answers) {
+        (Ok(()), Some(answers)) if answers == env!("CARGO_PKG_VERSION") => None,
+        (Ok(()), answers) => Some(format!("the one that answers is {}", answers.unwrap_or_default())),
+        (Err(why), _) => Some(why),
+    };
+    if let Some(why) = not_back {
+        let message = format!("{} has {version} now, but its core didn't come back: {why}", m.name);
+        return Err(RpcError::new("unavailable", message, "apc machine ls shows its line"));
     }
     Ok(MachineUpdateResult { machine: m.name, version })
 }

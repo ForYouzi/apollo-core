@@ -637,14 +637,20 @@ impl Network {
         }
     }
 
-    /// Whether the device at `target` is dialed: also after `reconcile`, and once saved after a restart.
-    pub(crate) fn set_paused(&self, target: &str, paused: bool) {
-        let Some(key) = super::peer_key(target) else { return };
+    /// Saves whether the device at `target` is dialed, then keeps to it: `reconcile` reads it too.
+    pub(crate) fn set_paused(&self, core: &Core, target: &str, paused: bool) -> io::Result<()> {
+        let key = super::peer_key(target).ok_or_else(|| io::Error::other("not a network device"))?;
         let mut view = self.lock_view();
+        let mut next = view.local.clone();
         match paused {
-            true => view.local.paused.insert(key),
-            false => view.local.paused.remove(&key),
+            true => next.paused.insert(key),
+            false => next.paused.remove(&key),
         };
+        if !store::save_matching_network(&core.paths, &next)? {
+            return Err(io::Error::other("network membership changed or left"));
+        }
+        view.local = next;
+        Ok(())
     }
 }
 
@@ -716,6 +722,7 @@ impl Members {
                 since_ms: None,
                 why: None,
                 updating: None,
+                percent: None,
                 shadows_network: None,
                 key: Some(member.key.clone()),
                 admin: Some(member.admin),

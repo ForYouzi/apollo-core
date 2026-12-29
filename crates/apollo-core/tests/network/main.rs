@@ -341,6 +341,14 @@ fn a_paused_network_device_stays_a_member_and_keeps_its_own_line_here() {
         common::next_event(&mut events, |m| m["params"]["type"] == "machine" && m["params"]["data"][field] == value)
     };
 
+    // A pause that can't be saved is none.
+    let saved = a.root.join("state/apollo-core/test/network.json");
+    std::fs::rename(&saved, a.root.join("saved")).unwrap();
+    let (_, error) = a.err(&["--json", "machine", "disconnect", "worker"]);
+    std::fs::rename(a.root.join("saved"), &saved).unwrap();
+    assert_eq!(error["error"]["kind"], "internal", "{error}");
+    assert_eq!(machine_state(&a, "worker").as_deref(), Some("connected"));
+
     let paused = a.json(&["machine", "disconnect", "worker"]);
     assert_eq!((&paused["state"], &paused["network"]), (&json!("disconnected"), &json!(true)), "{paused}");
     let heard = hear("state", json!("disconnected"));
@@ -352,6 +360,12 @@ fn a_paused_network_device_stays_a_member_and_keeps_its_own_line_here() {
         status["members"].as_array().unwrap().iter().any(|m| m["name"] == "worker" && m["blocked"] == false)
     };
     assert!(member(&a));
+    // Blocked and let in again, it is still paused.
+    a.json(&["machine", "block", "worker"]);
+    hear("state", json!("blocked"));
+    a.json(&["machine", "block", "worker", "--off"]);
+    hear("state", json!("disconnected"));
+    wait_connected(&b, "admin");
     // Its line to us is its own.
     assert_eq!(exec_stdout(&b, "admin", &["echo", "still-there"]).trim(), "still-there");
     assert_eq!(machine_state(&b, "admin").as_deref(), Some("connected"));

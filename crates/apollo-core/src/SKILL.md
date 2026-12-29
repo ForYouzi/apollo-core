@@ -117,6 +117,9 @@ apc exec --on vps git status             # short command, exact output
 apc file edit --on vps /srv/app/x.rs --old 'a' --new 'b'
 ```
 
+A machine that is `disconnected` was paused by your user: ask before you run
+`apc machine connect <name>`. What runs there goes on.
+
 ### Apollo Network streams
 
 On an Apollo Network machine, `apc stream --on box -- cat` pipes binary stdin

@@ -5,7 +5,7 @@ use crate::paths::write_atomic;
 use crate::runtime::State;
 
 /// A topic or an ephemeral document is only for this core's own clients.
-fn own_clients_only(what: &str) -> RpcError {
+pub(super) fn own_clients_only(what: &str) -> RpcError {
     RpcError::new("denied", format!("{what} only for this core's own clients"), "ask on the machine itself")
 }
 
@@ -130,7 +130,15 @@ pub(super) async fn events_subscribe(core: Ctx<'_>, p: SubscribeParams) -> Resul
     };
     let terminal = p.terminal.as_deref().map(address).transpose()?;
     let children_of = p.children_of.as_deref().map(address).transpose()?;
-    let filter = Filter { terminal, children_of, labels: labels(&p.labels), docs: p.docs, topics: p.topics, machines: p.machines, here_only };
+    let filter = Filter {
+        terminal,
+        children_of,
+        labels: labels(&p.labels),
+        docs: p.docs,
+        topics: p.topics,
+        machines: p.machines,
+        here_only,
+    };
     if filter.machines {
         crate::network::refresh_members(core);
     }

@@ -826,6 +826,16 @@
             "description": "Kept, but not dialed until `machine.connect`.",
             "type": "boolean"
           },
+          "percent": {
+            "description": "While copying: how much of it is there.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "session": {
             "description": "The apc session there (null: its default).",
             "type": [
@@ -6834,6 +6844,13 @@
             "kind": "denied"
           },
           "message": "denied"
+        },
+        {
+          "code": -32603,
+          "data": {
+            "kind": "internal"
+          },
+          "message": "internal"
         }
       ],
       "name": "machine.connect",

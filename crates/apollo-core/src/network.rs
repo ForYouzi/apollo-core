@@ -504,7 +504,7 @@ impl Network {
             keep
         });
         for id in removed {
-            crate::remote::forget(core, &mut st, &id);
+            crate::remote::forget(core, &mut st, &id, b"");
         }
 
         let mut added = Vec::new();
@@ -602,7 +602,7 @@ impl Network {
             }
         });
         for id in removed {
-            crate::remote::forget(core, &mut st, &id);
+            crate::remote::forget(core, &mut st, &id, b"");
         }
         crate::remote::forget_network_peers(core, &mut st, &BTreeSet::new());
         *st.members = None;

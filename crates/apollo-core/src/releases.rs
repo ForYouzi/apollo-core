@@ -44,7 +44,9 @@ fn curl(url: &str, to: &Path) -> Result<(), RpcError> {
     let mut curl = Command::new("curl");
     crate::platform::no_window(&mut curl);
     let ok = curl
-        .args(["-fsL", "--retry", "2", "--connect-timeout", "10", "-o"])
+        .args(["-fsL", "--retry", "2", "--connect-timeout", "10"])
+        // Neither a download that stopped nor one that crawls is waited for, for good.
+        .args(["--speed-limit", "1000", "--speed-time", "30", "--max-time", "1800", "-o"])
         .arg(to)
         .arg(url)
         .stderr(std::process::Stdio::null())

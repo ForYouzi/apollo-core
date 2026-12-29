@@ -137,7 +137,7 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
                 active_at: Instant::now(),
             };
             let mut st = core.lock();
-            if route::paused(&st, &m.id) {
+            if viewer.line.over.load(Ordering::Relaxed) || route::paused(&st, &m.id) {
                 conn.with(|out| out.close(here, b""));
                 return Err(disconnected(&m.name));
             }

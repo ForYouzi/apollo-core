@@ -89,7 +89,7 @@ async fn removing_or_replacing_a_machine_drops_its_status_poll() {
         drop(line);
         {
             let mut st = core.lock();
-            forget(&core, &mut st, "away");
+            forget(&core, &mut st, "away", b"");
             if replacement {
                 st.lines.insert("away".into(), LineState::Connecting);
             } else {
@@ -984,11 +984,53 @@ async fn whoever_missed_changes_of_machines_gets_them_all_again() {
     core.lock().lines.insert("a".into(), LineState::NeedsLogin { since_ms: 5 });
     drop(core.lock().machines.iter_mut()); // touched, but the same
     let mut hear = || rx.try_recv().ok().map(|line| serde_json::from_str::<Value>(&line).unwrap()["params"].clone());
-    let states: Vec<_> = std::iter::from_fn(&mut hear).map(|e| (e["seq"].clone(), e["data"]["state"].clone())).collect();
+    let states: Vec<_> =
+        std::iter::from_fn(&mut hear).map(|e| (e["seq"].clone(), e["data"]["state"].clone())).collect();
     assert_eq!(states, [(json!(1), json!("connecting")), (json!(2), json!("needs_login"))]);
     let missed: Value = serde_json::from_str(&core.missed_line(&filter)).unwrap();
     assert_eq!((&missed["method"], &missed["params"]["seq"]), (&json!("missed"), &json!(2)));
     assert_eq!(missed["params"]["machines"][0]["state"], "needs_login", "{missed}");
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn only_this_cores_own_clients_manage_its_machines() {
+    let root = crate::test_tmp().join(format!("apc-machines-own-{}", crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    for (name, paused) in [("on", false), ("off", true)] {
+        let machine = json!({"name": name, "target": name, "id": name, "host": name, "version": "0", "session": null, "paused": paused});
+        core.lock().machines.push(serde_json::from_value(machine).unwrap());
+    }
+    let dialed_in = Arc::new(Conn::default());
+    assert!(peer_joined(&core, &dialed_in, &json!({"core": {"id": "afar", "name": "afar"}})));
+    // A paired device or a network admin; it may have no core.
+    let device = Arc::new(Conn::for_network());
+    for conn in [&dialed_in, &device] {
+        for (method, params) in [
+            ("machine.update", json!({"machine": "on"})),
+            ("machine.update", json!({"machine": "nobody"})),
+            ("machine.disconnect", json!({"machine": "on"})),
+            ("machine.connect", json!({"machine": "off"})),
+            ("events.subscribe", json!({"machines": true})),
+        ] {
+            let call = crate::api::Call { core: &core, conn: Some(conn), peer: None, plain: None, can_wait: true };
+            let refused = crate::api::dispatch(&call, method, params).await.unwrap_err();
+            assert_eq!(refused.kind, "denied", "{method}: {}", refused.message);
+        }
+    }
+    let st = core.lock();
+    assert_eq!(st.machines.iter().map(|m| m.paused).collect::<Vec<_>>(), [false, true]);
+    assert!(st.updating.is_empty() && st.lines.is_empty() && st.events.subs.is_empty());
+    drop(st);
+    peer_left(&core, &dialed_in);
     drop(core);
     let _ = std::fs::remove_dir_all(root);
 }

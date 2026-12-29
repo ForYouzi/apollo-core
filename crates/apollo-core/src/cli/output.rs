@@ -260,6 +260,12 @@ pub(super) fn table(r: &Value) -> String {
     out
 }
 
+/// How far its update is: "updating: copying 42%".
+pub(super) fn updating(m: &Value) -> Option<String> {
+    let percent = m["percent"].as_u64().map(|p| format!(" {p}%")).unwrap_or_default();
+    m["updating"].as_str().map(|step| format!("updating: {step}{percent}"))
+}
+
 /// How a machine's line is: "connected", "unreachable since 14:02 (why)", ...
 pub(super) fn line_state(m: &Value) -> String {
     let since = m["since_ms"].as_u64().map(|ms| {

@@ -77,7 +77,7 @@ pub(super) fn machine(
                             return Err(e);
                         }
                     }
-                    let version = crate::machines::install(paths, reach, p.session.as_deref(), &|_| ())?;
+                    let version = crate::machines::install(paths, reach, p.session.as_deref(), &|_, _| ())?;
                     eprintln!("{target} now has {version}");
                     call("machine.add", to(&p))?
                 }
@@ -102,7 +102,7 @@ pub(super) fn machine(
                     let session = m["session"].as_str().map(|x| format!(" session {x}")).unwrap_or_default();
                     let state = line_state(m);
                     let logout = if m["keeps_running_after_logout"] == false { "  ! stops at logout" } else { "" };
-                    let updating = m["updating"].as_str().map(|step| format!("  updating: {step}")).unwrap_or_default();
+                    let updating = updating(m).map(|step| format!("  {step}")).unwrap_or_default();
                     let state = format!("{state}{updating}");
                     let mut row = if m["network"] == true {
                         let role = if m["admin"] == true { "admin" } else { "member" };

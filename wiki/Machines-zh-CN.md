@@ -171,11 +171,27 @@ edit 要求旧文本在文件中恰好出现一次；如果找不到或出现多
 文件会分小块传输，因此在慢速链路上，向该机器输入和其他调用仍可继续，
 传输会按链路需要的时间完成。
 
+## 暂时不连接某台机器
+
+```sh
+apc machine disconnect box
+apc machine connect box
+```
+
+执行 disconnect 后，core 会关闭到 box 的链路，并且不再拨号，重启后也是如此。
+box 保留其名称，并在 `apc machine ls` 中显示为 `disconnected`。它的终端会从你的列表中消失，
+本地对这些终端的查看会结束。程序会在远端继续运行。
+connect 会向 box 拨号，并恢复它的终端。
+
+这也适用于你的网络中的设备。它仍是成员，它向本机打开的链路也会保留。
+
 ## 故障排查
 
 - 先检查 `apc machine ls`。它会显示连接状态和上次观测到的对应 apollo-core 版本。
 - 如果 SSH 再次需要密码或验证码，请在终端中运行 `apc machine login box`。在 Windows 上，先修复密钥，再使用 login 重新连接。
-- 如果缺少 apc 或版本不兼容，使用 `apc machine update box` 将当前 apc 复制过去并重启远端 core。其终端会继续运行。
+- 如果缺少 apc 或版本不兼容，使用 `apc machine update box` 将当前 apc 复制过去并重启远端 core。其终端会继续运行。这项工作由 core 完成，你离开后也会继续；`apc machine ls` 会显示进度。
+- 如果更新提示本机的 apc 已被替换，请先运行 `apc server restart`。core 只发送它正在运行的构建。
+- 链路中断时，复制会从中断处继续。如果最终仍然失败，错误信息会说明已送达多少。
 - 如果连接立即关闭，请检查远端登录是否向 stdout 打印了多余文本。该连接承载的是字节协议，而非终端会话。
 - 使用自定义连接时，请确认它原样传递字节且不会产生提示。不要请求远端 PTY。
 - 如果套接字路径过长，请使用更短的会话名称或套接字路径。参阅[状态与端点](Security-zh-CN#状态与端点)。

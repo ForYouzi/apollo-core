@@ -420,8 +420,8 @@ pub(crate) fn disconnected(name: &str) -> RpcError {
 }
 
 /// Waits for the line to the core that took over there: not `old`, which led to the one before it.
-/// False if it didn't come in `machine_timeout`, or the machine was paused or removed.
-pub(crate) async fn redialed(core: &Arc<Core>, id: &str, old: Option<&Arc<Line>>) -> bool {
+/// Else why it didn't come.
+pub(crate) async fn redialed(core: &Arc<Core>, id: &str, old: Option<&Arc<Line>>) -> Result<(), String> {
     let is_old = |line: &Arc<Line>| old.is_some_and(|old| Arc::ptr_eq(old, line));
     let dial = match core.lock().lines.get(id) {
         Some(LineState::Connected(line)) => {
@@ -441,13 +441,16 @@ pub(crate) async fn redialed(core: &Arc<Core>, id: &str, old: Option<&Arc<Line>>
         let changed = core.changed.notified();
         tokio::pin!(changed);
         changed.as_mut().enable();
-        match core.lock().lines.get(id) {
-            Some(LineState::Connected(line)) if !is_old(line) => return true,
-            None => return false,
-            _ => {}
-        }
+        let why = match core.lock().lines.get(id) {
+            Some(LineState::Connected(line)) if !is_old(line) => return Ok(()),
+            Some(LineState::NeedsLogin { .. }) => "it needs a login typed by a person".into(),
+            Some(LineState::NeedsUpdate { .. }) => "the one that answers speaks another protocol generation".into(),
+            Some(LineState::Unreachable { why, .. }) => why.clone(),
+            Some(_) => format!("no answer within {} s", wait.as_secs()),
+            None => return Err("it was disconnected or removed meanwhile".into()),
+        };
         if tokio::time::timeout_at(deadline, changed).await.is_err() {
-            return false;
+            return Err(why);
         }
     }
 }
@@ -531,8 +534,7 @@ async fn forward_waiting(core: &Core, m: &Machine, method: &str, mut params: Val
     let caller = params["caller"].clone();
     let mut target = params["terminal"].as_str().map(String::from);
     loop {
-        if tokio::time::Instant::now() >= deadline || !core.lock().machines.iter().any(|x| x.id == m.id && !x.paused)
-        {
+        if tokio::time::Instant::now() >= deadline || !core.lock().machines.iter().any(|x| x.id == m.id && !x.paused) {
             return Err(first);
         }
         tokio::select! {

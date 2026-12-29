@@ -306,6 +306,56 @@ pub fn fake_ssh(local: &Session, hosts: &[(&str, &Session)]) -> (String, String)
     ("APC_SSH".into(), path.display().to_string())
 }
 
+/// An ssh like `fake_ssh` that notes each connection in `<root>/dials`, and waits while
+/// `<root>/hold` exists if the command matches `held`.
+pub fn gated_ssh(s: &Session, hosts: &[(&str, &Session)], held: &str) -> (String, String) {
+    let (_, ssh) = fake_ssh(s, hosts);
+    let gate = executable(
+        s,
+        &format!(
+            "#!/bin/sh\necho $$ >> {root}/dials\ncase \"$2\" in {held}) while [ -e {root}/hold ]; do touch {root}/held; sleep 0.02; done;; esac\nexec {ssh} \"$@\"\n",
+            root = s.root.display()
+        ),
+    );
+    ("APC_SSH".into(), gate)
+}
+
+pub fn dials(s: &Session) -> Vec<i64> {
+    let dials = std::fs::read_to_string(s.root.join("dials")).unwrap_or_default();
+    dials.lines().filter_map(|pid| pid.parse().ok()).collect()
+}
+
+/// How the first machine's line is.
+pub fn machine_state(s: &Session) -> Value {
+    s.json(&["machine", "ls"])["machines"][0]["state"].clone()
+}
+
+/// The `machine` events up to one that is `done`: each says something new, in order.
+pub fn machine_events(c: &mut Conn, done: impl Fn(&Value) -> bool) -> Vec<Value> {
+    let mut heard: Vec<Value> = Vec::new();
+    loop {
+        let event = next_event(c, |m| m["method"] == "event")["params"].clone();
+        if event["type"] != "machine" {
+            continue;
+        }
+        if let Some(last) = heard.last() {
+            assert!(last["seq"].as_u64() < event["seq"].as_u64(), "{last} {event}");
+            assert_ne!(last["data"], event["data"], "told twice");
+        }
+        heard.push(event);
+        if done(&heard[heard.len() - 1]["data"]) {
+            return heard;
+        }
+    }
+}
+
+/// `field` as it changed over these events.
+pub fn changes(events: &[Value], field: &str) -> Vec<Value> {
+    let mut values: Vec<_> = events.iter().map(|e| e["data"][field].clone()).collect();
+    values.dedup();
+    values
+}
+
 /// On a runner too loaded to keep fixed timings (CI): timing-only checks skip.
 pub fn slow_runner() -> bool {
     std::env::var_os("APC_TEST_SLOW_RUNNER").is_some()
