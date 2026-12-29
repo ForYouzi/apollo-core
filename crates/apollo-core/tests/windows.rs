@@ -699,76 +699,6 @@ fn exec_returns_exact_bytes_and_ends_what_it_started_at_its_timeout() {
 }
 
 #[test]
-fn a_program_that_cannot_start_says_why_in_a_terminal_and_with_exec() {
-    let s = Session::new();
-    let root = s.root.display().to_string();
-    let (gone, file) = (s.root.join("gone").display().to_string(), s.file("file.txt", "text"));
-    let denied = s.root.join("denied.exe");
-    std::fs::copy(std::env::var("COMSPEC").unwrap(), &denied).unwrap();
-    let denied = denied.display().to_string();
-    let deny = Command::new("icacls").args([&denied, "/deny", "*S-1-1-0:(X)"]).output().unwrap();
-    assert!(deny.status.success(), "{deny:?}");
-    for (program, cwd, cause) in [
-        ("apc-no-such-program", &root, "no_program"),
-        (r"C:\no\such\program.exe", &root, "no_program"),
-        ("cmd.exe", &gone, "no_folder"),
-        ("cmd.exe", &file, "no_folder"),
-        ("apc-no-such-program", &gone, "no_folder"),
-        (&denied, &root, "denied"),
-    ] {
-        for how in [&["run", "--bg"][..], &["exec"]] {
-            let args = [&["--json"], how, &["--cwd", cwd, program, "/c", "exit"]].concat();
-            let out = cmd(&s.name, &s.root).args(&args).output().unwrap();
-            assert!(!out.status.success(), "{args:?}: {out:?}");
-            let err: Value = serde_json::from_slice(&out.stderr).unwrap();
-            let got = (err["error"]["kind"].as_str(), err["error"]["cause"].as_str());
-            assert_eq!(got, (Some("spawn_failed"), Some(cause)), "{args:?}: {err}");
-        }
-    }
-}
-
-/// One call as another machine's core makes it, over `apc connect`.
-fn from_another_machine(s: &Session, method: &str, params: Value) -> Value {
-    use apollo_core::wire;
-    use std::io::{BufRead, Read, Write};
-    let mut line = cmd(&s.name, &s.root)
-        .env("HOME", r"C:\") // a Unix habit some shells bring along
-        .arg("connect")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let (mut to, mut from) = (line.stdin.take().unwrap(), std::io::BufReader::new(line.stdout.take().unwrap()));
-    let hello = json!({"framed": true, "core": {"id": "far-away", "name": "far"}});
-    writeln!(to, "{}", json!({"jsonrpc": "2.0", "id": 0, "method": "hello", "params": hello})).unwrap();
-    from.read_line(&mut String::new()).unwrap();
-    let call = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-    to.write_all(&wire::encode(0, wire::DATA, call.to_string().as_bytes())).unwrap();
-    let reply = loop {
-        let mut header = [0; wire::HEADER];
-        from.read_exact(&mut header).unwrap();
-        let mut payload = vec![0; wire::decode_header(&header).unwrap().2];
-        from.read_exact(&mut payload).unwrap();
-        let message: Value = serde_json::from_slice(&payload).unwrap_or_default();
-        if message["id"] == 1 {
-            break message;
-        }
-    };
-    drop(to);
-    let _ = line.wait();
-    reply
-}
-
-#[test]
-fn a_run_from_another_machine_starts_in_the_profile_folder() {
-    let s = Session::new();
-    let run = from_another_machine(&s, "terminal.run", json!({"argv": ["cmd.exe", "/c", "exit"]}));
-    assert_eq!(run["result"]["cwd"], s.root.display().to_string(), "{run}");
-    let home = from_another_machine(&s, "file.list", json!({"path": "~"}));
-    assert_eq!(home["result"]["path"], s.root.display().to_string(), "{home}");
-}
-
-#[test]
 fn a_shell_line_runs_in_cmd_quotes_and_all_and_no_program_is_powershell() {
     let s = Session::new();
     let (code, out) = s.out(&["run", "--timeout", "20", "echo \"hi  there\" & exit 3"]);
@@ -865,6 +795,9 @@ fn interrupt_is_ctrl_c_the_program_takes() {
     s.json(&["interrupt", &t, "--timeout", "5"]);
     wait_until("ping stopped", || s.json(&["get", &t])["state"] == "finished");
 }
+
+#[path = "windows/start.rs"]
+mod start;
 
 #[path = "windows/restart.rs"]
 mod restart;

@@ -50,6 +50,8 @@ use put::*;
 pub use put::{begin_read, forget_puts};
 mod waiting;
 use report::*;
+#[cfg(test)]
+pub(crate) use run::conclude;
 use run::*;
 pub(crate) use run::{child_env, inherit_identity, not_stopping, tail, terminal_env, terminal_identity};
 pub(crate) use ssh_agent::plain_ended;

@@ -1040,3 +1040,47 @@ async fn cancelled_stitch_restores_viewport_before_releasing_busy_gate() {
     drop(core);
     remove_root(&root);
 }
+
+/// The timeout of a run and the holder's answer race for the lock: never both a program that runs
+/// and a caller told that it may not.
+#[tokio::test]
+async fn an_answer_as_a_run_gives_up_counts_or_its_program_is_ended() {
+    for answer_first in [true, false] {
+        let (core, root) = test_core();
+        let (writer, frames) = mpsc::channel();
+        let (bye, _) = mpsc::channel();
+        let (tx, mut rx) = oneshot::channel();
+        let id = {
+            let mut st = core.lock();
+            let new = crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
+            let id = st.reg.create(new, 0).unwrap();
+            st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
+            st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
+            st.pending.insert(id, tx);
+            id
+        };
+        let answers = || core.spawn_result(&mut core.lock(), "fake", id, Ok(42));
+        // The wait is over without an answer; who gets the lock first?
+        let run = if answer_first {
+            answers();
+            crate::api::conclude(&core, id, None, &mut rx)
+        } else {
+            let run = crate::api::conclude(&core, id, None, &mut rx);
+            answers();
+            run
+        };
+        let ended: Vec<_> = frames.try_iter().map(|frame| frame[0]).collect();
+        if answer_first {
+            assert_eq!(run.unwrap().pid, Some(42));
+            assert_eq!(ended, [0u8; 0], "it was accepted, so it runs");
+            assert!(core.lock().reg.terminals[&id].is_live());
+        } else {
+            assert_eq!(run.unwrap_err().more["started"], "unknown");
+            assert_eq!(ended, [proto::SIGNAL, proto::RELEASE]);
+            assert!(core.lock().reg.terminals.is_empty());
+        }
+        core.flush_saved().await.unwrap();
+        drop(core);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

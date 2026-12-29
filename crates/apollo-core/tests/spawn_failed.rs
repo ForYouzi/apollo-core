@@ -45,7 +45,10 @@ fn a_program_that_cannot_start_says_why_in_a_terminal_and_with_exec_here_and_the
         std::fs::create_dir(&locked).unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
         let (locked, gone) = (locked.display().to_string(), home.root.join("gone").display().to_string());
+        let circle = home.root.join("circle").display().to_string();
+        std::os::unix::fs::symlink("circle", &circle).unwrap();
         let mut cases = vec![
+            (circle.as_str(), "/", "unknown"),
             ("/no/such/program", "/", "no_program"),
             ("no-such-program-here", "/", "no_program"),
             (script.as_str(), "/", "no_program"),

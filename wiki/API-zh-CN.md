@@ -42,6 +42,8 @@ v0.0.1 的 core 不发送 `cause`：请视为 `unknown`。
 
 如果 holder 没有及时应答，或者已经结束，core 无法判断程序是否已启动：此时 `data.started` 为 `"unknown"`。程序确定没有启动时不会给出该字段。带 `keep` 的终端此时可能会保留，`data.terminal` 是你可以直接使用的地址（`box/t7`）：可以用 `terminal.get` 查看它，或终止它。没有 `keep` 时什么都不会保留：如果程序之后仍然启动，core 会结束它。
 
+如果 `terminal.run` 在启动任何东西之前以其他类型失败，`started` 为 `"no"`，例如 core 正在停止时的 `unavailable`。
+
 `hello` 传入 `{"framed": true}` 会在其回复后将连接切换为**帧模式**。请对 `terminal.attach` 以及四个上传方法 `terminal.put_begin`、`terminal.put_chunk`、`terminal.put_finish` 和 `terminal.put_abort` 使用帧模式。`stream.check` 和 `stream.open` 需要一个只发送过 `hello` 的本地普通连接。其他方法在两种模式下均可使用。
 
 ## 帧模式
@@ -171,6 +173,8 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 - 目录在前，然后按名称的 Unicode 码位排序。指向目录的链接算作链接。
 - `limit` 为 1 到 10,000，默认 1000。列表也会在达到 8 MB 的 JSON 时结束。`truncated` 表示还有更多。你得到的始终是排在最前面的条目。
 - `unreadable: true` 标记不是有效文本的名称。无法显示的部分以 U+FFFD 代替，因此不要把该名称当作路径使用。
+- 系统会按你给出的原样查询路径：如果 `b.txt` 是文件，`b.txt/.` 就不存在。应答中的 `path` 不含 `.`，末尾也没有 `/`。
+- 在 Windows 上，`C:work`（盘符后没有 `\`）会返回 `invalid_params`，其他 `file` 调用以及来自另一台机器的运行的 `cwd` 也是如此。
 - 不存在的路径返回 `exists: false`。对于 `file.list`，不存在时为 `not_found`，如果是文件则为 `invalid_params`。无权查看时为 `denied`。
 - 调用在 10 秒后以 `unavailable` 失败，例如网络驱动器已经断开时。这些调用同时最多运行四个。卡住的调用会一直占用位置，直到系统放开它；其他调用在自己的 10 秒内等待位置。
 - `on` 接受本 core 添加的机器，不接受其后面的机器（`box/vps`）。

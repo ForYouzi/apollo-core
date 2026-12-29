@@ -13,6 +13,15 @@ pub struct RpcError {
     pub more: Map<String, Value>,
 }
 
+/// So an `io::Error` can carry it whole.
+impl std::error::Error for RpcError {}
+
+impl std::fmt::Display for RpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
 impl RpcError {
     pub fn new(kind: &str, message: impl Into<String>, hint: impl Into<String>) -> Self {
         RpcError { code: -32000, kind: kind.into(), message: message.into(), hint: hint.into(), more: Map::new() }

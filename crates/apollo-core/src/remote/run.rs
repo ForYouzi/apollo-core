@@ -71,14 +71,23 @@ impl Drop for RunGrant<'_> {
     }
 }
 
-/// Only errors that prove no child started permit revoking a new grant.
-/// In particular, spawn timeouts and persistence errors can follow a real spawn.
+/// Only errors that prove no child stays there take a new grant back.
+/// In particular, a lost line and persistence errors can follow a real start.
 fn not_started(e: &RpcError) -> bool {
+    match e.more.get("started").and_then(Value::as_str) {
+        Some("no") => true,
+        // The start failed, or can't be told: what isn't kept is ended there should it still start.
+        _ if e.more.contains_key("cause") => !e.more.contains_key("terminal"),
+        _ => not_started_v0_0_1(e),
+    }
+}
+
+/// The same for an error that says neither: v0.0.1 sends only words. Also for kinds that say enough.
+fn not_started_v0_0_1(e: &RpcError) -> bool {
     match e.kind.as_str() {
         "invalid_params" | "invalid_template" | "config" | "name_taken" | "not_found" | "machine_unknown"
         | "unknown_method" => true,
-        // Without a cause it is of v0.0.1, which doesn't say whether it knows.
-        "spawn_failed" => e.more.contains_key("cause") && !e.more.contains_key("started"),
+        "spawn_failed" => e.message != "the holder did not answer",
         "unavailable" => {
             e.message == "the core is stopping"
                 || e.message.starts_with("no holder:")

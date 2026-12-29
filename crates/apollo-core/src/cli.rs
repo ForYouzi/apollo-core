@@ -609,8 +609,8 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             let human = r["path"].as_str().unwrap_or_default().to_string();
             Out { json: r, human }
         }
-        Cmd::Stream { on, cwd, argv } => streams::run(streams::command(paths, on, cwd, argv)),
-        Cmd::Forward { machine, ports } => streams::run(streams::forward(paths, machine, ports)),
+        Cmd::Stream { on, cwd, argv } => streams::run(asked, streams::command(paths, on, cwd, argv)),
+        Cmd::Forward { machine, ports } => streams::run(asked, streams::forward(paths, machine, ports)),
         Cmd::Exec(mut p) => {
             if p.on.is_none() {
                 p.cwd = from_here(p.cwd);

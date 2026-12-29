@@ -62,6 +62,9 @@ surely did not start. A terminal with `keep` can stay then, and `data.terminal`
 is its address as you use it (`box/t7`): look at it with `terminal.get`, or kill
 it. Without `keep`, nothing stays: core ends the program if it still starts.
 
+`started` is `"no"` when `terminal.run` fails with another kind before anything
+was started, as with `unavailable` for a core that is stopping.
+
 `hello` with `{"framed": true}` switches the connection to **framed mode**
 after its reply. Use framed mode for `terminal.attach` and the four upload
 methods `terminal.put_begin`, `terminal.put_chunk`, `terminal.put_finish` and
@@ -329,6 +332,10 @@ the home folder of the machine that is asked. In `~name` nothing is replaced.
   `truncated` says that there is more. You always get the first entries.
 - `unreadable: true` marks a name that is no valid text. U+FFFD stands for what
   can't be shown, so don't use the name as a path.
+- The system is asked for the path as you gave it: `b.txt/.` isn't there when
+  `b.txt` is a file. The answer's `path` has no `.` and no `/` at its end.
+- On Windows, `C:work` (a drive without `\`) is `invalid_params`, also for the
+  other `file` calls and as `cwd` of a run from another machine.
 - A path that isn't there is `exists: false`. For `file.list` it is `not_found`,
   and a file is `invalid_params`. Not being allowed to look is `denied`.
 - A call fails with `unavailable` after 10 seconds, as on a network drive that is

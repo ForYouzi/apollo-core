@@ -291,3 +291,30 @@ fn read_frame(r: &mut impl Read) -> (u32, u8, Vec<u8>) {
     r.read_exact(&mut payload).unwrap();
     (channel, kind, payload)
 }
+
+#[test]
+fn a_refused_stream_is_json_with_all_the_error_says() {
+    let s = Session::new();
+    std::fs::create_dir_all(s.socket().parent().unwrap()).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(s.socket()).unwrap();
+    let core = std::thread::spawn(move || {
+        // Whatever only looks whether a core is there says nothing.
+        loop {
+            let (stream, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok);
+            if lines.next().is_none() {
+                continue;
+            }
+            let features = json!({"features": ["network_stream_v1"]});
+            writeln!(&stream, "{}", json!({"jsonrpc": "2.0", "id": 1, "result": features})).unwrap();
+            lines.next().unwrap();
+            let data = json!({"kind": "spawn_failed", "hint": "h", "cause": "no_folder"});
+            let error = json!({"code": -32000, "message": "m", "data": data});
+            return writeln!(&stream, "{}", json!({"jsonrpc": "2.0", "id": 2, "error": error})).unwrap();
+        }
+    });
+    let (_, e) = s.err(&["--json", "stream", "--on", "box", "true"]);
+    assert_eq!(e, json!({"error": {"kind": "spawn_failed", "message": "m", "hint": "h", "cause": "no_folder"}}));
+    core.join().unwrap();
+    std::fs::remove_file(s.socket()).unwrap(); // the session's own core cleans up
+}
