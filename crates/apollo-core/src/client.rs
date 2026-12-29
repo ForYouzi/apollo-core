@@ -136,7 +136,7 @@ pub(crate) fn spawn_core(paths: &Paths, explicit: bool) -> Result<Stream, RpcErr
         std::thread::sleep(Duration::from_millis(10));
     }
     drop(lock);
-    spawn_with_environment(paths, &["serve"], "core.log", explicit)
+    spawn_with_environment(paths, &["serve"], crate::logs::CORE, explicit)
         .map_err(|e| unavailable(format!("cannot start core: {e}")))?;
     wait_for_socket(&paths.socket, "core").map_err(unavailable)
 }

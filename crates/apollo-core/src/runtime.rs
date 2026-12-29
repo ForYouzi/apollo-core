@@ -20,6 +20,7 @@ use tokio::sync::{Notify, oneshot};
 mod holder_log;
 mod holders;
 mod persistence;
+mod screens;
 use persistence::RegistryWriter;
 
 pub struct Core {
@@ -46,6 +47,8 @@ pub struct Core {
     /// The registry changed in a way a crash may lose: `save_soon` writes it shortly.
     dirty: std::sync::atomic::AtomicBool,
     save_due: Notify,
+    /// A restored screen is on no disk: save it without waiting a minute.
+    pub(crate) screens_due: Notify,
     pub(crate) image_due: Notify,
     registry_writer: RegistryWriter,
     pub(crate) ssh_agents: platform::SshAgents,
@@ -84,6 +87,8 @@ pub struct State {
     /// When each terminal last printed anything, and how many times.
     pub last_output: HashMap<u32, Instant>,
     pub output_seq: HashMap<u32, u64>,
+    /// The `output_seq` a live kept terminal's screen was last saved at.
+    pub live_screens: HashMap<u32, Option<u64>>,
     /// Terminals a read is scrolling right now (viewers paused).
     pub stitching: HashSet<u32>,
     /// The last stitched read per terminal, good while it prints nothing:
@@ -135,6 +140,7 @@ pub struct Link {
     pub instance: String,
     /// Same build as this core: new terminals go here.
     pub current: bool,
+    pub follows_log: bool,
     bye: mpsc::Sender<()>,
     bye_rx: Option<mpsc::Receiver<()>>,
 }
@@ -158,7 +164,8 @@ impl Link {
     pub(crate) fn fake(instance: &str) -> (Link, mpsc::Receiver<Vec<u8>>) {
         let (writer, frames) = mpsc::channel();
         let (bye, _) = mpsc::channel();
-        (Link { writer, pid: 0, instance: instance.into(), current: true, bye, bye_rx: None }, frames)
+        let instance = instance.into();
+        (Link { writer, pid: 0, instance, current: true, follows_log: true, bye, bye_rx: None }, frames)
     }
 
     pub fn send(&self, frame: &[u8]) {
@@ -272,6 +279,7 @@ impl Core {
             holder_start: Default::default(),
             dirty: Default::default(),
             save_due: Notify::new(),
+            screens_due: Notify::new(),
             image_due: Notify::new(),
         });
         core.attach_all()?;
@@ -456,6 +464,9 @@ impl Core {
         {
             let _ = writeln!(io::stderr(), "core: cannot save screen of {}: {e}", crate::terminals::address(id));
         }
+        if !pending {
+            self.forget_live_screen(st, id);
+        }
         // `--rm`: gone now, unless a run or its parent is waiting for the result.
         let rm = st.reg.terminals.get(&id).is_some_and(|t| {
             !t.is_live()
@@ -499,6 +510,7 @@ impl Core {
         let Some(was) = st.reg.terminals.remove(&id) else { return };
         self.emit_from(st, "removed", id, serde_json::json!({}), Some(&was));
         self.forget_saved_screen(id);
+        self.forget_live_screen(st, id);
         st.foreground.remove(&id);
         crate::api::forget_puts(st, |t| matches!(t.to, crate::put::Target::Here(terminal) if terminal == id));
         let _ = std::fs::remove_dir_all(crate::put::dir(&self.paths.state, id));

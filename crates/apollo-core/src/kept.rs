@@ -140,12 +140,13 @@ impl Core {
             let cell = t.cell;
             if !restore_screen {
                 self.forget_saved_screen(id);
+                self.forget_live_screen(&mut st, id);
             }
             let history = self.history_bytes(&st, id);
             // A retry after a failed spawn keeps the screen the first try built.
             let mut screen = st.screens.remove(&id).filter(|_| restore_screen).unwrap_or_else(|| {
                 let mut screen = ghostty_vt::Terminal::new(spawn.cols, spawn.rows, history);
-                if restore_screen && let Some(old) = self.take_saved_screen(id, history) {
+                if restore_screen && let Some(old) = self.take_lost_screen(&mut st, id, history) {
                     screen.write(&old.replay());
                     screen.write(if resuming { RESUMING } else { RESTORED });
                     // ConPTY paints a new console from the top left: move what was there into history.
@@ -161,6 +162,7 @@ impl Core {
                 screen.set_cell_size(cell.into());
             }
             st.screens.insert(id, screen);
+            self.screens_due.notify_one();
             if !resuming {
                 st.afar_notes.remove(&id);
             }

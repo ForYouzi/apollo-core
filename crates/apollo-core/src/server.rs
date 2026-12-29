@@ -78,6 +78,8 @@ pub fn serve() -> io::Result<()> {
     // The winning serve is still single-threaded, including when launched by an old holder.
     let _ = platform::login_session();
     unsafe { crate::restart::restore(&paths) };
+    let log = crate::logs::Log::new(&paths.state, crate::logs::CORE);
+    log.limit();
     let info = load_identity(&paths.state, platform::machine_id())?;
     let socket = paths.socket.clone();
     let _shutdown_watch = platform::monitor_host_shutdown();
@@ -106,6 +108,8 @@ pub fn serve() -> io::Result<()> {
         }
         tokio::spawn(core.clone().watch_foreground());
         tokio::spawn(core.clone().save_when_due());
+        tokio::spawn(core.clone().save_live_screens());
+        tokio::spawn(core.clone().limit_logs(log));
         tokio::spawn(core.clone().expire_image_answers());
         let term = platform::termination();
         tokio::pin!(term);

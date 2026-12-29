@@ -31,8 +31,13 @@ To show a lost kept program's last saved screen above the new shell, set
 to false. Changes apply at the next recovery. A divider marks where the old
 program ended; on Windows its screen is in history. `apc read` includes that
 old output, so scripts reading it can match text from the lost program. Each saved screen
-is consumed or discarded once, even with the setting off. A power cut that
-saves nothing starts blank.
+is consumed or discarded once, even with the setting off.
+
+With the setting on, core also saves the screen and history of each live kept
+terminal that printed something, about once a minute. So a power cut costs you
+about the last minute. Images are left out, and a terminal that takes over 110 MB
+of memory isn't saved while it runs. A saved screen never counts again after
+`apc clear`, after `apc keep --off`, when the program ends, and once core sees the setting off.
 
 ## See what runs in a terminal
 

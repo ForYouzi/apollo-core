@@ -334,6 +334,24 @@ pub fn spawn_detached(mut cmd: Command, log: std::fs::File, clean: bool) -> io::
     Ok(())
 }
 
+/// Whether this process's stderr is the file at `path`.
+pub(crate) fn stderr_is(path: &Path) -> bool {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::MetadataExt;
+    let own = io::stderr().as_fd().try_clone_to_owned().and_then(|fd| File::from(fd).metadata());
+    let same = |own: std::fs::Metadata, named: std::fs::Metadata| (own.dev(), own.ino()) == (named.dev(), named.ino());
+    own.ok().zip(std::fs::metadata(path).ok()).is_some_and(|(own, named)| same(own, named))
+}
+
+/// What this process writes to stderr goes to `file` from now on, and a line begun is finished first.
+pub(crate) fn set_stderr(file: File) -> io::Result<()> {
+    let _whole_lines = io::stderr().lock();
+    if unsafe { libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Puts the apc at `from` where `dest` is: a copy beside it that `works`,
 /// then renamed over it (InvalidData: the copy doesn't run).
 pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::Result<()> {

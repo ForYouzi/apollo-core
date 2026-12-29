@@ -91,6 +91,7 @@ pub fn run(socket: std::path::PathBuf) -> io::Result<()> {
     platform::raise_nofile_limit();
     let paths = Paths::from_env().map_err(|e| io::Error::other(e.message))?;
     paths.create_dirs()?;
+    crate::logs::Log::new(&paths.state, crate::logs::HOLDER).follow();
     // A taken path means another holder lives there; a stale file is removed by the core.
     let listener = platform::listen(&socket)?;
     let grace = std::env::var("APC_HOLDER_GRACE_MS")
@@ -241,6 +242,7 @@ impl Holder {
                 login_session: self.login_session,
                 draining: self.draining.load(std::sync::atomic::Ordering::SeqCst),
                 previous: st.previous.into(),
+                follows_log: true,
                 terminals: ids
                     .iter()
                     .map(|id| {

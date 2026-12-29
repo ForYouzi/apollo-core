@@ -54,12 +54,13 @@ pub(super) async fn terminal_clear(core: Ctx<'_>, p: TerminalParams) -> Result<C
                 if !screen.clear() {
                     return Ok(ClearResult { cleared: false });
                 }
+                core.forget_live_screen(&mut st, id);
                 // What was printed until now isn't missing from a later read.
                 st.reg.terminals.get_mut(&id).expect("a screen has its record").printed = 0;
-                core.save_soon();
+                core.save(&st);
                 // The viewer's own scrollback goes too, after the paint: some push what they erase into it.
                 core.repaint(&mut st, id, b"\x1b[3J");
-                return Ok(ClearResult { cleared: true });
+                break;
             }
         }
         if tokio::time::Instant::now() >= deadline {
@@ -71,6 +72,9 @@ pub(super) async fn terminal_clear(core: Ctx<'_>, p: TerminalParams) -> Result<C
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+    // From here on, not even a power loss brings the old text back.
+    core.flush_saved().await?;
+    Ok(ClearResult { cleared: true })
 }
 
 pub(super) async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcError> {

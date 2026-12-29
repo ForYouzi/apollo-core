@@ -616,3 +616,14 @@ fn an_unused_image_id_is_used_by_no_image_shown_or_not() {
     t.write(format!("\x1b_Ga=t,f=100,i=50,q=2;{PNG}\x1b\\\x1b[?47h\x1b_Ga=t,f=100,i=49,q=2;{PNG}\x1b\\").as_bytes());
     assert_eq!(t.unused_image_id(50), 48);
 }
+
+#[test]
+fn memory_grows_with_the_history_of_the_primary_screen_even_under_a_full_screen_program() {
+    let mut t = Terminal::new(80, 24, 64 << 20);
+    let empty = t.memory();
+    t.write("line\r\n".repeat(100_000).as_bytes());
+    let full = t.memory();
+    assert!(empty > 0 && full > empty + (30 << 20) && full < 80 << 20, "{empty} {full}");
+    t.write(b"\x1b[?1049h");
+    assert!(t.memory() >= full);
+}

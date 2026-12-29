@@ -275,7 +275,8 @@ alternate screen, or in origin mode (`CSI ?6h`), nothing changes and the answer 
 `{"cleared": false}`. Rows of the line that are in the scrollback already go with it. Core never cuts
 a sequence of the program in two: if one stays unfinished for a second, the
 call fails with `unavailable`. After a crash of core, the screen is rebuilt from the
-program's last output, so cleared text can come back. A planned restart keeps it cleared.
+program's last output, so cleared text can come back. A planned restart keeps it cleared,
+and so does a power loss.
 
 `terminal.read` with `"format": "ansi"` returns the same lines with styles (SGR) and
 links (OSC 8), and no other sequences. Every line ends its own styles and links, so you

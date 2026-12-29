@@ -84,6 +84,7 @@ mod ffi {
     pub const DATA_COLOR_PALETTE_DEFAULT: i32 = 25;
     pub const DATA_MODE: i32 = 37;
     pub const DATA_VT_GROUND: i32 = 38;
+    pub const DATA_MEMORY_USAGE: i32 = 42;
     pub const ROW_WRAP: i32 = 1;
     pub const ROW_WRAP_CONTINUATION: i32 = 2;
     pub const ROW_HYPERLINK: i32 = 5;
@@ -172,6 +173,27 @@ mod ffi {
         pub total: u64,
         pub offset: u64,
         pub len: u64,
+    }
+
+    /// Of one screen.
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct ScreenMemory {
+        pub pages: u64,
+        pub virtual_bytes: u64,
+        pub resident_bytes: u64,
+        pub compressed_pages: u64,
+        pub compressed_bytes: u64,
+        pub image_bytes: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct MemoryUsage {
+        pub size: usize,
+        pub compression_supported: bool,
+        pub primary: ScreenMemory,
+        pub alternate: ScreenMemory,
     }
 
     #[repr(C)]
@@ -721,6 +743,13 @@ impl Terminal {
             ffi::ghostty_terminal_get(self.raw, ffi::DATA_ROWS, (&raw mut rows).cast());
         }
         (cols, rows)
+    }
+
+    /// Bytes both screens and the history take, without images: what a snapshot has to go through.
+    pub fn memory(&self) -> u64 {
+        let mut usage = ffi::MemoryUsage { size: size_of::<ffi::MemoryUsage>(), ..Default::default() };
+        unsafe { ffi::ghostty_terminal_get(self.raw, ffi::DATA_MEMORY_USAGE, (&raw mut usage).cast()) };
+        usage.primary.virtual_bytes + usage.alternate.virtual_bytes
     }
 
     /// The cursor's column and row from 0, and whether the next character wraps first.
