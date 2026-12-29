@@ -290,7 +290,8 @@ A viewer detaches by sending CLOSE. The core discards queued output and
 answers with an empty CLOSE, including on relayed streams.
 When the program ends, the core sends CLOSE with
 `{"reason":"exited","exit_code":0,"signal":null}` (`reason` as in the
-terminal record: exited, killed, server_stop, ...).
+terminal record: exited, killed, server_stop, ...). When its machine is paused,
+it is `{"reason":"disconnected"}`; the program runs on.
 
 ## Run options
 
@@ -427,6 +428,7 @@ Each event's `data`, and how to apply it to a snapshot:
 | `title` | `{title}` | set `title` |
 | `labels` | `{labels}`: all labels now; plus `record` (the whole `Terminal`) when it newly matches your filter | replace `labels`; with `record`, add it; with a label filter, a terminal that no longer matches leaves your view (you still get this event) |
 | `size` | `{cols, rows}` | set both |
+| `machine` | only with `machines: true`: the machine's whole record, or `{name, id, removed: true}` | replace or add it by `id`, or drop it |
 | `foreground` | `{pid, name, argv, cwd}`, or null: what runs in it now (the foreground process group's leader) and its folder; read about twice a second | set `foreground` |
 
 On Linux, if the core can identify the process but is denied access to its
@@ -438,7 +440,7 @@ Terminals on machines this core added are in the same stream, addressed as
 seen from here (`rohan/t7`), in the same order and filters (`terminal`,
 `children_of`, labels). When a machine's line comes back, its terminals that
 changed meanwhile arrive as `created` again (replace the record) and those
-that went as `removed`; forgetting the machine removes its terminals.
+that went as `removed`; forgetting the machine or pausing it removes its terminals.
 
 `run --keep` or `terminal.keep {terminal, keep}` keeps a lost terminal live
 without a program until it can come back in its last observed folder (then its
@@ -494,6 +496,42 @@ arrives every 15 s with the current `seq` (when no events are queued for you). A
 gets `missed` with a fresh snapshot: drop events whose `seq` is not above
 it. `seq` restarts with each core process; take a fresh snapshot after
 reconnecting.
+
+## Machines
+
+`machine.list` gives a record for each machine: what `machine.add` saved, how its line is
+(`state`, `since_ms`, `why`), and for a device of your network its access.
+
+`events.subscribe {machines: true}` follows them. The snapshot, and the one in `missed`,
+get `machines`, the same records as `machine.list`. Then a `machine` event comes for each
+machine that is added, changed in any field, or removed. It has no `terminal`. This adds to
+what else you subscribe to and narrows nothing.
+
+`machine.disconnect {machine}` pauses a machine: core closes its line there and does not dial it,
+also after a restart. `machine.connect` ends the pause and dials.
+
+- The record stays, with the state `disconnected`. It can be renamed and removed.
+- Its terminals leave with `removed` events. Viewers get CLOSE with `{"reason":"disconnected"}`.
+  Calls that wait for it, and later ones, fail with `unavailable`. Programs there keep running.
+- A network device stays a member with its keys and access. A line it opened to this core is
+  its own and stays.
+- A pause that can't be saved is an error, and nothing changes.
+
+`machine.update {machine}` copies this core's apc to an SSH machine, restarts core there, and
+answers `{machine, version}` once that core has said hello with this version. Programs there keep running.
+
+- Meanwhile the record has `updating`: `checking`, `downloading` (only for another OS or CPU),
+  `copying` with `percent`, then `restarting`. It is gone when the call ends, also after an error.
+- It goes on when the caller leaves. A second update to the same target fails with `busy`.
+- It asks nobody: `needs_login` means a person must log in first.
+- A copy over a line that breaks goes on where it stopped. It is given up after 5 tries in a row
+  that brought nothing, or 10 minutes. The copy is checked by its SHA-256 before it is used.
+- `refused`: another program is called apc there, the version there is newer, the machine is
+  paused, or apc here was replaced since core started (run `apc server restart` first).
+- `unavailable`: apc was replaced there, but its core did not come back. The message says why.
+
+Only this core's own clients can update, pause or unpause a machine, or follow machines. A core that
+dialed in, or a device of your network, gets `denied`.
 
 ## Processes
 

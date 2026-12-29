@@ -143,7 +143,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 流初始拥有 256 KiB 信用额度。查看端针对已写出的字节发送 CREDIT。落后超过 4 MiB 的查看端会收到一次全新重绘，而非积压数据。只计算实时字节：重绘内容无论多大都会完整到达，已发送一部分的重绘内容会先发完，再发送新的重绘。其大小受回滚设置限制。阻塞的流绝不会阻塞通道 0 或其他流。
 
-查看端通过发送 CLOSE 分离。core 会丢弃排队中的输出并回复一个空的 CLOSE，在中继流上同样如此。程序结束时，core 会发送 CLOSE，载荷为 `{"reason":"exited","exit_code":0,"signal":null}`（`reason` 同终端记录中的取值：exited、killed、server_stop 等）。
+查看端通过发送 CLOSE 分离。core 会丢弃排队中的输出并回复一个空的 CLOSE，在中继流上同样如此。程序结束时，core 会发送 CLOSE，载荷为 `{"reason":"exited","exit_code":0,"signal":null}`（`reason` 同终端记录中的取值：exited、killed、server_stop 等）。当其所在机器被暂停时，载荷为 `{"reason":"disconnected"}`；程序会继续运行。
 
 ## 运行选项
 
@@ -234,11 +234,12 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 | `title` | `{title}` | 设置 `title` |
 | `labels` | `{labels}`：当前的全部标签；当终端新匹配你的过滤条件时，还会附带 `record`（完整的 `Terminal`） | 替换 `labels`；带有 `record` 时添加该记录；使用标签过滤器时，不再匹配的终端会离开你的视图（你仍会收到此事件） |
 | `size` | `{cols, rows}` | 同时设置两者 |
+| `machine` | 仅在指定 `machines: true` 时：机器的完整记录，或 `{name, id, removed: true}` | 按 `id` 替换或添加该记录，或将其移除 |
 | `foreground` | `{pid, name, argv, cwd}`，或为 null：当前在其中运行的进程（前台进程组组长）及其目录；大约每秒读取两次 | 设置 `foreground` |
 
 在 Linux 上，如果 core 能识别进程但无权访问其工作目录，只要终端最近的 OSC 7 目录报告指向本机的一个绝对路径，core 就会采用该路径。这只是终端提供的提示；只要能读取到操作系统目录，后者始终优先。
 
-本 core 添加的其他机器上的终端也在同一事件流中，按本地视角寻址（`rohan/t7`），并沿用相同的顺序和过滤条件（`terminal`、`children_of`、标签）。当某台机器的连接恢复时，期间发生变化的终端会再次以 `created` 到达（替换原记录），消失的终端则以 `removed` 到达；忘记该机器会移除其终端。
+本 core 添加的其他机器上的终端也在同一事件流中，按本地视角寻址（`rohan/t7`），并沿用相同的顺序和过滤条件（`terminal`、`children_of`、标签）。当某台机器的连接恢复时，期间发生变化的终端会再次以 `created` 到达（替换原记录），消失的终端则以 `removed` 到达；忘记或暂停该机器会移除其终端。
 
 `run --keep` 或 `terminal.keep {terminal, keep}` 会让丢失的终端在没有程序的情况下保持存活，直到它能在最后观测到的目录中恢复（随后依次回退到启动目录、主目录）：优先使用其继续命令（由程序通过 OSC 7577 报告，或通过 `terminal.resume` 设置），否则使用本机的 shell。原始命令绝不会被重新运行。丢失会以对应的原因关闭现有的附着流；等待 `restarted` 后再重新附着。带退出码的退出与显式终止仍为终态。对于保留终端，无退出码的信号终止属于丢失（`signaled`）；非保留终端的行为不变。Windows 不报告信号，因此 `signaled` 在该平台从不触发：原生终止通常会报告退出码。若替代程序被关机信号终止，它会再次进入丢失状态，而不会关闭其记录。连续失败会按 1.5、3、6、12、30 秒退避，之后永久保持 60 秒；存活至少 10 秒的程序会重置该延迟。恢复会在每个操作系统上经过一段宽限延迟后执行，但在 core 停止/重启期间，或 Windows 报告会话关机时不会执行。恢复期间，send/keys/interrupt/attach 会返回 `unavailable`："lost, waiting for its new shell"；请在 `restarted` 后重试。服务器停止会暂存保留终端；下次 core 启动时会以同样的方式恢复它们。等待操作在 `lost` 时会像在 `finished` 时一样结束：它们跟踪的是程序，而不是保留记录。
 
@@ -256,6 +257,30 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 初始启动超时时，该终端仍保持被占位状态，原因为 `reason: "spawn_pending"`；在 holder 应答之前，输入与附着均不可用。它可能已经在运行，因此 core 不会凭猜测清除占位或启动另一个程序。显式终止会取消该占位；重启 core 会与 holder 重新对账。延迟到达的启动失败会清除占位：若启用了保留则重试，若已关闭保留则结束终端。
 
 已结束终端上的 `reason`：`exited`、`killed`、`server_stop`、`host_shutdown`、`holder_lost`、`stopped_by_restart`。存活的保留记录在等待新 shell 期间也可能带有 `reason: "signaled"`。`seq` 按顺序每条事件递增一。`heartbeat` 每 15 s 到达一次，携带当前 `seq`（当队列中没有发给你的事件时）。落后的订阅者会收到 `missed` 及一份新快照：丢弃 `seq` 不大于该快照的所有事件。`seq` 会随每个 core 进程重新计数；重连后需获取新的快照。
+
+## 机器
+
+`machine.list` 为每台机器给出一条记录：`machine.add` 保存的内容、链路的状况（`state`、`since_ms`、`why`），以及你的网络中的设备的访问权限。
+
+`events.subscribe {machines: true}` 可跟踪这些记录。快照以及 `missed` 中的快照会带有 `machines`，即与 `machine.list` 相同的记录。之后，每当有机器被添加、任一字段变更或被移除，就会到达一条 `machine` 事件。该事件没有 `terminal`。此选项是对其他订阅内容的补充，不会缩小范围。
+
+`machine.disconnect {machine}` 会暂停一台机器：core 关闭到它的链路，并且不再拨号，重启后也是如此。`machine.connect` 结束暂停并拨号。
+
+- 记录会保留，状态为 `disconnected`。仍可将其重命名或移除。
+- 它的终端以 `removed` 事件离开。查看端收到带有 `{"reason":"disconnected"}` 的 CLOSE。正在等待它的调用以及之后的调用都会以 `unavailable` 失败。远端的程序会继续运行。
+- 网络设备仍是成员，密钥和访问权限不变。它向本 core 打开的链路属于它自己，会保留。
+- 无法保存的暂停会返回错误，并且不做任何更改。
+
+`machine.update {machine}` 将本 core 的 apc 复制到一台 SSH 机器，在那里重启 core，并在该 core 以此版本应答 hello 之后返回 `{machine, version}`。远端的程序会继续运行。
+
+- 期间，记录中会有 `updating`：`checking`、`downloading`（仅当操作系统或 CPU 不同时）、带有 `percent` 的 `copying`，然后是 `restarting`。调用结束后它就会消失，出错时也一样。
+- 调用方离开后它会继续。对同一目标的第二次更新会以 `busy` 失败。
+- 它不会向任何人提问：`needs_login` 表示需要有人先登录。
+- 链路中断时，复制会从中断处继续。连续 5 次尝试没有进展，或超过 10 分钟，就会放弃。副本在使用前会用 SHA-256 校验。
+- `refused`：那里名为 apc 的是另一个程序、那里的版本更新、机器已暂停，或本机的 apc 在 core 启动后已被替换（请先运行 `apc server restart`）。
+- `unavailable`：那里的 apc 已被替换，但其 core 没有恢复。消息会说明原因。
+
+只有本 core 自己的客户端才能更新、暂停或取消暂停机器，以及跟踪机器。拨入的 core 或你的网络中的设备会收到 `denied`。
 
 ## 进程
 

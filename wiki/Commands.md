@@ -44,6 +44,7 @@ Talk to programs
 Machines
   machine add|ls|login|update|rename|rm   machines over SSH or a command
                               (--via 'fly ssh console -a x --pty=false -C')
+  machine disconnect|connect  leave one alone, then dial it again
 
 No terminal
   stream --on m <cmd>         pipe bytes through an Apollo Network command
@@ -58,7 +59,8 @@ No terminal
 
 More
   templates                   list templates
-  events                      follow changes live (--topic 'tui.*': what clients send)
+  events                      follow changes live (--topic 'tui.*': what clients send,
+                              --machines: machines too)
   emit <topic> [json]         send a topic to clients of this core that follow it
   server start|stop|status|restart|ls
                               stop parks kept terminals; next start resumes them or opens shells
@@ -164,6 +166,7 @@ Options:
       --label <K=V>                Only terminals carrying all of these labels (repeatable)
       --doc <NAME>                 Documents by name (repeatable); a name ending in `*` is a prefix. Naming narrows, so documents alone hear only them — name a terminal for both
       --topic <NAME>               Topics other clients send with `events.emit`, named like documents (repeatable). Only named ones are heard
+      --machines                   Changes of machines too: added, renamed, their line, removed
   -h, --help                       Print help
 ```
 
@@ -431,13 +434,15 @@ Other machines
 Usage: apc machine [OPTIONS] <COMMAND>
 
 Commands:
-  add     Add a machine you reach with ssh: apc machine add vps
-  ls      List machines
-  login   Log in again (a password or code) after the machine says it needs one. On Windows: reconnect once its SSH keys work
-  update  Copy this apc there and restart apc there (its terminals keep running)
-  rename  Give a machine a new name here
-  rm      Forget a machine
-  help    Print this message or the help of the given subcommand(s)
+  add         Add a machine you reach with ssh: apc machine add vps
+  ls          List machines
+  login       Log in again (a password or code) after the machine says it needs one. On Windows: reconnect once its SSH keys work
+  connect     Connect to a machine now, and end its pause
+  disconnect  Pause a machine: close the line and don't dial it until `apc machine connect`. Its terminals keep running there
+  update      Copy this apc there and restart apc there (its terminals keep running)
+  rename      Give a machine a new name here
+  rm          Forget a machine
+  help        Print this message or the help of the given subcommand(s)
 
 Options:
       --json  JSON output even in a terminal
@@ -462,6 +467,36 @@ Options:
       --name <NAME>        What to call it here (default: the target's host)
       --session <SESSION>  The apc session on that machine (default: its default)
   -h, --help               Print help
+```
+
+## apc machine connect
+
+```text
+Connect to a machine now, and end its pause
+
+Usage: apc machine connect [OPTIONS] <MACHINE>
+
+Arguments:
+  <MACHINE>  The machine's name
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## apc machine disconnect
+
+```text
+Pause a machine: close the line and don't dial it until `apc machine connect`. Its terminals keep running there
+
+Usage: apc machine disconnect [OPTIONS] <MACHINE>
+
+Arguments:
+  <MACHINE>  The machine's name
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
 ```
 
 ## apc machine login

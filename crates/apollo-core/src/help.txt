@@ -34,6 +34,7 @@ Talk to programs
 Machines
   machine add|ls|login|update|rename|rm   machines over SSH or a command
                               (--via 'fly ssh console -a x --pty=false -C')
+  machine disconnect|connect  leave one alone, then dial it again
 
 No terminal
   stream --on m <cmd>         pipe bytes through an Apollo Network command
@@ -48,7 +49,8 @@ No terminal
 
 More
   templates                   list templates
-  events                      follow changes live (--topic 'tui.*': what clients send)
+  events                      follow changes live (--topic 'tui.*': what clients send,
+                              --machines: machines too)
   emit <topic> [json]         send a topic to clients of this core that follow it
   server start|stop|status|restart|ls
                               stop parks kept terminals; next start resumes them or opens shells

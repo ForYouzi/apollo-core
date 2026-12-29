@@ -622,16 +622,62 @@ impl Network {
         Ok(NetworkRelaysResult { relays, rev: entry.rev })
     }
 
-    pub(crate) fn merge_machine_views(&self, machines: &mut Vec<crate::remote::MachineView>) {
-        let (members, hidden) = {
-            let view = self.lock_view();
-            (member_views(&view.local, &view.state, &view.peer_cores, self.endpoint.id()), view.local.hidden.clone())
+    pub(super) fn members(&self, view: &super::View) -> Members {
+        let me = self.endpoint.id();
+        let trusted =
+            view.peer_cores.iter().filter(|(key, _)| view.trusts(me, **key, true) || view.trusts(me, **key, false));
+        let mut names = BTreeMap::new();
+        for (key, info) in trusted {
+            names.entry(info.id.clone()).or_insert_with(|| view.local.display_name_for(&view.state, *key));
+        }
+        Members {
+            members: member_views(&view.local, &view.state, &view.peer_cores, me),
+            hidden: view.local.hidden.clone(),
+            names,
+        }
+    }
+
+    /// Saves whether the device at `target` is dialed, then keeps to it: `reconcile` reads it too.
+    pub(crate) fn set_paused(&self, core: &Core, target: &str, paused: bool) -> io::Result<()> {
+        let key = super::peer_key(target).ok_or_else(|| io::Error::other("not a network device"))?;
+        let mut view = self.lock_view();
+        let mut next = view.local.clone();
+        match paused {
+            true => next.paused.insert(key),
+            false => next.paused.remove(&key),
         };
+        if !store::save_matching_network(&core.paths, &next)? {
+            return Err(io::Error::other("network membership changed or left"));
+        }
+        view.local = next;
+        Ok(())
+    }
+}
+
+/// What the network knows for the list of machines: kept in `State`, so whoever holds its lock
+/// can make the whole list.
+pub(crate) struct Members {
+    members: Vec<super::NetworkMemberView>,
+    hidden: BTreeSet<EndpointId>,
+    /// The name of each trusted member by its core's id.
+    names: BTreeMap<String, String>,
+}
+
+/// Brings them up to date with the clock and everything else.
+pub(crate) fn refresh_members(core: &Core) {
+    let Some(net) = core.network() else { return };
+    let view = net.lock_view();
+    *core.lock().members = Some(net.members(&view));
+}
+
+impl Members {
+    pub(crate) fn merge(&self, machines: &mut Vec<crate::remote::MachineView>) {
+        let Members { members, hidden, names } = self;
         let mut represented = BTreeSet::new();
         let mut shadowed_cores = BTreeSet::new();
         for view in machines.iter_mut() {
             if !view.network {
-                view.shadows_network = self.shadowed_name(&view.machine.id);
+                view.shadows_network = names.get(&view.machine.id).cloned();
                 if view.shadows_network.is_some() {
                     shadowed_cores.insert(view.machine.id.clone());
                 }
@@ -655,14 +701,15 @@ impl Network {
                 continue;
             }
             let target = format!("{}{}", super::TARGET, member.key);
-            let id = member.core_id.unwrap_or_else(|| target.clone());
+            let id = member.core_id.clone().unwrap_or_else(|| target.clone());
             machines.push(crate::remote::MachineView {
                 machine: Machine {
-                    name: member.name,
+                    name: member.name.clone(),
                     target,
                     via: false,
                     temporary: member.inbound == "nobody"
                         || member.key.parse::<EndpointId>().ok().is_some_and(|k| hidden.contains(&k)),
+                    paused: false,
                     session: None,
                     id,
                     host: String::new(),
@@ -674,11 +721,13 @@ impl Network {
                 state: if member.blocked { "blocked" } else { "inbound_only" }.into(),
                 since_ms: None,
                 why: None,
+                updating: None,
+                percent: None,
                 shadows_network: None,
-                key: Some(member.key),
+                key: Some(member.key.clone()),
                 admin: Some(member.admin),
-                inbound: Some(member.inbound),
-                outbound: Some(member.outbound),
+                inbound: Some(member.inbound.clone()),
+                outbound: Some(member.outbound.clone()),
                 expires_at: member.expires_at,
             });
         }

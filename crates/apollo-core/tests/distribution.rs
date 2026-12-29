@@ -319,6 +319,7 @@ fn machine_installs_keep_the_complete_bundle() {
             let bundled = remote.bin.canonicalize().unwrap();
             let before = std::fs::read(&bundled).unwrap();
             local.bin = local.root.join("apc");
+            local.json(&["server", "restart"]); // core sends the build it runs
             let (_, error) = local.err(&["--json", "machine", "update", "bare"]);
             assert_eq!(error["error"]["kind"], "install_failed");
             assert!(error["error"]["message"].as_str().unwrap().contains("complete bundle"), "{error}");

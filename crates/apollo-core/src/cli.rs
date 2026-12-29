@@ -801,7 +801,7 @@ fn follow_events(paths: &Paths, params: Value, json: bool) -> Result<(), RpcErro
     if json {
         println!("{snapshot}");
     } else {
-        println!("{}", table(&json!({"terminals": snapshot["terminals"]})));
+        println!("{}", table(&json!({"terminals": snapshot["terminals"], "machines": snapshot["machines"]})));
     }
     for line in std::io::BufReader::new(&stream).lines() {
         let Ok(line) = line else { break };
@@ -819,6 +819,12 @@ fn follow_events(paths: &Paths, params: Value, json: bool) -> Result<(), RpcErro
             }
             Some("event") if p["type"] == "topic" => {
                 println!("{}  topic  {}", p["data"]["topic"].as_str().unwrap_or("?"), p["data"]["data"]);
+            }
+            Some("event") if p["type"] == "machine" => {
+                let (name, m) = (p["data"]["name"].as_str().unwrap_or("?"), &p["data"]);
+                let now = if m["removed"] == true { "removed".into() } else { line_state(m) };
+                let updating = updating(m).map(|step| format!(", {step}")).unwrap_or_default();
+                println!("{name}  machine  {now}{updating}");
             }
             Some("event") => println!(
                 "{:<6} {:<10} {}",
@@ -988,6 +994,9 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("machine add", "machine.add"),
     ("machine ls", "machine.list"),
     ("machine login", "machine.connect"),
+    ("machine connect", "machine.connect"),
+    ("machine disconnect", "machine.disconnect"),
+    ("machine update", "machine.update"),
     ("machine rename", "machine.rename"),
     ("machine rm", "machine.rm"),
     ("machine access", "machine.access"),

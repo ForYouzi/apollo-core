@@ -122,6 +122,9 @@ apc file ls --on vps '~/app'             # folders first; quote ~ or it is your 
 apc file stat --on vps /srv/app/x.rs     # exists: false is an answer, not an error
 ```
 
+A machine that is `disconnected` was paused by your user: ask before you run
+`apc machine connect <name>`. What runs there goes on.
+
 ### Apollo Network streams
 
 On an Apollo Network machine, `apc stream --on box -- cat` pipes binary stdin

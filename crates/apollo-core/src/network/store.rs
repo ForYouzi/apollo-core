@@ -78,6 +78,9 @@ pub struct LocalNetwork {
     pub blocked: BTreeSet<EndpointId>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub hidden: BTreeSet<EndpointId>,
+    /// Devices this core doesn't dial until `machine.connect`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub paused: BTreeSet<EndpointId>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub names: BTreeMap<EndpointId, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,6 +104,7 @@ impl LocalNetwork {
             seen_removed: BTreeSet::new(),
             blocked: BTreeSet::new(),
             hidden: BTreeSet::new(),
+            paused: BTreeSet::new(),
             names: BTreeMap::new(),
             ticket: None,
             relay_cut: false,
@@ -481,6 +485,7 @@ mod tests {
             seen_removed: BTreeSet::new(),
             blocked: BTreeSet::new(),
             hidden: BTreeSet::new(),
+            paused: BTreeSet::new(),
             names: BTreeMap::new(),
             ticket: Some(CachedTicket { token: "tok.sig".into(), exp: 1_700_086_400 }),
             relay_cut: false,

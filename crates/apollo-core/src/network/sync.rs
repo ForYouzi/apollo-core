@@ -292,12 +292,18 @@ impl Network {
     }
 
     pub(super) async fn persist_view(&self, core: &Arc<Core>) -> io::Result<()> {
-        let core = core.clone();
-        let snapshot = self.lock_view().local.clone();
-        tokio::task::spawn_blocking(move || store::save_matching_network(&core.paths, &snapshot))
-            .await
-            .map_err(io::Error::other)??;
-        Ok(())
+        loop {
+            let core = core.clone();
+            let snapshot = self.lock_view().local.clone();
+            let saved = snapshot.clone();
+            tokio::task::spawn_blocking(move || store::save_matching_network(&core.paths, &snapshot))
+                .await
+                .map_err(io::Error::other)??;
+            // What was saved meanwhile (a pause, a block) may just have been written over.
+            if self.lock_view().local == saved {
+                return Ok(());
+            }
+        }
     }
 
     pub(super) fn record_peer_identity(
@@ -600,6 +606,7 @@ impl Network {
                     view.local.seen_removed = seen_removed;
                     view.state = next_state;
                     let view_mut = &mut *view;
+                    view_mut.local.paused.retain(|k| view_mut.state.members.contains_key(k));
                     view_mut.peer_cores.retain(|k, _| view_mut.state.members.contains_key(k));
                     view_mut.hints.retain(|k, _| view_mut.state.members.contains_key(k));
                     view_mut.peer_relays.retain(|k, _| view_mut.state.members.contains_key(k));

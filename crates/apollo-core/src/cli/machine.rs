@@ -14,6 +14,11 @@ pub(super) enum MachineCmd {
     /// Log in again (a password or code) after the machine says it needs one.
     /// On Windows: reconnect once its SSH keys work.
     Login(MachineParams),
+    /// Connect to a machine now, and end its pause.
+    Connect(MachineParams),
+    /// Pause a machine: close the line and don't dial it until `apc machine connect`.
+    /// Its terminals keep running there.
+    Disconnect(MachineParams),
     /// Copy this apc there and restart apc there (its terminals keep running).
     Update(MachineParams),
     /// Give a machine a new name here.
@@ -72,7 +77,7 @@ pub(super) fn machine(
                             return Err(e);
                         }
                     }
-                    let version = crate::machines::install(paths, reach, p.session.as_deref())?;
+                    let version = crate::machines::install(paths, reach, p.session.as_deref(), &|_, _| ())?;
                     eprintln!("{target} now has {version}");
                     call("machine.add", to(&p))?
                 }
@@ -97,6 +102,8 @@ pub(super) fn machine(
                     let session = m["session"].as_str().map(|x| format!(" session {x}")).unwrap_or_default();
                     let state = line_state(m);
                     let logout = if m["keeps_running_after_logout"] == false { "  ! stops at logout" } else { "" };
+                    let updating = updating(m).map(|step| format!("  {step}")).unwrap_or_default();
+                    let state = format!("{state}{updating}");
                     let mut row = if m["network"] == true {
                         let role = if m["admin"] == true { "admin" } else { "member" };
                         let inbound = m["inbound"].as_str().unwrap_or("everyone");
@@ -164,29 +171,18 @@ pub(super) fn machine(
             let human = format!("logged in to {}: {}", p.machine, line_state(&m));
             Out { json: m, human }
         }
+        MachineCmd::Connect(p) => {
+            let m = call("machine.connect", to(&p))?;
+            Out { human: format!("{}: {}", p.machine, line_state(&m)), json: m }
+        }
+        MachineCmd::Disconnect(p) => {
+            let m = call("machine.disconnect", to(&p))?;
+            Out { human: format!("{}: {}", p.machine, line_state(&m)), json: m }
+        }
         MachineCmd::Update(p) => {
-            let r = call("machine.list", json!({}))?;
-            let found =
-                r["machines"].as_array().into_iter().flatten().find(|m| m["name"] == p.machine.as_str()).cloned();
-            let Some(m) = found else {
-                return Err(RpcError::new(
-                    "machine_unknown",
-                    format!("unknown machine {:?}", p.machine),
-                    "see `apc machine ls`",
-                ));
-            };
-            if m["network"] == true {
-                return Err(RpcError::new("denied", "update this machine from a terminal there", "apc update"));
-            }
-            // The one that answered last can be another than the one in ~/.local/bin.
-            let (ours, theirs) = (env!("CARGO_PKG_VERSION"), m["version"].as_str().unwrap_or_default());
-            if crate::releases::older(ours, theirs) {
-                let message = format!("{} has {theirs}, newer than {ours} here", p.machine);
-                return Err(RpcError::new("refused", message, "run apc update here first"));
-            }
-            let version = crate::machines::install(paths, reach_of(&m), m["session"].as_str())?;
-            let human = format!("{} now runs {version}; its terminals kept running", p.machine);
-            Out { json: json!({"machine": p.machine, "version": version}), human }
+            let r = call("machine.update", to(&p))?;
+            let human = format!("{} now runs {}; its terminals kept running", p.machine, s(&r["version"]));
+            Out { json: r, human }
         }
         MachineCmd::Rename(p) => {
             let m = call("machine.rename", to(&p))?;

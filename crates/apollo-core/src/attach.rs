@@ -413,6 +413,10 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
     }
     let ending = ending.lock().unwrap_or_else(|p| p.into_inner()).take();
     Ok(match ending {
+        Some(end) if end["reason"] == "disconnected" => {
+            let machine = address.split('/').next().unwrap_or_default();
+            format!("[disconnected from {machine}; it keeps {address} running: apc machine connect {machine}]")
+        }
         Some(end) => format!("[{address} finished: {}]", end["reason"].as_str().unwrap_or("ended")),
         None if detached => format!("[detached from {address}]"),
         None => format!("[lost the core; it keeps {address} running: apc attach {address}]"),
