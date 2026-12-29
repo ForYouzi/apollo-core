@@ -2,7 +2,7 @@
 
 [简体中文](API-zh-CN)
 
-`schema/hc.openrpc.json` is the whole request/response API as an
+`schema/apc.openrpc.json` is the whole request/response API as an
 [OpenRPC](https://open-rpc.org) document: every method with its params,
 result and errors in JSON Schema. It is generated from the Rust types (a
 test fails when it is stale), and `apc schema` or the `rpc.discover` method
@@ -13,15 +13,13 @@ the attach stream, and event notifications.
 
 Status: preview (protocol generation 1, version 0.x).
 
-`hello` and `server.status` answer with two versions. `version` is the
-herdr-core this core matches: check that one, as for herdr-core. `release` is
-apollo-core's own; a core without it is Herdr's.
+`hello` and `server.status` answer with core's `version`.
 
 The API only grows. `schema/released.openrpc.json` is the API as last released;
 a test fails on any change that would break a client of it: a removed
 method, param or result field, a new required input, an input that accepts
 less, or an answer that can carry a new kind of value or loses its type.
-At each release, copy `hc.openrpc.json` over it. A real break needs a new
+At each release, copy `apc.openrpc.json` over it. A real break needs a new
 protocol generation, decided on purpose.
 
 ## Connecting
@@ -29,7 +27,7 @@ protocol generation, decided on purpose.
 On Unix, core listens on a Unix socket; on Windows, it uses a named pipe.
 See [endpoint rules](Security#state-and-endpoints) for default paths,
 fallbacks, and overrides. `apc connect` speaks the same protocol over
-stdin/stdout, so `ssh box hc connect` is a remote core.
+stdin/stdout, so `ssh box apc connect` is a remote core.
 
 A connection starts in **plain mode**: JSON-RPC 2.0, one message per line.
 Any language or `socat` works.
@@ -252,7 +250,7 @@ making terminals unavailable. These methods are API-only, with no CLI verb.
 Unfiltered event subscribers receive changes as:
 
 ```
-{"jsonrpc":"2.0","method":"event","params":{"seq":43,"type":"doc","data":{"name":"herdr-app","version":2}}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":43,"type":"doc","data":{"name":"apollo-app","version":2}}}
 ```
 
 There is no `terminal` on a doc event. Changes on an added machine arrive in

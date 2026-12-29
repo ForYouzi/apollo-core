@@ -33,10 +33,10 @@ core 创建的状态目录只允许该账户和 SYSTEM 访问。已经存在的�
 ## 会话
 
 默认会话名为 default。
-设置 `HC_SESSION` 可选择独立的 core、终端和状态目录。通过 `HC_SOCKET` 或配置设置的套接字会用于所有会话，因此需要隔离时请不要设置它：
+设置 `APC_SESSION` 可选择独立的 core、终端和状态目录。通过 `APC_SOCKET` 或配置设置的套接字会用于所有会话，因此需要隔离时请不要设置它：
 
 ```sh
-HC_SESSION=scratch apc ls
+APC_SESSION=scratch apc ls
 ```
 
 会话适合用于测试或区隔不同的工作集。
@@ -53,26 +53,26 @@ core 不会额外添加加密层，也不会自行验证远端用户身份。
 添加机器后，本地客户端即可访问该机器上 apc 对应账户的命令、文件和终端。
 请确保信任目标机器、SSH 目标以及任何自定义连接命令。
 安装或更新机器会将可执行代码复制到远端，并重启该会话的 core。
-移除机器只会删除本地的连接记录，不会删除远端程序或状态。对于 Herdr Network 中的设备，`apc machine rm` 还会撤销其成员资格；`--ssh` 只移除 SSH 条目。
+移除机器只会删除本地的连接记录，不会删除远端程序或状态。对于 Apollo Network 中的设备，`apc machine rm` 还会撤销其成员资格；`--ssh` 只移除 SSH 条目。
 参阅[机器](Machines-zh-CN)。
 
 ## 状态与端点
 
 | 项目 | 默认值 |
 | --- | --- |
-| Unix 状态 | `~/.local/state/herdr-core/<session>/` |
-| Unix 配置 | `~/.config/herdr-core/config.toml` |
-| Windows 状态 | `%LOCALAPPDATA%\herdr-core\<session>\` |
-| Windows 配置 | `%APPDATA%\herdr-core\config.toml` |
+| Unix 状态 | `~/.local/state/apollo-core/<session>/` |
+| Unix 配置 | `~/.config/apollo-core/config.toml` |
+| Windows 状态 | `%LOCALAPPDATA%\apollo-core\<session>\` |
+| Windows 配置 | `%APPDATA%\apollo-core\config.toml` |
 | 模板 | 配置文件同级的 templates 目录 |
 
 `XDG_STATE_HOME` 和 `XDG_CONFIG_HOME` 在两个平台上都会覆盖状态和配置的主目录。
-在 Unix 上，设置了 XDG_RUNTIME_DIR 时，套接字位于 `$XDG_RUNTIME_DIR/herdr-core/` 下。
-否则，如果该运行时目录存在，core 会使用 `/run/user/<uid>/herdr-core/`，再否则回退到会话的状态目录。
+在 Unix 上，设置了 XDG_RUNTIME_DIR 时，套接字位于 `$XDG_RUNTIME_DIR/apollo-core/` 下。
+否则，如果该运行时目录存在，core 会使用 `/run/user/<uid>/apollo-core/`，再否则回退到会话的状态目录。
 客户端套接字命名为 `<session>.sock`，holder 套接字位于其旁。
 在 Windows 上，管道名称包含账户名和会话名。
 
-`HC_SOCKET` 会覆盖客户端端点；否则可通过配置中的 socket 设置覆盖。
+`APC_SOCKET` 会覆盖客户端端点；否则可通过配置中的 socket 设置覆盖。
 自定义端点不会移动状态目录。
 Unix 套接字路径应保持简短，操作系统对其长度有限制。
 
@@ -98,15 +98,15 @@ apc update --version 0.0.1
 
 Windows 构建未经签名，Windows 可能会发出警告或阻止运行。
 
-`apc update --from /path/to/herdr-core` 会安装本地构建而不从网络下载。
+`apc update --from /path/to/apc` 会安装本地构建而不从网络下载。
 请仅使用你信任的构建。更新程序的兼容性检查并不是对其代码的审查。
 
-在 macOS 上，如果安装到你的主目录下且当前不是 root，发布版会安装为 `Herdr Core.app`。该应用采用临时签名（ad hoc）：`codesign` 会检查应用是否完整且标识符为 `dev.herdr.core`，但该签名不表明制作者身份。其余验证由校验和完成，因此你信任的是 GitHub 和本仓库。
-使用其他团队证书签名的构建会被拒绝，但 Herdr 自身的证书除外。
-一旦 core 从该应用运行，更新就不会将其替换为裸可执行文件。
-如果以 root 身份或安装到主目录之外，则会安装普通的 `herdr-core` 可执行文件，并通过 SHA-256 校验。
+在 macOS 上，如果安装到你的主目录下且当前不是 root，发布版会安装为 `Apollo Core.app`。该应用采用临时签名（ad hoc）：`codesign` 会检查应用是否完整且标识符为 `io.github.foryouzi.apollo-core`，但该签名不表明制作者身份。其余验证由校验和完成，因此你信任的是 GitHub 和本仓库。
 
-`HERDR_RELEASES_URL` 用于指定其他服务器，该服务器会按原样受到信任。
+一旦 core 从该应用运行，更新就不会将其替换为裸可执行文件。
+如果以 root 身份或安装到主目录之外，则会安装普通的 `apollo-core` 可执行文件，并通过 SHA-256 校验。
+
+`APC_RELEASES_URL` 用于指定其他服务器，该服务器会按原样受到信任。
 
 ## 报告漏洞
 
@@ -114,4 +114,4 @@ Windows 构建未经签名，Windows 可能会发出警告或阻止运行。
 
 请在报告中附上 `apc --version`、操作系统、问题是本地还是远端、复现步骤以及预期影响。请先从日志和示例中移除机密信息。
 
-仅支持最新发布版本。如果 herdr-core 也存在同一漏洞，他们同样需要知晓：我们会私下转告。
+仅支持最新发布版本。如果 apollo-core 也存在同一漏洞，他们同样需要知晓：我们会私下转告。

@@ -32,8 +32,8 @@ saves nothing starts blank.
 
 With no program, `apc run --bg` starts the machine's shell: `$SHELL` (or
 `/bin/sh`) on Unix, PowerShell 7 on Windows if available, else Windows PowerShell.
-Override it in `~/.config/herdr-core/config.toml` (Windows:
-`%APPDATA%\herdr-core\config.toml`). On both, `XDG_CONFIG_HOME` replaces the first folder when it is set:
+Override it in `~/.config/apollo-core/config.toml` (Windows:
+`%APPDATA%\apollo-core\config.toml`). On both, `XDG_CONFIG_HOME` replaces the first folder when it is set:
 
 ```toml
 shell = ["nu"]
@@ -100,13 +100,13 @@ What a person calls an agent is something else, and an app keeps it as two label
 
 | Label | Meaning |
 | --- | --- |
-| `herdr.name` | The name exactly as typed, in any language |
-| `herdr.name-kind` | The kind of agent it was given to, such as `claude` |
+| `apollo.name` | The name exactly as typed, in any language |
+| `apollo.name-kind` | The kind of agent it was given to, such as `claude` |
 
 Core keeps labels with the terminal. They are still there after a restart, an update, a reboot, or the recovery of a kept terminal, and every client can read them:
 
 ```sh
-apc label t7 "herdr.name=Fix Login" herdr.name-kind=claude
+apc label t7 "apollo.name=Fix Login" apollo.name-kind=claude
 apc get t7
 ```
 

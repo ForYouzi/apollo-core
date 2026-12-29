@@ -5,18 +5,16 @@
 set -eu
 cd "$(dirname "$0")/.."
 nice -n 10 cargo build --locked --release
-bin="${HC_INSTALL_DIR:-$HOME/.local/bin}"
+bin="${APC_INSTALL_DIR:-$HOME/.local/bin}"
 mkdir -p "$bin"
 if [ "$(uname -s)" = Darwin ]; then
-  app="target/release/Herdr Core.app"
+  app="target/release/Apollo Core.app"
   rm -rf "$app"
-  sh scripts/mac-bundle target/release/herdr-core "$app"
+  sh scripts/mac-bundle target/release/apc "$app"
   bash scripts/mac-sign "$app"
-  "$app/Contents/MacOS/herdr-core" --hc-install-bundle "$app/Contents/MacOS/herdr-core" "$bin/herdr-core"
+  "$app/Contents/MacOS/apc" --apc-install-bundle "$app/Contents/MacOS/apc" "$bin/apc"
 else
-  install -m 755 target/release/herdr-core "$bin/herdr-core.new"
-  mv -f "$bin/herdr-core.new" "$bin/herdr-core"
+  install -m 755 target/release/apc "$bin/apc.new"
+  mv -f "$bin/apc.new" "$bin/apc"
 fi
-[ -e "$bin/hc" ] || [ -L "$bin/hc" ] || ln -s herdr-core "$bin/hc"
-[ -e "$bin/apc" ] || [ -L "$bin/apc" ] || ln -s herdr-core "$bin/apc"
-sh scripts/restart-core.sh "$bin/herdr-core"
+sh scripts/restart-core.sh "$bin/apc"

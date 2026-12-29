@@ -2,19 +2,19 @@
 
 [English](API)
 
-`schema/hc.openrpc.json` 是以 [OpenRPC](https://open-rpc.org) 文档形式描述的完整请求/响应 API：其中以 JSON Schema 定义了每个方法的参数、结果和错误。该文件由 Rust 类型生成（过期时测试会失败），且 `apc schema` 或 `rpc.discover` 方法会从运行中的 core 返回同一份文档。
+`schema/apc.openrpc.json` 是以 [OpenRPC](https://open-rpc.org) 文档形式描述的完整请求/响应 API：其中以 JSON Schema 定义了每个方法的参数、结果和错误。该文件由 Rust 类型生成（过期时测试会失败），且 `apc schema` 或 `rpc.discover` 方法会从运行中的 core 返回同一份文档。
 
 本页涵盖 OpenRPC 未描述的内容：两种连接模式、附着流以及事件通知。
 
 状态：预览版（协议代际 1，版本 0.x）。
 
-`hello` 和 `server.status` 会返回两个版本。`version` 是本 core 对应的 herdr-core 版本：请像对 herdr-core 那样检查它。`release` 是 apollo-core 自己的版本；不带该字段的 core 属于 Herdr。
+`hello` 和 `server.status` 会返回 core 的 `version`。
 
-API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API；任何可能破坏既有客户端的变更都会导致测试失败：移除方法、参数或结果字段，新增必填输入，收窄输入接受范围，或让响应能够携带新类型的值或丢失原有类型。每次发布时，将 `hc.openrpc.json` 复制覆盖该文件。真正的破坏性变更需要有意识地决定引入新的协议代际。
+API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API；任何可能破坏既有客户端的变更都会导致测试失败：移除方法、参数或结果字段，新增必填输入，收窄输入接受范围，或让响应能够携带新类型的值或丢失原有类型。每次发布时，将 `apc.openrpc.json` 复制覆盖该文件。真正的破坏性变更需要有意识地决定引入新的协议代际。
 
 ## 连接
 
-在 Unix 上，core 监听 Unix 套接字；在 Windows 上，它使用命名管道。默认路径、回退路径和覆盖规则见[端点规则](Security-zh-CN#状态与端点)。`apc connect` 通过 stdin/stdout 使用相同协议，因此 `ssh box hc connect` 即为远端 core。
+在 Unix 上，core 监听 Unix 套接字；在 Windows 上，它使用命名管道。默认路径、回退路径和覆盖规则见[端点规则](Security-zh-CN#状态与端点)。`apc connect` 通过 stdin/stdout 使用相同协议，因此 `ssh box apc connect` 即为远端 core。
 
 连接以**纯文本模式**启动：JSON-RPC 2.0，每行一条消息。任何语言或 `socat` 都可以使用。
 
@@ -118,7 +118,7 @@ API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API�
 未过滤的事件订阅者会收到如下形式的变更：
 
 ```
-{"jsonrpc":"2.0","method":"event","params":{"seq":43,"type":"doc","data":{"name":"herdr-app","version":2}}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":43,"type":"doc","data":{"name":"apollo-app","version":2}}}
 ```
 
 doc 事件上没有 `terminal` 字段。来自已添加机器的变更会在同一事件流中到达，并带有 `machine: "rohan"`（本 core 对该机器的命名）。终端、父级与标签过滤器会排除 doc 事件。订阅也可以指定所需的文档——`docs: ["name", "prefix*"]`，其中以 `*` 结尾的名称表示前缀——并接收对应变更；与其他维度一样，指定名称会缩小范围。仅指定文档时，初始快照和每次 `missed` 快照中的终端列表均为空。同时指定文档与终端过滤器时，会同时接收两类事件。该事件不携带值；请调用 `doc.get` 读取，读取其他机器上的文档时需使用 `on`。

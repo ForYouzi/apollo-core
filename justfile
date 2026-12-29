@@ -10,7 +10,7 @@ docs:
 
 [windows]
 docs:
-    $env:HC_UPDATE_DOCS='1'; cargo test --locked -p herdr-core --test cli_docs; python scripts/check-wiki.py --write
+    $env:APC_UPDATE_DOCS='1'; cargo test --locked -p apollo-core --test cli_docs; python scripts/check-wiki.py --write
 
 [unix]
 docs-check:
@@ -18,13 +18,13 @@ docs-check:
 
 [windows]
 docs-check:
-    Remove-Item Env:HC_UPDATE_DOCS -ErrorAction SilentlyContinue; cargo test --locked -p herdr-core --test cli_docs; python scripts/check-wiki.py
+    Remove-Item Env:APC_UPDATE_DOCS -ErrorAction SilentlyContinue; cargo test --locked -p apollo-core --test cli_docs; python scripts/check-wiki.py
 
 [unix]
 test:
     cargo test --locked
 
-# Windows' own ConPTY swallows answers to programs: hc's tests need the one it ships.
+# Windows' own ConPTY swallows answers to programs: apc's tests need the one it ships.
 [windows]
 test:
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-conpty.ps1 -Dest target/debug
@@ -47,7 +47,7 @@ lint:
 fmt:
     cargo fmt --all
 
-# After a dependency change: the licenses hc carries (`hc --licenses`).
+# After a dependency change: the licenses apc carries (`apc --licenses`).
 [unix]
 notices:
     scripts/notices
@@ -61,16 +61,16 @@ install:
 install:
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/install-local.ps1
 
-# Release what is on master as v<distribution/version>: the tag starts the release workflow.
+# Release what is on master as v<version in Cargo.toml>: the tag starts the release workflow.
 [unix]
 release:
     #!/usr/bin/env bash
     set -euo pipefail
-    tag="v$(cat distribution/version)"
+    tag="v$(sed -n 's/^version = "\(.*\)"/\1/p' crates/apollo-core/Cargo.toml)"
     git fetch -q origin master --tags
     sha=$(git rev-parse origin/master)
-    [ "$(git show "$sha:distribution/version")" = "${tag#v}" ] || { echo "error: master is not at ${tag#v}"; exit 1; }
-    ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null || { echo "error: $tag exists; raise distribution/version"; exit 1; }
+    git show "$sha:crates/apollo-core/Cargo.toml" | grep -qx "version = \"${tag#v}\"" || { echo "error: master is not at ${tag#v}"; exit 1; }
+    ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null || { echo "error: $tag exists; raise the version in Cargo.toml"; exit 1; }
     [ "$(gh run list --workflow ci --commit "$sha" --event push --json conclusion --jq '.[0].conclusion')" = success ] ||
       { echo "error: CI has not passed for $sha"; exit 1; }
     git tag "$tag" "$sha"

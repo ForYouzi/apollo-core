@@ -2,29 +2,29 @@
 #
 #   powershell -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex"
 #
-# Into %LOCALAPPDATA%\Programs\herdr-core (herdr-core.exe, Microsoft's
-# ConPTY beside it), added to your PATH, with apc.exe and hc.exe linked to it, each
-# only if no program of that name exists. An hc that is already there is swapped the planned way (hc
+# Into %LOCALAPPDATA%\Programs\apollo-core (apc.exe, Microsoft's
+# ConPTY beside it), added to your PATH, with apc.exe linked to it if no
+# program of that name exists. One that is already there is swapped the planned way (apc
 # update --from): running terminals keep running. No admin needed.
-# HC_VERSION=0.0.1 picks a version; HERDR_RELEASES_URL points at another server
-# (tests, mirrors); HC_INSTALL_DIR installs elsewhere.
+# APC_VERSION=0.0.1 picks a version; APC_RELEASES_URL points at another server
+# (tests, mirrors); APC_INSTALL_DIR installs elsewhere.
 #
 # `-File install.ps1 <release zip> [session]` installs from a zip already
 # here, checked by whoever put it here, and removes both files after
-# (`hc machine add` from another machine does that).
+# (`apc machine add` from another machine does that).
 
 # Its own scope: under `irm | iex` it would otherwise set the caller's variables.
 & {
 $zip, $session = $args
-if ($session) { $env:HC_SESSION = $session }
+if ($session) { $env:APC_SESSION = $session }
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
 # throw, not exit: under `irm | iex`, exit would close the person's window.
-function Fail($why) { throw "hc: $why" }
+function Fail($why) { throw "apc: $why" }
 
 $releases = "https://github.com/ForYouzi/apollo-core/releases"
-$dir = if ($env:HC_INSTALL_DIR) { $env:HC_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\herdr-core" }
+$dir = if ($env:APC_INSTALL_DIR) { $env:APC_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\apollo-core" }
 $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
 if ($arch -ne "AMD64") { Fail "no build for $arch Windows yet (x64 only)" }
 $target = "windows-x86_64"
@@ -34,54 +34,47 @@ if (-not (Get-Command curl.exe -ErrorAction SilentlyContinue) -or -not (Test-Pat
     Fail "needs curl.exe and tar.exe (Windows 10 1803 or newer)"
 }
 
-$tmp = Join-Path ([IO.Path]::GetTempPath()) "hc-install-$PID"
+$tmp = Join-Path ([IO.Path]::GetTempPath()) "apc-install-$PID"
 New-Item -ItemType Directory -Force $tmp | Out-Null
 try {
   if ($zip) {
-    Copy-Item $zip "$tmp\hc.zip"
+    Copy-Item $zip "$tmp\apc.zip"
   } else {
-    $manifest = if ($env:HERDR_RELEASES_URL) {
-        "$($env:HERDR_RELEASES_URL.TrimEnd("/"))/core/$(if ($env:HC_VERSION) { "$($env:HC_VERSION)/manifest.json" } else { "latest.json" })"
-    } elseif ($env:HC_VERSION) { "$releases/download/v$($env:HC_VERSION)/manifest.json" } else { "$releases/latest/download/manifest.json" }
+    $manifest = if ($env:APC_RELEASES_URL) {
+        "$($env:APC_RELEASES_URL.TrimEnd("/"))/core/$(if ($env:APC_VERSION) { "$($env:APC_VERSION)/manifest.json" } else { "latest.json" })"
+    } elseif ($env:APC_VERSION) { "$releases/download/v$($env:APC_VERSION)/manifest.json" } else { "$releases/latest/download/manifest.json" }
     curl.exe -fsSL $manifest -o "$tmp\manifest.json"
     if ($LASTEXITCODE) { Fail "cannot reach $manifest" }
     $m = Get-Content -Raw "$tmp\manifest.json" | ConvertFrom-Json
     $t = $m.targets.$target
     if (-not $t.url -or -not $t.sha256) { Fail "no build for $target in $manifest" }
 
-    curl.exe -fsSL $t.url -o "$tmp\hc.zip"
+    curl.exe -fsSL $t.url -o "$tmp\apc.zip"
     if ($LASTEXITCODE) { Fail "download failed: $($t.url)" }
     # .NET, not Get-FileHash: that one fails when PowerShell 7 starts 5.1.
-    $stream = [IO.File]::OpenRead("$tmp\hc.zip")
+    $stream = [IO.File]::OpenRead("$tmp\apc.zip")
     try { $got = -join ([Security.Cryptography.SHA256]::Create().ComputeHash($stream) | ForEach-Object { $_.ToString("x2") }) } finally { $stream.Close() }
     if ($got -ne $t.sha256) { Fail "the download is damaged (checksum mismatch); try again" }
   }
-    New-Item -ItemType Directory -Force "$tmp\hc" | Out-Null
-    & $tar -xf "$tmp\hc.zip" -C "$tmp\hc"
-    $new = "$tmp\hc\herdr-core.exe"
-    if ($LASTEXITCODE -or -not (Test-Path "$tmp\hc\conpty\conpty.dll")) { Fail "the download holds no complete hc" }
-    $version = & $new --release
-    if ($LASTEXITCODE) { Fail "the downloaded hc does not run on this machine" }
+    New-Item -ItemType Directory -Force "$tmp\apc" | Out-Null
+    & $tar -xf "$tmp\apc.zip" -C "$tmp\apc"
+    $new = "$tmp\apc\apc.exe"
+    if ($LASTEXITCODE -or -not (Test-Path "$tmp\apc\conpty\conpty.dll")) { Fail "the download holds no complete apc" }
+    $version = (& $new --version) -replace "^apc ", ""
+    if ($LASTEXITCODE) { Fail "the downloaded apc does not run on this machine" }
 
     New-Item -ItemType Directory -Force $dir | Out-Null
-    $exe = Join-Path $dir "herdr-core.exe"
+    $exe = Join-Path $dir "apc.exe"
     if (Test-Path $exe) {
         # Swapped the planned way, so its terminals keep running.
         & $exe update --from $new | Out-Null
         if ($LASTEXITCODE) { Fail "updating $exe failed (see above)" }
         Write-Host "apc updated to $version."
     } else {
-        Copy-Item -Recurse -Force "$tmp\hc\herdr-core.exe", "$tmp\hc\conpty" $dir
+        Copy-Item -Recurse -Force "$tmp\apc\apc.exe", "$tmp\apc\conpty" $dir
         Write-Host "apc $version installed into $dir."
     }
-    Copy-Item -Recurse -Force "$tmp\hc\THIRD-PARTY-NOTICES" $dir -ErrorAction SilentlyContinue
-    if (-not (Get-Command hc -ErrorAction SilentlyContinue) -and -not (Test-Path (Join-Path $dir "hc.exe"))) {
-        New-Item -ItemType HardLink -Path (Join-Path $dir "hc.exe") -Target $exe | Out-Null
-    }
-    # The same command: apc is what people type, hc what apps and agents already call.
-    if (-not (Get-Command apc -ErrorAction SilentlyContinue) -and -not (Test-Path (Join-Path $dir "apc.exe"))) {
-        New-Item -ItemType HardLink -Path (Join-Path $dir "apc.exe") -Target $exe | Out-Null
-    }
+    Copy-Item -Recurse -Force "$tmp\apc\THIRD-PARTY-NOTICES" $dir -ErrorAction SilentlyContinue
 
     # The raw user PATH, so %VARIABLES% in it stay unexpanded and keep their type.
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $true)
@@ -91,13 +84,13 @@ try {
         $kind = if ($key.GetValueNames() -contains "Path") { $key.GetValueKind("Path") } else { [Microsoft.Win32.RegistryValueKind]::ExpandString }
         $key.SetValue("Path", $(if ($raw) { "$($raw.TrimEnd(';'));$dir" } else { $dir }), $kind)
         # Setting any user variable tells running programs the environment changed.
-        [Environment]::SetEnvironmentVariable("HC_INSTALLING", "1", "User")
-        [Environment]::SetEnvironmentVariable("HC_INSTALLING", $null, "User")
+        [Environment]::SetEnvironmentVariable("APC_INSTALLING", "1", "User")
+        [Environment]::SetEnvironmentVariable("APC_INSTALLING", $null, "User")
         Write-Host "Added $dir to your PATH: new terminals have apc."
     }
     $key.Close()
     if (($env:Path -split ";") -notcontains $dir) { $env:Path += ";$dir" }
-    Write-Host "Agents: hc --skill. People: apc --help (hc is the same command)."
+    Write-Host "Agents: apc --skill. People: apc --help."
 } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     if ($zip) { Remove-Item -Force $zip, $PSCommandPath -ErrorAction SilentlyContinue }

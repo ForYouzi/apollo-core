@@ -7,7 +7,7 @@
 
 ## 创建一个审查智能体
 
-在 Linux 或 macOS 上，将以下内容保存为 `~/.config/herdr-core/templates/reviewer.md`：
+在 Linux 或 macOS 上，将以下内容保存为 `~/.config/apollo-core/templates/reviewer.md`：
 
 ```markdown
 ---
@@ -21,7 +21,7 @@ If a parent assigned the review, report back with apc send.
 ```
 
 请使用已安装的交互式智能体命令，并将模型选择等智能体选项写在该命令中。
-在 Windows 上，模板默认位于 `%APPDATA%\herdr-core\templates` 下。
+在 Windows 上，模板默认位于 `%APPDATA%\apollo-core\templates` 下。
 在任一平台上设置 `XDG_CONFIG_HOME` 都会更改配置主目录。
 
 ```sh

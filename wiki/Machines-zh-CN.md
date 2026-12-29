@@ -45,14 +45,14 @@ Host box
   User user
 ```
 
-之后只需执行 `apc machine add box` 即可。相同的目标也适用于 Herdr 的添加机器对话框，该对话框还会列出 SSH 配置中的 Host。
+之后只需执行 `apc machine add box` 即可。相同的目标也适用于 Apollo 应用的添加机器对话框，该对话框还会列出 SSH 配置中的 Host。
 
 省略 `--name` 时，会取主机名的第一段作为名称（IP 地址保持完整），并截断至 32 个字符。
 已被占用或形似终端 ID 的名称会追加数字后缀：`t14` 会变成 `t14-2`。
 
 远端机器需要 core。在交互式终端中，如果远端缺少 apc 或版本过旧无法通信，add 会在复制前询问确认。
 在脚本中，使用 `apc machine add user@host --name box --install` 可直接复制而无需询问。
-已安装 herdr-core 的机器也可直接使用。当操作系统和 CPU 架构匹配时，会复制你当前的构建；否则（Windows 上始终如此）会使用该版本对应目标平台的发布构建。对于通过 `--via` 连接的 Windows 机器，请自行安装。
+已安装 apollo-core 的机器也可直接使用。当操作系统和 CPU 架构匹配时，会复制你当前的构建；否则（Windows 上始终如此）会使用该版本对应目标平台的发布构建。对于通过 `--via` 连接的 Windows 机器，请自行安装。
 
 SSH 密码、验证码和主机密钥提示需要有人在终端操作。
 在 Windows 上，请使用 SSH 密钥或 SSH 代理；apc 在 Windows 上不共享交互式密码登录。
@@ -154,7 +154,7 @@ edit 要求旧文本在文件中恰好出现一次；如果找不到或出现多
 
 ## 故障排查
 
-- 先检查 `apc machine ls`。它会显示连接状态和上次观测到的对应 herdr-core 版本。
+- 先检查 `apc machine ls`。它会显示连接状态和上次观测到的对应 apollo-core 版本。
 - 如果 SSH 再次需要密码或验证码，请在终端中运行 `apc machine login box`。在 Windows 上，先修复密钥，再使用 login 重新连接。
 - 如果缺少 apc 或版本不兼容，使用 `apc machine update box` 将当前 apc 复制过去并重启远端 core。其终端会继续运行。
 - 如果连接立即关闭，请检查远端登录是否向 stdout 打印了多余文本。该连接承载的是字节协议，而非终端会话。

@@ -2,7 +2,7 @@
 
 [简体中文](Commands-zh-CN)
 
-Generated from the program's own help by `just docs`. Do not edit it by hand. `hc` is the same command.
+Generated from the program's own help by `just docs`. Do not edit it by hand.
 [Usage](Usage) is a short tour.
 
 ## apc
@@ -10,7 +10,7 @@ Generated from the program's own help by `just docs`. Do not edit it by hand. `h
 ```text
 apc - run programs and coding agents in terminals that stay alive
 
-Usage: apc <command> [options]     ("apc" and "hc" are the same command)
+Usage: apc <command> [options]
        apc               pick a terminal and attach (new… on top)
 
 Terminals
@@ -39,8 +39,8 @@ Machines
                               (--via 'fly ssh console -a x --pty=false -C')
 
 No terminal
-  stream --on m <cmd>         pipe bytes through a Herdr Network command
-  forward m <port|here:there> forward a loopback port over Herdr Network
+  stream --on m <cmd>         pipe bytes through an Apollo Network command
+  forward m <port|here:there> forward a loopback port over Apollo Network
   exec [--on m] <cmd>         run it, print exactly what it wrote, exit with its code
                               (-i: feed it what is piped in)
   file read|write|edit [--on m] <path>
@@ -61,8 +61,8 @@ kill, rm, wait and interrupt pick one when it's left out.
 Options: --json (default when piped; run and read print text), -V --version,
 --licenses (what apc includes, and their licenses).
 Per command: apc <command> --help
-Settings: ~/.config/herdr-core/config.toml. notes = false: apc types nothing
-on its own (no notes to parent agents, no <hc> tags on messages).
+Settings: ~/.config/apollo-core/config.toml. notes = false: apc types nothing
+on its own (no notes to parent agents, no <apc> tags on messages).
 shell = ["nu"] overrides the shell for new terminals and keep recovery.
 draft_wait = 60: seconds a draft holds sends and notes after your last key;
 0 keeps only the quiet pause. Changes apply to the next delivery.
@@ -102,7 +102,7 @@ Usage: apc connect [OPTIONS]
 
 Options:
       --json               JSON output even in a terminal
-      --session <SESSION>  The apc session to reach, like HC_SESSION (one command that reads the same in sh, cmd and PowerShell)
+      --session <SESSION>  The apc session to reach, like APC_SESSION (one command that reads the same in sh, cmd and PowerShell)
   -h, --help               Print help
 ```
 
@@ -218,12 +218,12 @@ Options:
 ## apc forward
 
 ```text
-Forward a local loopback port to a Herdr Network machine
+Forward a local loopback port to an Apollo Network machine
 
 Usage: apc forward [OPTIONS] <MACHINE> <PORT|LOCAL:REMOTE>
 
 Arguments:
-  <MACHINE>            Herdr Network machine serving the remote port
+  <MACHINE>            Apollo Network machine serving the remote port
   <PORT|LOCAL:REMOTE>  One port for both ends, or separate local and remote ports
 
 Options:
@@ -592,7 +592,7 @@ Usage: apc server restart [OPTIONS]
 
 Options:
       --fresh
-          Take this shell's environment for new terminals; run from a terminal outside Herdr
+          Take this shell's environment for new terminals; run from a terminal outside Apollo
 
       --json
           JSON output even in a terminal
@@ -636,7 +636,7 @@ Options:
 ## apc stream
 
 ```text
-Stream binary stdin, stdout and stderr through Herdr Network
+Stream binary stdin, stdout and stderr through Apollo Network
 
 Usage: apc stream [OPTIONS] --on <MACHINE> <ARGV>...
 
@@ -645,7 +645,7 @@ Arguments:
 
 Options:
       --json          JSON output even in a terminal
-      --on <MACHINE>  Herdr Network machine to run on
+      --on <MACHINE>  Apollo Network machine to run on
       --cwd <CWD>     Directory on that machine (defaults to its home)
   -h, --help          Print help
 ```
@@ -653,7 +653,7 @@ Options:
 ## apc templates
 
 ```text
-Templates you can run by name (~/.config/herdr-core/templates)
+Templates you can run by name (~/.config/apollo-core/templates)
 
 Usage: apc templates [OPTIONS]
 
@@ -670,7 +670,7 @@ Swap this apc for another build and restart (terminals keep running)
 Usage: apc update [OPTIONS]
 
 Options:
-      --from <FILE>      A herdr-core binary to use (default: download the latest release)
+      --from <FILE>      An apc binary to use (default: download the latest release)
       --json             JSON output even in a terminal
       --version <X.Y.Z>  At least this release (`0.1.4`): nothing changes when this apc is already that or newer
       --force            Allow an older version (saved state only moves forward), or a release of another protocol generation

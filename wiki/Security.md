@@ -33,10 +33,10 @@ Do not expose the socket or forward the raw API to people you would not trust wi
 ## Sessions
 
 The default session is named default.
-Setting `HC_SESSION` selects a separate core, terminals, and state directory. A socket set with `HC_SOCKET` or in the config is used for every session, so leave it unset when you need them apart:
+Setting `APC_SESSION` selects a separate core, terminals, and state directory. A socket set with `APC_SOCKET` or in the config is used for every session, so leave it unset when you need them apart:
 
 ```sh
-HC_SESSION=scratch apc ls
+APC_SESSION=scratch apc ls
 ```
 
 Sessions are useful for tests and separate sets of work.
@@ -53,26 +53,26 @@ Core does not add another encryption layer or authenticate a remote user itself.
 Adding a machine gives local clients access to its apc account's commands, files, and terminals.
 Trust the destination, the SSH target, and any custom connection command.
 Machine installation or update copies executable code there and restarts that session's core.
-Forgetting a machine removes the connection here, not its remote programs or state. For a device of a Herdr Network, `apc machine rm` also revokes its membership; `--ssh` removes only an SSH entry.
+Forgetting a machine removes the connection here, not its remote programs or state. For a device of an Apollo Network, `apc machine rm` also revokes its membership; `--ssh` removes only an SSH entry.
 See [machines](Machines).
 
 ## State and endpoints
 
 | Item | Default |
 | --- | --- |
-| Unix state | `~/.local/state/herdr-core/<session>/` |
-| Unix config | `~/.config/herdr-core/config.toml` |
-| Windows state | `%LOCALAPPDATA%\herdr-core\<session>\` |
-| Windows config | `%APPDATA%\herdr-core\config.toml` |
+| Unix state | `~/.local/state/apollo-core/<session>/` |
+| Unix config | `~/.config/apollo-core/config.toml` |
+| Windows state | `%LOCALAPPDATA%\apollo-core\<session>\` |
+| Windows config | `%APPDATA%\apollo-core\config.toml` |
 | Templates | A templates directory beside the config file |
 
 `XDG_STATE_HOME` and `XDG_CONFIG_HOME` override the state and config homes on both platforms.
-On Unix, sockets live under `$XDG_RUNTIME_DIR/herdr-core/` when set.
-Otherwise core uses `/run/user/<uid>/herdr-core/` if that runtime directory exists, then falls back to the session's state directory.
+On Unix, sockets live under `$XDG_RUNTIME_DIR/apollo-core/` when set.
+Otherwise core uses `/run/user/<uid>/apollo-core/` if that runtime directory exists, then falls back to the session's state directory.
 The client socket is named `<session>.sock`; holder sockets sit beside it.
 On Windows, pipe names include the account name and session.
 
-`HC_SOCKET` overrides the client endpoint. Otherwise the socket setting in config can override it.
+`APC_SOCKET` overrides the client endpoint. Otherwise the socket setting in config can override it.
 A custom endpoint does not move the state directory.
 Keep Unix socket paths short; the OS limits their length.
 
@@ -98,15 +98,14 @@ The manifest is not verified with a separate signing key.
 
 Windows builds are not signed. Windows may warn about them or block them.
 
-`apc update --from /path/to/herdr-core` installs a local build instead of downloading one.
+`apc update --from /path/to/apc` installs a local build instead of downloading one.
 Only use a build you trust. The updater's compatibility checks are not a review of its code.
 
-On macOS, a release installs as `Herdr Core.app` when it goes under your home folder and you are not root. The app is signed ad hoc: `codesign` checks that it is whole and has the identifier `dev.herdr.core`, but the signature does not say who made it. The checksum does the rest, so you trust GitHub and this repository.
-A build signed with another team's certificate is refused, except Herdr's own.
+On macOS, a release installs as `Apollo Core.app` when it goes under your home folder and you are not root. The app is signed ad hoc: `codesign` checks that it is whole and has the identifier `io.github.foryouzi.apollo-core`, but the signature does not say who made it. The checksum does the rest, so you trust GitHub and this repository.
 Once core runs from the app, an update will not replace it with a bare executable.
-As root or outside your home folder, the plain `herdr-core` executable is installed, checked by its SHA-256.
+As root or outside your home folder, the plain `apc` executable is installed, checked by its SHA-256.
 
-`HERDR_RELEASES_URL` names another server. That server is trusted as it is.
+`APC_RELEASES_URL` names another server. That server is trusted as it is.
 
 ## Report a vulnerability
 
@@ -114,4 +113,4 @@ Please report security bugs privately through GitHub's [Report a vulnerability](
 
 Include `apc --version`, your OS, whether the problem is local or remote, steps to reproduce, and the impact you expect. Remove secrets from logs and examples.
 
-Only the latest release is supported. A bug that herdr-core has too is also theirs to know: we pass it on privately.
+Only the latest release is supported. A bug that apollo-core has too is also theirs to know: we pass it on privately.

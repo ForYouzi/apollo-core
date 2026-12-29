@@ -46,14 +46,14 @@ Host box
   User user
 ```
 
-Then `apc machine add box` is enough. The same targets work in Herdr's add-machine dialog, which also lists the Hosts from your SSH config.
+Then `apc machine add box` is enough. The same targets work in the Apollo app's add-machine dialog, which also lists the Hosts from your SSH config.
 
 Without `--name`, the first host label becomes its name (IPs stay whole), shortened to 32 characters.
 Names that are taken or look like terminal ids get a numbered suffix: `t14` becomes `t14-2`.
 
 The other machine needs core. In an interactive terminal, add asks before copying apc there if it is missing or too old to talk to.
 For a script, `apc machine add user@host --name box --install` allows that copy without asking.
-A machine with herdr-core works too, as it is. When the OS and CPU match, it copies your current build. Otherwise, and always for Windows, it uses this version's released build for that target. On a Windows machine reached with `--via`, install it yourself.
+A machine with apollo-core works too, as it is. When the OS and CPU match, it copies your current build. Otherwise, and always for Windows, it uses this version's released build for that target. On a Windows machine reached with `--via`, install it yourself.
 
 SSH passwords, codes, and host-key prompts need a person at a terminal.
 On Windows, use SSH keys or an SSH agent; apc does not share interactive password logins there.
@@ -155,7 +155,7 @@ which holds up everything else on its connection and gives up after `machine_tim
 
 ## When something goes wrong
 
-- Check `apc machine ls` first. It shows the connection state and the herdr-core version it last matched.
+- Check `apc machine ls` first. It shows the connection state and the apollo-core version it last matched.
 - If SSH needs a password or code again, run `apc machine login box` in a terminal. On Windows, fix the keys first and use login to reconnect.
 - If apc is missing or incompatible, use `apc machine update box` to copy this apc there and restart that core. Its terminals keep running.
 - If the connection closes at once, check that the remote login prints no extra text to stdout. The connection carries a byte protocol, not a terminal session.

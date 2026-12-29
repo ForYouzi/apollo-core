@@ -20,7 +20,7 @@ apc read web --lines 100            # read without attaching
 
 ## 默认 shell
 
-不指定程序时，`apc run --bg` 会启动本机的默认 shell：Unix 上为 `$SHELL`（或 `/bin/sh`），Windows 上若有 PowerShell 7 则使用它，否则使用 Windows PowerShell。可在 `~/.config/herdr-core/config.toml` 中覆盖此设置（Windows 上为 `%APPDATA%\herdr-core\config.toml`）。在这两类系统上，设置 `XDG_CONFIG_HOME` 后，都以它代替最前面的目录：
+不指定程序时，`apc run --bg` 会启动本机的默认 shell：Unix 上为 `$SHELL`（或 `/bin/sh`），Windows 上若有 PowerShell 7 则使用它，否则使用 Windows PowerShell。可在 `~/.config/apollo-core/config.toml` 中覆盖此设置（Windows 上为 `%APPDATA%\apollo-core\config.toml`）。在这两类系统上，设置 `XDG_CONFIG_HOME` 后，都以它代替最前面的目录：
 
 ```toml
 shell = ["nu"]
@@ -64,13 +64,13 @@ apc read review --lines 100
 
 | 标签 | 含义 |
 | --- | --- |
-| `herdr.name` | 按用户输入原样保存的名称，支持任意语言 |
-| `herdr.name-kind` | 该名称对应的智能体类型，例如 `claude` |
+| `apollo.name` | 按用户输入原样保存的名称，支持任意语言 |
+| `apollo.name-kind` | 该名称对应的智能体类型，例如 `claude` |
 
 核心会将标签随终端一同保存。重启、更新、系统重启或保留终端恢复后，标签依然存在，且每个客户端都可以读取：
 
 ```sh
-apc label t7 "herdr.name=Fix Login" herdr.name-kind=claude
+apc label t7 "apollo.name=Fix Login" apollo.name-kind=claude
 apc get t7
 ```
 

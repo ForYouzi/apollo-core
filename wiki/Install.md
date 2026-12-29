@@ -18,15 +18,15 @@ powershell -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/downl
 
 There are builds for Linux and macOS on x86_64 and aarch64, and for Windows on x86_64. Linux builds are static. On Windows, templates need `sh` on PATH, such as Git for Windows provides; a quoted command line runs in `cmd.exe`.
 
-You find it at `~/.local/bin/herdr-core` (Windows: `%LOCALAPPDATA%\Programs\herdr-core\herdr-core.exe`). `apc` and `hc` are links beside it. A link is not made when a program of that name is already on PATH, and an existing file is never replaced. `HC_INSTALL_DIR` picks another folder, and `HC_VERSION=0.0.1` another version.
+You find it at `~/.local/bin/apc` (Windows: `%LOCALAPPDATA%\Programs\apollo-core\apc.exe`). `APC_INSTALL_DIR` picks another folder, and `APC_VERSION=0.0.1` another version. If another program called `apc` is there, the installer stops and changes nothing.
 
-If herdr-core is installed there, apollo-core takes its place. Its terminals keep running, and state and settings stay where they are.
+herdr-core can stay installed beside it: they share no file, folder, socket or variable.
 
 ## macOS
 
 Builds are signed ad hoc, not with an Apple Developer ID. The install command above works as it is. A file you download in a browser is held back by macOS; use the command instead.
 
-Under your home folder, core is installed as `Herdr Core.app`, which is the name macOS shows when a program in a terminal asks for access. After an update macOS may ask again.
+Under your home folder, core is installed as `Apollo Core.app`, which is the name macOS shows when a program in a terminal asks for access. After an update macOS may ask again.
 
 ## Update
 
@@ -35,11 +35,7 @@ apc update
 apc update --version 0.0.1
 ```
 
-Running terminals keep running. The second form takes that version, and does nothing when this one is as new or newer. Coming from herdr-core, run the install command: `hc update` there fetches herdr-core.
-
-## Versions
-
-`apc --version` prints two numbers: the release, such as 0.0.1, and the herdr-core it matches, such as 0.1.23. Apps check the second, so `hc --version` prints only that one. `hc update --version` is what apps use, and is satisfied when either number is high enough.
+Running terminals keep running. The second form takes that version, and does nothing when this one is as new or newer.
 
 ## Environment
 

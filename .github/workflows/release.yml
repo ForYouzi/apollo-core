@@ -1,4 +1,4 @@
-# A release: push a tag `v<distribution/version>` on a commit of master whose CI passed (`just release`).
+# A release: push a tag `v<version in Cargo.toml>` on a commit of master whose CI passed (`just release`).
 # It builds five platforms, puts everything into a draft, tries it, and only then publishes, so an
 # update never sees half a release. A manual run builds and tries, and publishes nothing.
 name: release
@@ -35,7 +35,7 @@ jobs:
           persist-credentials: false
       - id: version
         run: |
-          version=$(cat distribution/version)
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/apollo-core/Cargo.toml)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a version: $version"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: The tag is this version, on master, and its CI passed
@@ -44,7 +44,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           want="v${{ steps.version.outputs.version }}"
-          [ "$GITHUB_REF_NAME" = "$want" ] || { echo "tag $GITHUB_REF_NAME, but distribution/version says $want"; exit 1; }
+          [ "$GITHUB_REF_NAME" = "$want" ] || { echo "tag $GITHUB_REF_NAME, but Cargo.toml says $want"; exit 1; }
           git merge-base --is-ancestor "$GITHUB_SHA" origin/master || { echo "$GITHUB_SHA is not on master"; exit 1; }
           passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci --commit "$GITHUB_SHA" --event push --json conclusion --jq '[.[] | select(.conclusion == "success")] | length')
           [ "$passed" -gt 0 ] || { echo "no passed CI run for $GITHUB_SHA on master"; exit 1; }
@@ -88,13 +88,13 @@ jobs:
           # Tags can't share their caches; only manual builds on master save one.
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }} -p herdr-core
+        run: cargo build --release --locked --target ${{ matrix.target }} -p apollo-core
         env:
           CC_x86_64_unknown_linux_musl: ${{ github.workspace }}/scripts/zig-cc-cross.sh
           CC_aarch64_unknown_linux_musl: ${{ github.workspace }}/scripts/zig-cc-cross.sh
       - name: Assemble macOS bundle
         if: runner.os == 'macOS'
-        run: sh scripts/mac-bundle target/${{ matrix.target }}/release/herdr-core 'target/${{ matrix.target }}/release/Herdr Core.app'
+        run: sh scripts/mac-bundle target/${{ matrix.target }}/release/apc 'target/${{ matrix.target }}/release/Apollo Core.app'
       # Ad hoc until there is a certificate (wiki/Development.md, macOS signing).
       - name: Sign for macOS
         if: runner.os == 'macOS'
@@ -105,19 +105,19 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
-          for it in 'Herdr Core.app' herdr-core; do
+          for it in 'Apollo Core.app' apc; do
             scripts/mac-sign "target/${{ matrix.target }}/release/$it"
             [ -z "$APPLE_CERTIFICATE_P12" ] || bash scripts/mac-notarize "target/${{ matrix.target }}/release/$it"
           done
       - name: Pack
         if: runner.os != 'Windows'
         run: |
-          bin=target/${{ matrix.target }}/release/herdr-core
+          bin=target/${{ matrix.target }}/release/apc
           "$bin" --version # it runs on its own platform
           if [ "${{ runner.os }}" = Linux ]; then [[ "$(file "$bin")" == *static* ]] || { file "$bin"; echo "not static"; exit 1; }; fi
           mkdir -p dist
-          if [ "${{ runner.os }}" = macOS ]; then bin="$(dirname "$bin")/Herdr Core.app"; fi
-          sh scripts/package "$bin" dist/herdr-core-${{ matrix.name }}.tar.gz
+          if [ "${{ runner.os }}" = macOS ]; then bin="$(dirname "$bin")/Apollo Core.app"; fi
+          sh scripts/package "$bin" dist/apollo-core-${{ matrix.name }}.tar.gz
       # Windows: a zip of the exe, Microsoft's ConPTY (Windows' own swallows
       # answers to programs) and its notices. Zipped by Windows' tar, which
       # is also what unpacks it.
@@ -125,24 +125,24 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $bin = "target/${{ matrix.target }}/release/herdr-core.exe"
+          $bin = "target/${{ matrix.target }}/release/apc.exe"
           & $bin --version
           if ($LASTEXITCODE) { throw "it does not run" }
           # A clean Windows has no Visual C++ runtime.
           $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($bin)).ToLower()
-          foreach ($dll in "vcruntime140", "msvcp140", "api-ms-win-crt-") { if ($text.Contains($dll)) { throw "herdr-core.exe imports $dll" } }
+          foreach ($dll in "vcruntime140", "msvcp140", "api-ms-win-crt-") { if ($text.Contains($dll)) { throw "apc.exe imports $dll" } }
           New-Item -ItemType Directory -Force stage/THIRD-PARTY-NOTICES, dist | Out-Null
           Copy-Item $bin stage/
-          Copy-Item LICENSE stage/
-          Copy-Item crates/herdr-core/THIRD-PARTY-NOTICES stage/THIRD-PARTY-NOTICES/herdr-core.txt
+          Copy-Item LICENSE, NOTICE stage/
+          Copy-Item crates/apollo-core/THIRD-PARTY-NOTICES stage/THIRD-PARTY-NOTICES/apollo-core.txt
           scripts/fetch-conpty.ps1 -Dest stage
           Copy-Item distribution/windows/* stage/THIRD-PARTY-NOTICES/
-          tar -a -cf dist/herdr-core-${{ matrix.name }}.zip -C stage herdr-core.exe conpty LICENSE THIRD-PARTY-NOTICES
+          tar -a -cf dist/apollo-core-${{ matrix.name }}.zip -C stage apc.exe conpty LICENSE NOTICE THIRD-PARTY-NOTICES
           if ($LASTEXITCODE) { throw "zip failed" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: herdr-core-${{ matrix.name }}
-          path: dist/herdr-core-${{ matrix.name }}.*
+          name: apollo-core-${{ matrix.name }}
+          path: dist/apollo-core-${{ matrix.name }}.*
           if-no-files-found: error
           retention-days: 7
 
@@ -174,10 +174,10 @@ jobs:
       - name: Install from these files and run it
         run: |
           server=$RUNNER_TEMP/server; mkdir -p "$server/core/$VERSION"
-          cp dist/herdr-core-* "$server/core/$VERSION/"
+          cp dist/apollo-core-* "$server/core/$VERSION/"
           RELEASES_URL="file://$server" scripts/manifest dist > "$server/core/latest.json"
-          HERDR_RELEASES_URL="file://$server" HC_INSTALL_DIR="$RUNNER_TEMP/bin" sh dist/install.sh
-          "$RUNNER_TEMP/bin/apc" --version | grep -F "apc $VERSION "
+          APC_RELEASES_URL="file://$server" APC_INSTALL_DIR="$RUNNER_TEMP/bin" sh dist/install.sh
+          "$RUNNER_TEMP/bin/apc" --version | grep -Fx "apc $VERSION"
           [ "$("$RUNNER_TEMP/bin/apc" run echo it-works)" = it-works ]
       - name: Notes
         run: |
@@ -221,7 +221,7 @@ jobs:
       - if: runner.os != 'Windows'
         run: |
           curl -fsSL --retry 5 --retry-all-errors "$FROM/install.sh" | sh
-          "$HOME/.local/bin/apc" --version | grep -F "apc $VERSION "
+          "$HOME/.local/bin/apc" --version | grep -Fx "apc $VERSION"
           [ "$("$HOME/.local/bin/apc" run echo it-works)" = it-works ]
           "$HOME/.local/bin/apc" update
       - if: runner.os == 'Windows'
@@ -229,8 +229,8 @@ jobs:
         run: |
           powershell -c "irm $env:FROM/install.ps1 | iex"
           if ($LASTEXITCODE) { throw "install failed" }
-          $apc = "$env:LOCALAPPDATA\Programs\herdr-core\apc.exe"
+          $apc = "$env:LOCALAPPDATA\Programs\apollo-core\apc.exe"
           $says = & $apc --version
-          if (-not $says.StartsWith("apc $env:VERSION ")) { throw "it says $says" }
+          if ($says -ne "apc $env:VERSION") { throw "it says $says" }
           & $apc update
           if ($LASTEXITCODE) { throw "update failed" }
