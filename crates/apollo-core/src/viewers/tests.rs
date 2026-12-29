@@ -317,7 +317,7 @@ async fn a_feature_probe_is_answered_in_its_place_or_not_at_all() {
     let rig = Rig::new();
     let timer = tokio::spawn(rig.core.clone().expire_image_answers());
     rig.prints(format!("{PROBE}\x1b[c"));
-    assert!(rig.input().ends_with(&format!("dimensions required\x1b\\{DA1}")), "nobody else is there to ask");
+    assert_eq!(rig.input(), DA1, "core can't say what a viewer could do");
     let viewer = rig.attach(true, false);
     rig.input();
     rig.prints(format!("{PROBE}\x1b[c"));
@@ -344,14 +344,13 @@ async fn a_feature_probe_is_answered_in_its_place_or_not_at_all() {
     rig.prints(format!("{PROBE}{QUERY}\x1b[c"));
     rig.answers(&viewer, OK);
     assert_eq!(rig.input(), format!("{OK}{DA1}"));
-    // One behind a query in the same read isn't waited for when only the query is answered.
+    // One behind a query has its time too, whatever else happens.
     let second = |text: &str| text.replace("31", "32");
     rig.prints(format!("{QUERY}{}\x1b[c", second(PROBE)));
     rig.answers(&viewer, OK);
-    assert_eq!(rig.input(), format!("{OK}{DA1}"));
-    rig.answers(&viewer, &second(NO));
-    assert_eq!(rig.input(), "");
-    // With nothing behind it yet it still has its time, whatever else happens.
+    assert_eq!(rig.input(), OK);
+    pass(image_answer_wait()).await;
+    assert_eq!(rig.input(), DA1);
     rig.prints(format!("{QUERY}{}", second(PROBE)));
     rig.answers(&viewer, OK);
     assert_eq!(rig.input(), OK);
@@ -444,12 +443,17 @@ async fn no_number_of_unanswered_queries_makes_core_answer_one_twice() {
         }
         pass(image_answer_wait()).await;
         pass(image_answer_wait()).await;
-        assert_eq!(rig.input().matches("OK").count(), 5000);
+        let answers: String = ids.iter().map(|id| format!("\x1b_Gi={id};OK\x1b\\")).collect();
+        assert!(rig.input() == answers, "each once and in order");
         for ids in ids.chunks(500) {
             rig.answers(&viewer, &ids.iter().map(|id| format!("\x1b_Gi={id};OK\x1b\\")).collect::<String>());
         }
         let input = rig.input();
         assert!(input.is_empty(), "the same id: {same}: {} more", input.matches("OK").count());
+        // The next one is answered as ever.
+        rig.prints(format!("{QUERY}\x1b[c"));
+        rig.answers(&viewer, &format!("{NO}{OK}"));
+        assert_eq!(rig.input(), format!("{NO}{DA1}"));
         timer.abort();
     }
 }
@@ -462,6 +466,10 @@ fn an_answer_waits_for_the_ones_before_it_and_shows_which_will_not_come() {
     let second = |answer: &str| answer.replace("31", "32");
     let (query, mine) = (second(QUERY), second(NO));
     // A viewer answers in order: this one has nothing to say to the first query.
+    rig.prints(format!("{QUERY}\x1b[c{query}\x1b[c"));
+    assert_eq!(rig.input(), "");
+    rig.answers(&first, &mine);
+    assert_eq!(rig.input(), format!("{OK}{DA1}{mine}{DA1}"));
     rig.prints(format!("{QUERY}\x1b[c{query}\x1b[5n"));
     rig.answers(&first, &mine);
     assert_eq!(rig.input(), format!("{OK}{DA1}{mine}\x1b[0n"));
@@ -475,6 +483,137 @@ fn an_answer_waits_for_the_ones_before_it_and_shows_which_will_not_come() {
     assert_eq!(rig.input(), "");
     rig.answers(&other, NO);
     assert_eq!(rig.input(), format!("{NO}{DA1}{mine}{DA1}"));
+    rig.answers(&other, &second(OK));
+    assert_eq!(rig.input(), "", "the other one's came first");
+    // Until it goes past that query as well.
+    rig.prints(format!("{QUERY}\x1b[c{query}\x1b[c"));
+    rig.answers(&first, &mine);
+    assert_eq!(rig.input(), "");
+    rig.answers(&other, &second(OK));
+    assert_eq!(rig.input(), format!("{OK}{DA1}{mine}{DA1}"));
+}
+
+#[test]
+fn what_comes_between_two_answers_stays_there() {
+    let rig = Rig::new();
+    let viewer = rig.attach(true, false);
+    rig.input();
+    let second = |text: &str| text.replace("31", "32");
+    let name = "\x1bP1+r544e=78\x1b\\";
+    for (typed, [a, b, c]) in [(true, ["a", "b", "c"]), (false, [name; 3])] {
+        rig.prints(format!("{QUERY}{}\x1b[c", second(QUERY)));
+        let frame = format!("{a}{OK}{b}{}{c}", second(OK));
+        if typed {
+            rig.types(&viewer, &frame)
+        } else {
+            rig.answers(&viewer, &frame)
+        }
+        assert_eq!(rig.input(), format!("{a}{OK}{b}{}{DA1}{c}", second(OK)));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_is_for_no_query_that_came_after_its_start() {
+    let rig = Rig::new();
+    let viewer = rig.attach(true, false);
+    let timer = tokio::spawn(rig.core.clone().expire_image_answers());
+    rig.input();
+    for cut in 1..OK.len() {
+        rig.prints(format!("{QUERY}\x1b[c"));
+        pass(image_answer_wait()).await;
+        assert_eq!(rig.input(), format!("{OK}{DA1}"));
+        rig.answers(&viewer, &OK[..cut]);
+        rig.prints(format!("{QUERY}\x1b[c"));
+        rig.answers(&viewer, &OK[cut..]);
+        assert_eq!(rig.input(), "", "cut at {cut}");
+        rig.answers(&viewer, NO);
+        assert_eq!(rig.input(), format!("{NO}{DA1}"), "cut at {cut}");
+    }
+    timer.abort();
+}
+
+#[test]
+fn the_rest_of_an_answer_over_a_new_line_is_dropped() {
+    for cut in 1..OK.len() {
+        let rig = Rig::new();
+        let before = rig.attach(true, false);
+        rig.input();
+        rig.prints(format!("{QUERY}\x1b[c"));
+        rig.answers(&before, &OK[..cut]);
+        rig.core.detach(&before.conn, None);
+        assert_eq!(rig.input(), format!("{OK}{DA1}"));
+        let back = rig.attach_as(true, false, true);
+        rig.prints(format!("{QUERY}\x1b[c"));
+        rig.answers(&back, &format!("{}{NO}", &OK[cut..]));
+        assert_eq!(rig.input(), format!("{NO}{DA1}"), "cut at {cut}");
+    }
+}
+
+#[test]
+fn an_answer_with_a_long_error_is_like_any_other() {
+    let rig = Rig::new();
+    let viewer = rig.attach(true, false);
+    rig.input();
+    for length in [600, 4000] {
+        let long = format!("\x1b_Gi=31;EINVAL:{}\x1b\\", "x".repeat(length));
+        rig.prints(format!("{QUERY}\x1b[c"));
+        for cut in [500, 550] {
+            assert_eq!(rig.input(), "");
+            rig.answers(&viewer, if cut == 500 { &long[..500] } else { &long[500..550] });
+            rig.types(&viewer, "key");
+            assert_eq!(rig.input(), "key");
+        }
+        rig.answers(&viewer, &long[550..]);
+        assert_eq!(rig.input(), format!("{long}{DA1}"));
+    }
+    rig.core.detach(&viewer.conn, None);
+    let back = rig.attach_as(true, false, true);
+    rig.input();
+    rig.answers(&back, &format!("\x1b_Gi=31;EINVAL:{}\x1b\\", "x".repeat(4000)));
+    assert_eq!(rig.input(), "", "nor does it come twice");
+}
+
+#[test]
+fn an_answer_that_names_a_placement_is_for_the_command_that_did() {
+    let rig = Rig::new();
+    let viewer = rig.attach(true, false);
+    rig.input();
+    let placed = "\x1b_Gi=31,p=2;EPERM:mine\x1b\\";
+    rig.prints(format!("{QUERY}\x1b_Ga=p,i=31,p=2\x1b\\\x1b[c"));
+    rig.answers(&viewer, placed);
+    assert_eq!(rig.input(), format!("{OK}{placed}{DA1}"));
+}
+
+#[test]
+fn replies_keep_their_order_while_an_agent_types() {
+    let rig = Rig::new();
+    rig.core.lock().gates.entry(rig.id).or_default().set_busy(true);
+    let query = QUERY.replace("31", "32");
+    rig.prints(format!("{QUERY}\x1b[c"));
+    rig.prints(format!("{query}\x1b[c"));
+    rig.prints("\x1b[c\x1b[5n");
+    let mut input = rig.input();
+    let held = rig.core.lock().gates.get_mut(&rig.id).unwrap().set_busy(false);
+    input.push_str(std::str::from_utf8(&held).unwrap());
+    assert_eq!(input, format!("{OK}{DA1}{}{DA1}{DA1}\x1b[0n", OK.replace("31", "32")));
+}
+
+#[test]
+fn an_image_without_a_place_can_still_get_one_on_a_later_viewer() {
+    for snapshot in [false, true] {
+        let rig = Rig::new();
+        rig.prints("\x1b_Ga=t,i=6,f=24,s=1,v=1,q=2;AAAA\x1b\\\x1b_Ga=t,i=7,f=24,s=1,v=2,m=1,q=2;AAAA\x1b\\");
+        let mut viewer = rig.attach(true, snapshot);
+        rig.prints("\x1b_Gm=0;AAAA\x1b\\\x1b_Ga=p,i=7,c=4,r=3,q=2\x1b\\");
+        rig.prints("\x1b_Ga=p,i=6,c=1,r=1,q=2\x1b\\");
+        viewer.gives_credit();
+        let at = |vt: &ghostty_vt::Terminal| {
+            vt.images(false).iter().map(|i| (i.id, i.placements.clone())).collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let core = rig.core.lock();
+        assert_eq!(at(&viewer.vt).len(), 2, "snapshot: {snapshot}");
+        assert_eq!(at(&viewer.vt), at(&core.screens[&rig.id]), "snapshot: {snapshot}");
+    }
 }
 
 #[test]

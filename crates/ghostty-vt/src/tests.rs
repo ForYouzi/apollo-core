@@ -546,6 +546,12 @@ fn images_are_kept_where_they_were_placed_until_they_or_their_rows_go() {
     assert_eq!(kept(&short, false), [(7, vec![Some((0, -96))])]);
     short.write(&b"\r\n".repeat(50_000));
     assert_eq!(kept(&short, false), []);
+    // For good: only one that was never placed, or taken off by the program, waits for a place.
+    short.write(format!("\x1b_Ga=T,f=100,i=8,p=1,q=2;{PNG}\x1b\\\x1b_Ga=t,f=100,i=9,q=2;{PNG}\x1b\\").as_bytes());
+    let all = |t: &Terminal| t.kept_images(false).iter().map(|(i, kept)| (i.id, kept.len())).collect::<Vec<_>>();
+    assert_eq!(all(&short), [(8, 1), (9, 0)]);
+    short.write(b"\x1b_Ga=d,d=i,i=8,q=2\x1b\\");
+    assert_eq!(all(&short), [(8, 0), (9, 0)]);
 }
 
 #[test]
@@ -668,6 +674,25 @@ fn an_image_placed_relative_to_another_one_still_is_when_it_comes_back() {
                 assert_eq!(String::from_utf8_lossy(&t.take_responses()), String::from_utf8_lossy(&replies), "{what}");
             }
         }
+    }
+}
+
+#[test]
+fn an_image_without_a_place_on_the_screen_comes_back_too() {
+    let mut t = Terminal::new(20, 9, 1 << 20);
+    // One that was only sent, and one that hangs above the first row there is.
+    for command in ["a=t,i=1", "a=T,i=2,p=1", "a=T,i=3,P=2,Q=1,V=-1,c=2,r=3"] {
+        t.write(format!("\x1b[1;1H\x1b_G{command},f=100,q=2;{PNG}\x1b\\").as_bytes());
+    }
+    let mut back = Terminal::restore(&t.snapshot().unwrap(), 1 << 20).unwrap();
+    assert!(back.restore_images(&t.saved_images()));
+    for step in ["", "\x1b[4;5H\x1b_Ga=p,i=2,p=1\x1b\\", "\x1b_Ga=p,i=1,p=9\x1b\\"] {
+        let [ours, theirs] = [&mut t, &mut back].map(|t| {
+            t.write(step.as_bytes());
+            (kept(t, false), String::from_utf8(t.take_responses()).unwrap())
+        });
+        assert_eq!(ours, theirs, "{step:?}");
+        assert!(step.is_empty() || ours.1.ends_with("OK\x1b\\"), "{ours:?}");
     }
 }
 
