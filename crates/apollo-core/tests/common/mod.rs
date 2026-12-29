@@ -190,6 +190,16 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        // What a rare failure on CI needs to be understood.
+        if std::thread::panicking() {
+            for (name, text) in ["core.log", "holder.log"]
+                .map(|name| (name, std::fs::read(self.root.join("state/apollo-core/test").join(name))))
+            {
+                let text = String::from_utf8_lossy(&text.unwrap_or_default()).into_owned();
+                let from = text.lines().count().saturating_sub(40);
+                eprintln!("--- {name}\n{}", text.lines().skip(from).collect::<Vec<_>>().join("\n"));
+            }
+        }
         // Bring the core up (it adopts the holder's terminals), then stop everything.
         // Never panic here: a panic during cleanup aborts every other test's cleanup.
         let _ = self.try_apc(&["server", "status"]);
