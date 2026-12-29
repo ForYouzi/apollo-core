@@ -76,8 +76,10 @@ That includes its documents, its saved screens, the machines it added, and its c
 
 - It first takes the locks a core needs to start, so none can start meanwhile.
 - It refuses a session that is running, starting or `unknown`, and one whose programs still run although its core is gone.
+- It refuses a session folder that is a link. A link inside the folder is deleted, not what it leads to.
 - It refuses the default session, and a session with kept terminals that wait to come back, unless you add `--force`. That option helps with nothing else.
-- A socket that another session uses too stays.
+- A socket that another session uses too stays. Of the others, only those go on which nobody listens. `left` in the answer names what had to stay, and why.
+- The folder is first renamed to ` removing <session>`, so a removal that breaks off never leaves half a session. `apc server ls` then says so in `why`, and the same command ends it. A new session can have the name meanwhile.
 
 Sessions are useful for tests and separate sets of work.
 They are not security boundaries: another process under the same account can select the same session.

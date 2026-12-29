@@ -482,6 +482,33 @@ impl AsyncListener {
 /// Pipe names vanish with their last handle.
 pub fn remove_endpoint(_: &Path) {}
 
+pub fn remove_dead_endpoint(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+pub fn remove_agent_link(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Takes a stopped session's folder out of the way. A folder with an open file in it doesn't move,
+/// so the locks go first. A core that starts just then has them open itself: then nothing moves,
+/// or it is moved back.
+pub(crate) fn move_session(from: &Path, to: &Path, locks: [Option<File>; 2]) -> io::Result<()> {
+    drop(locks);
+    std::fs::rename(from, to)?;
+    for name in ["start.lock", "core.lock"] {
+        let free = match std::fs::OpenOptions::new().write(true).open(to.join(name)) {
+            Ok(file) => try_lock(&file),
+            Err(e) => e.kind() == io::ErrorKind::NotFound,
+        };
+        if !free {
+            std::fs::rename(to, from)?;
+            return Err(io::Error::other("a core of it is starting"));
+        }
+    }
+    Ok(())
+}
+
 // --- Files -----------------------------------------------------------------
 
 /// Default homes for state and config (XDG_STATE_HOME / XDG_CONFIG_HOME win).

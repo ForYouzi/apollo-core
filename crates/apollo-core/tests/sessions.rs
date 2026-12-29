@@ -195,7 +195,7 @@ fn server_rm_deletes_a_stopped_session_and_nothing_else() {
         wait_until("it is dead", || !pid_alive(pid.as_i64().unwrap()));
     }
     all.json(&session("old"), &["server", "stop"]);
-    std::fs::write(sockets.join("old.sock.ssh-agent"), "").unwrap();
+    std::os::unix::fs::symlink("/nowhere", sockets.join("old.sock.ssh-agent")).unwrap();
     let of = |name: &str| -> Vec<PathBuf> {
         let ours = |p: &PathBuf| {
             let state = all.s.root.join("state/apollo-core").join(name);
@@ -275,6 +275,129 @@ fn server_rm_leaves_a_socket_that_another_session_has_too() {
     assert_eq!(all.json(&session("elsewhere"), &["server", "rm", "first"]), json!({"removed": "first"}));
     let now = all.json(&session("second"), &["server", "status"]);
     assert_eq!((&now["pid"], &now["live"]), (&second["pid"], &json!(1)));
+}
+
+#[test]
+fn server_rm_deletes_nothing_behind_a_link() {
+    let mut all = Sessions::new();
+    for name in ["moved", "s"] {
+        all.start(&session(name));
+        all.json(&session(name), &["server", "stop"]);
+    }
+    let (sessions, outside) = (all.s.root.join("state/apollo-core"), all.s.root.join("outside"));
+    std::fs::rename(sessions.join("moved"), &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, sessions.join("moved")).unwrap();
+    for force in [&["moved"][..], &["moved", "--force"]] {
+        let (kind, message) = refused(&all, force);
+        assert!(kind == "refused" && message.contains("link"), "{kind} {message}");
+    }
+    let before = tree(&outside);
+    std::os::unix::fs::symlink(&outside, sessions.join("s/files")).unwrap();
+    assert_eq!(all.json(&session("elsewhere"), &["server", "rm", "s"]), json!({"removed": "s"}));
+    assert!(!sessions.join("s").exists());
+    assert_eq!(tree(&outside), before);
+}
+
+/// Its core is gone, and a program of it runs on for as long as the test needs.
+fn orphaned(all: &mut Sessions, name: &str) -> (Vec<(&'static str, String)>, Value) {
+    let env = [session(name), vec![("APC_HOLDER_GRACE_MS", "600000".into())]].concat();
+    let core = all.start(&env)["pid"].as_i64().unwrap();
+    let t = all.json(&env, &["run", "--bg", "sleep", "100"])["address"].clone();
+    unsafe { libc::kill(core as i32, libc::SIGKILL) };
+    wait_until("it is dead", || !pid_alive(core));
+    (env, t)
+}
+
+#[test]
+fn server_rm_finds_programs_that_run_behind_a_shared_socket_or_in_a_folder_it_cannot_list() {
+    let mut all = Sessions::new();
+    let config = all.s.root.join("config/apollo-core/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, format!("socket = {:?}\n", all.s.root.join("shared.sock"))).unwrap();
+    all.start(&session("second"));
+    all.json(&session("second"), &["server", "stop"]);
+    let (first, t) = orphaned(&mut all, "first");
+    for force in [&["first"][..], &["first", "--force"]] {
+        let (kind, message) = refused(&all, force);
+        assert!(kind == "refused" && message.contains("programs"), "{kind} {message}");
+    }
+    // The other one has none, and what is beside the socket isn't only its own.
+    assert_eq!(all.json(&session("elsewhere"), &["server", "rm", "second"]), json!({"removed": "second"}));
+    assert_eq!(all.json(&first, &["ls"])["terminals"][0]["address"], t, "the next core has it");
+
+    all.json(&first, &["server", "stop"]); // while the config still says where it is
+    std::fs::remove_file(&config).unwrap();
+    let (hidden, t) = orphaned(&mut all, "hidden");
+    // Its socket is gone, as when the system clears the folder, and the holder isn't.
+    let holder = tree(&all.s.root).into_iter().find(|p| p.to_string_lossy().contains("/hidden.sock.h.")).unwrap();
+    std::fs::rename(&holder, all.s.root.join("away")).unwrap();
+    assert!(refused(&all, &["hidden", "--force"]).1.contains("programs"));
+    std::fs::rename(all.s.root.join("away"), &holder).unwrap();
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let sockets = all.s.root.join("run/apollo-core");
+    let mode = |mode| std::fs::set_permissions(&sockets, std::fs::Permissions::from_mode(mode)).unwrap();
+    // Its records don't tell of the program, and the folder with its socket can't be listed.
+    let registry = all.s.root.join("state/apollo-core/hidden/terminals.json");
+    let saved = std::fs::read(&registry).unwrap();
+    std::fs::write(&registry, "{broken").unwrap();
+    mode(0o300);
+    let (kind, message) = refused(&all, &["hidden", "--force"]);
+    mode(0o700);
+    std::fs::write(&registry, saved).unwrap();
+    assert!(kind == "refused" && message.contains("cannot tell"), "{kind} {message}");
+    assert_eq!(all.json(&hidden, &["ls"])["terminals"][0]["address"], t);
+}
+
+#[test]
+fn server_rm_leaves_what_is_no_socket_and_says_so() {
+    let mut all = Sessions::new();
+    let place = all.s.root.join("own.sock");
+    let env = [session("own"), vec![("APC_SOCKET", place.display().to_string())]].concat();
+    all.start(&env);
+    all.json(&env, &["server", "stop"]);
+    let files = [place, all.s.root.join("own.sock.ssh-agent"), all.s.root.join("own.sock.h.01234567.sock")];
+    for file in &files {
+        std::fs::write(file, "notes").unwrap();
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let done = all.json(&session("elsewhere"), &["server", "rm", "own"]);
+    assert_eq!(done["removed"], "own");
+    for file in &files {
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "notes");
+        let said = |left: &Value| left.as_str().unwrap().starts_with(&format!("{}: ", file.display()));
+        assert_eq!(done["left"].as_array().unwrap().iter().filter(|left| said(left)).count(), 1, "{done}");
+    }
+}
+
+#[test]
+fn a_removal_that_broke_off_leaves_no_half_session_and_the_next_one_ends_it() {
+    if unsafe { libc::geteuid() } == 0 {
+        return; // nothing is in root's way
+    }
+    let mut all = Sessions::new();
+    all.start(&session("s"));
+    all.json(&session("s"), &["server", "stop"]);
+    let sessions = all.s.root.join("state/apollo-core");
+    std::fs::create_dir(sessions.join("s/stuck")).unwrap();
+    std::fs::write(sessions.join("s/stuck/file"), "").unwrap();
+    std::fs::set_permissions(sessions.join("s/stuck"), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let out = common::output(&mut all.cmd(&session("elsewhere"), &["server", "rm", "s"])).unwrap();
+    let error = serde_json::from_slice::<Value>(&out.stderr).unwrap()["error"].clone();
+    assert_eq!(error["kind"], "io", "{error}");
+    assert!(!sessions.join("s").exists(), "not even its name is left");
+    let left = row(&all, "s");
+    assert_eq!((&left["state"], &left["running"]), (&json!("stopped"), &json!(false)));
+    assert!(left["why"].as_str().unwrap().contains("server rm"), "{left}");
+    // A new session of that name has nothing of the old one, and both can go.
+    let new = all.start(&session("s"));
+    assert_eq!((&row(&all, "s")["state"], &new["documents"]), (&json!("running"), &json!("ok")));
+    all.json(&session("s"), &["server", "stop"]);
+    let stuck = std::fs::read_dir(&sessions).unwrap().flatten().map(|e| e.path().join("stuck")).find(|p| p.exists());
+    std::fs::set_permissions(stuck.unwrap(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(all.json(&session("elsewhere"), &["server", "rm", "s"]), json!({"removed": "s"}));
+    assert_eq!(tree(&sessions), Vec::<PathBuf>::new());
 }
 
 #[test]

@@ -119,6 +119,13 @@ pub(super) fn sessions() -> Result<Out, RpcError> {
             r["state"] != "stopped" || r["session"] != chosen.name.as_str() || r["socket"] == json!(chosen.socket)
         });
     }
+    for name in crate::paths::half_removed() {
+        if rows.iter().all(|r| r["session"] != name.as_str()) {
+            let why = format!("its removal broke off: apc server rm {name:?} ends it");
+            let socket = Paths::of(&name, None).map(|p| p.socket).ok();
+            rows.push(json!({"session": name, "running": false, "state": "stopped", "why": why, "socket": socket}));
+        }
+    }
     let human = session_table(&rows);
     Ok(Out { json: json!({"sessions": rows}), human })
 }
@@ -152,7 +159,12 @@ pub(super) fn session_table(sessions: &[Value]) -> String {
 /// Deletes a session that has stopped. Its locks are held from the look that counts to the end, so
 /// no core of it starts meanwhile; whatever can't be told counts as running.
 pub(super) fn remove(name: &str, force: bool) -> Result<Out, RpcError> {
-    let s = crate::paths::saved_session(name)?;
+    let aside = crate::paths::removing(name)?;
+    let half = aside.symlink_metadata().is_ok();
+    let s = match crate::paths::saved_session(name) {
+        Err(_) if half => return clear(&aside).map(|()| removed(name.trim(), Vec::new())),
+        found => found?,
+    };
     let refused =
         |message: String, hint: &str| RpcError::new("refused", format!("{message}: nothing was removed"), hint);
     let unknown = |why: String| refused(format!("cannot tell whether session {} runs: {why}", s.name), "try again");
@@ -164,34 +176,50 @@ pub(super) fn remove(name: &str, force: bool) -> Result<Out, RpcError> {
         }
         answer => answer.map(|r| r.is_some()).map_err(unknown),
     };
+    if s.state.symlink_metadata().map_err(|e| unknown(e.to_string()))?.file_type().is_symlink() {
+        let message = format!("{} is a link, and what it leads to isn't core's to delete", s.state.display());
+        return Err(refused(message, "remove the link and what is behind it yourself"));
+    }
     look()?; // a core that runs has its locks: no need to wait for them
-    let [_start, Some(_core)] = locks(&s, Instant::now() + LOOK).map_err(unknown)? else {
+    let held = locks(&s, Instant::now() + LOOK).map_err(unknown)?;
+    if held[1].is_none() {
         return Err(crate::paths::no_session(name)); // another rm was faster
-    };
+    }
+    let registry = crate::paths::read_state::<crate::terminals::Registry>(&s.state.join("terminals.json"));
     // Another session's, if they share it: then what is beside it is that one's too.
     let shared = look()? || crate::paths::sessions()?.iter().any(|o| o.state != s.state && o.socket == s.socket);
-    let mut endpoints = Vec::new();
-    if !shared {
-        let paths = Paths::of(&s.name, Some(s.socket.clone()))?;
-        endpoints = crate::platform::holder_endpoints(&paths.holder_prefix()).map_err(|e| unknown(e.to_string()))?;
-        // Hearing nothing, a holder drops the connection and goes on.
-        for holder in &endpoints {
-            match crate::platform::connect(holder) {
-                Err(e) if nobody(&e) => {}
-                Err(e) => return Err(unknown(format!("no access to {}: {e}", holder.display()))),
-                Ok(_) => {
-                    let message = format!("the programs of session {} still run, though its core is gone", s.name);
-                    return Err(refused(message, "start it to have them back, or to stop them: apc server start"));
-                }
-            }
+    let paths = Paths::of(&s.name, Some(s.socket.clone()))?;
+    let run_on = || {
+        let message = format!("the programs of session {} still run, though its core is gone", s.name);
+        refused(message, "start it to have them back, or to stop them: apc server start")
+    };
+    // A clean stop leaves no terminal in the hands of a holder. One can run on without its socket.
+    let held_by = |r: &crate::terminals::Registry| -> Vec<Option<u32>> {
+        let live = r.terminals.values().filter(|t| t.is_live());
+        live.filter_map(|t| t.holder.as_ref().map(|holder| r.holder_pids.get(holder).copied())).collect()
+    };
+    let is_apc = |pid| crate::platform::process_exe(pid).is_some_and(|exe| exe.to_string_lossy().contains("apc"));
+    if registry.as_ref().is_ok_and(|r| held_by(r).into_iter().flatten().any(is_apc)) {
+        return Err(run_on());
+    }
+    let holders = crate::platform::holder_endpoints(&paths.holder_prefix()).map_err(|e| unknown(e.to_string()))?;
+    // Hearing nothing, a holder drops the connection and goes on.
+    for holder in &holders {
+        match crate::platform::connect(holder) {
+            Err(e) if nobody(&e) => continue,
+            Err(e) => return Err(unknown(format!("no access to {}: {e}", holder.display()))),
+            Ok(_) => {}
         }
-        endpoints.extend([paths.ssh_agent(), paths.socket]);
+        match &registry {
+            Ok(r) if shared && held_by(r).is_empty() => {} // of the other session
+            Err(e) if shared => return Err(unknown(format!("programs run beside its socket, and {e}"))),
+            _ => return Err(run_on()),
+        }
     }
     if !force {
         if s.name.eq_ignore_ascii_case("default") {
             return Err(refused("this is the default session".into(), "--force removes it anyway"));
         }
-        let registry = crate::paths::read_state::<crate::terminals::Registry>(&s.state.join("terminals.json"));
         let kept = registry.map(|r| r.terminals.values().filter(|t| t.is_live() && t.keep).count());
         match kept {
             Ok(0) => {}
@@ -205,32 +233,45 @@ pub(super) fn remove(name: &str, force: bool) -> Result<Out, RpcError> {
             }
         }
     }
-    endpoints.iter().for_each(|endpoint| crate::platform::remove_endpoint(endpoint));
-    clear(&s.state).map_err(|e| {
-        let message = format!("session {} is only partly removed: {e}", s.name);
-        RpcError::new("io", message, "remove what is in the way, then run it again")
-    })?;
-    Ok(Out { json: json!({"removed": s.name}), human: format!("removed session {}", s.name) })
+    // While its locks are held: after them, a new core of this name may have sockets here.
+    let mut left = Vec::new();
+    if !shared {
+        for endpoint in holders.iter().chain([&paths.socket]) {
+            left.extend(crate::platform::remove_dead_endpoint(endpoint).err().map(|e| (endpoint.clone(), e)));
+        }
+        let link = paths.ssh_agent();
+        left.extend(crate::platform::remove_agent_link(&link).err().map(|e| (link, e)));
+    }
+    if half {
+        clear(&aside)?; // of an older session with this name
+    }
+    crate::platform::move_session(&s.state, &aside, held)
+        .map_err(|e| RpcError::new("io", format!("session {} can't be moved aside and stays: {e}", s.name), ""))?;
+    clear(&aside)?;
+    Ok(removed(&s.name, left))
 }
 
-/// Its locks go last: while core's is there, the session can be found, and removed again.
-fn clear(state: &Path) -> std::io::Result<()> {
-    let locks = ["start.lock", "core.lock"].map(|name| state.join(name));
-    for entry in std::fs::read_dir(state)? {
-        let entry = entry?;
-        if locks.contains(&entry.path()) {
-            continue;
-        }
-        let folder = entry.file_type()?.is_dir();
-        if folder { std::fs::remove_dir_all(entry.path()) } else { std::fs::remove_file(entry.path()) }?;
+fn removed(name: &str, left: Vec<(PathBuf, std::io::Error)>) -> Out {
+    let left: Vec<String> = left.iter().map(|(path, e)| format!("{}: {e}", path.display())).collect();
+    let mut human = format!("removed session {name}");
+    let mut json = json!({"removed": name});
+    if !left.is_empty() {
+        human += &format!("; left there:\n{}", left.join("\n"));
+        json["left"] = json!(left);
     }
-    for lock in &locks {
-        match std::fs::remove_file(lock) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
+    Out { json, human }
+}
+
+/// Deletes the folder of a session that is out of the way. Links in it are deleted, not followed.
+fn clear(aside: &Path) -> Result<(), RpcError> {
+    match std::fs::remove_dir_all(aside) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(RpcError::new(
+            "io",
+            format!("the session is gone, but not all of its files in {:?}: {e}", aside.display().to_string()),
+            "remove what is in the way, then run it again",
+        )),
+        _ => Ok(()),
     }
-    std::fs::remove_dir(state)
 }
 
 /// The core, started if none runs. One that runs already can't be opened to normal programs.

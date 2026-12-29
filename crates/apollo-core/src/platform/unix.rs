@@ -55,8 +55,8 @@ mod ipc;
 mod tcp;
 
 pub use ipc::{
-    AsyncListener, AsyncRead, AsyncWrite, BoundListener, Listener, Stream, connect, listen, remove_endpoint,
-    reply_closed,
+    AsyncListener, AsyncRead, AsyncWrite, BoundListener, Listener, Stream, connect, listen, remove_agent_link,
+    remove_dead_endpoint, remove_endpoint, reply_closed,
 };
 
 /// Replacing a binary needs write and search permission on its folder, not
@@ -72,15 +72,20 @@ pub fn can_replace(path: &Path) -> bool {
 /// This session's holders (`<prefix><id>.sock`), sorted.
 pub(crate) fn holder_endpoints(prefix: &str) -> io::Result<Vec<PathBuf>> {
     let dir = Path::new(prefix).parent().expect("socket has a dir");
-    let mut sockets: Vec<PathBuf> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|path| crate::paths::is_holder_socket(path, prefix))
-        .collect();
+    let at = |e: io::Error| io::Error::new(e.kind(), format!("{} can't be searched: {e}", dir.display()));
+    let entries = match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.map_err(at)?,
+    };
+    let mut sockets = entries.map(|e| Ok(e?.path())).collect::<io::Result<Vec<PathBuf>>>().map_err(at)?;
+    sockets.retain(|path| crate::paths::is_holder_socket(path, prefix));
     sockets.sort();
     Ok(sockets)
+}
+
+/// Takes a stopped session's folder out of the way. Its locks are held until it is.
+pub(crate) fn move_session(from: &Path, to: &Path, _locks: [Option<File>; 2]) -> io::Result<()> {
+    std::fs::rename(from, to)
 }
 
 /// Any socket path that fits can keep its holders beside it.

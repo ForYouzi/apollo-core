@@ -47,6 +47,9 @@ pub(crate) struct Session {
 impl Session {
     /// The session with this state folder, if a core ever ran for it.
     fn saved(name: &str) -> Option<Session> {
+        if session(Some(name.into())).ok()? != name {
+            return None; // no session has this name: what a removal left, for one
+        }
         let state = sessions_dir().join(name);
         let lock = state.join("core.lock");
         if !lock.is_file() {
@@ -92,6 +95,19 @@ pub(crate) fn lock(file: &File, path: &Path) -> bool {
 pub(crate) fn saved_session(name: &str) -> Result<Session, RpcError> {
     let found = if name.trim().is_empty() { None } else { Session::saved(&session(Some(name.into()))?) };
     found.ok_or_else(|| no_session(name))
+}
+
+/// What a session's folder is called while it is deleted. No session's name begins with a space.
+const REMOVING: &str = " removing ";
+
+pub(crate) fn removing(name: &str) -> Result<PathBuf, RpcError> {
+    Ok(sessions_dir().join(format!("{REMOVING}{}", session(Some(name.into()))?)))
+}
+
+/// The sessions whose removal broke off.
+pub(crate) fn half_removed() -> Vec<String> {
+    let entries = std::fs::read_dir(sessions_dir()).into_iter().flatten().flatten();
+    entries.filter_map(|entry| entry.file_name().to_str()?.strip_prefix(REMOVING).map(String::from)).collect()
 }
 
 pub(crate) fn no_session(name: &str) -> RpcError {
