@@ -89,11 +89,7 @@ impl Core {
         st.unparking = st.reg.terminals.values().filter(|t| t.parking).map(|t| t.id()).collect();
         // Whatever lost holders left running, even if a crash cut an earlier
         // cleanup short: sweeping again is harmless.
-        let leftovers = st
-            .reg
-            .terminals
-            .values()
-            .filter(|t| matches!(t.reason.as_deref(), Some("holder_lost" | "stopped_by_restart")));
+        let leftovers = st.reg.terminals.values().filter(|t| t.leaves_programs());
         self.sweep_in_background(leftovers.filter_map(|t| t.scope.clone()).collect());
         crate::exec::sweep_leftovers(&self.paths.state);
         crate::put::sweep(&self.paths.state);
@@ -524,7 +520,7 @@ impl Core {
         Ok(false)
     }
 
-    pub(super) fn spawn_result(
+    pub(crate) fn spawn_result(
         &self,
         st: &mut State,
         instance: &str,

@@ -217,6 +217,7 @@ impl Core {
         t.scope = Some(scope);
         t.holder = Some(instance);
         t.waiting = false;
+        t.abandoned = false;
         t.argv = command;
         t.cwd = cwd.clone();
         t.template = None;

@@ -256,17 +256,17 @@ pub(super) async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadRe
         let lines = if t.is_live() { p.lines } else { p.lines.min(FINISHED_LINES) };
         let rows = t.rows as usize;
         let exact = t.screen == "exact";
-        let read = core.with_screen(&st, id, |screen| {
+        let read = core.with_screen(&st, id, |screen, last| {
             let joined = screen.plain_text();
             let printed = joined.trim_end_matches('\n').lines().count();
             let text = if p.rows { screen.plain_rows() } else { joined };
             let all: Vec<&str> = text.trim_end_matches('\n').lines().collect();
             let start = all.len().saturating_sub(rows + lines);
             let text = if ansi { screen.styled_text(start..all.len(), !p.rows) } else { all[start..].join("\n") };
-            (text, all.len(), printed)
+            (text, all.len(), printed, last)
         });
-        let mut complete = exact && read.is_some();
-        let (text, all, lines_kept) = read.unwrap_or_default();
+        let (text, all, lines_kept, last) = read.unwrap_or_default();
+        let mut complete = exact && last;
         // Asked for more than this gives, and there was more: it is over the limit, or gone.
         let kept = all.saturating_sub(rows).min(lines);
         if p.lines > kept && (all > kept + rows || t.printed > lines_kept.max(rows) as u64) {

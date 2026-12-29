@@ -312,7 +312,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 - 使用带 `keep: true, recovery: "manual"` 的 `terminal.run`，或对正在运行的终端使用 `terminal.keep {terminal, recovery: "manual"}`。默认值为 `"auto"`：core 自行重新启动终端，如[上文](#事件)所述。没有 `recovery` 的记录来自较旧的 core：即 `auto`。
 - 凡是 `auto` 会重新启动的丢失，`manual` 终端都会等待。其记录带有 `waiting: true`，没有 `pid`，但名称、标签、屏幕和继续命令都还在。没有任何进程属于它。core 重启后它继续等待。只有 `terminal.recover` 会启动它。
-- 等待期间，`terminal.read` 显示它最后的屏幕。send、keys、attach 等调用返回 `unavailable`："waits for terminal.recover"。等待操作会立即结束。终止和 `terminal.rm` 会结束这种等待。
+- 等待期间，`terminal.read` 显示它最后的屏幕。如果该屏幕是在程序运行期间保存的（例如断电之后），`complete` 为 false：最后的输出可能缺失。send、keys、attach 等调用返回 `unavailable`："waits for terminal.recover"。等待操作会立即结束。终止和 `terminal.rm` 会结束这种等待。
 - 对正在等待的终端设置 `recovery: "auto"`，core 会立即启动它，但 `terminal.park` 之后除外。
 
 `terminal.recover {terminal, argv?, line?, cwd?, env?, screen?}` 启动一个正在等待的终端，并在程序运行后返回其记录。
@@ -325,7 +325,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 | `screen`：true 将旧屏幕放在上方，false 不显示 | 配置中的 `restore_screen` |
 
 - `cwd` 不存在时，以 `spawn_failed` 和 `data.cause: "no_folder"` 失败。在此之后，以及在其他任何 `spawn_failed` 之后，终端保持不变并继续等待。
-- 一次只能有一个：如果终端已有程序、正在启动，或由 core 启动，调用会得到 `refused`。两次调用绝不会启动两个程序。如果中途崩溃，终端要么拥有该程序，要么重新等待。
+- 一次只能有一个：如果终端已有程序、正在启动，或由 core 启动，调用会得到 `refused`。如果在调用期间另一个调用启动了它，即使那个程序已经再次结束，也同样如此。两次调用绝不会启动两个程序。如果中途崩溃，终端要么拥有该程序，要么重新等待。
 - holder 未及时应答时，错误带有 `data.started: "unknown"`。在 holder 说明结果之前，终端不处于等待状态。
 - 使用 `argv` 或 `line` 时，由 `terminal.resume` 设置的命令会留待下次使用。程序自己报告的命令则不会保留。
 

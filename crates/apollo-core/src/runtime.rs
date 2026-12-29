@@ -505,6 +505,8 @@ impl Core {
             return; // no program ended
         }
         let parking = std::mem::take(&mut st.reg.terminals.get_mut(&id).expect("live").parking);
+        let t = &st.reg.terminals[&id];
+        let abandoned = parking && (t.leaves_programs() || crate::terminals::leaves_programs(reason));
         let reason = if st.killing.remove(&id) {
             "killed"
         } else if parking {
@@ -523,6 +525,7 @@ impl Core {
             self.status_changed(st, id, change);
         }
         st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
+        st.reg.terminals.get_mut(&id).expect("just finished").abandoned = abandoned;
         if st.unparking.remove(&id)
             && let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.recovery == Recovery::Auto)
         {
@@ -594,14 +597,15 @@ impl Core {
         }
     }
 
-    /// Looks at the screen of a live or finished terminal.
-    pub fn with_screen<T>(&self, st: &State, id: u32, look: impl FnOnce(&Screen) -> T) -> Option<T> {
+    /// Looks at the screen of a live or finished terminal, which is its last one (true) unless what
+    /// is left was saved while its program ran, or may be made of that.
+    pub fn with_screen<T>(&self, st: &State, id: u32, look: impl FnOnce(&Screen, bool) -> T) -> Option<T> {
         match st.screens.get(&id) {
-            Some(screen) => Some(look(screen)),
+            Some(screen) => Some(look(screen, !st.reg.terminals.get(&id)?.is_lost())),
             None => {
                 let t = st.reg.terminals.get(&id)?;
-                let last = self.last_saved(id, screens::mark(t), self.history_bytes(st, id), t.screen_kept);
-                last.map(|(screen, _)| look(&screen))
+                let last = self.last_saved(id, screens::mark(t), self.history_bytes(st, id));
+                last.map(|(screen, live)| look(&screen, !live))
             }
         }
     }
