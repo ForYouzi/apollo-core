@@ -38,6 +38,11 @@ fn a_program_that_cannot_start_says_why_in_a_terminal_and_with_exec() {
             assert_eq!(got, (Some("spawn_failed"), Some(cause)), "{args:?}: {err}");
         }
     }
+    // Without its extension, as a terminal takes it.
+    let out = cmd(&s.name, &s.root).args(["--json", "run", "--bg", hidden.trim_end_matches(".exe"), "/c"]).output();
+    let out = out.unwrap();
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    assert_eq!(err["error"]["cause"], "denied", "{err}");
     // So the session can remove it.
     let _ = Command::new("icacls").args([&locked, "/remove:d", "*S-1-1-0"]).output();
 }
