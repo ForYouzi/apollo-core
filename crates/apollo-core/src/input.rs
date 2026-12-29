@@ -497,7 +497,7 @@ impl Drop for BusyGuard<'_> {
 /// Alone in typing into a terminal, until it is dropped: agents wait, and what viewers type is held.
 pub(crate) struct Alone<'a> {
     /// The program of the terminal as it began.
-    pid: Option<u32>,
+    pub(crate) pid: Option<u32>,
     _busy: BusyGuard<'a>, // goes first: the next agent comes after what was held
     _queue: tokio::sync::OwnedMutexGuard<()>,
     _sends: Option<tokio::sync::OwnedMutexGuard<()>>,

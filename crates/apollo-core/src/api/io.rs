@@ -42,9 +42,9 @@ pub struct WriteStep {
 pub struct WriteResult {
     /// Bytes handed on.
     pub written: usize,
-    /// Turns that had ended before the first step: `terminal.wait` with this as `after_turn` waits for the next one.
+    /// Turns that had ended before the first byte: `terminal.wait` with this as `after_turn` waits for the next one.
     /// An older core on another machine leaves it out.
-    pub turn: u64,
+    pub turn: Option<u64>,
 }
 
 enum Piece {
@@ -84,14 +84,24 @@ fn pieces(data: Option<&str>, steps: Option<&[WriteStep]>) -> Result<Vec<Piece>,
     steps.iter().map(piece).collect()
 }
 
-/// Whether the next step may go in. `front`: the process in front just now.
-fn may_write(st: &State, id: u32, p: &WriteParams, front: i32) -> Result<(), (&'static str, String)> {
+/// Whether the next step may go in. `began`: the program there as the write began. `front`: the
+/// process in front just now.
+fn may_write(
+    st: &State,
+    id: u32,
+    p: &WriteParams,
+    began: Option<u32>,
+    front: i32,
+) -> Result<(), (&'static str, String)> {
     let address = crate::terminals::address(id);
     let Some(t) = st.reg.terminals.get(&id).filter(|t| t.is_live() && !t.program_lost()) else {
         return Err(("finished", format!("{address} has finished")));
     };
     if st.link(id).is_none() {
         return Err(("unavailable", format!("{address} has lost its holder")));
+    }
+    if began.is_some() && t.pid != began {
+        return Err(("refused", format!("{address} runs another program since")));
     }
     if let Some(pid) = p.if_front {
         if front <= 0 {
@@ -110,21 +120,28 @@ fn may_write(st: &State, id: u32, p: &WriteParams, front: i32) -> Result<(), (&'
 pub(super) async fn terminal_write(core: Ctx<'_>, p: WriteParams) -> Result<WriteResult, RpcError> {
     let pieces = pieces(p.data.as_deref(), p.steps.as_deref())?;
     let id = resolve(core, &p.terminal)?;
-    let (turn, _, _alone) = core
-        .alone(id, Duration::ZERO, false, crate::input::To::Anyone, |_, t| Ok((t.turn, Vec::new())))
+    let ((), _, alone) = core
+        .alone(id, Duration::ZERO, false, crate::input::To::Anyone, |_, _| Ok(((), Vec::new())))
         .await
         .map_err(|e| e.with("steps", 0))?;
+    // Steps that began are finished whoever leaves, but a network member that left begins none.
+    if core.peer.is_some_and(|peer| !peer.trusted()) {
+        return Err(RpcError::new("unavailable", "the connection has ended", "nothing was typed").with("steps", 0));
+    }
+    let mut turn = None;
     let (all, mut written) = (pieces.len(), 0);
     for (done, piece) in pieces.into_iter().enumerate() {
         let front = if p.if_front.is_some() { core.foreground(id).await } else { 0 };
         let pause = {
             let mut st = core.lock();
-            may_write(&st, id, &p, front).map_err(|(kind, why)| {
+            may_write(&st, id, &p, alone.pid, front).map_err(|(kind, why)| {
                 let hint = if done == 0 { "nothing was typed" } else { "look at its screen before you type more" };
                 RpcError::new(kind, format!("{why}: {done} of {all} steps went in"), hint).with("steps", done)
             })?;
+            let ended = st.reg.terminals.get(&id).map(|t| t.turn);
             match piece {
                 Piece::Bytes(bytes) => {
+                    turn = turn.or(ended);
                     // An Enter in it submits a person's draft, as with keys.
                     if crate::input::ends_draft(&bytes) {
                         st.gates.entry(id).or_default().submitted();
@@ -138,6 +155,7 @@ pub(super) async fn terminal_write(core: Ctx<'_>, p: WriteParams) -> Result<Writ
         };
         tokio::time::sleep(pause).await;
     }
+    let turn = turn.or_else(|| Some(core.lock().reg.terminals.get(&id)?.turn));
     Ok(WriteResult { written, turn })
 }
 

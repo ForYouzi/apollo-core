@@ -334,18 +334,20 @@ Give `steps` in place of `data` for input that must go in as one piece, like a p
 
 - A step has `data` or `pause_ms`. There are 1 to 16 steps, with at most 1 MiB and 2 seconds of pauses together.
   Core checks all of them before it types the first one.
-- Nothing else goes in between. Agents wait, and what people type in a viewer is held and goes in after the last step.
+- No other typing goes in between. Agents wait, and what people type in a viewer is held and goes in after the last step.
   Once begun, the steps go on when the caller leaves.
+- As during a `terminal.send`, a change of focus and core's own answers to the program can still come between steps.
 - `if_front: <pid>`: only while this process is the one in front, the `pid` in the terminal's `foreground`.
   `if_not_blocked: true`: not while the status is `blocked`. Both also work with `data`.
 - Core looks at the conditions right before each step, also before a pause. When one fails, or core can't tell
-  what is in front, the call fails with `refused` and the rest stays out.
+  what is in front, the call fails with `refused` and the rest stays out. So it does, also without conditions,
+  when a kept terminal gets a new program meanwhile.
 - `data.steps` in the error is the number of steps that went in, pauses too. `finished` and `unavailable`
   have it as well when the program or its holder went away. An `unavailable` without it, from a machine
   whose line broke, means that nobody knows.
-- `turn` is the terminal's turn before the first step. `terminal.wait {terminal, after_turn: <turn>}`
-  ends when a later turn has ended, also if that was before the wait. A program that is
-  blocked, has an error or exits ends it too.
+- `turn` is the terminal's turn right before the first byte. `terminal.wait {terminal, after_turn: <turn>}`
+  ends when a later turn has ended, also if that was before the wait, or when the program exits. No other
+  change of the status ends it: a program that is `blocked` before it starts to work keeps it waiting.
 - A core that knows all this has the feature `write_steps` in `hello`. For a terminal on a machine with an
   older one, steps, conditions and `after_turn` fail with `needs_update`, and nothing is typed.
 

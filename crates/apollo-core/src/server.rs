@@ -589,7 +589,10 @@ async fn read_frames(
                 // Once an authorized stop/restart starts, finish it locally even if the network peer leaves.
                 // A piece of a put too: cut off, it would leave its file.
                 let piece = matches!(request["method"].as_str(), Some("terminal.put_begin" | "terminal.put_chunk"));
-                let peer_closed = (!lifecycle && !piece).then_some(network).flatten().map(crate::network::Peer::closed);
+                // Nor may a write end between its steps.
+                let write = request["method"] == "terminal.write";
+                let peer_closed =
+                    (!lifecycle && !piece && !write).then_some(network).flatten().map(crate::network::Peer::closed);
                 inflight.spawn(request, |_| async move {
                     if let Some(peer_closed) = peer_closed {
                         tokio::select! { biased; () = peer_closed => {}, () = call => {} }

@@ -2847,10 +2847,13 @@
       "WriteResult": {
         "properties": {
           "turn": {
-            "description": "Turns that had ended before the first step: `terminal.wait` with this as `after_turn` waits for the next one.\nAn older core on another machine leaves it out.",
+            "description": "Turns that had ended before the first byte: `terminal.wait` with this as `after_turn` waits for the next one.\nAn older core on another machine leaves it out.",
             "format": "uint64",
             "minimum": 0,
-            "type": "integer"
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "written": {
             "description": "Bytes handed on.",
@@ -2860,8 +2863,7 @@
           }
         },
         "required": [
-          "written",
-          "turn"
+          "written"
         ],
         "type": "object"
       },
