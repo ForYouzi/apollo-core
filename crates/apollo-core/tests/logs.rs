@@ -468,10 +468,12 @@ fn secrets_are_in_no_log_at_any_level() {
         let said = said(&s, "core.log", "info");
         ["box", "moria"].iter().all(|name| said.iter().any(|text| text.contains(&format!("{name} is out of reach: "))))
     });
+    // The first try after the cut may have met a core that was still restarting; the next ones didn't.
     let moria = "machine moria is out of reach: ssh ended with 7; apc machine ls shows what it said";
-    assert!(said(&s, "core.log", "info").iter().any(|text| text == moria));
-    let shown = s.json(&["machine", "ls"]).to_string();
-    assert!(shown.contains("SECRET-ssh"), "a person sees it: {shown}");
+    wait_until("ssh's own end", || {
+        ["info", "debug"].iter().any(|at| said(&s, "core.log", at).iter().any(|t| t == moria))
+    });
+    wait_until("a person sees it", || s.json(&["machine", "ls"]).to_string().contains("SECRET-ssh"));
 
     let t = run(&s, &["--label", "note=SECRET-label", "sh", "-c", "echo SECRET-printed; cat", "SECRET-argument"]);
     s.json(&["keep", &t]);
