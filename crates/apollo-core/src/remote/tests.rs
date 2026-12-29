@@ -566,6 +566,27 @@ fn remote_misses_and_renames_keep_subscribers_on_the_current_machine() {
     let status: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
     assert_eq!(status["params"]["terminal"], "renamed/t1");
     assert_eq!(core.lock().mirrors[&machine.id]["renamed/t1"]["status"]["state"], "blocked");
+    // Also while the machine tells everything again: what didn't change has no event of its own.
+    let now = [("t1", "blocked"), ("t2", "idle")];
+    let now = now.map(|(t, status)| json!({"address": t, "state": "live", "status": {"state": status}}));
+    mirror_replace(&core, &machine, now[..1].to_vec());
+    let all = Arc::new(Conn::default());
+    all.with(|out| {
+        out.open(1);
+        assert!(out.data_lines(1, &vec![b'\n'; wire::MAX_PENDING]));
+    });
+    core.subscribe(&mut core.lock(), Filter::default(), Sink::Framed { conn: all.clone(), channel: 1 });
+    mirror_replace(&core, &machine, now.to_vec());
+    let mut bytes = Vec::new();
+    all.with(|out| {
+        while let Some(frame) = out.next_frame() {
+            bytes.extend_from_slice(&frame[wire::HEADER..]);
+        }
+    });
+    let text = String::from_utf8(bytes).unwrap();
+    let missed: Value = serde_json::from_str(text.lines().find(|line| line.contains("missed")).unwrap()).unwrap();
+    assert_eq!(missed["params"]["terminals"].as_array().unwrap().len(), 2, "{missed}");
+    while rx.try_recv().is_ok() {}
     core.lock().machines.clear();
     mirror_event(&core, &machine, json!({"type": "doc", "data": {"name": "app", "version": 1}}));
     assert!(rx.try_recv().is_err(), "removed machines must not emit doc events");

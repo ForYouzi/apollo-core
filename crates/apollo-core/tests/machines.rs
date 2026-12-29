@@ -679,3 +679,44 @@ fn a_subscriber_that_asks_hears_every_change_of_a_machine() {
         m["params"]["type"] == "created"
     });
 }
+
+#[test]
+fn a_pause_in_the_middle_of_a_chain_ends_the_wait() {
+    let sea = Session::new();
+    let mut mid = Session::new();
+    mid.env.push(fake_ssh(&mid, &[("sea", &sea)]));
+    mid.json(&["machine", "add", "sea"]);
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("mid", &mid)]));
+    s.json(&["machine", "add", "mid"]);
+    // The same number on both: one goes on, the other is done.
+    assert_eq!((run(&sea, &["cat"]), run(&mid, &["true"])), ("t1".into(), "t1".into()));
+    let mut c = framed::Framed::open(&s);
+    let wait = json!({"id": "waits", "method": "terminal.wait", "params": {"terminal": "mid/sea/t1", "timeout": 100}});
+    c.send(0, apollo_core::wire::DATA, wait.to_string().as_bytes());
+    std::thread::sleep(std::time::Duration::from_millis(300)); // it gets there
+    mid.json(&["machine", "disconnect", "sea"]);
+    let (_, _, answer) = c.read(std::time::Duration::from_secs(10)).expect("an answer");
+    let answer: serde_json::Value = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(answer["error"]["data"]["kind"], "unavailable", "not another terminal's end: {answer}");
+}
+
+#[test]
+fn events_shows_what_came_with_the_snapshot() {
+    use std::io::{BufRead, Write};
+    let s = Session::new();
+    std::fs::create_dir_all(s.socket().parent().unwrap()).unwrap();
+    let core = std::os::unix::net::UnixListener::bind(s.socket()).unwrap();
+    let answers = std::thread::spawn(move || {
+        let (mut stream, _) = core.accept().unwrap();
+        std::io::BufReader::new(stream.try_clone().unwrap()).read_line(&mut String::new()).unwrap();
+        let snapshot = json!({"jsonrpc": "2.0", "id": 1, "result": {"seq": 1, "terminals": [], "machines": []}});
+        let event = json!({"jsonrpc": "2.0", "method": "event", "params": {"seq": 2, "type": "machine"}});
+        stream.write_all(format!("{snapshot}\n{event}\n").as_bytes()).unwrap();
+    });
+    let out = s.apc(&["--json", "events", "--machines"]);
+    answers.join().unwrap();
+    std::fs::remove_file(s.socket()).unwrap();
+    let out = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.lines().count(), 2, "{out}");
+}
