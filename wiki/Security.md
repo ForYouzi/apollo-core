@@ -47,6 +47,7 @@ apc server start --allow-unelevated-clients
 - It is off by default, and no file or variable turns it on.
 - Another account, anything below a normal program (a browser's sandbox), and other sessions stay out. Holder pipes stay closed too.
 - It lasts through `apc server restart` and `apc update`, whoever asks for them. The core then starts the next one itself, elevated, from its own program file.
+- Going back to v0.0.1 while it is on leaves no core running: that version doesn't know the option. Stop the core first.
 - It ends when the core stops or crashes, and with `apc server restart --fresh`.
 - `server.status` has `unelevated_clients: true` while it is on.
 - It is refused with `usage` on Unix and in a terminal that isn't elevated, and with `refused` when a core already runs without it.

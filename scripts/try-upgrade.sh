@@ -5,7 +5,9 @@
 #   scripts/try-upgrade.sh <dist> <version>
 set -euo pipefail
 dist=$(cd "$1" && pwd) version=$2
-export APC_SESSION=up
+# By hand it runs beside somebody's core: nothing of theirs may lead there.
+for var in $(compgen -e); do case $var in APC_* | XDG_*) unset "$var" ;; esac; done
+export APC_SESSION=up-$$
 github=https://github.com/ForYouzi/apollo-core/releases/download
 program=(sleep 600)
 if [ "${OS:-}" = Windows_NT ]; then

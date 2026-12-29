@@ -29,10 +29,10 @@ pub(crate) fn own(exe: PathBuf) -> PathBuf {
     if is(&exe, SHORT) && platform::same_program(&exe, &name) { name } else { exe }
 }
 
-/// `exe`, or `apc` beside it once a version from before the name took its place.
+/// `exe`, or our `apc` beside it once a version from before the name took its place.
 pub(crate) fn present(exe: PathBuf) -> PathBuf {
     let short = exe.with_file_name(file_name(SHORT));
-    if is(&exe, NAME) && !exe.exists() && short.exists() { short } else { exe }
+    if is(&exe, NAME) && !exe.exists() && version_of(&short).is_some() { short } else { exe }
 }
 
 /// What a program says it is (`apollo-core 0.2.0`), if it is a working one of ours.

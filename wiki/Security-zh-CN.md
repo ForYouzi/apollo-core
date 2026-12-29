@@ -47,6 +47,7 @@ apc server start --allow-unelevated-clients
 - 默认关闭，任何文件或环境变量都不能开启它。
 - 其他账户、级别低于普通程序的进程（如浏览器沙箱）以及其他会话仍被拒绝。holder 的管道同样保持关闭。
 - 无论由谁发起，`apc server restart` 和 `apc update` 之后它仍然有效。此时由 core 自己用它的程序文件启动下一个提权的 core。
+- 该选项开启时退回 v0.0.1，之后将没有 core 在运行：该版本不认识这个选项。请先停止 core。
 - core 停止或崩溃，或执行 `apc server restart --fresh` 后，它即失效。
 - 开启期间，`server.status` 中有 `unelevated_clients: true`。
 - 在 Unix 上或未提权的终端中，会以 `usage` 拒绝；如果已有 core 在运行且未开启它，会以 `refused` 拒绝。
