@@ -150,8 +150,9 @@ fn only_mine(folder: &Path, uid: u32) -> bool {
                 trusted(to) && (mode & others == 0 || mode & 0o1000 != 0)
             })
     };
+    let (Ok(folder), Ok(real)) = (std::path::absolute(folder), folder.canonicalize()) else { return false };
     folder.symlink_metadata().is_ok_and(|f| f.is_dir() && f.uid() == uid && f.mode() & 0o077 == 0)
-        && folder.ancestors().skip(1).filter(|path| !path.as_os_str().is_empty()).all(kept)
+        && folder.ancestors().skip(1).chain(real.ancestors().skip(1)).all(kept)
 }
 
 fn is_socket(path: &Path) -> bool {
@@ -227,6 +228,14 @@ mod tests {
         mode(&shared, 0o1777);
         symlink(&own, shared.join("link")).unwrap();
         assert!(!only_mine(&shared.join("link"), uid), "a link can come to lead elsewhere");
+        // A safe link that leads through a folder where others can swap things.
+        mode(&shared, 0o777);
+        std::fs::create_dir(own.join("in")).unwrap();
+        mode(&own.join("in"), 0o700);
+        symlink(&own, root.join("around")).unwrap();
+        assert!(!only_mine(&root.join("around/in"), uid));
+        mode(&shared, 0o1777);
+        assert!(only_mine(&root.join("around/in"), uid));
         mode(&own, 0o750);
         assert!(!only_mine(&own, uid));
         std::fs::remove_dir_all(root).unwrap();

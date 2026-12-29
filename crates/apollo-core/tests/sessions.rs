@@ -116,8 +116,11 @@ fn server_ls_shows_running_stopped_and_killed_sessions_and_starts_nothing() {
 #[test]
 fn a_session_cannot_be_named_like_a_socket_of_another() {
     let all = Sessions::new();
-    let refused = all.cmd(&session("pair.sock.h.01234567"), &["server", "start"]).output().unwrap();
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("another session"), "{refused:?}");
+    let socket = all.s.root.join("custom.h.01234567.sock").display().to_string();
+    for env in [session("pair.sock.h.01234567"), vec![("APC_SOCKET", socket)]] {
+        let refused = all.cmd(&env, &["server", "start"]).output().unwrap();
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("another session"), "{refused:?}");
+    }
 }
 
 #[test]

@@ -315,8 +315,9 @@ fn the_installer_leaves_another_program_called_apc_alone() {
     let release = release(&s.root.join("release"), "new");
     let zip = s.root.join("apc.zip");
     let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\tar.exe");
-    let packed = Command::new(&tar).args(["-a", "-cf"]).arg(&zip).arg("-C").arg(release.parent().unwrap());
-    assert!(packed.args(["apc.exe", "conpty"]).status().unwrap().success());
+    let mut pack = Command::new(&tar);
+    pack.args(["-a", "-cf"]).arg(&zip).arg("-C").arg(release.parent().unwrap()).args(["apc.exe", "conpty"]);
+    assert!(pack.status().unwrap().success());
     // It answers `--version` with something else, and exits with 0.
     let dir = s.root.join("theirs");
     std::fs::create_dir(&dir).unwrap();

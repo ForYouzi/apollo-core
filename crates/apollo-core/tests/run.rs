@@ -362,12 +362,15 @@ fn an_unset_terminal_type_does_not_come_back_from_the_starter_or_the_defaults() 
             let t = start(unset);
             wait_until(expected, || text(&s, &t).contains(&format!("vars={expected}")));
         }
-        // A wrong value is refused, whatever the starter lacks.
-        let wrong = serde_json::json!({"argv": ["true"], "caller": app, "unset_env": "TMUX"});
-        assert_eq!(s.connect().call(1, "terminal.run", wrong)["error"]["data"]["kind"], "invalid_params");
         // Nor for the helpers of a terminal that was started without one.
         let without = ["--unset", "COLORTERM", "--unset", "TERM_PROGRAM"];
         let bare = as_parent(&s, &app, &[&["run", "--bg"], &without[..], &["sleep", "100"]].concat());
+        // Those come on top of a value that is right, never in place of a wrong one.
+        for wrong in [serde_json::json!("TMUX"), serde_json::Value::Null] {
+            let params = serde_json::json!({"argv": ["true"], "caller": bare["address"], "unset_env": wrong});
+            let reply = s.connect().call(1, "terminal.run", params);
+            assert_eq!(reply["error"]["data"]["kind"], "invalid_params", "{reply}");
+        }
         let args = [&["run", "--bg"], on, &["sh", "-c", &vars]].concat();
         let helper = as_parent(&s, bare["address"].as_str().unwrap(), &args)["address"].as_str().unwrap().to_owned();
         let expected = "xterm-app:unset:unset:unset.";

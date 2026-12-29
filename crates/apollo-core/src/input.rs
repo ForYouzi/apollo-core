@@ -42,6 +42,8 @@ pub struct Gate {
     busy: bool,
     held: Vec<u8>,
     held_human: bool,
+    /// Which of the held bytes answer the program.
+    held_replies: Vec<std::ops::Range<usize>>,
     held_image_answer: bool,
     draft: usize,
     pasting: bool,
@@ -292,6 +294,7 @@ impl Gate {
             Vec::new()
         } else {
             self.held_human = false;
+            self.held_replies.clear();
             self.held_image_answer = false;
             std::mem::take(&mut self.held)
         }
@@ -307,10 +310,11 @@ impl Gate {
         self.held_image_answer
     }
 
-    /// The program that asked is gone: what is held for it must not reach the next one.
-    pub(crate) fn forget_answers(&mut self) {
-        if std::mem::take(&mut self.held_image_answer) && !self.held_human {
-            self.held.clear();
+    /// The program is gone: replies held for it must not reach the next one. Typing may.
+    pub(crate) fn forget_replies(&mut self) {
+        self.held_image_answer = false;
+        for replies in std::mem::take(&mut self.held_replies).into_iter().rev() {
+            self.held.drain(replies);
         }
     }
 
@@ -326,6 +330,9 @@ impl Gate {
         }
         if self.busy {
             self.held_human |= human && !bytes.is_empty();
+            if !human {
+                self.held_replies.push(self.held.len()..self.held.len() + bytes.len());
+            }
             self.held.extend_from_slice(bytes);
             Vec::new()
         } else {

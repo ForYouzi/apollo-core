@@ -306,9 +306,9 @@ pub(crate) fn inherit_identity(core: &Core, params: &mut serde_json::Value) {
     if params.is_object() && params["env"].is_null() {
         params["env"] = json!({});
     }
-    let mut unset: Vec<String> = match &params["unset_env"] {
-        serde_json::Value::Null => Vec::new(),
-        given => match serde_json::from_value(given.clone()) {
+    let mut unset: Vec<String> = match params.get("unset_env") {
+        None => Vec::new(),
+        Some(given) => match serde_json::from_value(given.clone()) {
             Ok(names) => names,
             Err(_) => return, // refused where the run is read
         },

@@ -537,10 +537,9 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
             "nothing was changed there",
         ));
     }
-    let installed =
-        "sh -c 'p=$HOME/.local/bin/apc; [ -e $p ] || [ -L $p ] || exit 0; echo \"has $($p --version 2> /dev/null)\"'";
-    let installed = run_there(paths, to, installed, b"")?;
-    refuse_over(target, installed.strip_prefix("has").map(str::trim))?;
+    // One line, whatever another program answers; no answer is no leave to go on.
+    let ask = r#"sh -c 'p="$HOME/.local/bin/apc"; if [ -e "$p" ] || [ -L "$p" ]; then echo "has $("$p" --version 2> /dev/null | head -n 1)"; else echo none; fi'"#;
+    refuse_over(target, &run_there(paths, to, ask, b"")?)?;
     // Same OS and CPU: this very apc. Else this version's released build for it.
     let scratch = crate::releases::Scratch::new()?;
     let macos = there.starts_with("macos ");
@@ -583,7 +582,7 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
     };
     // Into a temp file beside the target, checked whole and running, then swapped.
     let script = format!(
-        "set -e; d=$HOME/.local/bin; mkdir -p $d; {guard}rm -f $d/.apc.new.[0-9]*; t=$d/.apc.new.$$; \
+        "set -e; d=$HOME/.local/bin; mkdir -p $d; {guard}t=$d/.apc.new.$$; trap \"rm -f $t\" EXIT; \
          head -c {n} > $t; [ $(($(wc -c < $t))) -eq {n} ] || {{ rm -f $t; echo \"the copy arrived incomplete\" >&2; exit 3; }}; \
          chmod 755 $t; $t --version > /dev/null || {{ rm -f $t; echo \"this apc does not run there\" >&2; exit 4; }}; \
          mv -f $t $d/apc; \
@@ -593,10 +592,12 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
 }
 
 /// Never over another program called apc, nor over a newer one of ours.
-fn refuse_over(target: &str, installed: Option<&str>) -> Result<(), RpcError> {
-    let Some(says) = installed else { return Ok(()) };
+fn refuse_over(target: &str, installed: &str) -> Result<(), RpcError> {
+    if installed == "none" {
+        return Ok(());
+    }
     let ours = env!("CARGO_PKG_VERSION");
-    let Some(theirs) = says.strip_prefix("apollo-core ") else {
+    let Some(theirs) = installed.strip_prefix("has apollo-core ") else {
         let message = format!("~/.local/bin/apc on {target} is another program");
         return Err(RpcError::new("refused", message, "move it there first"));
     };

@@ -95,6 +95,13 @@ impl Paths {
         // Where sockets go (Windows: the named pipe namespace), and their name prefix.
         let (run, prefix) = crate::platform::endpoints(&state);
         let socket = chosen.unwrap_or_else(|| run.join(format!("{prefix}{session}.sock")));
+        if looks_like_a_holder(&socket) {
+            return Err(RpcError::new(
+                "usage",
+                format!("{} is how the socket of another session's programs would be named", socket.display()),
+                "use another APC_SESSION or socket: without .h. and eight digits at its end",
+            ));
+        }
         // Appended: a holder must never be taken for that of another socket. Short: paths are limited.
         let holder_socket = beside(&socket, ".h.sock");
         // Holders listen on `<holder_socket minus .sock>.<id>.sock`: the longest path.
@@ -168,6 +175,14 @@ fn write_with(
 /// Hex digits in a holder's socket name.
 pub const HOLDER_ID: usize = 8;
 
+/// Whether a socket ends like that of a holder: `….h.<id>.sock`.
+fn looks_like_a_holder(socket: &Path) -> bool {
+    let name = socket.to_string_lossy();
+    name.strip_suffix(".sock")
+        .and_then(|name| name.rsplit_once(".h."))
+        .is_some_and(|(_, id)| id.len() == HOLDER_ID && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 /// Whether `path` is a holder's socket of the session with this prefix.
 pub(crate) fn is_holder_socket(path: &Path, prefix: &str) -> bool {
     let path = path.to_string_lossy();
@@ -189,13 +204,6 @@ fn session(raw: Option<String>) -> Result<String, RpcError> {
             "usage",
             format!("APC_SESSION {name:?} can't be a folder name"),
             "use letters, digits, - _ .",
-        ));
-    }
-    if name.contains(".sock.") {
-        return Err(RpcError::new(
-            "usage",
-            format!("APC_SESSION {name:?} would name its socket like one of another session"),
-            "leave out .sock",
         ));
     }
     Ok(name.into())

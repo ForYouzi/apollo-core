@@ -178,6 +178,12 @@ pub(super) fn machine(
             if m["network"] == true {
                 return Err(RpcError::new("denied", "update this machine from a terminal there", "apc update"));
             }
+            // The one that answered last can be another than the one in ~/.local/bin.
+            let (ours, theirs) = (env!("CARGO_PKG_VERSION"), m["version"].as_str().unwrap_or_default());
+            if crate::releases::older(ours, theirs) {
+                let message = format!("{} has {theirs}, newer than {ours} here", p.machine);
+                return Err(RpcError::new("refused", message, "run apc update here first"));
+            }
             let version = crate::machines::install(paths, reach_of(&m), m["session"].as_str())?;
             let human = format!("{} now runs {version}; its terminals kept running", p.machine);
             Out { json: json!({"machine": p.machine, "version": version}), human }

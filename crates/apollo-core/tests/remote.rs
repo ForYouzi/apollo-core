@@ -95,7 +95,7 @@ fn remote_sends_outlive_a_draft_but_not_a_lost_or_frozen_line() {
             if failure == "wait" {
                 cmd.args(["--wait", "--timeout", "2"]);
             }
-            std::thread::spawn(move || cmd.output().unwrap())
+            std::thread::spawn(move || output(&mut cmd).unwrap())
         };
         std::thread::sleep(Duration::from_millis(200));
         assert!(!sender.is_finished());
@@ -162,7 +162,7 @@ fn a_reverse_send_waits_for_a_draft_but_bounds_a_stuck_peer() {
     let sender = {
         let mut cmd = rohan.cmd();
         cmd.env("APC_TERMINAL_ID", "t1").args(["send", &parent_there, "reverse"]);
-        std::thread::spawn(move || cmd.output().unwrap())
+        std::thread::spawn(move || output(&mut cmd).unwrap())
     };
     std::thread::sleep(Duration::from_millis(1100));
     assert!(!sender.is_finished());
@@ -174,7 +174,7 @@ fn a_reverse_send_waits_for_a_draft_but_bounds_a_stuck_peer() {
     let sender = {
         let mut cmd = rohan.cmd();
         cmd.env("APC_TERMINAL_ID", "t1").args(["send", &parent_there, "disconnected"]);
-        std::thread::spawn(move || cmd.output().unwrap())
+        std::thread::spawn(move || output(&mut cmd).unwrap())
     };
     std::thread::sleep(Duration::from_millis(200));
     let start = Instant::now();
@@ -192,7 +192,7 @@ fn a_reverse_send_waits_for_a_draft_but_bounds_a_stuck_peer() {
     let sender = {
         let mut cmd = rohan.cmd();
         cmd.env("APC_TERMINAL_ID", "t1").args(["send", &parent_there, "held"]);
-        std::thread::spawn(move || cmd.output().unwrap())
+        std::thread::spawn(move || output(&mut cmd).unwrap())
     };
     std::thread::sleep(Duration::from_millis(200));
     unsafe { libc::kill(pid, libc::SIGSTOP) };
@@ -926,7 +926,7 @@ fn a_run_or_wait_there_rides_out_a_dropped_line() {
     let waited = {
         let mut cmd = s.cmd();
         cmd.args(["run", "--on", "rohan", "--timeout", "30", "sh", "-c", &body]);
-        std::thread::spawn(move || cmd.output().unwrap())
+        std::thread::spawn(move || output(&mut cmd).unwrap())
     };
     // It ends early only if it failed: then its own words are shown below.
     let there = || rohan.json(&["ls"])["terminals"].as_array().is_some_and(|t| !t.is_empty());
@@ -945,7 +945,7 @@ fn a_run_or_wait_there_rides_out_a_dropped_line() {
     let waiting = {
         let mut cmd = s.cmd();
         cmd.args(["wait", &t, "--timeout", "30"]);
-        std::thread::spawn(move || cmd.output().unwrap())
+        std::thread::spawn(move || output(&mut cmd).unwrap())
     };
     std::thread::sleep(std::time::Duration::from_millis(300));
     drop_line();

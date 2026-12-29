@@ -133,6 +133,7 @@ fn apc_attach_says_whether_the_terminal_it_runs_in_shows_images() {
         let asked = String::from_utf8_lossy(&v.raw).into_owned();
         let id = asked.split("_Gi=").nth(1).unwrap().split(',').next().unwrap();
         let answer = format!("\x1b_Gi={id};{}\x1b\\", if shows { "OK" } else { "ENOTSUP:no" });
+        v.raw.clear(); // its own first paint starts like the one of `apc attach`
         v.conn.send(v.channel, wire::AUTOMATIC_INPUT, answer.as_bytes());
         v.until("the attached screen", |v| v.raw.windows(4).any(|w| w == b"\x1b[!p"));
         v.raw.clear();

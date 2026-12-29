@@ -449,7 +449,7 @@ impl Core {
         }
         st.relays.remove(&id);
         if let Some(gate) = st.gates.get_mut(&id) {
-            gate.forget_answers();
+            gate.forget_replies();
         }
         if let Some(snapshot) = st.screens.remove(&id).and_then(|s| s.snapshot())
             && let Err(e) = write_atomic(&self.snapshot_path(id), &snapshot)
