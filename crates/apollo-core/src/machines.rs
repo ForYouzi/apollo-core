@@ -580,15 +580,19 @@ pub fn install(paths: &crate::paths::Paths, to: Reach, session: Option<&str>) ->
     } else {
         ""
     };
-    // Into a temp file beside the target, checked whole and running, then swapped.
-    let script = format!(
-        "set -e; d=$HOME/.local/bin; mkdir -p $d; {guard}t=$d/.apc.new.$$; trap \"rm -f $t\" EXIT; \
-         head -c {n} > $t; [ $(($(wc -c < $t))) -eq {n} ] || {{ rm -f $t; echo \"the copy arrived incomplete\" >&2; exit 3; }}; \
-         chmod 755 $t; $t --version > /dev/null || {{ rm -f $t; echo \"this apc does not run there\" >&2; exit 4; }}; \
-         mv -f $t $d/apc; \
-         {session}$d/apc server restart > /dev/null; $d/apc --version"
-    );
-    run_there(paths, to, &format!("sh -c '{script}'"), &exe)
+    run_there(paths, to, &swap_line(n, guard, &session), &exe)
+}
+
+/// The shell line that puts the `n` bytes it reads in place of `~/.local/bin/apc`: into a temp
+/// file beside it, checked whole and running, then swapped. Quoted: a home folder can have spaces.
+fn swap_line(n: usize, guard: &str, session: &str) -> String {
+    format!(
+        "sh -c 'set -e; d=\"$HOME/.local/bin\"; mkdir -p \"$d\"; {guard}t=\"$d/.apc.new.$$\"; trap \"rm -f \\\"$t\\\"\" EXIT; \
+         head -c {n} > \"$t\"; [ $(($(wc -c < \"$t\"))) -eq {n} ] || {{ echo \"the copy arrived incomplete\" >&2; exit 3; }}; \
+         chmod 755 \"$t\"; \"$t\" --version > /dev/null || {{ echo \"this apc does not run there\" >&2; exit 4; }}; \
+         mv -f \"$t\" \"$d/apc\"; \
+         {session}\"$d/apc\" server restart > /dev/null; \"$d/apc\" --version'"
+    )
 }
 
 /// Never over another program called apc, nor over a newer one of ours.
@@ -682,6 +686,35 @@ fn install_windows(paths: &crate::paths::Paths, target: &str, session: Option<&s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn an_install_works_in_a_home_with_spaces_and_removes_only_its_own_file() {
+        use std::io::Write;
+        let root = crate::test_tmp().join(format!("apc-home-{}", crate::platform::random_hex()));
+        let home = root.join("a home");
+        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+        for theirs in [root.join("a"), home.join(".local/bin/.apc.new.1-backup")] {
+            std::fs::write(theirs, "theirs").unwrap();
+        }
+        let install = |bytes: &[u8], n: usize| {
+            let mut sh = std::process::Command::new("sh");
+            sh.arg("-c").arg(swap_line(n, "", "APC_SESSION=x ")).env("HOME", &home);
+            let piped = std::process::Stdio::piped;
+            let mut sh = sh.stdin(piped()).stdout(piped()).stderr(piped()).spawn().unwrap();
+            sh.stdin.take().unwrap().write_all(bytes).unwrap();
+            sh.wait_with_output().unwrap()
+        };
+        let program = b"#!/bin/sh\necho apollo-core 9.9.9\n";
+        let cut = install(program, program.len() + 1);
+        assert_eq!((cut.status.code(), home.join(".local/bin/apc").exists()), (Some(3), false), "{cut:?}");
+        let done = install(program, program.len());
+        assert!(done.status.success() && done.stdout == b"apollo-core 9.9.9\n", "{done:?}");
+        assert_eq!(std::fs::read(home.join(".local/bin/apc")).unwrap(), program);
+        assert_eq!(std::fs::read_dir(home.join(".local/bin")).unwrap().count(), 2, "nothing left, nothing else gone");
+        assert!(root.join("a").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn a_name_comes_from_the_target_host() {
