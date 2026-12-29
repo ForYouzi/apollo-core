@@ -53,7 +53,9 @@ async fn loopback_prefers_v4_then_retries_only_when_unavailable() {
     // macOS takes a moment to close a listener: until then it may still accept, or reset.
     let soon = |done: fn(&Result<std::net::SocketAddr, String>) -> bool| async move {
         for _ in 0..200 {
-            let result = bridge::connect(port).await.map(|s| s.peer_addr().unwrap()).map_err(|e| e.message);
+            // One that was reset meanwhile has no peer any more.
+            let peer = |s: tokio::net::TcpStream| s.peer_addr().map_err(|e| e.to_string());
+            let result = bridge::connect(port).await.map_err(|e| e.message).and_then(peer);
             if done(&result) {
                 return;
             }
