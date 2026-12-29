@@ -809,9 +809,6 @@ pub(super) fn mirror_client_for(mode: &store::NetworkMode) -> io::Result<client:
 }
 
 fn stream_session(hello: &Value) -> Option<String> {
-    if !crate::stream::supports(hello) {
-        return None;
-    }
     hello["stream_session"]
         .as_str()
         .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -888,30 +885,12 @@ mod tests {
     }
 
     #[test]
-    fn stream_session_requires_feature_and_valid_session() {
+    fn a_stream_session_is_32_hex_digits() {
         let valid = "a".repeat(32);
-        assert_eq!(
-            stream_session(&serde_json::json!({
-                "features": ["network_stream_v1"],
-                "stream_session": valid,
-            })),
-            Some(valid.clone())
-        );
-        assert_eq!(stream_session(&serde_json::json!({"stream_session": valid})), None);
-        assert_eq!(stream_session(&serde_json::json!({"features": ["network_stream_v1"]})), None);
-        assert_eq!(
-            stream_session(&serde_json::json!({
-                "features": ["network_stream_v1"],
-                "stream_session": "too-short",
-            })),
-            None
-        );
-        assert_eq!(
-            stream_session(&serde_json::json!({
-                "features": ["network_stream_v1"],
-                "stream_session": "g".repeat(32),
-            })),
-            None
-        );
+        assert_eq!(stream_session(&serde_json::json!({"stream_session": valid})), Some(valid));
+        assert_eq!(stream_session(&serde_json::json!({})), None);
+        for bad in ["too-short".to_string(), "g".repeat(32)] {
+            assert_eq!(stream_session(&serde_json::json!({"stream_session": bad})), None);
+        }
     }
 }
