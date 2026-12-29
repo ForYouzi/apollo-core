@@ -230,6 +230,7 @@ impl Core {
         t.win32_input = false;
         t.printed = 0;
         t.cleared_at = None;
+        t.screen_kept = false;
         t.screen = "exact".into();
         t.submit = None;
         t.stop = None;
@@ -257,7 +258,7 @@ impl Core {
             if !kept {
                 self.forget_live_screen(st, id);
             }
-            self.forget_saved_screen(id);
+            let _ = self.forget_saved_screen(id);
             st.live_screens.remove(&id);
             self.screens_due.notify_one();
         }

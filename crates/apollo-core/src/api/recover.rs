@@ -95,7 +95,7 @@ pub(super) async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public
             core.forget_live_screen(&mut st, id);
             core.screens_due.notify_one();
             if runs {
-                core.forget_saved_screen(id);
+                let _ = core.forget_saved_screen(id);
             }
         }
         let t = st.reg.terminals.get_mut(&id).expect("resolved");

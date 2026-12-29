@@ -94,6 +94,9 @@ pub struct Terminal {
     /// Goes up when what was saved of its screen must never be shown any more (a clear, an unkeep).
     #[serde(default)]
     pub(crate) screen_epoch: u64,
+    /// The screen saved at a planned restart or a loss is still to be read: newer than all saved before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) screen_kept: bool,
     /// How far its program's output had come when the screen was cleared: a core that has only
     /// the holder's output to go by shows none of that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -426,6 +429,7 @@ impl Registry {
                 cell: None,
                 dark: None,
                 screen_epoch: 0,
+                screen_kept: false,
                 cleared_at: None,
                 identity: new.identity,
                 status: None,
@@ -580,6 +584,7 @@ const PRIVATE: &[&str] = &[
     "cell",
     "dark",
     "screen_epoch",
+    "screen_kept",
     "cleared_at",
     "first_task_turn",
     "reporters",

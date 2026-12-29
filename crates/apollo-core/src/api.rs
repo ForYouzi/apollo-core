@@ -182,7 +182,7 @@ methods! { Ctx<'_>;
         "Open a raw stream to a live terminal on this framed connection (see `hello` with `framed`). Loss ends the stream even when kept; reattach after the restarted event.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "needs_framed", "denied"];
     "terminal.send" => terminal_send, SendParams => SendResult,
-        "Paste text and press Enter after a person sends or clears their draft (at most 60 s since their last key), otherwise after ~3 s of quiet. Keys pressed during delivery are held, then delivered. Refuses a blocked program, and a suspended one (its shell would get the text), unless `force`.",
+        "Paste text and press Enter after a person sends or clears their draft (at most 60 s since their last key), otherwise after ~3 s of quiet. Keys pressed during delivery are held, then delivered. Refuses a blocked program, and a suspended one (its shell would get the text), unless `force`. Text for an agent goes to no other program that is in front by then.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "blocked", "refused", "status_mismatch", "invalid_params", "config", "cancelled", "denied"];
     "terminal.report" => terminal_report, ReportParams => ReportResult,
         "Set a live terminal's status, as if its program had printed this OSC 7501 report: for a hook that has no terminal to print to. `source`, `seq` and `weak` let several reporters share a terminal.",

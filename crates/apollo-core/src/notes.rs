@@ -343,10 +343,11 @@ impl Core {
     /// One batch of notes, built at typing time so stale news is dropped.
     /// Keeps pending remote notes in `State.afar_notes` until delivered so the per-parent
     /// cap covers in-flight retries, and drops notes whose sender peer has ended.
-    async fn type_note(&self, parent: u32) -> Result<bool, RpcError> {
+    pub(crate) async fn type_note(&self, parent: u32) -> Result<bool, RpcError> {
         let quiet = crate::config::delivery(&self.paths.config).notes_quiet.unwrap_or_else(crate::input::quiet);
+        let to = self.meant(parent).await;
         let typed = self
-            .type_in(parent, quiet, true, true, |st, t| {
+            .type_in(parent, quiet, true, to, |st, t| {
                 if !can_take_note(t) {
                     return Err(RpcError::new("busy", "the parent got busy", ""));
                 }
@@ -398,7 +399,7 @@ impl Core {
                         }
                     }
                 }
-                if e.kind == "busy" {
+                if matches!(e.kind.as_str(), "busy" | "refused") {
                     tokio::time::sleep(Duration::from_millis(250)).await;
                 }
                 return Err(e);

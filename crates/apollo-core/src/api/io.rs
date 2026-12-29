@@ -111,7 +111,7 @@ pub(super) async fn terminal_write(core: Ctx<'_>, p: WriteParams) -> Result<Writ
     let pieces = pieces(p.data.as_deref(), p.steps.as_deref())?;
     let id = resolve(core, &p.terminal)?;
     let (turn, _, _alone) = core
-        .alone(id, Duration::ZERO, false, false, |_, t| Ok((t.turn, Vec::new())))
+        .alone(id, Duration::ZERO, false, crate::input::To::Anyone, |_, t| Ok((t.turn, Vec::new())))
         .await
         .map_err(|e| e.with("steps", 0))?;
     let (all, mut written) = (pieces.len(), 0);
@@ -145,7 +145,7 @@ pub(super) async fn terminal_clear(core: Ctx<'_>, p: TerminalParams) -> Result<C
     let id = resolve(core, &p.terminal)?;
     let address = crate::terminals::address(id);
     let deadline = tokio::time::Instant::now() + GROUND_WAIT;
-    loop {
+    let deleted = loop {
         {
             let mut st = core.lock();
             if let Some(t) = st.reg.terminals.get(&id) {
@@ -161,7 +161,7 @@ pub(super) async fn terminal_clear(core: Ctx<'_>, p: TerminalParams) -> Result<C
                     return Ok(ClearResult { cleared: false });
                 }
                 core.forget_live_screen(&mut st, id);
-                core.forget_saved_screen(id);
+                let deleted = core.forget_saved_screen(id);
                 let received = st.relays.get(&id).map(|relay| relay.received);
                 let t = st.reg.terminals.get_mut(&id).expect("a screen has its record");
                 t.cleared_at = received;
@@ -170,7 +170,7 @@ pub(super) async fn terminal_clear(core: Ctx<'_>, p: TerminalParams) -> Result<C
                 core.save(&st);
                 // The viewer's own scrollback goes too, after the paint: some push what they erase into it.
                 core.repaint(&mut st, id, b"\x1b[3J");
-                break;
+                break deleted;
             }
         }
         if tokio::time::Instant::now() >= deadline {
@@ -181,7 +181,7 @@ pub(super) async fn terminal_clear(core: Ctx<'_>, p: TerminalParams) -> Result<C
             ));
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    };
     core.screens_due.notify_one();
     core.flush_saved().await?;
     // From here on, not even a power loss brings the old text back.
@@ -189,10 +189,10 @@ pub(super) async fn terminal_clear(core: Ctx<'_>, p: TerminalParams) -> Result<C
     let synced = tokio::task::spawn_blocking(move || {
         [state.join("screens"), state].iter().try_for_each(|folder| crate::platform::sync_folder(folder))
     });
-    synced.await.map_err(std::io::Error::other).and_then(|synced| synced).map_err(|e| {
+    synced.await.map_err(std::io::Error::other).and_then(|synced| deleted.and(synced)).map_err(|e| {
         RpcError::new(
             "unavailable",
-            format!("{address} is cleared, but the disk may not know yet: {e}"),
+            format!("{address} is cleared, but not yet what was saved of it: {e}"),
             "clear it again: until then a power loss can bring the old text back",
         )
     })?;
@@ -207,7 +207,7 @@ pub(super) async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadRe
     let full_screen = core.lock().screens.get(&id).is_some_and(|s| s.alt_screen());
     if full_screen && p.lines > 0 {
         let lines = p.lines.min(FINISHED_LINES);
-        let want = Want { lines, rows: p.rows, idle: p.scroll == ReadScroll::Idle };
+        let want = Want { lines, rows: p.rows, idle: p.scroll == ReadScroll::Idle, capped: p.lines > lines };
         let stitched = if p.scroll == ReadScroll::Never { Err(None) } else { core.stitch(id, want).await };
         let result = match stitched {
             Ok((text, complete, why)) => {

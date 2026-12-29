@@ -536,6 +536,7 @@ fn a_suspended_owner_keeps_its_command() {
     let t = run(s, &["--keep", "--cwd", s.root.to_str().unwrap(), "--", "/bin/sh", "-i"]);
     s.json(&["send", &t, &format!("{} normal", f.reporter.display())]);
     wait_until("the report", || text(s, &t).contains("REPORT_WRITTEN") && f.has_word(&t));
+    wait_until("core saw it in front", || f.reg_record(&t)["front"].is_i64());
     s.json(&["keys", &t, "ctrl+z"]);
     wait_until("suspended", || get(s, &t)["suspended"] == true);
     std::thread::sleep(std::time::Duration::from_millis(2500)); // longer than the grace of one that ended

@@ -358,6 +358,7 @@ a sequence of the program in two: if one stays unfinished for a second, the
 call fails with `unavailable`. Cleared text doesn't come back: not
 after a planned restart, a power loss, or a crash of core. After a crash the screen is rebuilt from
 what the program printed since the clear, so the line with the cursor is missing until the program draws it again.
+On Windows, and where the file system can't be told to write folders at once, a power loss right after the clear can still bring the text back.
 
 `terminal.read` with `"format": "ansi"` returns the same lines with styles (SGR) and
 links (OSC 8), and no other sequences. Every line ends its own styles and links, so you
@@ -860,13 +861,17 @@ A suspended program's status is a memory: the shell reads what is typed now. So,
 - `terminal.send` and `terminal.interrupt` answer `refused` and type nothing. Core looks again
   right before it types.
 - When it is suspended, or ends, between a text and its Enter, Enter is not pressed: `refused` says so.
-  The text can stand unsent in its input or at the shell's prompt.
+  The text can stand unsent in its input or at the shell's prompt. A holder lost in between is `unavailable`.
 - What a person does in the very instant that core types can't be excluded.
 - `force` sends anyway, to the shell: without a tag, with `status: null` and `started: false`, and it counts
   as no message to the agent.
 - Notes about its children wait. They come when it runs again, also after a planned restart of core.
 - A wait for its turn goes on.
 - `terminal.keys`, `terminal.write` and what a person types in a viewer go to the shell.
+
+A send to a terminal with a status is for the program in front when the call comes in. It can wait, for a
+person's draft for example. If another program or the shell is in front by then, or before the Enter, the
+answer is `refused` and nothing more is typed.
 
 A program that never reported a status is no agent: sends reach its shell as always. Windows has
 no suspended programs, and an older core on another machine doesn't send the field: read it as false.

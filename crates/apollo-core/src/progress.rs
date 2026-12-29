@@ -42,6 +42,12 @@ pub struct Told {
 }
 
 impl Core {
+    /// A program in terminal `id` sent this.
+    pub(crate) fn progress_sent(&self, st: &mut State, id: u32, progress: ghostty_vt::Progress) {
+        st.progress_sent.entry(id).or_default().0 += 1;
+        self.set_progress(st, id, Progress::sent(progress));
+    }
+
     /// The record has it at once; its event waits while the last one is too recent.
     pub(crate) fn set_progress(&self, st: &mut State, id: u32, progress: Option<Progress>) {
         let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.progress != progress) else { return };

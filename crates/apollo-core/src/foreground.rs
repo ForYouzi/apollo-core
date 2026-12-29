@@ -251,6 +251,7 @@ impl Core {
     /// loses its status: the shell is back and doesn't hold it suspended.
     pub(crate) async fn look_in_front(&self, id: u32) {
         let pgid = self.foreground(id).await;
+        let sent = self.lock().progress_sent.get(&id).map_or(0, |(sent, _)| *sent);
         let now = (pgid > 0).then_some(pgid).and_then(|pid| {
             about(pid, || {
                 let st = self.lock();
@@ -303,8 +304,14 @@ impl Core {
         if seen {
             t.front = (!shell).then_some(pgid);
         }
-        // Another program than the one that reported it is in front, or none.
-        let progress_over = at_shell || (seen && before.is_some() && before != t.front);
+        // No program is in front, or another one than at the last look, and it sent nothing since.
+        let another = seen && before.is_some() && before != t.front;
+        let (count, looked) = st.progress_sent.get(&id).copied().unwrap_or_default();
+        let progress_over = at_shell || (another && count == looked);
+        if seen && let Some((_, looked)) = st.progress_sent.get_mut(&id) {
+            *looked = sent;
+        }
+        let t = st.reg.terminals.get_mut(&id).expect("live terminal");
         let foreground_changed = t.foreground != now;
         if let Some(f) = &now {
             t.last_cwd = Some(f.cwd.clone());

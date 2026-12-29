@@ -604,6 +604,9 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                 p.format = ReadFormat::Ansi;
             }
             // An older core would ignore these, and scroll all the same.
+            let stream = client::connect_or_start(&paths)?;
+            let call =
+                |method, params| client::call(&stream, method, params).map_err(|e| client::explain_closed(&paths, e));
             if (p.rows || p.scroll != ReadScroll::Auto)
                 && !call("hello", json!({}))?["features"].as_array().is_some_and(|f| f.contains(&json!("read_modes")))
             {

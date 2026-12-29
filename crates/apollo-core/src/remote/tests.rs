@@ -742,9 +742,12 @@ async fn outbound_off_callbacks_mirror_caps_key_grants_and_ssh_peer_protection()
     assert_ne!(grant1, grant2, "network grant keys must bind to member key, not bare core id");
     assert_ne!(grant1, sandbox.id);
     // Insert grant1 (plus a legacy bare core-id grant that must not authorize a network line).
+    let (link, _typed) = crate::runtime::Link::fake("fake");
     {
         let mut st = core.lock();
+        st.holders.push(link);
         let t = st.reg.terminals.get_mut(&parent_id).unwrap();
+        t.holder = Some("fake".into());
         t.afar.insert(grant1.clone());
         t.afar.insert(sandbox.id.clone());
         t.pid = Some(999999);

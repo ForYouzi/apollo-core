@@ -42,6 +42,13 @@ pub(crate) fn check_cancelled() -> Result<(), RpcError> {
     }
 }
 
+/// `f` as the handling of a `terminal.send`, and what its caller's leaving does.
+#[cfg(test)]
+pub(crate) fn as_send<F: Future>(f: F) -> (impl Future<Output = F::Output>, impl Fn()) {
+    let call = Arc::new(Cancellation { send: true, cancelled: tokio::sync::watch::Sender::new(false) });
+    (CANCEL_ON_DISCONNECT.scope(call.clone(), f), move || call.cancel())
+}
+
 pub(crate) fn cancelled() -> RpcError {
     RpcError::new("cancelled", "caller cancelled the request", "check the terminal before retrying")
 }

@@ -10,6 +10,7 @@ use crate::platform;
 use crate::runtime::Core;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, TryLockError};
 use std::time::{Duration, SystemTime};
 
@@ -105,7 +106,12 @@ impl Core {
         };
         let all_follow = {
             let st = self.lock();
-            !st.unknown_holder && st.disconnected.is_empty() && st.holders.iter().all(|holder| holder.follows_log)
+            // On its way out, core lets go of holders that live on.
+            !st.stopping
+                && !self.restart.load(Ordering::SeqCst)
+                && !st.unknown_holder
+                && st.disconnected.is_empty()
+                && st.holders.iter().all(|holder| holder.follows_log)
         };
         if all_follow {
             shorten(&self.paths.state.join(HOLDER));
@@ -141,6 +147,12 @@ mod tests {
         core.lock().holders.push(old);
         stays("one is of v0.0.1");
         core.lock().holders[0].follows_log = true;
+        core.restart.store(true, Ordering::SeqCst);
+        stays("core lets go of its holders");
+        core.restart.store(false, Ordering::SeqCst);
+        core.lock().stopping = true;
+        stays("core stops");
+        core.lock().stopping = false;
         core.limit_holder_log();
         assert!(!log.exists() && older(&log).exists());
         drop(core);
