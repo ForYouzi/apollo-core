@@ -114,6 +114,28 @@ fn server_ls_shows_running_stopped_and_killed_sessions_and_starts_nothing() {
 }
 
 #[test]
+fn server_ls_works_where_the_own_session_could_not_run() {
+    let mut all = Sessions::new();
+    let deep = all.s.root.join("s".repeat(90)).display().to_string();
+    let env = [session("near"), vec![("XDG_STATE_HOME", deep)]].concat();
+    all.start(&env);
+    let elsewhere = [session(&"x".repeat(64)), env[1..].to_vec()].concat();
+    let ask = |args: &[&str]| {
+        let mut cmd = all.cmd(&elsewhere, args);
+        cmd.env_remove("XDG_RUNTIME_DIR");
+        cmd
+    };
+    let refused = ask(&["server", "status"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("too long"), "{refused:?}");
+    let list = output(ask(&["server", "ls"]));
+    assert_eq!(
+        (list["sessions"][0]["session"].as_str(), list["sessions"][0]["running"].as_bool()),
+        (Some("near"), Some(true)),
+        "{list}"
+    );
+}
+
+#[test]
 fn server_ls_finds_a_core_on_a_socket_of_its_own() {
     let mut all = Sessions::new();
     assert_eq!(all.json(&session("none"), &["server", "ls"]), json!({"sessions": []}));

@@ -457,9 +457,8 @@ pub(crate) fn restored_environment(
     let _ = fresh;
     #[cfg(target_os = "macos")]
     // A logged-out login leaves its agent socket on disk with nobody listening.
-    let stale_agent = saved
-        .iter()
-        .any(|(key, value)| key == "SSH_AUTH_SOCK" && std::os::unix::net::UnixStream::connect(value).is_err());
+    let stale_agent =
+        saved.iter().any(|(key, value)| key == "SSH_AUTH_SOCK" && unix_ssh_agent::connect_now(value.as_ref()).is_err());
     // An SSH launcher's agent is forwarded: it ends with that connection.
     #[cfg(target_os = "macos")]
     let forwarded = SSH_LOGIN.iter().any(|name| current.contains_key(OsStr::new(name)));

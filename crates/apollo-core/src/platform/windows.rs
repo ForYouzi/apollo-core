@@ -561,9 +561,11 @@ pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     check(unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) })
 }
 
+/// Locks a byte far behind the end: Windows refuses others to read a locked one.
 pub fn try_lock(file: &File) -> bool {
     unsafe {
         let mut ov: OVERLAPPED = zeroed();
+        ov.Anonymous.Anonymous.OffsetHigh = 1;
         LockFileEx(
             file.as_raw_handle() as HANDLE,
             LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,

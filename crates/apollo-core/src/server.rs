@@ -585,9 +585,10 @@ async fn read_frames(
 /// The answer to a message that didn't fit in a frame, to its id if its start says it.
 fn too_big(start: &[u8]) -> Value {
     let find = |key: &[u8]| start.windows(key.len()).position(|w| w == key);
-    let id = find(b"\"id\":")
+    let id = find(b"\"id\"")
         .filter(|at| find(b"\"params\"").is_none_or(|params| *at < params))
-        .and_then(|at| serde_json::Deserializer::from_slice(&start[at + 5..]).into_iter::<Value>().next()?.ok())
+        .and_then(|at| start[at + 4..].trim_ascii_start().strip_prefix(b":"))
+        .and_then(|value| serde_json::Deserializer::from_slice(value).into_iter::<Value>().next()?.ok())
         .filter(|id| id.is_number() || id.is_string());
     let err = RpcError::invalid_params(format!("a framed message holds at most {} MiB", wire::MAX_PAYLOAD >> 20))
         .with_hint("send a big file in pieces: terminal.put_begin, terminal.put_chunk, terminal.put_finish");
@@ -797,6 +798,17 @@ mod tests {
         drop(started.expect("a core endpoint must not hold up holder discovery").unwrap()?);
         let _ = std::fs::remove_dir_all(root);
         Ok(())
+    }
+
+    #[test]
+    fn a_too_big_message_is_answered_to_the_id_before_its_params() {
+        for (start, id) in [
+            (r#"{"id":42,"method":"terminal.put","params":{"#, 42.into()),
+            (r#"{ "id" : "a", "params": {"#, "a".into()),
+            (r#"{"params":{"id":42"#, Value::Null),
+        ] {
+            assert_eq!(too_big(start.as_bytes())["id"], id, "{start}");
+        }
     }
 
     #[test]

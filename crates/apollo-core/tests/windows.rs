@@ -493,6 +493,29 @@ fn connect_answers_a_caller_that_is_done_sending() {
 }
 
 #[test]
+fn server_ls_finds_a_running_core_on_a_pipe_of_its_own() {
+    let s = Session::new();
+    let pipe = format!(r"\\.\pipe\{}-own", s.name);
+    let ask = |session: &str, own: bool, args: &[&str]| {
+        let mut cmd = cmd(session, &s.root);
+        if own {
+            cmd.env("APC_SOCKET", &pipe);
+        }
+        cmd.args(args).output().unwrap()
+    };
+    let started = ask(&s.name, true, &["server", "start"]);
+    let listed = ask("elsewhere", false, &["--json", "server", "ls"]);
+    ask(&s.name, true, &["server", "stop"]);
+    let started: Value = serde_json::from_slice(&started.stdout).unwrap_or_else(|e| panic!("{e}: {started:?}"));
+    let listed: Value = serde_json::from_slice(&listed.stdout).unwrap_or_else(|e| panic!("{e}: {listed:?}"));
+    assert_eq!(
+        listed,
+        json!({"sessions": [{"session": s.name, "running": true, "socket": pipe, "pid": started["pid"],
+            "version": started["version"], "terminals": 0}]})
+    );
+}
+
+#[test]
 fn status_does_not_start_a_core() {
     let s = Session::new();
     let out = cmd(&s.name, &s.root).args(["server", "status"]).output().unwrap();

@@ -25,6 +25,7 @@ pub(super) enum ServerCmd {
 pub(super) fn sessions() -> Result<Out, RpcError> {
     let sessions = crate::paths::sessions()?;
     let (tx, answers) = std::sync::mpsc::channel();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     for (n, socket) in sessions.iter().map(|s| s.socket.clone()).enumerate() {
         let tx = tx.clone();
         std::thread::spawn(move || {
@@ -35,7 +36,6 @@ pub(super) fn sessions() -> Result<Out, RpcError> {
         });
     }
     drop(tx);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     let mut statuses = vec![None; sessions.len()];
     while let Ok((n, status)) = answers.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
         statuses[n] = status;

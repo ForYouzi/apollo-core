@@ -44,7 +44,8 @@ pub(crate) struct Session {
 
 /// Every session a core ever ran for, by name, and the one of a socket chosen by hand. Makes nothing.
 pub(crate) fn sessions() -> Result<Vec<Session>, RpcError> {
-    let own = Paths::from_env()?;
+    // Not needed to find the others, and too long a path here says nothing about theirs.
+    let own = Paths::from_env();
     let mut found = Vec::new();
     for entry in std::fs::read_dir(sessions_dir()).into_iter().flatten().flatten() {
         let Some(name) = entry.file_name().to_str().map(String::from) else { continue };
@@ -52,8 +53,7 @@ pub(crate) fn sessions() -> Result<Vec<Session>, RpcError> {
         if !lock.is_file() {
             continue;
         }
-        // Where its core listens or last did. Empty if it never came that far; Windows doesn't show
-        // a file its core has locked.
+        // Where its core listens or last did. Empty if it never came that far.
         let listens = std::fs::read_to_string(lock).unwrap_or_default();
         let socket = match listens.is_empty() {
             true => match Paths::of(&name, None) {
@@ -66,7 +66,10 @@ pub(crate) fn sessions() -> Result<Vec<Session>, RpcError> {
         let core = core.ok().and_then(|core| core["id"].as_str().map(String::from));
         found.push(Session { name, socket, core });
     }
-    if chosen_socket(&own.config).is_some() && !found.iter().any(|s| s.socket == own.socket) {
+    if let Ok(own) = own
+        && chosen_socket(&own.config).is_some()
+        && !found.iter().any(|s| s.socket == own.socket)
+    {
         found.push(Session { name: session_name()?, socket: own.socket, core: None });
     }
     found.sort_by(|a, b| (&a.name, &a.socket).cmp(&(&b.name, &b.socket)));

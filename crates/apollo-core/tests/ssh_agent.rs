@@ -125,7 +125,11 @@ fn an_agent_that_stopped_answering_is_passed_over() {
     reaches(&s, "one");
 
     let dead = s.root.join("dead");
-    drop(UnixListener::bind(&dead).unwrap());
+    let listener = UnixListener::bind(&dead).unwrap();
+    assert_eq!(register(&mut third, &dead)["result"]["used"], true);
+    drop(listener); // and leaves its socket
+    given(&s);
+    reaches(&s, "one");
     assert_eq!(register(&mut third, &dead)["result"]["used"], false);
     reaches(&s, "one");
 }

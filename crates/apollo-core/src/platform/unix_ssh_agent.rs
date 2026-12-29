@@ -88,11 +88,8 @@ impl SshAgents {
         if registered.is_empty() && !self.linked() {
             return;
         }
-        // Asking a forwarded agent opens a channel to the person's machine: a look at its socket
-        // is enough. Core's own is here, and may have ended without a word.
-        if registered.is_empty() || !is_socket(&self.link) {
-            self.select(&registered);
-        }
+        // Any of them may have ended without a word, and left its socket.
+        self.select(&registered);
         if self.linked()
             && let Some(link) = self.link.to_str()
         {
@@ -140,7 +137,7 @@ fn is_socket(path: &Path) -> bool {
 }
 
 /// Connects or fails, but never waits for a listener that is busy.
-fn connect_now(path: &Path) -> io::Result<socket2::Socket> {
+pub(super) fn connect_now(path: &Path) -> io::Result<socket2::Socket> {
     let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
     socket.set_nonblocking(true)?;
     socket.connect(&socket2::SockAddr::unix(path)?)?;

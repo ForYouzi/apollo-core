@@ -383,6 +383,9 @@ fn bare(paths: &Paths, json: bool) -> Result<Option<Out>, RpcError> {
 /// `json`: print JSON (asked, or piped). `asked`: `--json` itself, not a
 /// program's argument that happens to read `--json`.
 fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcError> {
+    if matches!(cmd, Some(Cmd::Server { action: ServerCmd::Ls })) {
+        return Ok(Some(sessions()?)); // even where this shell's own session could not be
+    }
     let paths = Paths::from_env()?;
     let Some(cmd) = cmd else {
         return bare(&paths, json);
@@ -679,7 +682,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             Out { json: r, human }
         }
         Cmd::Server { action: ServerCmd::Stop } => stop(&paths)?,
-        Cmd::Server { action: ServerCmd::Ls } => sessions()?,
+        Cmd::Server { action: ServerCmd::Ls } => unreachable!("done above"),
         Cmd::Update { from: None, version, force } => {
             let this = format!("apc {}", env!("CARGO_PKG_VERSION"));
             if let Some(v) = &version
