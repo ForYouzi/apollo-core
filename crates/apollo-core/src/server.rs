@@ -154,7 +154,9 @@ pub fn serve() -> io::Result<()> {
         if !core.restart.load(std::sync::atomic::Ordering::SeqCst) {
             platform::remove_endpoint(&core.paths.ssh_agent());
         }
-        finish(&core).await
+        let finished = finish(&core).await;
+        crate::network::stop(&core).await;
+        finished
     });
     if starts_next(&core) {
         drop(lock); // The pipe closed with the runtime.
