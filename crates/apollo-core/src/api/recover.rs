@@ -1,7 +1,7 @@
 //! What a client decides about a kept terminal: whether it comes back by itself, when and as what.
 
 use super::*;
-use crate::kept::ByHand;
+use crate::kept::{ByHand, Usual};
 use crate::terminals::Recovery;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -84,6 +84,16 @@ pub(super) async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public
         if !t.is_live() {
             return Err(RpcError::invalid_params("only live terminals can be kept"));
         }
+        // Of a lost one, also while it is being recovered, it is the last screen.
+        let runs = t.holder.is_some() && t.before.is_none();
+        if p.keep == Some(false) {
+            core.forget_live_screen(&mut st, id);
+            core.screens_due.notify_one();
+            if runs {
+                core.forget_saved_screen(id);
+            }
+        }
+        let t = st.reg.terminals.get_mut(&id).expect("resolved");
         t.keep = p.keep.unwrap_or(t.keep);
         let was = t.recovery;
         t.recovery = p.recovery.unwrap_or(was);
@@ -92,7 +102,7 @@ pub(super) async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public
         }
         let lost = (!t.keep && t.holder.is_none()).then(|| t.reason.clone().unwrap_or_else(|| "holder_lost".into()));
         match t.recovery {
-            Recovery::Manual if t.comes_back() => core.rest(&mut st, id),
+            Recovery::Manual if t.comes_back() => t.waiting = true,
             // Parked: only the next start of core brings it back.
             Recovery::Auto if was == Recovery::Manual && t.reason.as_deref() != Some("parked") => {
                 t.waiting = false;
@@ -106,9 +116,6 @@ pub(super) async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public
         let now =
             json!({"keep": t.keep, "recovery": t.recovery, "waiting": t.waiting, "die_with_parent": t.die_with_parent});
         core.emit(&mut st, "keep", id, now);
-        if p.keep == Some(false) {
-            core.forget_live_screen(&mut st, id);
-        }
         if let Some(reason) = lost {
             core.record_finish(&mut st, id, proto::Exit { code: None, signal: None }, &reason);
             core.changed.notify_waiters();
@@ -163,6 +170,15 @@ pub(super) async fn terminal_recover(core: Ctx<'_>, p: RecoverParams) -> Result<
         }
         core.ensure_holder().await.map_err(no_holder)?;
         let env = core.program_env().await;
+        let usual = Usual { shell: &shell, env: &env, restore_screen: screen };
+        // Read and rebuilt without the lock, as when core does it.
+        let losing = {
+            let st = core.lock();
+            waits(&st, id)?;
+            if screen { core.losing(&st, &[id]).pop() } else { None }
+        };
+        let reading = core.core.clone();
+        let lost = blocking(move || Ok(losing.map(|losing| reading.lost_screen(&losing)))).await?;
         let mut st = core.lock();
         not_stopping(&st)?;
         let ending = core.restart.load(Ordering::SeqCst) || crate::platform::host_shutdown_in_progress();
@@ -171,7 +187,7 @@ pub(super) async fn terminal_recover(core: Ctx<'_>, p: RecoverParams) -> Result<
             return Err(RpcError::new("unavailable", why, "nothing was started; try again in a moment"));
         }
         waits(&st, id)?;
-        if !core.claim(&mut st, id, &shell, &env, screen, Some(by_hand)) {
+        if !core.claim(&mut st, id, &usual, lost, Some(by_hand)) {
             return Err(no_holder("it disconnected"));
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -220,7 +236,7 @@ pub(super) async fn terminal_park(core: Ctx<'_>, p: ParkParams) -> Result<ParkRe
             let t = st.reg.terminals.get_mut(id).expect("checked");
             t.parking = t.pid.is_some();
             if t.comes_back() {
-                core.rest(&mut st, *id);
+                t.waiting = true;
                 core.emit(&mut st, "waiting", *id, json!({"waiting": true}));
             }
         }

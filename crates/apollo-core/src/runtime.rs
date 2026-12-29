@@ -4,7 +4,7 @@
 use crate::api::CoreInfo;
 use crate::holder_proto::{self as proto, Exit, Goodbye};
 use crate::paths::Paths;
-use crate::paths::{read_state, write_atomic};
+use crate::paths::{read_state, write_secret};
 use crate::platform::{self, Stream as UnixStream, signal};
 use crate::relay::Relay;
 use crate::terminals::Registry;
@@ -20,7 +20,7 @@ use tokio::sync::{Notify, oneshot};
 mod holder_log;
 mod holders;
 mod persistence;
-mod screens;
+pub(crate) mod screens;
 use persistence::RegistryWriter;
 
 pub struct Core {
@@ -45,11 +45,11 @@ pub struct Core {
     /// Sweeps of lost terminals in flight: stop and restart wait for them.
     pub(crate) sweeps: Arc<std::sync::atomic::AtomicUsize>,
     /// Holder startup and goodbye cannot cross, or a stop could leave a new holder behind.
-    holder_start: Mutex<()>,
+    pub(crate) holder_start: Mutex<()>,
     /// The registry changed in a way a crash may lose: `save_soon` writes it shortly.
     dirty: std::sync::atomic::AtomicBool,
     save_due: Notify,
-    /// A restored screen is on no disk: save it without waiting a minute.
+    /// A screen was restored or cleared: remove what counts no more and save it, without waiting a minute.
     pub(crate) screens_due: Notify,
     pub(crate) image_due: Notify,
     pub(crate) progress_due: Notify,
@@ -97,6 +97,10 @@ pub struct State {
     pub output_seq: HashMap<u32, u64>,
     /// The `output_seq` a live kept terminal's screen was last saved at.
     pub live_screens: HashMap<u32, Option<u64>>,
+    /// Terminals whose file from then counts no more and is still to be removed.
+    pub stale_screens: HashSet<u32>,
+    /// During a `terminal.recover`: the screen in memory it replaced, if there was one. Back when it fails.
+    pub set_aside: HashMap<u32, Option<Screen>>,
     /// Terminals a read is scrolling right now (viewers paused).
     pub stitching: HashSet<u32>,
     /// The last stitched read per terminal, good while it prints nothing:
@@ -134,6 +138,8 @@ pub struct State {
     pub relinked: HashMap<String, Instant>,
     /// Failed relinks still own programs; explicit stop must tell them to exit.
     pub disconnected: HashMap<String, PathBuf>,
+    /// One may run that didn't answer when the core started.
+    pub unknown_holder: bool,
     /// Each connected machine's terminals as seen from here, kept current by
     /// its events: machine id -> address (`rohan/t7`) -> record.
     pub mirrors: HashMap<String, std::collections::BTreeMap<String, serde_json::Value>>,
@@ -390,9 +396,9 @@ impl Core {
         let Some(snapshot) = screen.snapshot() else { return };
         let images = screen.saved_images();
         if !images.is_empty() {
-            let _ = write_atomic(&self.saved_images_path(id), &images);
+            let _ = write_secret(&self.saved_images_path(id), &images);
         }
-        let _ = write_atomic(&self.snapshot_path(id), &snapshot);
+        let _ = write_secret(&self.snapshot_path(id), &snapshot);
     }
 
     /// A live terminal's saved screen, read once: a later loss must not bring back an older one.
@@ -534,14 +540,13 @@ impl Core {
             gate.forget_replies();
         }
         if let Some(snapshot) = st.screens.remove(&id).and_then(|s| s.snapshot())
-            && let Err(e) = write_atomic(&self.snapshot_path(id), &snapshot)
+            && let Err(e) = write_secret(&self.snapshot_path(id), &snapshot)
         {
             let _ = writeln!(io::stderr(), "core: cannot save screen of {}: {e}", crate::terminals::address(id));
         }
         if !pending {
             self.forget_live_screen(st, id);
-        } else if st.reg.terminals[&id].waiting {
-            self.rest(st, id);
+            self.screens_due.notify_one();
         }
         // `--rm`: gone now, unless a run or its parent is waiting for the result.
         let rm = st.reg.terminals.get(&id).is_some_and(|t| {
@@ -574,8 +579,8 @@ impl Core {
         match st.screens.get(&id) {
             Some(screen) => Some(look(screen)),
             None => {
-                let bytes = std::fs::read(self.snapshot_path(id)).ok()?;
-                Screen::restore(&bytes, self.history_bytes(st, id)).map(|screen| look(&screen))
+                let mark = screens::mark(st.reg.terminals.get(&id)?);
+                self.last_saved(id, mark, self.history_bytes(st, id)).map(|(screen, _)| look(&screen))
             }
         }
     }
@@ -586,7 +591,6 @@ impl Core {
         let Some(was) = st.reg.terminals.remove(&id) else { return };
         self.emit_from(st, "removed", id, serde_json::json!({}), Some(&was));
         self.forget_saved_screen(id);
-        self.forget_live_screen(st, id);
         st.foreground.remove(&id);
         crate::api::forget_puts(st, |t| matches!(t.to, crate::put::Target::Here(terminal) if terminal == id));
         let _ = std::fs::remove_dir_all(crate::put::dir(&self.paths.state, id));
@@ -779,6 +783,8 @@ impl Core {
                     self.record_finish(&mut st, id, Exit { code: None, signal: None }, "server_stop");
                 }
             }
+            // Only a waiting one still has its screen here: a start that failed left it.
+            st.screens.iter().for_each(|(id, screen)| self.save_screen(*id, screen));
             self.save(&st);
         }
         self.flush_saved().await
@@ -786,4 +792,4 @@ impl Core {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

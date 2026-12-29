@@ -43,6 +43,7 @@ mod put;
 mod recover;
 mod report;
 mod run;
+mod send;
 mod ssh_agent;
 mod types;
 use self::io::*;
@@ -62,6 +63,7 @@ use report::*;
 pub(crate) use run::conclude;
 use run::*;
 pub(crate) use run::{child_env, inherit_identity, not_stopping, tail, terminal_env, terminal_identity};
+use send::*;
 pub(crate) use ssh_agent::plain_ended;
 use ssh_agent::*;
 pub use types::*;
@@ -542,62 +544,6 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
     })
 }
 
-async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendResult, RpcError> {
-    let timeout = wait_timeout(core, p.timeout)?; // checked before anything is typed
-    let id = resolve(core, &p.terminal)?;
-    if p.force {
-        core.look_in_front(id).await; // a tag is for an agent, not for the shell of a suspended one
-    }
-    let text = core.tagged(p.caller.as_deref(), id, &p.text, false);
-    let only_if = p.only_if.map(|w| word(&w));
-    let sent = core.send(id, &text, p.force, only_if.as_deref()).await?;
-    if let Some(child) = p.caller.as_deref().and_then(crate::terminals::parse_id).filter(|_| !sent.to_shell) {
-        let mut st = core.lock();
-        if let Some(c) = st
-            .reg
-            .terminals
-            .get_mut(&child)
-            .filter(|c| c.parent.as_deref() == Some(crate::terminals::address(id).as_str()))
-        {
-            c.told_parent = true;
-        }
-    }
-    if sent.status.as_deref() == Some("working") {
-        let mut st = core.lock();
-        let from = p
-            .caller
-            .as_deref()
-            .and_then(crate::terminals::parse_id)
-            .and_then(|c| st.reg.terminals.get(&c))
-            .map(|t| t.address.clone())
-            .or_else(|| p.caller.clone().filter(|c| c.contains('/')));
-        st.messages.insert(id, from);
-        drop(st);
-        core.changed.notify_waiters();
-    }
-    core.saw(p.caller.as_deref(), id);
-    if core.can_wait
-        && !sent.to_shell
-        && let Some(caller) = &p.caller
-    {
-        core.lock().last_send.insert((caller.clone(), id), sent.turn);
-    }
-    let wait = if p.wait && sent.started == Some(false) {
-        Ok(Some(core.wait_result(id, false, "not_started", None)))
-    } else if p.wait {
-        let spec = WaitSpec { output: None, timeout, after_turn: Some(sent.turn) };
-        tokio::select! {
-            biased;
-            () = crate::server::request_cancelled() => Err(crate::server::cancelled()),
-            result = watched(core, p.caller.clone(), id, spec) => Ok(Some(result)),
-        }
-    } else {
-        Ok(None)
-    };
-    core.flush_observed().await?;
-    Ok(SendResult { status: sent.status, turn: sent.turn, started: sent.started, wait: wait? })
-}
-
 async fn local_stream<T>(_: Ctx<'_>, _: T) -> Result<StreamReady, RpcError> {
     Err(RpcError::new("denied", "streams require a fresh local unframed connection", ""))
 }
@@ -635,21 +581,6 @@ async fn terminal_keys(core: Ctx<'_>, p: KeysParams) -> Result<KeysResult, RpcEr
     core.saw(p.caller.as_deref(), id);
     core.flush_observed().await?;
     Ok(KeysResult { status, turn })
-}
-
-async fn terminal_interrupt(core: Ctx<'_>, p: InterruptParams) -> Result<InterruptResult, RpcError> {
-    use crate::input::Interrupted;
-    let timeout = seconds(p.timeout)?.unwrap_or(Duration::from_secs(10));
-    let id = resolve(core, &p.terminal)?;
-    let (outcome, key) = core.interrupt(id, timeout).await?;
-    let outcome = match outcome {
-        Interrupted::Stopped => "stopped",
-        Interrupted::Exited => "exited",
-        Interrupted::StillWorking => "still_working",
-        Interrupted::Unknown => "unknown",
-    };
-    core.flush_observed().await?;
-    Ok(InterruptResult { outcome: outcome.into(), key })
 }
 
 /// A machine name that is free: valid, not another machine's, not this core's own.

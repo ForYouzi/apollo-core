@@ -280,6 +280,33 @@ fn what_a_power_loss_leaves_of_a_screen_stays_until_a_recovered_program_runs() {
 }
 
 #[test]
+fn cleared_text_comes_back_neither_after_parking_nor_after_a_recovery() {
+    let mut s = Session::new();
+    s.env.push(("APC_SCREENS_MS".into(), "30".into()));
+    configure(&s, "restore_screen = true\n");
+    s.json(&["server", "start"]);
+    let argv = json!(["sh", "-c", "echo old-text; while read -r line; do echo \"got-$line\"; done"]);
+    let kept = || kept(&s, "manual", json!({"argv": argv}));
+    let (parked, lost, failed) = (kept(), kept(), kept());
+    let all = [&parked, &lost, &failed];
+    for t in all {
+        s.json(&["send", t, "again"]);
+        wait_until("a second line", || text(&s, t).contains("got-again"));
+        assert_eq!(s.json(&["clear", t])["cleared"], true);
+    }
+    ok(&s, "terminal.park", json!({"terminals": [parked]}));
+    fails(&s, "terminal.recover", json!({"terminal": parked, "argv": ["no-such-program"]}));
+    crash(&s);
+    for t in all {
+        assert_eq!(get(&s, t)["waiting"], true);
+        assert!(!text(&s, t).contains("old-text"), "{t} while it waits");
+        fails(&s, "terminal.recover", json!({"terminal": t, "argv": ["no-such-program"], "screen": t == &failed}));
+        ok(&s, "terminal.recover", json!({"terminal": t, "screen": true}));
+        assert!(!text(&s, t).contains("old-text"), "{t} once it runs");
+    }
+}
+
+#[test]
 fn two_recoveries_at_once_start_one_program() {
     let s = started("");
     let t = kept(&s, "manual", json!({}));

@@ -1,5 +1,6 @@
 //! Lost kept terminals stay live without a holder until recovery starts.
 use crate::holder_proto as proto;
+use crate::runtime::screens::{Lost, mark};
 use crate::runtime::{Core, State, now_ms};
 use crate::terminals::{KEEP_RETRY_MS, Recovery, Terminal};
 use serde_json::json;
@@ -40,21 +41,14 @@ pub(crate) struct ByHand {
     pub env: BTreeMap<String, String>,
 }
 
-impl Core {
-    /// From now on it waits, and its last screen can be read until somebody starts it: as last seen
-    /// here (a start that failed leaves it), or as saved while it ran.
-    pub(crate) fn rest(&self, st: &mut State, id: u32) {
-        st.reg.terminals.get_mut(&id).expect("lost").waiting = true;
-        let history = self.history_bytes(st, id);
-        let last = match st.screens.remove(&id) {
-            None if self.with_screen(st, id, |_| ()).is_none() => self.take_lost_screen(st, id, history),
-            seen => seen,
-        };
-        if let Some(screen) = last {
-            self.save_screen(id, &screen);
-        }
-    }
+/// What core starts any lost terminal with.
+pub(crate) struct Usual<'a> {
+    pub shell: &'a [String],
+    pub env: &'a BTreeMap<String, String>,
+    pub restore_screen: bool,
+}
 
+impl Core {
     /// The program of a `terminal.recover` never ran: whether the terminal is as before, and stays.
     /// `sweep`: some of it may be running, its holder can't say.
     pub(crate) fn unclaim(&self, st: &mut State, id: u32, sweep: bool) -> bool {
@@ -66,7 +60,10 @@ impl Core {
             self.sweep_in_background(t.scope.clone().into_iter().collect());
         }
         let (waiting, stays) = (t.waiting, t.keep && !st.killing.contains(&id));
-        st.screens.remove(&id); // what it showed before is still on disk
+        if let Some(old) = st.set_aside.remove(&id) {
+            st.screens.remove(&id);
+            st.screens.extend(old.map(|screen| (id, screen)));
+        }
         if stays && waiting {
             self.emit(st, "waiting", id, json!({"waiting": true}));
         }
@@ -90,7 +87,7 @@ impl Core {
             let reason = t.reason.clone().filter(|r| r != "spawn_pending").unwrap_or_else(|| "holder_lost".into());
             self.record_finish(st, id, proto::Exit { code: None, signal: None }, &reason);
         } else if t.recovery == Recovery::Manual {
-            self.rest(st, id);
+            t.waiting = true;
             self.emit(st, "waiting", id, json!({"waiting": true}));
         } else {
             t.schedule_restart(now_ms());
@@ -141,6 +138,21 @@ impl Core {
             }
         };
         let base_env = self.program_env().await;
+        let due = |st: &crate::runtime::State| -> Vec<u32> {
+            let due = |t: &&Terminal| t.comes_back() && (startup || t.restart_after_ms <= now_ms());
+            st.reg.terminals.values().filter(due).map(|t| t.id()).collect()
+        };
+        // Read and rebuilt without the lock: that can be a hundred megabytes.
+        let (mut ids, losing) = {
+            let st = self.lock();
+            let ids = due(&st);
+            let losing = if restore_screen { self.losing(&st, &ids) } else { Vec::new() };
+            (ids, losing)
+        };
+        let core = self.clone();
+        let lost = move || losing.iter().map(|losing| (losing.id, core.lost_screen(losing))).collect();
+        let mut lost: std::collections::HashMap<u32, Lost> =
+            tokio::task::spawn_blocking(lost).await.unwrap_or_default();
         let mut st = self.lock();
         if st.stopping
             || self.restart.load(Ordering::SeqCst)
@@ -149,33 +161,28 @@ impl Core {
         {
             return;
         }
-        let ids: Vec<u32> = st
-            .reg
-            .terminals
-            .values()
-            .filter(|t| t.comes_back() && (startup || t.restart_after_ms <= now_ms()))
-            .map(|t| t.id())
-            .collect();
+        let still = due(&st);
+        ids.retain(|id| still.contains(id));
+        let usual = Usual { shell: &shell, env: &base_env, restore_screen };
         for id in ids {
-            if !self.claim(&mut st, id, &shell, &base_env, restore_screen, None) {
+            if !self.claim(&mut st, id, &usual, lost.remove(&id), None) {
                 break;
             }
         }
     }
 
-    /// Starts a lost terminal again. False: no holder takes it, and nothing changed.
+    /// Starts a lost terminal again. False: no holder takes it, and nothing changed. By hand it can
+    /// be taken back until the program runs: until then nothing of the old screen is given up.
     pub(crate) fn claim(
         &self,
         st: &mut State,
         id: u32,
-        shell: &[String],
-        base_env: &BTreeMap<String, String>,
-        restore_screen: bool,
+        &Usual { shell, env: base_env, restore_screen }: &Usual<'_>,
+        lost: Option<Lost>,
         by_hand: Option<ByHand>,
     ) -> bool {
         let Some(instance) = st.current().map(|holder| holder.instance.clone()) else { return false };
         let t = st.reg.terminals.get_mut(&id).expect("lost");
-        // Until its program runs, all of this can be taken back.
         t.before = by_hand.is_some().then(|| Box::new(t.clone()));
         let hand = by_hand.is_some();
         let (given, folder) = match by_hand {
@@ -235,6 +242,7 @@ impl Core {
         t.full_screen = false;
         t.win32_input = false;
         t.printed = 0;
+        t.cleared_at = None;
         t.screen = "exact".into();
         t.submit = None;
         t.stop = None;
@@ -243,34 +251,47 @@ impl Core {
         let spawn = proto::Spawn { argv, env, cwd, cols, rows, xpixel, ypixel };
         let identity = t.identity.clone();
         let cell = t.cell;
-        if !restore_screen && !hand {
-            self.forget_saved_screen(id);
-            self.forget_live_screen(st, id);
-        }
         let history = self.history_bytes(st, id);
+        let lost = lost.filter(|lost| st.reg.terminals.get(&id).is_some_and(|t| mark(t) == lost.mark));
         // A retry after a failed spawn keeps the screen the first try built.
-        let mut screen = st.screens.remove(&id).filter(|_| restore_screen).unwrap_or_else(|| {
-            let mut screen = ghostty_vt::Terminal::new(spawn.cols, spawn.rows, history);
-            if restore_screen && let Some(old) = self.take_lost_screen(st, id, history) {
-                if hand {
-                    self.save_screen(id, &old); // until the program runs
-                }
-                screen.write(&old.replay());
-                screen.write(divider);
-                // ConPTY paints a new console from the top left: move what was there into history.
-                if cfg!(windows) {
-                    screen.write(&b"\n".repeat(spawn.rows as usize));
-                    screen.write(b"\x1b[H");
-                }
+        let mut tried = st.screens.remove(&id);
+        let from_file = lost.as_ref().is_some_and(|lost| lost.live);
+        let kept = restore_screen && (tried.is_some() || from_file);
+        if hand {
+            // The file is ruled out for the new program only: `before` still has the mark it counts by.
+            if !kept {
+                st.reg.terminals.get_mut(&id).expect("lost").screen_epoch += 1;
+            }
+            if !restore_screen || tried.is_none() {
+                st.set_aside.insert(id, tried.take());
+            }
+        } else {
+            // The file a screen came from stays until the next save replaces it.
+            if !kept {
+                self.forget_live_screen(st, id);
+            }
+            self.forget_saved_screen(id);
+            st.live_screens.remove(&id);
+            self.screens_due.notify_one();
+        }
+        let old = lost.and_then(|lost| lost.screen);
+        let above = tried.or(old.map(|mut screen| {
+            screen.resize(spawn.cols, spawn.rows);
+            screen.write(divider);
+            // ConPTY paints a new console from the top left: move what was there into history.
+            if cfg!(windows) {
+                screen.write(&b"\n".repeat(spawn.rows as usize));
+                screen.write(b"\x1b[H");
             }
             screen
-        });
+        }));
+        let blank = || ghostty_vt::Terminal::new(spawn.cols, spawn.rows, history);
+        let mut screen = above.filter(|_| restore_screen).unwrap_or_else(blank);
         screen.set_xtversion(&identity);
         if let Some(cell) = cell {
             screen.set_cell_size(cell.into());
         }
         st.screens.insert(id, screen);
-        self.screens_due.notify_one();
         if !resuming && !hand {
             st.afar_notes.remove(&id); // by hand: dropped when typed, without a place in `afar`
         }

@@ -71,6 +71,8 @@ pub struct Line {
     closed: AtomicBool,
     /// Closed for good: what still answers on it is too late.
     over: AtomicBool,
+    /// The version its core gave in this line's hello.
+    version: std::sync::OnceLock<String>,
     /// Puts in pieces take turns on it.
     bulk: put::Lane,
     /// Given up though it still hears from there (`remote/put.rs`): dialed again.
@@ -86,6 +88,7 @@ impl Line {
             recovery: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             over: AtomicBool::new(false),
+            version: Default::default(),
             pending: Mutex::default(),
             streams: Mutex::default(),
             next: AtomicU64::new(2),
@@ -211,7 +214,14 @@ impl Line {
         };
         let reply = reply.map_err(|_| lost())?;
         match reply.get("error") {
-            Some(e) => Err(RpcError::from_json(e)),
+            Some(e) => {
+                let mut e = RpcError::from_json(e);
+                // A line it lost to a machine of its own is not ours: nothing to dial and ask again.
+                if line_lost(&e) {
+                    e.message = format!("{machine}: {}", e.message);
+                }
+                Err(e)
+            }
             None => Ok(reply["result"].clone()),
         }
     }
@@ -469,6 +479,9 @@ async fn refresh_status(core: &Arc<Core>, m: &Machine, line: &Arc<Line>, interva
 async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     let (frames, mut out) = mpsc::unbounded_channel::<Vec<u8>>();
     let line = Line::new(frames, d.network.clone());
+    if let Some(version) = d.hello["version"].as_str() {
+        let _ = line.version.set(version.into());
+    }
     line.learn(&d.hello);
     {
         let mut st = core.lock();
@@ -732,15 +745,15 @@ fn mirror_replace(core: &Core, m: &Machine, terminals: Vec<Value>) {
         total_bytes += entry_bytes;
         fresh.insert(address, t);
     }
-    let old = st.mirrors.remove(&m.id).unwrap_or_default();
+    // In place before anyone hears of it: a subscriber that is behind gets a snapshot instead.
+    st.mirror_bytes.insert(m.id.clone(), total_bytes);
+    let old = st.mirrors.insert(m.id.clone(), fresh.clone()).unwrap_or_default();
     for (address, record) in old.iter().filter(|(a, _)| !fresh.contains_key(*a)) {
         core.deliver(&mut st, "removed", address, json!({}), record, Some(record));
     }
     for (address, record) in fresh.iter().filter(|(a, r)| old.get(*a) != Some(*r)) {
         core.deliver(&mut st, "created", address, record.clone(), record, None);
     }
-    st.mirror_bytes.insert(m.id.clone(), total_bytes);
-    st.mirrors.insert(m.id.clone(), fresh);
 }
 
 pub fn rename_mirror(core: &Core, st: &mut State, id: &str, old: &str, new: &str) {

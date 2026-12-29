@@ -105,33 +105,42 @@ fn an_apc_too_old_to_talk_to_is_updated_and_connected() {
     s.env.push(fake_ssh(&s, &[("bare", &bare)]));
     s.json(&["machine", "add", "bare"]);
     bare.apc(&["server", "stop"]);
-    let old = r#"#!/bin/sh
-[ "$1" = --version ] && echo apollo-core 0.0.1 && exit
+    let old = r#"[ "$1" = --version ] && echo apollo-core 0.0.1 && exit
 echo '{"jsonrpc":"2.0","id":1,"error":{"data":{"kind":"unsupported_generation"}}}'
 "#;
-    std::fs::remove_file(&bare.bin).unwrap();
-    std::fs::write(&bare.bin, old).unwrap();
-    std::fs::set_permissions(&bare.bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    put_aside(&bare, old);
     s.apc(&["server", "restart"]);
     wait_until("too old", || machine_state(&s) == "needs_update");
     s.json(&["machine", "update", "bare"]);
     assert_eq!(machine_state(&s), "connected", "it answers once the new core is connected");
 }
 
+/// Another program in the place of apc there, which may be running.
+fn put_aside(there: &Session, script: &str) {
+    std::fs::rename(&there.bin, there.root.join("aside")).unwrap();
+    std::fs::write(&there.bin, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(&there.bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
 /// `machine update bare`, over an ssh that does `cut` with what a `case` on the command finds.
 /// There `$real` runs the command as it is, and `$n` counts how often it was cut before.
 fn update_over(cut: &str) -> (Session, Session) {
     let bare = with_own_apc();
+    let s = over(&bare, cut);
+    s.json(&["machine", "add", "bare"]);
+    (bare, s)
+}
+
+fn over(bare: &Session, cut: &str) -> Session {
     let mut s = Session::new();
-    let (_, real) = fake_ssh(&s, &[("bare", &bare)]);
+    let (_, real) = fake_ssh(&s, &[("bare", bare)]);
     let ssh = format!(
         "#!/bin/sh\nreal={real}; cuts={root}/cuts; n=$(cat $cuts 2> /dev/null | wc -l)\ncase \"$2\" in\n{cut}\nesac\nexec $real \"$@\"\n",
         root = s.root.display()
     );
     s.env.push(("APC_SSH".into(), executable(&s, &ssh)));
     s.env.push(("APC_RECONNECT_MS".into(), "20".into()));
-    s.json(&["machine", "add", "bare"]);
-    (bare, s)
+    s
 }
 
 fn cuts(s: &Session) -> usize {
@@ -150,7 +159,7 @@ fn a_copy_goes_on_where_a_broken_line_stopped_it() {
     let part = std::fs::metadata(BIN).unwrap().len() / 3 - 1;
     let (bare, s) =
         update_over(&format!(r#"*"dd of="*) echo cut >> $cuts; head -c {part} | $real "$@" > /dev/null; exit 255;;"#));
-    std::fs::write(&bare.bin, "#!/bin/sh\necho apollo-core 0.0.1\n").unwrap();
+    put_aside(&bare, "echo apollo-core 0.0.1");
     let mut events = s.connect();
     events.call(1, "events.subscribe", json!({"machines": true}));
     s.json(&["machine", "update", "bare"]);
@@ -204,13 +213,14 @@ fn an_update_counts_once_the_new_core_says_hello() {
     let id = s.json(&["machine", "ls"])["machines"][0]["id"].as_str().unwrap().to_owned();
     std::fs::create_dir_all(s.root.join("config/apollo-core")).unwrap();
     std::fs::write(s.root.join("config/apollo-core/config.toml"), "machine_timeout = 1\n").unwrap();
-    let hello = |id: &str, version: &str| {
+    let hello = |id: &str, version: Value| {
         let hello = json!({"id": 1, "result": {"version": version, "core": {"id": id, "name": "bare"}}});
         format!("echo '{hello}'; cat > /dev/null; exit 0\n")
     };
     for (instead, why) in [
-        (hello(&id, "0.0.1"), "the one that answers is 0.0.1"),
-        (hello("other", env!("CARGO_PKG_VERSION")), "a different core answers there"),
+        (hello(&id, json!("0.0.1")), "the one that answers is 0.0.1"),
+        (hello(&id, json!(null)), "the one that answers doesn't say its version"),
+        (hello("other", json!(env!("CARGO_PKG_VERSION"))), "a different core answers there"),
         ("echo gone >&2; exit 255\n".into(), "gone"),
     ] {
         // Back to the real core first, on a line it ends when it restarts.
@@ -250,4 +260,54 @@ uname*) while [ -e $HOME/hold ]; do touch $HOME/held; sleep 0.02; done;;"#,
     assert_eq!(s.err(&["--json", "machine", "update", "twin"]).1["error"]["kind"], "busy");
     std::fs::remove_file(s.root.join("hold")).unwrap();
     assert!(first.wait().unwrap().success());
+}
+
+#[test]
+fn a_machine_without_apc_gets_it_over_a_line_that_cuts_every_copy() {
+    let part = std::fs::metadata(BIN).unwrap().len() / 3 - 1;
+    let mut bare = Session::new();
+    bare.bin = bare.root.join(".local/bin/apc");
+    let s =
+        over(&bare, &format!(r#"*"dd of="*) echo cut >> $cuts; head -c {part} | $real "$@" > /dev/null; exit 255;;"#));
+    assert_eq!(s.json(&["machine", "add", "bare", "--install"])["name"], "bare");
+    assert_eq!(cuts(&s), 4);
+    assert!(std::fs::read(&bare.bin).unwrap() == std::fs::read(BIN).unwrap(), "whole");
+    nothing_left(&bare);
+}
+
+#[test]
+fn what_took_the_place_of_apc_during_the_copy_stays() {
+    for theirs in ["apc 1.0 of another kind", "apollo-core 99.0.0"] {
+        let (bare, s) = update_over(
+            r#"*"server restart"*) [ -e $HOME/theirs ] && { b=$(cat $HOME/theirs); mv $b $b.was; cp $HOME/new $b; rm $HOME/theirs; };;"#,
+        );
+        std::fs::write(s.root.join("new"), format!("#!/bin/sh\necho {theirs}\n")).unwrap();
+        std::fs::set_permissions(s.root.join("new"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::write(s.root.join("theirs"), bare.bin.display().to_string()).unwrap();
+        let (_, error) = s.err(&["--json", "machine", "update", "bare"]);
+        assert_eq!(error["error"]["kind"], "refused", "{error}");
+        assert!(std::fs::read_to_string(&bare.bin).unwrap().contains(theirs));
+        std::fs::rename(bare.bin.with_extension("was"), &bare.bin).unwrap();
+        nothing_left(&bare);
+    }
+}
+
+#[test]
+fn a_copy_nothing_can_check_there_is_refused() {
+    let (bare, s) = update_over("never) ;;");
+    let fake = bare.root.join("fakebin");
+    std::fs::create_dir(&fake).unwrap();
+    let missing = |tool: &str| {
+        std::fs::write(fake.join(tool), "#!/bin/sh\nexit 127\n").unwrap();
+        std::fs::set_permissions(fake.join(tool), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    };
+    ["sha256sum", "shasum", "openssl"].iter().for_each(|tool| missing(tool));
+    s.json(&["machine", "update", "bare"]);
+    missing("cksum");
+    let before = std::fs::metadata(&bare.bin).unwrap().modified().unwrap();
+    let (_, error) = s.err(&["--json", "machine", "update", "bare"]);
+    assert_eq!(error["error"]["kind"], "install_failed", "{error}");
+    assert!(error.to_string().contains("cksum"), "{error}");
+    assert_eq!(std::fs::metadata(&bare.bin).unwrap().modified().unwrap(), before);
+    nothing_left(&bare);
 }
