@@ -564,10 +564,8 @@ pub async fn forward_to(core: &Core, to: &To, method: &str, params: Value) -> Re
                 Duration::ZERO
             };
             let deadline = deadline_for(core, method, &params) + draft;
-            let aliases = [calls_me.as_str()];
-            let reply = line.call(name, method, params, deadline).await;
-            let reply = reply.map_err(|e| localize_error(core, name, &aliases, e))?;
-            Ok(if method.starts_with("doc.") { reply } else { localize(core, name, &aliases, reply) })
+            let reply = line.call(name, method, params, deadline).await.map_err(|e| localize_error(name, e))?;
+            Ok(if method.starts_with("doc.") { reply } else { localize(core, name, &[calls_me.as_str()], reply) })
         }
     }
 }
@@ -578,12 +576,12 @@ pub fn localize(core: &Core, name: &str, aliases: &[&str], v: Value) -> Value {
     localize_in(core, &core.lock(), name, aliases, v)
 }
 
-/// An error from there, with the addresses in its data as `localize` gives them.
-pub(super) fn localize_error(core: &Core, name: &str, aliases: &[&str], mut e: RpcError) -> RpcError {
-    if let Value::Object(more) = localize(core, name, aliases, std::mem::take(&mut e.more).into()) {
-        e.more = more;
+/// An error from the core called `name`. As in events, it speaks only for terminals of its own.
+pub(super) fn localize_error(name: &str, mut e: RpcError) -> RpcError {
+    match e.more.remove("terminal") {
+        Some(Value::String(t)) if crate::terminals::parse_id(&t).is_some() => e.with("terminal", format!("{name}/{t}")),
+        _ => e,
     }
-    e
 }
 
 pub(super) fn map_addresses(v: &mut Value, map: &dyn Fn(&str) -> String) {

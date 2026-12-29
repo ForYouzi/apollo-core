@@ -722,7 +722,7 @@ fn from_another_machine(s: &Session, method: &str, params: Value) -> Value {
     use apollo_core::wire;
     use std::io::{BufRead, Read, Write};
     let mut line = cmd(&s.name, &s.root)
-        .env_remove("HOME")
+        .env("HOME", r"C:\") // a Unix habit some shells bring along
         .arg("connect")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

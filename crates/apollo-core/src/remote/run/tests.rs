@@ -15,15 +15,17 @@ async fn provisional_grants_survive_only_successful_or_ambiguous_launches() {
         "name": "away", "target": "away", "id": "away", "host": "away", "version": "test"
     }))
     .unwrap();
-    let failed = || Err(RpcError::new("spawn_failed", "bad program", ""));
+    let failed = || Err(RpcError::new("spawn_failed", "bad program", "").with("cause", "no_program"));
+    // A core of v0.0.1 sends no more than this, whatever happened.
+    let old = json!({"code": -32000, "message": "?", "data": {"kind": "spawn_failed", "hint": ""}});
     for (first, second, retained) in [
         (Some(failed()), Some(failed()), false),
         (Some(failed()), Some(Ok(json!({}))), true),
         (Some(Ok(json!({}))), Some(failed()), true),
         (Some(failed()), None, true), // The forwarding future was cancelled.
         (Some(failed()), Some(Err(RpcError::new("unavailable", "lost the line", ""))), true),
-        (Some(failed()), Some(Err(RpcError::new("spawn_failed", "the holder did not answer", ""))), true),
-        (Some(failed()), Some(Err(RpcError::new("spawn_failed", "any words", "").with("terminal", "t2"))), true),
+        (Some(failed()), Some(Err(failed().unwrap_err().with("started", "unknown"))), true),
+        (Some(failed()), Some(Err(RpcError::from_json(&old))), true),
         (Some(failed()), Some(Err(RpcError::new("internal", "cannot save terminals", ""))), true),
     ] {
         let parent = core
@@ -50,4 +52,18 @@ async fn provisional_grants_survive_only_successful_or_ambiguous_launches() {
     core.flush_saved().await.unwrap();
     drop(core);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn an_error_names_only_a_terminal_of_the_machine_it_came_from() {
+    let terminal = |given: Value| {
+        let e = RpcError::new("spawn_failed", "", "").with("cause", "unknown").with("terminal", given);
+        let e = localize_error("box", e);
+        assert_eq!(e.more["cause"], "unknown");
+        e.more.get("terminal").cloned()
+    };
+    assert_eq!(terminal(json!("t7")), Some(json!("box/t7")));
+    for foreign in [json!("other/t7"), json!("here/t1"), json!("x"), json!(7)] {
+        assert_eq!(terminal(foreign), None);
+    }
 }

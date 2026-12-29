@@ -405,7 +405,7 @@ impl Core {
         }
         if current {
             for (_, tx) in st.pending.drain() {
-                let _ = tx.send(Err(proto::SpawnFailed::unknown("the holder exited")));
+                let _ = tx.send(Err(proto::SpawnFailed::uncertain("the holder exited")));
             }
         }
         self.save(&st);
@@ -466,7 +466,7 @@ impl Core {
             match kind {
                 proto::OUTPUT => self.output(&mut st, id, &payload),
                 proto::SPAWNED | proto::SPAWN_FAILED => {
-                    let unread = |e: io::Error| proto::SpawnFailed::unknown(e.to_string());
+                    let unread = |e: io::Error| proto::SpawnFailed::uncertain(e.to_string());
                     let result = if kind == proto::SPAWNED {
                         proto::parse::<proto::Spawned>(&payload).map(|s| s.pid).map_err(unread)
                     } else {
@@ -525,7 +525,7 @@ impl Core {
                     link.send(&proto::json_frame(proto::SIGNAL, id, &proto::Signal { signal: signal::KILL }));
                     link.send(&proto::frame(proto::RELEASE, id, &[]));
                 }
-                Err(proto::SpawnFailed::unknown("removed while starting"))
+                Err(proto::SpawnFailed::uncertain("removed while starting"))
             }
             (Err(e), Some(t)) if t.is_live() && (t.reason.is_some() || !waiting) => {
                 self.spawn_failed(st, id);

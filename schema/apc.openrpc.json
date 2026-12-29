@@ -3134,7 +3134,8 @@
           "data": {
             "cause": "no_program, no_folder, denied or unknown",
             "kind": "spawn_failed",
-            "terminal": "its address, only if it may have started"
+            "started": "unknown, only when core can't tell whether it started",
+            "terminal": "its address, only when it stays although the run failed (keep)"
           },
           "message": "spawn_failed"
         },

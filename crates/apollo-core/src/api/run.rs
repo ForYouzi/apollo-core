@@ -164,7 +164,7 @@ async fn start<'a>(
     };
     // Whoever asks from another machine has no folder here: home, then.
     let from_afar = p.caller.as_deref().is_some_and(|c| c.contains('/'));
-    let cwd = crate::exec::folder(p.cwd.as_deref(), dialed_in || from_afar);
+    let cwd = crate::exec::folder(p.cwd.as_deref(), dialed_in || from_afar)?;
     let env = child_env(core.program_env().await, &p.unset_env, p.env.clone());
     let identity = terminal_identity(&env);
     // Set once, at start: an explicit parent, else the calling terminal.
@@ -264,11 +264,14 @@ async fn start<'a>(
             }
             let failed = match other {
                 Ok(Ok(Err(failed))) => failed,
-                _ => proto::SpawnFailed::unknown("the holder did not answer"),
+                _ => proto::SpawnFailed::uncertain("the holder did not answer"),
             };
-            let error = RpcError::new("spawn_failed", failed.error, "check the program name and cwd")
+            let mut error = RpcError::new("spawn_failed", failed.error, "check the program name and cwd")
                 .with("cause", failed.cause);
-            // Its program may run, or start later. One that isn't kept is ended if it does.
+            if failed.uncertain {
+                error = error.with("started", "unknown");
+            }
+            // Only a kept one stays. Without it, its program is ended should it still start.
             Err(if keep { error.with("terminal", crate::terminals::address(id)) } else { error })
         }
     }

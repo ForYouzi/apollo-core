@@ -29,7 +29,7 @@ fn discoverable_errors_use_their_wire_codes() {
         let data =
             &method["errors"].as_array().unwrap().iter().find(|e| e["message"] == "spawn_failed").unwrap()["data"];
         assert_eq!(data["cause"], "no_program, no_folder, denied or unknown", "{data}");
-        assert_eq!(data["terminal"].is_string(), terminal, "{data}");
+        assert_eq!((data["terminal"].is_string(), data["started"].is_string()), (terminal, terminal), "{data}");
     }
 }
 

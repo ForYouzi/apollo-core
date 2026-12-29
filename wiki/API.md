@@ -56,10 +56,11 @@ and for `stream.open`, here and on another machine:
 
 A core of v0.0.1 sends no `cause`: take that as `unknown`.
 
-When a holder doesn't answer in time, core can't know whether the program runs.
-A terminal with `keep` then stays, and `data.terminal` is its address as you use
-it (`box/t7`): look at it with `terminal.get`, or kill it. Without `keep`,
-nothing stays: core ends the program if it still starts.
+When a holder doesn't answer in time, or ends, core can't tell whether the
+program started: `data.started` is `"unknown"`. It is left out when the program
+surely did not start. A terminal with `keep` can stay then, and `data.terminal`
+is its address as you use it (`box/t7`): look at it with `terminal.get`, or kill
+it. Without `keep`, nothing stays: core ends the program if it still starts.
 
 `hello` with `{"framed": true}` switches the connection to **framed mode**
 after its reply. Use framed mode for `terminal.attach` and the four upload
@@ -266,7 +267,9 @@ terminal record: exited, killed, server_stop, ...).
 ## Run options
 
 Without `cwd`, a program starts in core's folder. With `on`, it starts in the
-home folder of that machine, and a relative `cwd` begins there.
+home folder of that machine, and a relative `cwd` begins there. The home folder
+is `HOME`, on Windows `USERPROFILE`, else the one of the account. If there is
+none, the call fails with `unavailable`.
 
 `terminal.run` takes these besides the program. They also work with `on`.
 

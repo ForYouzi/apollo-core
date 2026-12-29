@@ -67,7 +67,7 @@ fn a_program_that_cannot_start_says_why_in_a_terminal_and_with_exec_here_and_the
                     "{method} {program} in {cwd}, on {on:?}: {e}"
                 );
                 assert!(e["message"].as_str().unwrap().starts_with("cannot start"), "{e}");
-                assert!(e["data"]["terminal"].is_null(), "it surely did not start: {e}");
+                assert!(e["data"]["started"].is_null() && e["data"]["terminal"].is_null(), "it did not start: {e}");
             }
         }
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -94,7 +94,7 @@ impl Drop for Paused {
 }
 
 #[test]
-fn a_run_that_may_have_started_names_its_terminal() {
+fn a_run_that_may_have_started_says_so_and_names_the_terminal_that_stays() {
     let (rohan, s) = with_rohan(&[("APC_SPAWN_MS", "200")]);
     for (on, home) in [(None, &s), (Some("rohan"), &rohan)] {
         // Whether it answers in time or not, this one starts the holder.
@@ -102,8 +102,8 @@ fn a_run_that_may_have_started_names_its_terminal() {
         let paused = Paused::holder(home);
         let e = refused(&s, "terminal.run", json!({"on": on, "argv": ["sleep", "100"], "keep": true}));
         assert_eq!(
-            (e["message"].as_str(), e["data"]["kind"].as_str(), e["data"]["cause"].as_str()),
-            (Some("the holder did not answer"), Some("spawn_failed"), Some("unknown")),
+            (e["data"]["kind"].as_str(), e["data"]["cause"].as_str(), e["data"]["started"].as_str()),
+            (Some("spawn_failed"), Some("unknown"), Some("unknown")),
             "{e}"
         );
         let terminal = e["data"]["terminal"].as_str().unwrap_or_else(|| panic!("no address: {e}")).to_string();
@@ -113,7 +113,7 @@ fn a_run_that_may_have_started_names_its_terminal() {
 
         // One that isn't kept is given up for good: core ends it, should it still start.
         let e = refused(&s, "terminal.run", json!({"on": on, "argv": ["sleep", "100"]}));
-        assert_eq!(e["data"]["cause"], "unknown", "{e}");
+        assert_eq!((&e["data"]["cause"], &e["data"]["started"]), (&json!("unknown"), &json!("unknown")), "{e}");
         assert!(e["data"]["terminal"].is_null(), "nothing is left to look at: {e}");
         drop(paused);
         wait_until("it runs after all", || get(&s, &terminal)["pid"].is_number());

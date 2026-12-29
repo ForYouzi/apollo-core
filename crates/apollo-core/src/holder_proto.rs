@@ -136,11 +136,17 @@ pub struct SpawnFailed {
     /// A holder of v0.0.1 sends none.
     #[serde(default)]
     pub cause: Cause,
+    /// No holder said so: core can't tell whether the program started.
+    #[serde(skip)]
+    pub uncertain: bool,
 }
 
 impl SpawnFailed {
-    pub fn unknown(error: impl Into<String>) -> SpawnFailed {
-        SpawnFailed { error: error.into(), cause: Cause::Unknown }
+    pub fn new(error: impl Into<String>, cause: Cause) -> SpawnFailed {
+        SpawnFailed { error: error.into(), cause, uncertain: false }
+    }
+    pub fn uncertain(error: impl Into<String>) -> SpawnFailed {
+        SpawnFailed { uncertain: true, ..Self::new(error, Cause::Unknown) }
     }
 }
 
@@ -224,8 +230,8 @@ mod tests {
     #[test]
     fn a_failed_start_from_a_holder_of_v0_0_1_has_an_unknown_cause() {
         let old: SpawnFailed = parse(br#"{"error":"cannot start"}"#).unwrap();
-        assert_eq!((old.error.as_str(), old.cause), ("cannot start", Cause::Unknown));
-        let now = SpawnFailed { error: "x".into(), cause: Cause::NoProgram };
+        assert_eq!((old.error.as_str(), old.cause, old.uncertain), ("cannot start", Cause::Unknown, false));
+        let now = SpawnFailed::new("x", Cause::NoProgram);
         assert_eq!(serde_json::to_string(&now).unwrap(), r#"{"error":"x","cause":"no_program"}"#);
     }
 }

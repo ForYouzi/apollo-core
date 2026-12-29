@@ -11,7 +11,7 @@ pub const MAX_BYTES: usize = 8 << 20;
 const MAX_FILE: u64 = 64 << 20;
 
 pub fn read(p: FileReadParams, from_afar: bool) -> Result<FileReadResult, RpcError> {
-    let path = resolve(&p.at, from_afar);
+    let path = resolve(&p.at, from_afar)?;
     let text = text_of(&path)?;
     lines(&text, p.offset.unwrap_or(1), p.limit.unwrap_or(usize::MAX), MAX_BYTES)
 }
@@ -21,19 +21,19 @@ pub fn write(p: FileWriteParams, from_afar: bool) -> Result<FileResult, RpcError
     if bytes.len() > MAX_BYTES {
         return Err(RpcError::invalid_params(format!("at most {} MB per write", MAX_BYTES >> 20)));
     }
-    let path = resolve(&p.at, from_afar);
+    let path = resolve(&p.at, from_afar)?;
     swap_in(&path, &bytes)
 }
 
 pub fn edit(p: FileEditParams, from_afar: bool) -> Result<FileResult, RpcError> {
-    let path = resolve(&p.at, from_afar);
+    let path = resolve(&p.at, from_afar)?;
     let edited = apply(&text_of(&path)?, &p.edits)?;
     swap_in(&path, edited.as_bytes())
 }
 
 /// Relative paths start at `cwd`, as exec's programs do.
-fn resolve(at: &FileAt, from_afar: bool) -> PathBuf {
-    Path::new(&crate::exec::folder(at.cwd.as_deref(), from_afar)).join(&at.path)
+fn resolve(at: &FileAt, from_afar: bool) -> Result<PathBuf, RpcError> {
+    Ok(Path::new(&crate::exec::folder(at.cwd.as_deref(), from_afar)?).join(&at.path))
 }
 
 fn io(path: &Path, e: std::io::Error) -> RpcError {

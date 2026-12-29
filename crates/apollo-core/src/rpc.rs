@@ -134,7 +134,8 @@ pub fn openrpc(methods: Vec<Value>, defs: Map<String, Value>, version: &str, gen
                     if kind == "spawn_failed" {
                         data["cause"] = "no_program, no_folder, denied or unknown".into();
                         if m["name"] == "terminal.run" {
-                            data["terminal"] = "its address, only if it may have started".into();
+                            data["started"] = "unknown, only when core can't tell whether it started".into();
+                            data["terminal"] = "its address, only when it stays although the run failed (keep)".into();
                         }
                     }
                     json!({"code": code, "message": kind, "data": data})

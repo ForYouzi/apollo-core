@@ -426,6 +426,22 @@ pub fn host_shutdown_in_progress() -> bool {
 /// What marks a process as an ssh login's.
 pub const SSH_LOGIN: &[&str] = &["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"];
 
+/// This account's home folder: HOME, on Windows USERPROFILE, else what the system knows.
+/// Never core's own folder: the home folder it started in may have been replaced since.
+pub(crate) fn home() -> Result<String, crate::rpc::RpcError> {
+    known_home(std::env::home_dir())
+}
+
+fn known_home(home: Option<std::path::PathBuf>) -> Result<String, crate::rpc::RpcError> {
+    home.filter(|home| home.is_absolute()).map(|home| home.display().to_string()).ok_or_else(|| {
+        crate::rpc::RpcError::new(
+            "unavailable",
+            "this machine's core knows no home folder",
+            "give an absolute folder, or start its core with one set (HOME, on Windows USERPROFILE)",
+        )
+    })
+}
+
 /// This process's environment, without what isn't UTF-8.
 pub fn utf8_vars() -> impl Iterator<Item = (String, String)> {
     std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
