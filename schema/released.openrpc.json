@@ -210,6 +210,31 @@
         ],
         "type": "object"
       },
+      "DocumentsState": {
+        "description": "How the saved documents came back when this core started.",
+        "oneOf": [
+          {
+            "const": "ok",
+            "description": "As they were saved, or none ever was.",
+            "type": "string"
+          },
+          {
+            "const": "recovered",
+            "description": "Their file was broken or gone: they are as before the last change.",
+            "type": "string"
+          },
+          {
+            "const": "lost",
+            "description": "Their file was broken, and there is no good one before it. There are none now.",
+            "type": "string"
+          },
+          {
+            "const": "unreadable",
+            "description": "Their file is there but can't be read. Nothing is saved until it can be.",
+            "type": "string"
+          }
+        ]
+      },
       "Edit": {
         "properties": {
           "new": {
@@ -309,6 +334,110 @@
         ],
         "type": "object"
       },
+      "FileEntry": {
+        "description": "What the system says about a path itself, not what a link leads to. What it\ndoesn't say, or doesn't let core see, is left out.",
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FileKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "modified_ms": {
+            "description": "When it last changed (ms since the epoch).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "size": {
+            "description": "In bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "to": {
+            "description": "Where a link says it leads, as it is written there; left out when that is no valid text.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TargetKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a link leads to in the end."
+          },
+          "unreadable": {
+            "description": "The name is no valid text: U+FFFD stands for what isn't, so it is no path.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "FileKind": {
+        "oneOf": [
+          {
+            "enum": [
+              "file",
+              "folder",
+              "link"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "other",
+            "description": "A pipe, a socket, a device.",
+            "type": "string"
+          }
+        ]
+      },
+      "FileListResult": {
+        "properties": {
+          "entries": {
+            "description": "Folders first, then by name (by Unicode code point, on every system).",
+            "items": {
+              "$ref": "#/components/schemas/FileEntry"
+            },
+            "type": "array"
+          },
+          "path": {
+            "description": "The folder, absolute.",
+            "type": "string"
+          },
+          "truncated": {
+            "description": "There are more than were given: past `limit`, or past 8 MB of JSON.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "entries",
+          "truncated"
+        ],
+        "type": "object"
+      },
       "FileReadResult": {
         "properties": {
           "first": {
@@ -356,6 +485,70 @@
         "required": [
           "path",
           "bytes"
+        ],
+        "type": "object"
+      },
+      "FileStatResult": {
+        "description": "What the system says about a path itself, not what a link leads to. What it\ndoesn't say, or doesn't let core see, is left out.",
+        "properties": {
+          "exists": {
+            "description": "Something is there, be it a link that leads nowhere.",
+            "type": "boolean"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FileKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "modified_ms": {
+            "description": "When it last changed (ms since the epoch).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "The path, absolute.",
+            "type": "string"
+          },
+          "size": {
+            "description": "In bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "to": {
+            "description": "Where a link says it leads, as it is written there; left out when that is no valid text.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TargetKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a link leads to in the end."
+          }
+        },
+        "required": [
+          "path",
+          "exists"
         ],
         "type": "object"
       },
@@ -477,6 +670,10 @@
             },
             "type": "array"
           },
+          "resume_commands": {
+            "description": "See `server.status`.",
+            "type": "boolean"
+          },
           "stream_session": {
             "description": "Only on a verified network control line.",
             "type": [
@@ -495,7 +692,8 @@
           "framed",
           "methods",
           "features",
-          "codec"
+          "codec",
+          "resume_commands"
         ],
         "type": "object"
       },
@@ -681,6 +879,10 @@
             "description": "What this core calls it: `rohan` in `rohan/t7`.",
             "type": "string"
           },
+          "paused": {
+            "description": "Kept, but not dialed until `machine.connect`.",
+            "type": "boolean"
+          },
           "session": {
             "description": "The apc session there (null: its default).",
             "type": [
@@ -727,6 +929,22 @@
         },
         "required": [
           "machines"
+        ],
+        "type": "object"
+      },
+      "MachineUpdateResult": {
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "version": {
+            "description": "What the apc there says it is now: `apollo-core 0.0.2`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "version"
         ],
         "type": "object"
       },
@@ -802,6 +1020,20 @@
               "null"
             ]
           },
+          "paused": {
+            "description": "Kept, but not dialed until `machine.connect`.",
+            "type": "boolean"
+          },
+          "percent": {
+            "description": "While copying: how much of it is there.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "session": {
             "description": "The apc session there (null: its default).",
             "type": [
@@ -826,7 +1058,7 @@
             ]
           },
           "state": {
-            "description": "connecting, connected, needs_login, needs_update, unreachable, blocked or inbound_only.",
+            "description": "connecting, connected, disconnected (paused), needs_login, needs_update, unreachable, blocked or inbound_only.",
             "type": "string"
           },
           "target": {
@@ -837,6 +1069,13 @@
             "default": false,
             "description": "Short-lived (a sandbox for a task): clients may show it apart from the\nmachines that stay. apc treats it like any other.",
             "type": "boolean"
+          },
+          "updating": {
+            "description": "While it is updated: checking, downloading, copying or restarting.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "version": {
             "description": "Its apc version when last seen.",
@@ -1206,6 +1445,11 @@
           "joined": {
             "type": "boolean"
           },
+          "login_configured": {
+            "default": false,
+            "description": "Whether `cloud_url` is set in this core's config, so that `network.login.start` needs no address.",
+            "type": "boolean"
+          },
           "members": {
             "items": {
               "$ref": "#/components/schemas/NetworkMemberView"
@@ -1303,6 +1547,21 @@
             "type": "string"
           }
         ]
+      },
+      "ParkResult": {
+        "properties": {
+          "terminals": {
+            "description": "Each as it is now: `waiting`, unless its program could not be ended.",
+            "items": {
+              "$ref": "#/components/schemas/Terminal"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "terminals"
+        ],
+        "type": "object"
       },
       "PendingInviteSummary": {
         "properties": {
@@ -1447,6 +1706,33 @@
         ],
         "type": "object"
       },
+      "Progress": {
+        "properties": {
+          "percent": {
+            "description": "0..100, for normal, error and paused, when the program said so.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "raw": {
+            "description": "What it sent after `9;` (`4;1;40`), at most 32 plain characters.",
+            "type": "string"
+          },
+          "state": {
+            "description": "normal, error, indeterminate, paused, or none: the program took its progress away.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "raw"
+        ],
+        "type": "object"
+      },
       "PutBeginResult": {
         "properties": {
           "transfer": {
@@ -1512,7 +1798,7 @@
             "type": "string"
           },
           "why": {
-            "description": "Why it is incomplete. Only the screen: \"working\", \"blocked\" or \"error\"\n(a full-screen app is not scrolled in these states). Stitched: \"gap\" (it\nscrolled past blank rows taller than the screen, like a picture; text on\nboth sides is there, rows in between may be missing) or \"unaligned\" (it\nlost its place; what it read before that is there).",
+            "description": "Why it is incomplete. Only the screen: \"working\", \"blocked\" or \"error\"\n(a full-screen app is not scrolled in these states), \"no_status\" (it\nreports none, and `scroll` is `idle`) or \"changed\" (it was idle again\nafter a change). Stitched: \"gap\" (it\nscrolled past blank rows taller than the screen, like a picture; text on\nboth sides is there, rows in between may be missing) or \"unaligned\" (it\nlost its place; what it read before that is there).",
             "type": [
               "string",
               "null"
@@ -1525,6 +1811,40 @@
           "how"
         ],
         "type": "object"
+      },
+      "ReadScroll": {
+        "oneOf": [
+          {
+            "const": "auto",
+            "description": "Unless it reports working, blocked or error.",
+            "type": "string"
+          },
+          {
+            "const": "never",
+            "description": "Never: only what is on the screen and in core's history.",
+            "type": "string"
+          },
+          {
+            "const": "idle",
+            "description": "Only while it reports idle or done.",
+            "type": "string"
+          }
+        ]
+      },
+      "Recovery": {
+        "description": "Who starts a kept terminal again after it lost its program.",
+        "oneOf": [
+          {
+            "const": "auto",
+            "description": "Core, by itself.",
+            "type": "string"
+          },
+          {
+            "const": "manual",
+            "description": "A client, with `terminal.recover`; until then it waits.",
+            "type": "string"
+          }
+        ]
       },
       "RelayEndpointView": {
         "properties": {
@@ -1762,8 +2082,20 @@
               "null"
             ]
           },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Progress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "How far its program says it is (OSC 9;4); null if it never said, or is over."
+          },
           "reason": {
-            "description": "Why its program ended or is pending (`spawn_pending` means its initial\nspawn timed out, but the holder may still be starting it):\nexited, killed, server_stop, host_shutdown (Windows\nis ending the session, including logout), signaled (a kept program\ndied by signal without an exit code), holder_lost (its holder\ndied), stopped_by_restart (nothing ran it any more after a restart).",
+            "description": "Why its program ended or is pending (`spawn_pending` means its initial\nspawn timed out, but the holder may still be starting it):\nexited, killed, server_stop, host_shutdown (Windows\nis ending the session, including logout), signaled (a kept program\ndied by signal without an exit code), holder_lost (its holder\ndied), stopped_by_restart (nothing ran it any more after a restart),\nparked (`terminal.park` ended it).",
             "type": [
               "string",
               "null"
@@ -1775,6 +2107,11 @@
             },
             "description": "Other 7501 records by id (programs reporting on several things).",
             "type": "object"
+          },
+          "recovery": {
+            "$ref": "#/components/schemas/Recovery",
+            "default": "auto",
+            "description": "Who starts it again after a loss, while it is kept. One recorded before there was a choice: auto."
           },
           "reported": {
             "default": false,
@@ -1850,6 +2187,11 @@
               "null"
             ]
           },
+          "suspended": {
+            "default": false,
+            "description": "What was in front is stopped behind the shell (Ctrl+Z). `status` is still its own, as a\nmemory: the shell gets what is typed now.",
+            "type": "boolean"
+          },
           "template": {
             "default": null,
             "description": "The template that started it.",
@@ -1879,6 +2221,11 @@
               }
             ],
             "description": "With `wait`: how the wait ended (exit, a status, or timeout: still running)."
+          },
+          "waiting": {
+            "default": false,
+            "description": "It is live without a program, and stays so until `terminal.recover`. A parked one with `auto`\nalso comes back when core starts.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1897,14 +2244,14 @@
       "SendResult": {
         "properties": {
           "started": {
-            "description": "Whether it went `working` within a few seconds; null when it doesn't\nreport status, so nobody can tell.",
+            "description": "Whether it went `working` within a few seconds; null when it doesn't\nreport status, so nobody can tell. False for a suspended program.",
             "type": [
               "boolean",
               "null"
             ]
           },
           "status": {
-            "description": "The program's status word when the text went in (null: it never said).",
+            "description": "The program's status word when the text went in (null: it never said, or it is\nsuspended and its shell got the text).",
             "type": [
               "string",
               "null"
@@ -1940,7 +2287,7 @@
             "type": "string"
           },
           "used": {
-            "description": "Whether it leads to this agent now; false when that didn't answer.",
+            "description": "Whether it leads to this agent now; false when that took no connection.",
             "type": "boolean"
           }
         },
@@ -1993,6 +2340,18 @@
         "properties": {
           "core": {
             "$ref": "#/components/schemas/CoreInfo"
+          },
+          "documents": {
+            "$ref": "#/components/schemas/DocumentsState",
+            "default": "ok",
+            "description": "How the saved documents came back when this core started. Not `ok`: tell the person, and\ndon't take a document that isn't there for one that was never written. Older cores don't say."
+          },
+          "documents_why": {
+            "description": "Why it isn't `ok`, with the files a broken one was put aside as.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "finished": {
             "format": "uint",
@@ -2048,6 +2407,14 @@
             "minimum": 0,
             "type": "integer"
           },
+          "resume_commands": {
+            "description": "Whether it can keep a command to start again (`terminal.resume`, OSC 7577). False: it runs\nelevated or as root, or others can open its state folder. Kept terminals get a shell then.",
+            "type": "boolean"
+          },
+          "unelevated_clients": {
+            "description": "Windows: this elevated core lets programs of its account in that aren't elevated, so every\none of them has its rights. Left out when it doesn't.",
+            "type": "boolean"
+          },
           "uptime_ms": {
             "format": "uint64",
             "minimum": 0,
@@ -2064,7 +2431,8 @@
           "uptime_ms",
           "holders",
           "live",
-          "finished"
+          "finished",
+          "resume_commands"
         ],
         "type": "object"
       },
@@ -2114,6 +2482,16 @@
             },
             "type": "array"
           },
+          "machines": {
+            "description": "With `machines`: what `machine.list` gives.",
+            "items": {
+              "$ref": "#/components/schemas/MachineView"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "seq": {
             "description": "Events after this sequence follow. After a `missed` snapshot, ignore\nevents whose seq is not above the snapshot's.",
             "format": "uint64",
@@ -2134,6 +2512,28 @@
           "docs"
         ],
         "type": "object"
+      },
+      "TargetKind": {
+        "oneOf": [
+          {
+            "enum": [
+              "file",
+              "folder",
+              "other"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "missing",
+            "description": "Nothing is there.",
+            "type": "string"
+          },
+          {
+            "const": "unknown",
+            "description": "Core may not look, or the links go in a circle.",
+            "type": "string"
+          }
+        ]
       },
       "TemplateInfo": {
         "properties": {
@@ -2293,8 +2693,20 @@
               "null"
             ]
           },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Progress"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "How far its program says it is (OSC 9;4); null if it never said, or is over."
+          },
           "reason": {
-            "description": "Why its program ended or is pending (`spawn_pending` means its initial\nspawn timed out, but the holder may still be starting it):\nexited, killed, server_stop, host_shutdown (Windows\nis ending the session, including logout), signaled (a kept program\ndied by signal without an exit code), holder_lost (its holder\ndied), stopped_by_restart (nothing ran it any more after a restart).",
+            "description": "Why its program ended or is pending (`spawn_pending` means its initial\nspawn timed out, but the holder may still be starting it):\nexited, killed, server_stop, host_shutdown (Windows\nis ending the session, including logout), signaled (a kept program\ndied by signal without an exit code), holder_lost (its holder\ndied), stopped_by_restart (nothing ran it any more after a restart),\nparked (`terminal.park` ended it).",
             "type": [
               "string",
               "null"
@@ -2306,6 +2718,11 @@
             },
             "description": "Other 7501 records by id (programs reporting on several things).",
             "type": "object"
+          },
+          "recovery": {
+            "$ref": "#/components/schemas/Recovery",
+            "default": "auto",
+            "description": "Who starts it again after a loss, while it is kept. One recorded before there was a choice: auto."
           },
           "reported": {
             "default": false,
@@ -2381,6 +2798,11 @@
               "null"
             ]
           },
+          "suspended": {
+            "default": false,
+            "description": "What was in front is stopped behind the shell (Ctrl+Z). `status` is still its own, as a\nmemory: the shell gets what is typed now.",
+            "type": "boolean"
+          },
           "template": {
             "default": null,
             "description": "The template that started it.",
@@ -2399,6 +2821,11 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "waiting": {
+            "default": false,
+            "description": "It is live without a program, and stays so until `terminal.recover`. A parked one with `auto`\nalso comes back when core starts.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -2479,6 +2906,15 @@
       },
       "WriteResult": {
         "properties": {
+          "turn": {
+            "description": "Turns that had ended before the first byte: `terminal.wait` with this as `after_turn` waits for the next one.\nAn older core on another machine leaves it out.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "written": {
             "description": "Bytes handed on.",
             "format": "uint",
@@ -2490,6 +2926,28 @@
           "written"
         ],
         "type": "object"
+      },
+      "WriteStep": {
+        "description": "Either bytes or a pause.",
+        "properties": {
+          "data": {
+            "description": "Bytes, base64.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pause_ms": {
+            "description": "Milliseconds to wait before the next step.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
       }
     }
   },
@@ -2499,7 +2957,7 @@
       "name": "Apache-2.0"
     },
     "title": "apollo-core",
-    "version": "0.0.1"
+    "version": "0.0.2"
   },
   "methods": [
     {
@@ -3132,7 +3590,10 @@
         {
           "code": -32000,
           "data": {
-            "kind": "spawn_failed"
+            "cause": "no_program, no_folder, denied or unknown",
+            "kind": "spawn_failed",
+            "started": "unknown, only when core can't tell whether it started",
+            "terminal": "its address, only when it stays although the run failed (keep)"
           },
           "message": "spawn_failed"
         },
@@ -3163,6 +3624,13 @@
             "kind": "machine_unknown"
           },
           "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
         },
         {
           "code": -32000,
@@ -3371,6 +3839,22 @@
               "string",
               "null"
             ]
+          }
+        },
+        {
+          "description": "Who starts it again after a loss: core (auto, the default), or a client with\nterminal.recover (manual), and until then it waits. Counts while it is kept.",
+          "name": "recovery",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Recovery"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who starts it again after a loss: core (auto, the default), or a client with\nterminal.recover (manual), and until then it waits. Counts while it is kept."
           }
         },
         {
@@ -3662,7 +4146,7 @@
       }
     },
     {
-      "description": "Remove a finished terminal.",
+      "description": "Remove a finished terminal, or one that waits for `terminal.recover`.",
       "errors": [
         {
           "code": -32000,
@@ -3733,7 +4217,7 @@
       }
     },
     {
-      "description": "Set whether a live terminal restarts as a shell after loss, including death by signal without an exit code. Exit with a code and explicit kill close it. Recovery runs on every OS after a grace delay, except while the core stops/restarts or Windows reports session shutdown. Streams end on loss; reattach after restarted.",
+      "description": "Set whether a live terminal restarts as a shell after loss, including death by signal without an exit code. Exit with a code and explicit kill close it. Recovery runs on every OS after a grace delay, except while the core stops/restarts or Windows reports session shutdown; with `recovery: manual` the terminal waits for `terminal.recover` instead. Streams end on loss; reattach after restarted. `outlive_parent` changes only whether it ends with its parent.",
       "errors": [
         {
           "code": -32000,
@@ -3741,6 +4225,27 @@
             "kind": "not_found"
           },
           "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "refused"
+          },
+          "message": "refused"
         },
         {
           "code": -32602,
@@ -3768,12 +4273,43 @@
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "Keep this live terminal after loss. Existing streams end with the loss reason; reattach after `restarted`.",
+          "description": "Keep this live terminal after loss. Existing streams end with the loss reason; reattach after `restarted`.\nLeft out: as it was.",
           "name": "keep",
-          "required": true,
+          "required": false,
           "schema": {
-            "description": "Keep this live terminal after loss. Existing streams end with the loss reason; reattach after `restarted`.",
-            "type": "boolean"
+            "description": "Keep this live terminal after loss. Existing streams end with the loss reason; reattach after `restarted`.\nLeft out: as it was.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Whether it goes on when its parent's program ends. Says nothing about recovery.\nLeft out: as it was.",
+          "name": "outlive_parent",
+          "required": false,
+          "schema": {
+            "description": "Whether it goes on when its parent's program ends. Says nothing about recovery.\nLeft out: as it was.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "After a loss, core starts it again (auto), or it waits for terminal.recover (manual).\nLeft out: as it was.",
+          "name": "recovery",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Recovery"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "After a loss, core starts it again (auto), or it waits for terminal.recover (manual).\nLeft out: as it was."
           }
         },
         {
@@ -3790,6 +4326,238 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/Terminal"
+        }
+      }
+    },
+    {
+      "description": "Start a waiting terminal (`waiting` in its record: lost with `recovery: manual`, or parked). What is left out is as core does it by itself. One at a time: refused when it has a program or is being started. After spawn_failed it waits on, unchanged.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "finished"
+          },
+          "message": "finished"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "refused"
+          },
+          "message": "refused"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "cause": "no_program, no_folder, denied or unknown",
+            "kind": "spawn_failed"
+          },
+          "message": "spawn_failed"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "config"
+          },
+          "message": "config"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "terminal.recover",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Program and arguments (default: its resume command if it has one, else that machine's shell).",
+          "name": "argv",
+          "required": false,
+          "schema": {
+            "description": "Program and arguments (default: its resume command if it has one, else that machine's shell).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        {
+          "description": "Folder to start in, absolute on that machine; never another one (default: its last folder, or\nwhere that is gone the one it started in, else home).",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Folder to start in, absolute on that machine; never another one (default: its last folder, or\nwhere that is gone the one it started in, else home).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Set on top of the environment it was run with, key=value (repeatable). Later recoveries have it too.",
+          "name": "env",
+          "required": false,
+          "schema": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Set on top of the environment it was run with, key=value (repeatable). Later recoveries have it too.",
+            "type": "object"
+          }
+        },
+        {
+          "description": "A shell line instead of argv, as in `terminal.run`.",
+          "name": "line",
+          "required": false,
+          "schema": {
+            "description": "A shell line instead of argv, as in `terminal.run`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Show its old screen above (default: `restore_screen` in that machine's config).",
+          "name": "screen",
+          "required": false,
+          "schema": {
+            "description": "Show its old screen above (default: `restore_screen` in that machine's config).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/Terminal"
+        }
+      }
+    },
+    {
+      "description": "End the programs of kept terminals, all of one machine, as server.stop does: asked first, then forced. The terminals wait for `terminal.recover`; with `recovery: auto` also for the next start of core. Refused before any is touched when one isn't kept or is being started.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "refused"
+          },
+          "message": "refused"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "terminal.park",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Kept terminals of one machine: `t7`, names, or all `machine/t7`.",
+          "name": "terminals",
+          "required": true,
+          "schema": {
+            "description": "Kept terminals of one machine: `t7`, names, or all `machine/t7`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ParkResult"
         }
       }
     },
@@ -3891,6 +4659,13 @@
         {
           "code": -32000,
           "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        },
+        {
+          "code": -32000,
+          "data": {
             "kind": "denied"
           },
           "message": "denied"
@@ -3929,6 +4704,26 @@
             "format": "uint",
             "minimum": 0,
             "type": "integer"
+          }
+        },
+        {
+          "description": "The rows as they are on the screen, and `lines` counts them. Else a line the terminal wrapped is one line.",
+          "name": "rows",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "The rows as they are on the screen, and `lines` counts them. Else a line the terminal wrapped is one line.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "When a full-screen program is scrolled for its history with the mouse wheel.",
+          "name": "scroll",
+          "required": false,
+          "schema": {
+            "$ref": "#/components/schemas/ReadScroll",
+            "default": "auto",
+            "description": "When a full-screen program is scrolled for its history with the mouse wheel."
           }
         },
         {
@@ -4272,7 +5067,7 @@
       }
     },
     {
-      "description": "Paste text and press Enter after a person sends or clears their draft (at most 60 s since their last key), otherwise after ~3 s of quiet. Keys pressed during delivery are held, then delivered. Refuses a blocked program unless `force`.",
+      "description": "Paste text and press Enter after a person sends or clears their draft (at most 60 s since their last key), otherwise after ~3 s of quiet. Keys pressed during delivery are held, then delivered. Refuses a blocked program, and a suspended one (its shell would get the text), unless `force`. Text for an agent goes to no other program that is in front by then.",
       "errors": [
         {
           "code": -32000,
@@ -4308,6 +5103,13 @@
             "kind": "blocked"
           },
           "message": "blocked"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "refused"
+          },
+          "message": "refused"
         },
         {
           "code": -32000,
@@ -4361,12 +5163,12 @@
           }
         },
         {
-          "description": "Type even if the program is blocked (it may answer its dialog).",
+          "description": "Type even if the program is blocked (it may answer its dialog) or suspended (its shell gets it).",
           "name": "force",
           "required": false,
           "schema": {
             "default": false,
-            "description": "Type even if the program is blocked (it may answer its dialog).",
+            "description": "Type even if the program is blocked (it may answer its dialog) or suspended (its shell gets it).",
             "type": "boolean"
           }
         },
@@ -4796,6 +5598,20 @@
       "paramStructure": "by-name",
       "params": [
         {
+          "description": "End only once a later turn than this one ended: the `turn` that `terminal.write` answered.\nNot with `children` or `output`.",
+          "name": "after_turn",
+          "required": false,
+          "schema": {
+            "description": "End only once a later turn than this one ended: the `turn` that `terminal.write` answered.\nNot with `children` or `output`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
           "description": "See `terminal.send`.",
           "name": "caller",
           "required": false,
@@ -4957,7 +5773,7 @@
       }
     },
     {
-      "description": "Give the program exactly these bytes: no paste, no Enter. In order with send and keys, but waits for no person. Changes no size or colors. Answers once the bytes are on their way to the program.",
+      "description": "Give the program exactly these bytes: no paste, no Enter. In order with send and keys, but waits for no person. Changes no size or colors. Answers once the bytes are on their way to the program. `steps` go in as one piece, with pauses: agents wait and what viewers type is held. A condition (`if_front`, `if_not_blocked`) is looked at before each step; when it fails, the error's `data.steps` says how many steps went in.",
       "errors": [
         {
           "code": -32000,
@@ -4976,16 +5792,26 @@
         {
           "code": -32000,
           "data": {
-            "kind": "finished"
+            "kind": "finished",
+            "steps": "how many steps went in; without it nobody knows"
           },
           "message": "finished"
         },
         {
           "code": -32000,
           "data": {
-            "kind": "unavailable"
+            "kind": "unavailable",
+            "steps": "how many steps went in; without it nobody knows"
           },
           "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "refused",
+            "steps": "how many steps went in; without it nobody knows"
+          },
+          "message": "refused"
         },
         {
           "code": -32602,
@@ -4993,6 +5819,13 @@
             "kind": "invalid_params"
           },
           "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
         },
         {
           "code": -32000,
@@ -5006,12 +5839,54 @@
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "The bytes, base64; at most 1 MiB raw.",
+          "description": "The bytes, base64; at most 1 MiB raw. Give this or `steps`.",
           "name": "data",
-          "required": true,
+          "required": false,
           "schema": {
-            "description": "The bytes, base64; at most 1 MiB raw.",
-            "type": "string"
+            "description": "The bytes, base64; at most 1 MiB raw. Give this or `steps`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Only while this process is the one in front: the `pid` in the terminal's `foreground`.",
+          "name": "if_front",
+          "required": false,
+          "schema": {
+            "description": "Only while this process is the one in front: the `pid` in the terminal's `foreground`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Not while its status is `blocked`.",
+          "name": "if_not_blocked",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Not while its status is `blocked`.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Instead of `data`: up to 16 steps, with nothing else in between. At most 1 MiB raw and 2 s of pauses together.",
+          "name": "steps",
+          "required": false,
+          "schema": {
+            "description": "Instead of `data`: up to 16 steps, with nothing else in between. At most 1 MiB raw and 2 s of pauses together.",
+            "items": {
+              "$ref": "#/components/schemas/WriteStep"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         {
@@ -5032,7 +5907,7 @@
       }
     },
     {
-      "description": "Press the stop key (esc if it reports status, else ctrl+c), then report what was observed. Never escalates.",
+      "description": "Press the stop key (esc if it reports status, else ctrl+c), then report what was observed. Never escalates. Refuses a suspended program: its shell would get the key.",
       "errors": [
         {
           "code": -32000,
@@ -5061,6 +5936,13 @@
             "kind": "unavailable"
           },
           "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "refused"
+          },
+          "message": "refused"
         },
         {
           "code": -32602,
@@ -5585,6 +6467,7 @@
         {
           "code": -32000,
           "data": {
+            "cause": "no_program, no_folder, denied or unknown",
             "kind": "spawn_failed"
           },
           "message": "spawn_failed"
@@ -5688,6 +6571,7 @@
         {
           "code": -32000,
           "data": {
+            "cause": "no_program, no_folder, denied or unknown",
             "kind": "spawn_failed"
           },
           "message": "spawn_failed"
@@ -6173,6 +7057,207 @@
       }
     },
     {
+      "description": "What is in a folder here or on a machine (`on`): each name with its kind, size and time, folders first. `~` is the home folder of the machine asked. Changes nothing.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "io"
+          },
+          "message": "io"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "file.list",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Where a relative path starts (default: where apc runs; through the API,\nthe core's; with --on, that machine's home).",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Where a relative path starts (default: where apc runs; through the API,\nthe core's; with --on, that machine's home).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "At most this many entries, the first in order (default 1000; 1 to 10,000).",
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "description": "At most this many entries, the first in order (default 1000; 1 to 10,000).",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "On another machine (see `apc machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "On another machine (see `apc machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The file: absolute, or from `cwd`.",
+          "name": "path",
+          "required": true,
+          "schema": {
+            "description": "The file: absolute, or from `cwd`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/FileListResult"
+        }
+      }
+    },
+    {
+      "description": "What a path is here or on a machine (`on`); one that isn't there is an answer, `exists: false`. `~` is the home folder of the machine asked. Changes nothing.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "io"
+          },
+          "message": "io"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "file.stat",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Where a relative path starts (default: where apc runs; through the API,\nthe core's; with --on, that machine's home).",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Where a relative path starts (default: where apc runs; through the API,\nthe core's; with --on, that machine's home).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "On another machine (see `apc machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "On another machine (see `apc machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The file: absolute, or from `cwd`.",
+          "name": "path",
+          "required": true,
+          "schema": {
+            "description": "The file: absolute, or from `cwd`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/FileStatResult"
+        }
+      }
+    },
+    {
       "description": "Read an opaque JSON document and its version (zero when never written). Optional on selects another machine.",
       "errors": [
         {
@@ -6481,7 +7566,7 @@
       }
     },
     {
-      "description": "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, doc, and topic if named) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Naming only documents or topics gives empty terminal snapshots.",
+      "description": "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, suspended, progress, turn, title, labels, size, foreground, doc, topic if named, machine with `machines`, and effect with `effects`) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Naming only documents or topics gives empty terminal snapshots.",
       "errors": [
         {
           "code": -32000,
@@ -6534,6 +7619,16 @@
           }
         },
         {
+          "description": "Bells, notifications and clipboard writes of these terminals too, while they happen.",
+          "name": "effects",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Bells, notifications and clipboard writes of these terminals too, while they happen.",
+            "type": "boolean"
+          }
+        },
+        {
           "description": "Only terminals carrying all of these labels (repeatable).",
           "name": "labels",
           "required": false,
@@ -6544,6 +7639,16 @@
             "default": {},
             "description": "Only terminals carrying all of these labels (repeatable).",
             "type": "object"
+          }
+        },
+        {
+          "description": "Changes of machines too: added, renamed, their line, removed.",
+          "name": "machines",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Changes of machines too: added, renamed, their line, removed.",
+            "type": "boolean"
           }
         },
         {
@@ -6768,7 +7873,7 @@
       }
     },
     {
-      "description": "Dial a machine now instead of at its next retry (after a login), and report its line.",
+      "description": "Dial a machine now instead of at its next retry (after a login), and report its line. Ends a pause.",
       "errors": [
         {
           "code": -32000,
@@ -6783,6 +7888,13 @@
             "kind": "denied"
           },
           "message": "denied"
+        },
+        {
+          "code": -32603,
+          "data": {
+            "kind": "internal"
+          },
+          "message": "internal"
         }
       ],
       "name": "machine.connect",
@@ -6802,6 +7914,138 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/MachineView"
+        }
+      }
+    },
+    {
+      "description": "Pause a machine: close the line to it and don't dial it, also after a restart, until machine.connect. It keeps its name and id, a network device its membership. Calls to it fail with unavailable. Its terminals keep running there.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        },
+        {
+          "code": -32603,
+          "data": {
+            "kind": "internal"
+          },
+          "message": "internal"
+        }
+      ],
+      "name": "machine.disconnect",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "The machine's name.",
+          "name": "machine",
+          "required": true,
+          "schema": {
+            "description": "The machine's name.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/MachineView"
+        }
+      }
+    },
+    {
+      "description": "Copy this core's apc to an SSH machine and restart core there; its terminals keep running. Answers once the new core is connected, and goes on when the caller leaves. Meanwhile the machine's record has `updating`. Asks nobody: a login that needs a person fails.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "refused"
+          },
+          "message": "refused"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "busy"
+          },
+          "message": "busy"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_login"
+          },
+          "message": "needs_login"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unreachable"
+          },
+          "message": "unreachable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "install_failed"
+          },
+          "message": "install_failed"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32603,
+          "data": {
+            "kind": "internal"
+          },
+          "message": "internal"
+        }
+      ],
+      "name": "machine.update",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "The machine's name.",
+          "name": "machine",
+          "required": true,
+          "schema": {
+            "description": "The machine's name.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/MachineUpdateResult"
         }
       }
     },
