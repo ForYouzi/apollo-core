@@ -99,6 +99,7 @@ impl Line {
     fn take_reply(&self, reply: Value) {
         let Some((waiter, sink)) = reply["id"].as_u64().and_then(|id| lock(&self.pending).remove(&id)) else { return };
         if let (Some(sink), Some(there)) = (sink, reply["result"]["channel"].as_u64()) {
+            sink.0.with(|out| out.reattached(sink.1));
             lock(&self.streams).insert(there as u32, Stream { sink, remote_cols: None });
         }
         let _ = waiter.send(reply);
@@ -601,7 +602,12 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
             (there, wire::DATA) => {
                 if let Some(Stream { sink: (conn, here), .. }) = lock(&line.streams).get(&there) {
                     conn.with(|out| {
-                        out.data(*here, &payload);
+                        // Empty: it cancels a snapshot, for this viewer too.
+                        if payload.is_empty() {
+                            out.paint(*here, wire::DATA, b"");
+                        } else {
+                            out.data(*here, &payload);
+                        }
                     });
                 }
             }

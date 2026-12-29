@@ -211,8 +211,15 @@ struct Stream {
     paints: VecDeque<Paint>,
     paused: bool,
     credit: usize,
-    /// How many bytes went out so far.
+    /// How many bytes went out so far, and how many of those the viewer consumed.
     sent: u64,
+    consumed: u64,
+    /// The last frame was part of a snapshot, which may go on.
+    in_snapshot: bool,
+    /// Relayed: how much of what the viewer consumes next came from an earlier
+    /// attachment, and how much it consumed since that this one hasn't heard of.
+    earlier: u64,
+    unreported: u64,
     /// The program ended: CLOSE (with this reason) once `pending` is out.
     ending: Option<Vec<u8>>,
     /// This channel is relayed to another core.
@@ -277,6 +284,25 @@ impl Outbox {
         self.streams.get(&channel).is_some_and(|s| s.relayed)
     }
 
+    /// A relayed channel gets a new attachment there, which paints anew: what the
+    /// earlier one left goes, and so does its half-sent snapshot.
+    pub fn reattached(&mut self, channel: u32) {
+        let Some(s) = self.streams.get_mut(&channel).filter(|s| s.relayed) else { return };
+        s.pending.clear();
+        s.markers.clear();
+        s.paints.clear();
+        s.earlier = s.sent.saturating_sub(s.consumed);
+        s.unreported = 0;
+        if s.in_snapshot {
+            self.paint(channel, DATA, b"");
+        }
+    }
+
+    /// What the viewer consumed of the present attachment's bytes since the last call.
+    pub fn take_unreported(&mut self, channel: u32) -> u64 {
+        self.streams.get_mut(&channel).map_or(0, |s| std::mem::take(&mut s.unreported))
+    }
+
     /// Attach output must wait until the reply installs the receiver's channel mapping.
     pub fn open_paused(&mut self, channel: u32) {
         self.open(channel);
@@ -296,9 +322,10 @@ impl Outbox {
         }
     }
 
-    /// Queues a paint, or a piece of one, whatever its size.
+    /// Queues a paint, or a piece of one, whatever its size. Empty DATA cancels a
+    /// snapshot, before the next bytes.
     pub fn paint(&mut self, channel: u32, kind: u8, bytes: &[u8]) {
-        if let Some(s) = self.streams.get_mut(&channel).filter(|_| !bytes.is_empty()) {
+        if let Some(s) = self.streams.get_mut(&channel).filter(|_| kind == DATA || !bytes.is_empty()) {
             s.paints.push_back(Paint { at: s.pending.len(), left: bytes.len(), kind, started: false });
             s.pending.extend(bytes);
         }
@@ -368,6 +395,11 @@ impl Outbox {
     pub fn credit(&mut self, channel: u32, bytes: usize) {
         if let Some(s) = self.streams.get_mut(&channel) {
             s.credit = s.credit.saturating_add(bytes);
+            let bytes = bytes as u64;
+            s.consumed = s.consumed.saturating_add(bytes);
+            let earlier = s.earlier.min(bytes);
+            s.earlier -= earlier;
+            s.unreported = s.unreported.saturating_add(bytes - earlier);
         }
     }
 
@@ -398,6 +430,7 @@ impl Outbox {
         let s = self.streams.get_mut(&channel).expect("ready stream");
         if s.markers.front().is_some_and(|(at, _)| *at == 0) {
             let (_, size) = s.markers.pop_front().unwrap();
+            s.in_snapshot = false;
             return Some(encode(channel, SIZE_CONTROL, &size));
         }
         let boundary = s.markers.front().map_or(usize::MAX, |(at, _)| *at);
@@ -419,6 +452,7 @@ impl Outbox {
         }
         s.credit -= n;
         s.sent += n as u64;
+        s.in_snapshot = kind == SNAPSHOT;
         let chunk: Vec<u8> = s.pending.drain(..n).collect();
         Some(encode(channel, kind, &chunk))
     }
@@ -489,6 +523,19 @@ mod tests {
                 (DATA, b'z', 2),
             ]
         );
+    }
+
+    #[test]
+    fn a_relayed_snapshot_can_be_cancelled_between_two() {
+        let mut out = Outbox::default();
+        out.open(1);
+        out.set_relayed(1, true);
+        out.paint(1, SNAPSHOT, b"half");
+        out.paint(1, DATA, b""); // as it came
+        out.paint(1, SNAPSHOT, b"whole");
+        let mut sent =
+            || std::iter::from_fn(|| out.next_frame()).map(|f| (f[4], f[HEADER..].to_vec())).collect::<Vec<_>>();
+        assert_eq!(sent(), [(SNAPSHOT, b"half".to_vec()), (DATA, vec![]), (SNAPSHOT, b"whole".to_vec())]);
     }
 
     #[test]

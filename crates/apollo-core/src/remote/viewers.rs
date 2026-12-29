@@ -63,6 +63,7 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
                 current.line = line.clone();
                 current.there = there;
                 current.terminal = terminal;
+                report_consumed(current, here);
                 let changed_size =
                     current.params["cols"] != r.params["cols"] || current.params["rows"] != r.params["rows"];
                 if current.params["display"] != r.params["display"] || changed_size {
@@ -82,6 +83,18 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
                 r.conn.with(|out| out.finish(here, b"")); // after what arrived
             }
         }
+    }
+}
+
+/// The viewer read these bytes: the stream there may send as many more.
+fn report_consumed(viewer: &Relayed, here: u32) {
+    // Down: the next line has to hear of it.
+    if viewer.line.closed.load(Ordering::Relaxed) {
+        return;
+    }
+    let bytes = viewer.conn.outbox().take_unreported(here);
+    if let Ok(bytes @ 1..) = u32::try_from(bytes) {
+        let _ = viewer.line.frames.send(wire::encode(viewer.there, wire::CREDIT, &bytes.to_le_bytes()));
     }
 }
 
@@ -183,8 +196,12 @@ pub fn relay_in(core: &Core, conn: &Arc<Conn>, here: u32, kind: u8, payload: &[u
         }
     }
     // Read here: our stream to the viewer may send more, and so may the one there to us.
-    if kind == wire::CREDIT && payload.len() == 4 {
-        conn.with(|out| out.credit(here, u32::from_le_bytes(payload.try_into().unwrap()) as usize));
+    if kind == wire::CREDIT {
+        if let Ok(bytes) = payload.try_into() {
+            conn.with(|out| out.credit(here, u32::from_le_bytes(bytes) as usize));
+            report_consumed(r, here);
+        }
+        return true;
     }
     // While the line is down this goes nowhere: typing into a gap is lost, not queued.
     let _ = r.line.frames.send(wire::encode(r.there, kind, payload));
