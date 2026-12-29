@@ -358,9 +358,9 @@ fn a_planned_restart_keeps_the_images() {
     touch(&s, "back");
     wait_until("the end of the title", || get(&s, &t)["title"].as_str().is_some_and(|title| title.ends_with("TEND")));
     wait_until("the primary screen", || text(&s, &t).contains("back"));
-    // The snapshot also has the screen that is hidden now.
-    for (v, hidden) in late_viewers(&s, &t).into_iter().zip([(0, 0), (1, 1)]) {
-        assert_eq!((sent(&v, 7), sent(&v, 8)), ((1, 1), hidden));
+    // The screen that is hidden now keeps its image: `CSI ? 47 h` would show it again.
+    for v in late_viewers(&s, &t) {
+        assert_eq!((sent(&v, 7), sent(&v, 8)), ((1, 1), (1, 1)));
         assert!(v.text().trim_end().ends_with("back"), "{:?}", v.text());
     }
 
