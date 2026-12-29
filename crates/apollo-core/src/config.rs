@@ -35,7 +35,7 @@ pub struct Config {
     /// timeout on top), and to send anything at all before its line is
     /// given up and dialed again (default 30).
     pub machine_timeout: Option<f64>,
-    /// Hosted Herdr Cloud control plane URL (default https://cloud.herdr.dev).
+    /// The cloud server `apc login` uses, unless it is given with `--cloud`.
     pub cloud_url: Option<String>,
 }
 
@@ -76,13 +76,14 @@ impl Config {
         (self.history_mb.unwrap_or(5.0).max(0.0) * 1024.0 * 1024.0) as usize
     }
 
-    pub fn cloud_url(&self) -> String {
-        self.cloud_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(crate::network::DEFAULT_CLOUD_URL)
-            .to_string()
+    pub fn cloud_url(&self) -> Result<String, RpcError> {
+        self.cloud_url.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from).ok_or_else(|| {
+            RpcError::new(
+                "config",
+                "no cloud server to log in to",
+                "give its URL with --cloud, or set cloud_url in ~/.config/apollo-core/config.toml",
+            )
+        })
     }
 }
 

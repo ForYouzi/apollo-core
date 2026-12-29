@@ -31,7 +31,7 @@ pub(crate) fn pq_provider() -> Arc<CryptoProvider> {
     PQ_PROVIDER.clone()
 }
 
-/// Standard `aws_lc_rs` provider (`X25519MLKEM768` + TLS 1.3 fallback) for `cloud.herdr.dev`.
+/// Standard `aws_lc_rs` provider (`X25519MLKEM768` + TLS 1.3 fallback) for the cloud server.
 pub(crate) fn cloud_provider() -> Arc<CryptoProvider> {
     CLOUD_PROVIDER.clone()
 }
@@ -685,7 +685,7 @@ mod tests {
         assert_eq!(v6.as_str(), "https://ip6-00000000000000000000000000000001.apollo-net.invalid:8443/");
         assert!(is_loopback_url("https://[::1]:8443"));
         assert!(is_loopback_url("http://127.0.0.1:8080"));
-        assert!(!is_loopback_url("https://relay-eu1.herdr.dev"));
+        assert!(!is_loopback_url("https://relay-eu1.example"));
         assert!(relay_url("https://user:pass@relay.example").is_err());
         assert!(relay_url("http://relay.example").is_err());
         assert!(relay_url("http://127.0.0.1:8080").is_ok());

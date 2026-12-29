@@ -12,6 +12,7 @@ use tokio::sync::watch;
 pub struct NetworkLoginStartParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The cloud server (default: `cloud_url` in the config; there is no other).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud_url: Option<String>,
 }
@@ -70,7 +71,7 @@ impl LoginFlow {
     ) -> Result<NetworkLoginStartResult, RpcError> {
         let cloud_url = match params.cloud_url {
             Some(url) => url,
-            None => crate::config::load(&core.paths.config)?.cloud_url(),
+            None => crate::config::load(&core.paths.config)?.cloud_url()?,
         };
         let (cancel, mut cancelled) = watch::channel(false);
         if let Some(previous) = self.lock().replace(Attempt { cancel: cancel.clone(), login: None }) {

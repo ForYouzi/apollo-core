@@ -3,7 +3,7 @@ use super::client::{ClientError, HttpClient, LoginPollResponse, LoginStartReques
 use super::net::{self, error};
 use super::store::{self, CachedTicket, LocalNetwork, NetworkMode, PendingClaim, PendingLogin};
 use super::supervisor::notify_core;
-use super::{DEFAULT_PUBLIC_RELAYS, random_bytes, removed_error};
+use super::{random_bytes, removed_error};
 use crate::paths::Paths;
 use iroh::SecretKey;
 use schemars::JsonSchema;
@@ -98,15 +98,11 @@ pub(super) async fn start_hosted(
             (SecretKey::from_bytes(&pending.key), net_id, Some(pending.genesis), false)
         } else {
             let key = SecretKey::generate();
-            let relays = DEFAULT_PUBLIC_RELAYS
-                .iter()
-                .map(|url| RelayEndpoint { url: (*url).into(), qad_port: None, ca_sha256: None })
-                .collect();
             let op = Op::Genesis {
                 version: 1,
                 created_at: now,
                 founding_admin: key.public(),
-                relays,
+                relays: Vec::new(), // the cloud names them once the login is approved
                 recovery_pubkey: None,
                 salt: random_bytes::<32>(),
             };

@@ -5,7 +5,6 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io;
-use std::net::SocketAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 // Signed into every chain entry, which the relay and cloud servers check: see `client.rs`.
@@ -14,13 +13,12 @@ pub const GENESIS_DOMAIN: &[u8] = b"herdr-net/1 genesis\0";
 pub const JOIN_POP_DOMAIN: &[u8] = b"herdr-net/1 join-pop\0";
 pub const BOOTSTRAP_DOMAIN: &[u8] = b"herdr-net/1 bootstrap\0";
 
-pub const INVITE_PREFIX: &str = "apollo-invite/2:";
+pub const INVITE_PREFIX: &str = "apollo-invite/1:";
 pub const VERSION_MISMATCH: &str = "this needs a newer apollo-core, run apc update";
 
 const INVITE_FLAG_SELF_HOSTED: u8 = 0x01;
-const INVITE_FLAG_CUSTOM_CLOUD: u8 = 0x02;
-const INVITE_FLAG_CA_PIN: u8 = 0x04;
-const INVITE_FLAG_QAD_PORT: u8 = 0x08;
+const INVITE_FLAG_CA_PIN: u8 = 0x02;
+const INVITE_FLAG_QAD_PORT: u8 = 0x04;
 const MAX_INVITE_URL_BYTES: usize = 1024;
 
 pub const MAX_CHAIN_ENTRIES: usize = 10_000;
@@ -272,8 +270,8 @@ pub struct Applied {
 }
 
 fn validate_relays(relays: &[RelayEndpoint]) -> io::Result<()> {
-    if relays.is_empty() || relays.len() > MAX_RELAYS {
-        return Err(invalid_data(format!("relays must contain 1..={MAX_RELAYS} entries")));
+    if relays.len() > MAX_RELAYS {
+        return Err(invalid_data(format!("at most {MAX_RELAYS} relays")));
     }
     if relays.iter().any(|r| r.url.trim().is_empty()) {
         return Err(invalid_data("relay url must not be empty"));
@@ -306,6 +304,7 @@ impl NetworkState {
         if entry.signer != founding_admin {
             return Err(invalid_data("genesis signer must match founding_admin"));
         }
+        // Hosted networks start without any: their cloud names the relays.
         validate_relays(&relays)?;
 
         let founder = Member {
@@ -413,6 +412,9 @@ impl NetworkState {
                 member.policy.expires_at = expires_at;
             }
             Op::SetRelays { relays } => {
+                if relays.is_empty() {
+                    return Err(invalid_data("set_relays must name a relay"));
+                }
                 validate_relays(&relays)?;
                 next.relays = relays;
             }
@@ -562,38 +564,29 @@ impl AdminBootstrapTicket {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InviteMode {
     Hosted,
     SelfHosted,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Invite {
     pub v: u8,
     pub network_id: String,
     pub mode: InviteMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud_url: Option<String>,
     pub relays: Vec<RelayEndpoint>,
     pub admin_key: EndpointId,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub admin_hints: Vec<SocketAddr>,
     pub join_token: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bootstrap_secret: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_bootstrap: Option<String>,
 }
 
 impl Invite {
     pub fn validate(&self) -> io::Result<()> {
-        if self.v > 2 {
+        if self.v != 1 {
             return Err(invalid_data(VERSION_MISMATCH));
-        }
-        if self.v == 0 {
-            return Err(invalid_data("unsupported invite version 0"));
         }
         hex_decode_32(&self.network_id).map_err(|_| invalid_data("invite network_id must be 64 hex characters"))?;
         hex_decode_32(&self.join_token).map_err(|_| invalid_data("invite join_token must be 64 hex characters"))?;
@@ -612,7 +605,7 @@ impl Invite {
         hex_decode_32(&self.network_id)
     }
 
-    /// Encodes a compact binary `apollo-invite/2:` invite suitable for small terminal QR codes.
+    /// Encodes a compact binary `apollo-invite/1:` invite suitable for small terminal QR codes.
     pub fn encode(&self) -> io::Result<String> {
         self.validate()?;
         let network_id = hex_decode_32(&self.network_id)?;
@@ -626,20 +619,14 @@ impl Invite {
                     .ok_or_else(|| invalid_data("hosted invite missing bootstrap_secret"))?;
                 let bootstrap_secret = hex_decode_32(secret_hex)
                     .map_err(|_| invalid_data("hosted invite bootstrap_secret must be 64 hex characters"))?;
-                let custom_cloud = self
-                    .cloud_url
-                    .as_deref()
-                    .map(|u| u.trim_end_matches('/'))
-                    .filter(|u| !u.is_empty() && *u != super::DEFAULT_CLOUD_URL);
-                let flags = if custom_cloud.is_some() { INVITE_FLAG_CUSTOM_CLOUD } else { 0 };
-                out.push(flags);
+                let cloud_url =
+                    self.cloud_url.as_deref().ok_or_else(|| invalid_data("hosted invite missing cloud_url"))?;
+                out.push(0);
                 out.extend_from_slice(&network_id);
                 out.extend_from_slice(self.admin_key.as_bytes());
                 out.extend_from_slice(&join_token);
                 out.extend_from_slice(&bootstrap_secret);
-                if let Some(url) = custom_cloud {
-                    write_invite_str(&mut out, url)?;
-                }
+                write_invite_str(&mut out, cloud_url.trim_end_matches('/'))?;
             }
             InviteMode::SelfHosted => {
                 let [primary] = self.relays.as_slice() else {
@@ -682,39 +669,14 @@ impl Invite {
 
     pub fn decode(raw: &str) -> io::Result<Self> {
         let (ver, data) = extract_invite_token(raw)?;
-        match ver {
-            "2" => Self::decode_v2(&data),
-            "1" => Self::decode_v1(&data),
-            _ => Err(invalid_data(VERSION_MISMATCH)),
-        }
-    }
-
-    fn decode_v1(data: &str) -> io::Result<Self> {
-        #[derive(Deserialize)]
-        struct Header {
-            v: u8,
-        }
-        let bytes = URL_SAFE_NO_PAD.decode(data).map_err(|e| invalid_data(format!("invalid invite base64: {e}")))?;
-        if let Ok(header) = serde_json::from_slice::<Header>(&bytes)
-            && header.v > 1
-        {
+        if ver != "1" {
             return Err(invalid_data(VERSION_MISMATCH));
         }
-        let invite: Self = serde_json::from_slice(&bytes).map_err(|e| invalid_data(format!("invalid invite: {e}")))?;
-        invite.validate()?;
-        Ok(invite)
-    }
-
-    fn decode_v2(data: &str) -> io::Result<Self> {
         let bytes = URL_SAFE_NO_PAD.decode(data).map_err(|e| invalid_data(format!("invalid invite base64: {e}")))?;
         let mut cursor = bytes.as_slice();
         let flags = take_array::<1>(&mut cursor)?[0];
         let self_hosted = flags & INVITE_FLAG_SELF_HOSTED != 0;
-        let allowed = if self_hosted {
-            INVITE_FLAG_SELF_HOSTED | INVITE_FLAG_CA_PIN | INVITE_FLAG_QAD_PORT
-        } else {
-            INVITE_FLAG_CUSTOM_CLOUD
-        };
+        let allowed = if self_hosted { INVITE_FLAG_SELF_HOSTED | INVITE_FLAG_CA_PIN | INVITE_FLAG_QAD_PORT } else { 0 };
         if flags & !allowed != 0 {
             return Err(invalid_data(VERSION_MISMATCH));
         }
@@ -725,19 +687,14 @@ impl Invite {
 
         let invite = if !self_hosted {
             let bootstrap_secret = take_array::<32>(&mut cursor)?;
-            let cloud_url = if flags & INVITE_FLAG_CUSTOM_CLOUD != 0 {
-                Some(take_invite_str(&mut cursor)?)
-            } else {
-                Some(super::DEFAULT_CLOUD_URL.to_string())
-            };
+            let cloud_url = Some(take_invite_str(&mut cursor)?);
             Self {
-                v: 2,
+                v: 1,
                 network_id: hex_encode(&network_id),
                 mode: InviteMode::Hosted,
                 cloud_url,
                 relays: Vec::new(),
                 admin_key,
-                admin_hints: Vec::new(),
                 join_token: hex_encode(&join_token),
                 bootstrap_secret: Some(hex_encode(&bootstrap_secret)),
                 admin_bootstrap: None,
@@ -756,13 +713,12 @@ impl Invite {
             };
             let ticket = AdminBootstrapTicket { network_id, admin_key, exp, nonce, signature };
             Self {
-                v: 2,
+                v: 1,
                 network_id: hex_encode(&network_id),
                 mode: InviteMode::SelfHosted,
                 cloud_url: None,
                 relays: vec![RelayEndpoint { url: relay_url, qad_port, ca_sha256 }],
                 admin_key,
-                admin_hints: Vec::new(),
                 join_token: hex_encode(&join_token),
                 bootstrap_secret: None,
                 admin_bootstrap: Some(ticket.encode()?),

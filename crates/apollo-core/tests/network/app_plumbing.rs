@@ -28,6 +28,31 @@ fn app_login_returns_a_code_before_approval_and_enrolls_the_core() {
 }
 
 #[test]
+fn login_uses_the_cloud_it_is_given_or_configured_and_knows_no_other() {
+    let rt = TestRuntime::new();
+    let signer = SecretKey::generate();
+    let relay = HostedRelay::start(&rt.handle(), signer.public());
+    let cloud = MockCloud::start(&rt.handle(), relay.url.clone(), signer);
+    let mut session = Session::new();
+    // A cloud nobody named must not be reached from here either.
+    session.env.push(("HTTPS_PROXY".into(), "http://127.0.0.1:1".into()));
+    for login in [&["--json", "login"][..], &["--json", "network", "login", "start"]] {
+        let (_, err) = session.err(login);
+        assert_eq!(err["error"]["kind"], "config", "{err}");
+        let hint = err["error"]["hint"].as_str().unwrap();
+        assert!(hint.contains("--cloud") && hint.contains("cloud_url"), "{hint}");
+    }
+
+    let config = session.root.join("config/apollo-core/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, format!("cloud_url = {:?}\n", cloud.url)).unwrap();
+    session.json(&["login"]);
+    assert_eq!(cloud.founding_relays(), Vec::<String>::new(), "the relays are the cloud's to name");
+    assert_eq!(session.json(&["network", "status"])["relays"], json!([relay.url]));
+    wait_until("its relay admits it", || relay.admitted_peer_count() == 1);
+}
+
+#[test]
 fn app_login_cancel_unblocks_wait_and_cloud_conflict_gives_join_hint() {
     let rt = TestRuntime::new();
     let cloud = MockCloud::start(&rt.handle(), "http://127.0.0.1:1".into(), SecretKey::generate());

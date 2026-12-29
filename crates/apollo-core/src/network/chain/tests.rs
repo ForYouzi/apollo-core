@@ -163,24 +163,38 @@ fn strict_equivocation_proof_and_revoked_union() {
 }
 
 #[test]
+fn a_network_may_start_without_relays_but_never_set_none() {
+    let founder = SecretKey::generate();
+    let genesis = Op::Genesis {
+        version: 1,
+        created_at: 1_700_000_000,
+        founding_admin: founder.public(),
+        relays: Vec::new(),
+        recovery_pubkey: None,
+        salt: [5; 32],
+    };
+    let state = NetworkState::from_genesis(&ChainEntry::sign_genesis(&genesis, &founder).unwrap()).unwrap();
+    assert!(state.relays.is_empty());
+    assert!(state.apply_entry(&sign(&state, &founder, &Op::SetRelays { relays: Vec::new() })).is_err());
+}
+
+#[test]
 fn invite_roundtrip_and_invariants() {
-    // Compact v2 default hosted invite: 129 binary bytes -> 187 chars total.
     let admin = SecretKey::generate();
     let hosted = Invite {
-        v: 2,
+        v: 1,
         network_id: hex_encode(&[0x11; 32]),
         mode: InviteMode::Hosted,
-        cloud_url: Some("https://cloud.herdr.dev".into()),
+        cloud_url: Some("https://cloud.example".into()),
         relays: Vec::new(),
         admin_key: admin.public(),
-        admin_hints: Vec::new(),
         join_token: hex_encode(&[0x22; 32]),
         bootstrap_secret: Some(hex_encode(&[0x33; 32])),
         admin_bootstrap: None,
     };
     let encoded = hosted.encode().unwrap();
-    assert!(encoded.starts_with(INVITE_PREFIX), "{encoded}");
-    assert!(encoded.len() <= 200, "hosted invite should stay compact for QR scanning: {}", encoded.len());
+    assert!(encoded.starts_with("apollo-invite/1:"), "{encoded}");
+    assert!(encoded.len() <= 230, "hosted invite should stay compact for QR scanning: {}", encoded.len());
     let (head, tail) = encoded.split_at(encoded.len() / 2);
     assert_eq!(Invite::decode(&format!("{encoded}\nExpires in 10m")).unwrap(), hosted);
     assert_eq!(
@@ -189,15 +203,14 @@ fn invite_roundtrip_and_invariants() {
         hosted
     );
 
-    // Compact v2 custom cloud URL roundtrip.
-    let mut custom_cloud = hosted.clone();
-    custom_cloud.cloud_url = Some("http://127.0.0.1:8787".into());
-    assert_eq!(Invite::decode(&custom_cloud.encode().unwrap()).unwrap(), custom_cloud);
+    // No cloud is built in, so an invite without one leads nowhere.
+    let nowhere = Invite { cloud_url: None, ..hosted.clone() };
+    assert!(nowhere.encode().unwrap_err().to_string().contains("cloud_url"));
 
-    // Compact v2 self-hosted roundtrip preserves relay URL, CA pin, qad_port, and signed ticket.
+    // A self-hosted invite keeps the relay URL, CA pin, qad_port, and signed ticket.
     let ticket = AdminBootstrapTicket::sign([0x11; 32], &admin, 1_700_000_600, [0x44; 16]);
     let self_hosted = Invite {
-        v: 2,
+        v: 1,
         network_id: hex_encode(&[0x11; 32]),
         mode: InviteMode::SelfHosted,
         cloud_url: None,
@@ -207,7 +220,6 @@ fn invite_roundtrip_and_invariants() {
             ca_sha256: Some(hex_encode(&[0xaa; 32])),
         }],
         admin_key: admin.public(),
-        admin_hints: Vec::new(),
         join_token: hex_encode(&[0x22; 32]),
         bootstrap_secret: None,
         admin_bootstrap: Some(ticket.encode().unwrap()),
@@ -216,23 +228,6 @@ fn invite_roundtrip_and_invariants() {
     assert!(sh_encoded.starts_with(INVITE_PREFIX));
     assert!(sh_encoded.len() < 400, "self-hosted invite should stay compact: {}", sh_encoded.len());
     assert_eq!(Invite::decode(&sh_encoded).unwrap(), self_hosted);
-
-    // Legacy v1 JSON invites remain decodable for compatibility (frozen wire JSON, not re-serialized).
-    let legacy_json = format!(
-        r#"{{"v":1,"network_id":"{}","mode":"hosted","cloud_url":"https://cloud.herdr.dev","relays":[{{"url":"https://relay-eu1.herdr.dev","qad_port":7842}}],"admin_key":"{}","admin_hints":["10.0.0.5:41234"],"join_token":"{}","bootstrap_secret":"{}"}}"#,
-        hosted.network_id,
-        admin.public(),
-        hosted.join_token,
-        hosted.bootstrap_secret.as_deref().unwrap(),
-    );
-    let legacy_encoded = format!("apollo-invite/1:{}", URL_SAFE_NO_PAD.encode(legacy_json));
-    let expected_v1 = Invite {
-        v: 1,
-        relays: vec![relay("https://relay-eu1.herdr.dev")],
-        admin_hints: vec!["10.0.0.5:41234".parse().unwrap()],
-        ..hosted.clone()
-    };
-    assert_eq!(Invite::decode(&legacy_encoded).unwrap(), expected_v1);
 
     let mut reused = hosted.clone();
     reused.bootstrap_secret = Some(reused.join_token.to_ascii_uppercase());
@@ -243,16 +238,16 @@ fn invite_roundtrip_and_invariants() {
     assert!(bad_tok.encode().is_err());
 
     // Newer versions and unknown reserved flag bits fail closed with VERSION_MISMATCH.
-    assert!(Invite::decode("apollo-invite/3:e30").unwrap_err().to_string().contains(VERSION_MISMATCH));
+    assert!(Invite::decode("apollo-invite/2:e30").unwrap_err().to_string().contains(VERSION_MISMATCH));
     let mut bad_flags = vec![0x10u8];
     bad_flags.extend_from_slice(&[0u8; 128]);
     let bad_flag_tok = format!("{INVITE_PREFIX}{}", URL_SAFE_NO_PAD.encode(&bad_flags));
     assert!(Invite::decode(&bad_flag_tok).unwrap_err().to_string().contains(VERSION_MISMATCH));
 
-    // Trailing garbage in v2 payload is rejected.
-    let mut raw_v2 = URL_SAFE_NO_PAD.decode(encoded.strip_prefix(INVITE_PREFIX).unwrap()).unwrap();
-    raw_v2.push(0);
-    assert!(Invite::decode(&format!("{INVITE_PREFIX}{}", URL_SAFE_NO_PAD.encode(&raw_v2))).is_err());
+    // Trailing garbage is rejected.
+    let mut raw = URL_SAFE_NO_PAD.decode(encoded.strip_prefix(INVITE_PREFIX).unwrap()).unwrap();
+    raw.push(0);
+    assert!(Invite::decode(&format!("{INVITE_PREFIX}{}", URL_SAFE_NO_PAD.encode(&raw))).is_err());
 }
 
 #[test]

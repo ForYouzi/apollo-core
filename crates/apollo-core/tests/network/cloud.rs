@@ -251,6 +251,12 @@ impl MockCloud {
         self.state.lock().unwrap().login_conflict = true;
     }
 
+    /// The relays the networks here were founded with.
+    pub(super) fn founding_relays(&self) -> Vec<String> {
+        let st = self.state.lock().unwrap();
+        st.networks.values().flat_map(|(_, net)| net.relays.iter().map(|r| r.url.clone())).collect()
+    }
+
     pub(super) fn ticket_refresh_calls(&self) -> usize {
         self.state.lock().unwrap().ticket_refresh_calls
     }

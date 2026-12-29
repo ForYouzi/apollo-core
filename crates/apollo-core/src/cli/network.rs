@@ -9,7 +9,7 @@ use std::io::Write;
 
 #[derive(clap::Args)]
 pub(super) struct LoginArgs {
-    /// Hosted Herdr Cloud URL (default: config `cloud_url`, else https://cloud.herdr.dev).
+    /// The cloud server to log in to (default: `cloud_url` in the config).
     #[arg(long, value_name = "URL")]
     pub cloud: Option<String>,
     /// Name for this device in the network.
@@ -53,7 +53,7 @@ pub(super) struct InviteArgs {
 
 #[derive(clap::Args)]
 pub(super) struct JoinArgs {
-    /// Invitation code (`apollo-invite/2:...`). Omit to read from stdin or a prompt.
+    /// Invitation code (`apollo-invite/1:...`). Omit to read from stdin or a prompt.
     pub code: Option<String>,
     /// Name for this device in the network.
     #[arg(long)]
@@ -181,7 +181,7 @@ fn ensure_core_loaded(paths: &Paths, expect_peer: bool) {
 pub(super) fn login(paths: &Paths, args: LoginArgs) -> Result<Out, RpcError> {
     let cloud_url = match args.cloud {
         Some(url) => url,
-        None => crate::config::load(&paths.config)?.cloud_url(),
+        None => crate::config::load(&paths.config)?.cloud_url()?,
     };
     let res = block_on(crate::network::login_hosted(paths, &cloud_url, args.name, |start, is_reattach| {
         if is_reattach {

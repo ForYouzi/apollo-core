@@ -253,13 +253,12 @@ impl Network {
         let net_hex = self.id_hex();
         let mut expires_at = pending.invite_expires_at;
         let mut invite = chain::Invite {
-            v: 2,
+            v: 1,
             network_id: net_hex.clone(),
             mode: chain::InviteMode::Hosted,
             cloud_url: None,
             relays: Vec::new(),
             admin_key: me,
-            admin_hints: Vec::new(),
             join_token: pending.join_token,
             bootstrap_secret: None,
             admin_bootstrap: None,
@@ -765,8 +764,7 @@ fn status_with(
         let relays = match state {
             Some(s) => relay_endpoints_for(&local.mode, s).into_iter().map(|r| r.url).collect(),
             None => match &local.mode {
-                NetworkMode::Hosted { relays, .. } if !relays.is_empty() => relays.clone(),
-                NetworkMode::Hosted { .. } => super::DEFAULT_PUBLIC_RELAYS.iter().map(|s| (*s).into()).collect(),
+                NetworkMode::Hosted { relays, .. } => relays.clone(),
                 NetworkMode::SelfHosted { mirror_url, .. } => vec![mirror_url.clone()],
             },
         };
@@ -893,14 +891,14 @@ mod tests {
     #[test]
     fn prioritize_active_relays_places_home_relay_first() {
         let relays = vec![
-            chain::RelayEndpoint { url: "https://relay-eu1.herdr.dev".into(), qad_port: None, ca_sha256: None },
-            chain::RelayEndpoint { url: "https://relay-us1.herdr.dev".into(), qad_port: Some(7842), ca_sha256: None },
+            chain::RelayEndpoint { url: "https://relay-eu1.example".into(), qad_port: None, ca_sha256: None },
+            chain::RelayEndpoint { url: "https://relay-us1.example".into(), qad_port: Some(7842), ca_sha256: None },
         ];
-        let active = vec![net::relay_url("https://relay-us1.herdr.dev/").unwrap()];
+        let active = vec![net::relay_url("https://relay-us1.example/").unwrap()];
         let ordered = prioritize_active_relays(relays, &active);
         assert_eq!(ordered.len(), 2);
-        assert_eq!(ordered[0].url, "https://relay-us1.herdr.dev");
+        assert_eq!(ordered[0].url, "https://relay-us1.example");
         assert_eq!(ordered[0].qad_port, Some(7842));
-        assert_eq!(ordered[1].url, "https://relay-eu1.herdr.dev");
+        assert_eq!(ordered[1].url, "https://relay-eu1.example");
     }
 }

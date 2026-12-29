@@ -32,34 +32,6 @@ pub struct JoinResult {
     pub mode: String,
 }
 
-/// Orders hosted join relays so the inviting admin's relays come first (reaching their active
-/// home relay regardless of region) while keeping all cloud-authoritative `boot_relays`.
-fn ordered_hosted_join_relays(invite: &Invite, boot_relays: &[String]) -> Vec<String> {
-    let mut ordered = Vec::new();
-    if !boot_relays.is_empty() {
-        for ep in &invite.relays {
-            if boot_relays.iter().any(|u| u == &ep.url) && !ordered.contains(&ep.url) {
-                ordered.push(ep.url.clone());
-            }
-        }
-        for url in boot_relays {
-            if !ordered.contains(url) {
-                ordered.push(url.clone());
-            }
-        }
-    } else {
-        for ep in &invite.relays {
-            if !ordered.contains(&ep.url) {
-                ordered.push(ep.url.clone());
-            }
-        }
-        if ordered.is_empty() {
-            ordered.extend(super::DEFAULT_PUBLIC_RELAYS.iter().map(|s| (*s).to_string()));
-        }
-    }
-    ordered
-}
-
 fn map_self_hosted_bootstrap_err(err: io::Error, is_self_hosted: bool) -> io::Error {
     if is_self_hosted && err.to_string().to_ascii_lowercase().contains("already used") {
         return denied("self-hosted invite bootstrap ticket was already used; ask an admin for a fresh invite");
@@ -246,7 +218,7 @@ pub(crate) async fn join_network(
 
     let (join_relays, hosted_client) = match invite.mode {
         InviteMode::Hosted => {
-            let cloud_url = invite.cloud_url.clone().unwrap_or_else(|| super::DEFAULT_CLOUD_URL.to_string());
+            let cloud_url = invite.cloud_url.clone().ok_or_else(|| bad_data("hosted invite missing cloud_url"))?;
             let secret =
                 invite.bootstrap_secret.as_deref().ok_or_else(|| bad_data("hosted invite missing bootstrap_secret"))?;
             let cloud = HttpClient::cloud(&cloud_url)?;
@@ -259,14 +231,7 @@ pub(crate) async fn join_network(
                 return Ok(res);
             }
             let (boot_ticket, boot_relays) = match &pending.bootstrap_ticket {
-                Some(c) if c.exp > chain::clock().saturating_add(15) => {
-                    let relays = if pending.relays.is_empty() {
-                        invite.relays.iter().map(|r| r.url.clone()).collect()
-                    } else {
-                        pending.relays.clone()
-                    };
-                    (c.clone(), relays)
-                }
+                Some(c) if c.exp > chain::clock().saturating_add(15) => (c.clone(), pending.relays.clone()),
                 _ => match cloud.redeem_bootstrap_ticket(&key, secret).await {
                     Ok(resp) => {
                         if resp.network_id != net_hex {
@@ -297,17 +262,13 @@ pub(crate) async fn join_network(
                     }
                 },
             };
-            let mut specs = Vec::new();
-            for url in ordered_hosted_join_relays(&invite, &boot_relays) {
-                let spec = match invite.relays.iter().find(|r| r.url == url) {
-                    Some(ep) => RelayConfigSpec::from_endpoint(ep, Some(boot_ticket.token.clone()))?,
-                    None => {
-                        let qad_port = super::hosted_qad_port(&url);
-                        RelayConfigSpec { url, qad_port, ca_sha256: None, auth_token: Some(boot_ticket.token.clone()) }
-                    }
-                };
-                specs.push(spec);
-            }
+            let specs = boot_relays
+                .into_iter()
+                .map(|url| {
+                    let qad_port = super::hosted_qad_port(&url);
+                    RelayConfigSpec { url, qad_port, ca_sha256: None, auth_token: Some(boot_ticket.token.clone()) }
+                })
+                .collect();
             (specs, Some((cloud, cloud_url)))
         }
         InviteMode::SelfHosted => {
@@ -345,11 +306,6 @@ pub(crate) async fn join_network(
     let mut admin_addr = EndpointAddr::new(invite.admin_key);
     for relay in &join_relays {
         admin_addr = admin_addr.with_relay_url(net::relay_url(&relay.url)?);
-    }
-    for &h in &invite.admin_hints {
-        if h.port() != 0 && net::routable(h.ip()) && (loopback_only || !h.ip().is_loopback()) {
-            admin_addr = admin_addr.with_ip_addr(h);
-        }
     }
 
     let join_resp = async {
@@ -620,28 +576,7 @@ mod tests {
     }
 
     #[test]
-    fn ordered_hosted_join_relays_prefers_invite_relays_and_keeps_all_boot_relays() {
-        let invite = Invite {
-            v: 1,
-            network_id: "aa".repeat(32),
-            mode: InviteMode::Hosted,
-            cloud_url: Some("https://cloud.herdr.dev".into()),
-            relays: vec![
-                RelayEndpoint { url: "https://relay-us1.herdr.dev".into(), qad_port: None, ca_sha256: None },
-                RelayEndpoint { url: "https://untrusted.example".into(), qad_port: None, ca_sha256: None },
-            ],
-            admin_key: SecretKey::from_bytes(&[1; 32]).public(),
-            admin_hints: Vec::new(),
-            join_token: "bb".repeat(32),
-            bootstrap_secret: Some("cc".repeat(32)),
-            admin_bootstrap: None,
-        };
-        let boot = vec!["https://relay-eu1.herdr.dev".into(), "https://relay-us1.herdr.dev".into()];
-        assert_eq!(
-            ordered_hosted_join_relays(&invite, &boot),
-            vec!["https://relay-us1.herdr.dev", "https://relay-eu1.herdr.dev"]
-        );
-
+    fn a_used_self_hosted_ticket_asks_for_a_fresh_invite() {
         let mapped = map_self_hosted_bootstrap_err(io::Error::other("bootstrap nonce already used"), true);
         assert_eq!(mapped.kind(), io::ErrorKind::PermissionDenied);
         assert!(mapped.to_string().contains("fresh invite"), "{mapped}");
