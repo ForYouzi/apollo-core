@@ -492,7 +492,14 @@ async fn read_frames(
 ) -> io::Result<()> {
     let u16_at = |p: &[u8], i: usize| u16::from_le_bytes([p[i], p[i + 1]]);
     let mut inflight = Inflight::default();
-    while let Some((channel, kind, payload)) = wire::read_frame(read).await? {
+    while let Some(frame) = wire::read_frame_or_start(read).await? {
+        let (channel, kind, payload) = match frame {
+            Ok(frame) => frame,
+            Err(start) => {
+                conn.with(|out| out.control(wire::encode(0, wire::DATA, too_big(&start).to_string().as_bytes())));
+                continue;
+            }
+        };
         if network.is_some_and(|peer| !peer.trusted()) {
             break;
         }
@@ -575,6 +582,18 @@ async fn read_frames(
     Ok(())
 }
 
+/// The answer to a message that didn't fit in a frame, to its id if its start says it.
+fn too_big(start: &[u8]) -> Value {
+    let find = |key: &[u8]| start.windows(key.len()).position(|w| w == key);
+    let id = find(b"\"id\":")
+        .filter(|at| find(b"\"params\"").is_none_or(|params| *at < params))
+        .and_then(|at| serde_json::Deserializer::from_slice(&start[at + 5..]).into_iter::<Value>().next()?.ok())
+        .filter(|id| id.is_number() || id.is_string());
+    let err = RpcError::invalid_params(format!("a framed message holds at most {} MiB", wire::MAX_PAYLOAD >> 20))
+        .with_hint("send a big file in pieces: terminal.put_begin, terminal.put_chunk, terminal.put_finish");
+    rpc::response(id.unwrap_or_default(), Err(err))
+}
+
 enum Pending {
     Abort(tokio::task::AbortHandle),
     // Program startup and input already being typed must finish.
@@ -597,7 +616,14 @@ impl Inflight {
             (id, pending)
         } else if matches!(
             request["method"].as_str(),
-            Some("machine.exec" | "terminal.put" | "terminal.wait" | "network.login.start" | "network.login.wait")
+            Some(
+                "machine.exec"
+                    | "terminal.put"
+                    | "terminal.put_finish"
+                    | "terminal.wait"
+                    | "network.login.start"
+                    | "network.login.wait"
+            )
         ) {
             let id = request["id"].to_string();
             (id, Pending::Abort(tokio::spawn(call(request)).abort_handle()))

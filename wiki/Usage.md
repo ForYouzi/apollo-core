@@ -148,6 +148,16 @@ A program reads `TERM`, `COLORTERM`, `TERM_PROGRAM` and `TERM_PROGRAM_VERSION` t
 - A value the new program is given wins. A program name and its version go together: if one is given, the other is not taken from the starter.
 - Otherwise programs see `xterm-256color`, `truecolor` and `ghostty`, with the version of Ghostty that core is built with. The variables of the shell that calls `apc` are not passed on.
 
+## Sessions
+
+`APC_SESSION=scratch` gives a command a core and terminals of its own.
+`apc server ls` lists the sessions you have and which of them run. See [sessions](Security#sessions).
+
+## Send a file to a program
+
+`apc put web ./shot.png` puts a copy beside the terminal, on its machine, and prints the path.
+Paste that path to the program. A file can have 16 MB. The copy goes when the terminal is removed.
+
 ## On another machine
 
 ```sh

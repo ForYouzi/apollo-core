@@ -940,12 +940,13 @@ pub struct PutParams {
     /// The file's name, kept so `.png` stays `.png` (CLI: the local file to send).
     #[arg(value_name = "FILE")]
     pub name: String,
-    /// Its bytes, base64; at most 8 MB raw.
+    /// Its bytes, base64; at most 16 MB raw. A framed message holds about 12:
+    /// send a bigger file in pieces (terminal.put_begin).
     #[arg(skip)]
     pub data: String,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 pub struct PutResult {
     /// Where it landed, as the terminal's machine sees it.
     pub path: String,
@@ -954,11 +955,11 @@ pub struct PutResult {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct PutBeginParams {
-    /// The terminal: `t7` or a name, on this core.
+    /// The terminal: `t7`, a name, or `machine/t7`.
     pub terminal: String,
     /// The file's name, as for terminal.put.
     pub name: String,
-    /// Its whole size in raw bytes; at most 8 MB.
+    /// Its whole size in raw bytes; at most 16 MB.
     pub bytes: usize,
     /// Names this transfer in its pieces: 16 to 64 hex digits the sender picks.
     pub transfer: String,

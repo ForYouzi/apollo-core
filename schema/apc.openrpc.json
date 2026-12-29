@@ -5084,11 +5084,11 @@
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "Its bytes, base64; at most 8 MB raw.",
+          "description": "Its bytes, base64; at most 16 MB raw. A framed message holds about 12:\nsend a bigger file in pieces (terminal.put_begin).",
           "name": "data",
           "required": true,
           "schema": {
-            "description": "Its bytes, base64; at most 8 MB raw.",
+            "description": "Its bytes, base64; at most 16 MB raw. A framed message holds about 12:\nsend a bigger file in pieces (terminal.put_begin).",
             "type": "string"
           }
         },
@@ -5119,7 +5119,7 @@
       }
     },
     {
-      "description": "Between cores: begin a put that comes in pieces, so a big file never holds up a line. The file appears only once finished.",
+      "description": "Begin a put in pieces: for a file too big for one message, and between cores, so it never holds up a line. The file appears only once finished.",
       "errors": [
         {
           "code": -32000,
@@ -5127,6 +5127,13 @@
             "kind": "not_found"
           },
           "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
         },
         {
           "code": -32000,
@@ -5162,17 +5169,24 @@
             "kind": "needs_framed"
           },
           "message": "needs_framed"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "terminal.put_begin",
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "Its whole size in raw bytes; at most 8 MB.",
+          "description": "Its whole size in raw bytes; at most 16 MB.",
           "name": "bytes",
           "required": true,
           "schema": {
-            "description": "Its whole size in raw bytes; at most 8 MB.",
+            "description": "Its whole size in raw bytes; at most 16 MB.",
             "format": "uint",
             "minimum": 0,
             "type": "integer"
@@ -5188,11 +5202,11 @@
           }
         },
         {
-          "description": "The terminal: `t7` or a name, on this core.",
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
           "name": "terminal",
           "required": true,
           "schema": {
-            "description": "The terminal: `t7` or a name, on this core.",
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
             "type": "string"
           }
         },
@@ -5214,7 +5228,7 @@
       }
     },
     {
-      "description": "Between cores: the next piece of a put, at exactly the offset received so far. Answers once written.",
+      "description": "The next piece of a put, at exactly the offset received so far. Answers once written.",
       "errors": [
         {
           "code": -32000,
@@ -5291,7 +5305,7 @@
       }
     },
     {
-      "description": "Between cores: the put is whole: the file lands as terminal.put lands it, never replacing another.",
+      "description": "The put is whole: the file lands as terminal.put lands it, never replacing another. For a terminal on another machine it is sent there now.",
       "errors": [
         {
           "code": -32000,
@@ -5299,6 +5313,13 @@
             "kind": "not_found"
           },
           "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
         },
         {
           "code": -32000,
@@ -5315,6 +5336,20 @@
           "message": "invalid_params"
         },
         {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        },
+        {
           "code": -32603,
           "data": {
             "kind": "internal"
@@ -5327,6 +5362,13 @@
             "kind": "needs_framed"
           },
           "message": "needs_framed"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
         }
       ],
       "name": "terminal.put_finish",
@@ -5348,7 +5390,7 @@
       }
     },
     {
-      "description": "Between cores: give up a put; what came is removed. Also happens when its connection or terminal goes.",
+      "description": "Give up a put; what came is removed. Also happens when its connection or terminal goes.",
       "errors": [
         {
           "code": -32602,

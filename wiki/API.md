@@ -166,6 +166,21 @@ links (OSC 8), and no other sequences. Every line ends its own styles and links,
 can cut out one line. Colored space at the end of a line stays. A full-screen program's history
 is read by scrolling, which keeps no styles: then `how` is `stitched_text` and the text is plain.
 
+## Files in pieces
+
+`terminal.put` takes a file of at most 16 MiB as base64. In framed mode one message holds
+16 MiB, so a file of about 12. A longer message is answered with `invalid_params`
+(to its id, if that comes before the params) and the connection goes on. Send such a file in pieces, in framed mode:
+
+1. `terminal.put_begin {terminal, name, bytes, transfer}`: the whole size, and a handle you pick, 16 to 64 hex digits.
+2. `terminal.put_chunk {transfer, offset, data}`: at most 1 MiB each, starting where the last one ended. Wait for each answer.
+3. `terminal.put_finish {transfer}`: the file appears now, whole, and the answer has its path.
+
+`terminal.put_abort {transfer}` gives up. So does closing the connection: nothing is left, here or on another machine.
+For `box/t7` the local core gathers the pieces and sends the file to `box` at the
+finish. An error of that terminal arrives then. A core takes 16 puts in pieces at once.
+A machine behind another one (`box/vps/t7`) takes at most 11 MiB.
+
 ## Events
 
 `events.subscribe` replies with a snapshot (`seq`, matching terminals, and `docs`:

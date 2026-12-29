@@ -88,6 +88,16 @@ API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API�
 
 `terminal.read` 带上 `"format": "ansi"` 时，返回相同的行，并带有样式（SGR）和链接（OSC 8），不含其他序列。每一行都会结束自己的样式和链接，因此可以单独截取一行。行尾带颜色的空白会保留。全屏程序的历史是通过滚动读取的，无法保留样式：此时 `how` 为 `stitched_text`，文本为纯文本。
 
+## 分段发送文件
+
+`terminal.put` 接受最大 16 MiB 的文件，以 base64 编码。在帧模式下，一条消息最多 16 MiB，因此约能容纳 12 MiB 的文件。更长的消息会得到 `invalid_params` 回复（如果 id 位于参数之前，则回复到该 id），连接继续可用。这样的文件请在帧模式下分段发送：
+
+1. `terminal.put_begin {terminal, name, bytes, transfer}`：完整大小，以及由你选定的句柄，16 到 64 个十六进制数字。
+2. `terminal.put_chunk {transfer, offset, data}`：每段最多 1 MiB，从上一段结束处开始。请等待每次回复。
+3. `terminal.put_finish {transfer}`：文件此时才完整出现，回复中包含其路径。
+
+`terminal.put_abort {transfer}` 会放弃发送。关闭连接也一样：本机和另一台机器上都不会留下任何内容。对于 `box/t7`，本地 core 会收集各段，并在完成时把文件发送到 `box`。该终端的错误也在此时返回。一个 core 同时最多接受 16 个分段发送。位于另一台机器之后的机器（`box/vps/t7`）最多接受 11 MiB。
+
 ## 事件
 
 `events.subscribe` 返回一份快照（`seq`、匹配的终端，以及 `docs`：订阅时指定的[文档](#文档)的版本号），并在帧模式下返回一个通道；在纯文本模式下，该连接随后仅承载通知。通知是不带 id 的 JSON-RPC 消息：

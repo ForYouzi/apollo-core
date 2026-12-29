@@ -1,7 +1,8 @@
-//! `terminal.put` here, and the pieces another core sends a put in.
+//! `terminal.put` here, and a put in pieces: from another core, or from a client whose file is
+//! too big for one message.
 
 use super::*;
-use crate::put::{self, Transfer};
+use crate::put::{self, Target, Transfer};
 use crate::runtime::State;
 
 fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -20,6 +21,25 @@ fn live(core: Ctx<'_>, terminal: &str) -> Result<u32, RpcError> {
         return Err(finished(id));
     }
     Ok(id)
+}
+
+/// Where a put in pieces goes: a live terminal here, or one on a machine added here.
+fn target(core: Ctx<'_>, terminal: &str) -> Result<Target, RpcError> {
+    match crate::remote::route(core, "terminal.put", &json!({"terminal": terminal}))? {
+        None => live(core, terminal).map(Target::Here),
+        Some((crate::remote::To::Machine(m), there)) if !core.conn.is_some_and(|c| c.network) => {
+            Ok(Target::There(Box::new(m), there["terminal"].as_str().unwrap_or_default().into()))
+        }
+        Some(_) => Err(RpcError::new("denied", "a put goes on only to a machine this core added", "")),
+    }
+}
+
+/// Why a put to `target` would go unread by now. Another machine says so itself, at the end.
+fn unread(st: &State, target: &Target) -> Option<RpcError> {
+    match target {
+        Target::Here(id) if !is_live(st, *id) => Some(finished(*id)),
+        _ => None,
+    }
 }
 
 fn is_live(st: &State, id: u32) -> bool {
@@ -101,7 +121,7 @@ pub(super) async fn terminal_put_begin(core: Ctx<'_>, p: PutBeginParams) -> Resu
     if p.bytes > put::MAX_BYTES {
         return Err(too_big());
     }
-    let id = live(core, &p.terminal)?;
+    let to = target(core, &p.terminal)?;
     let busy = || RpcError::new("unavailable", put::BUSY, "try again when one is done");
     let taken = || RpcError::invalid_params(format!("put {} is taken", p.transfer));
     {
@@ -114,7 +134,9 @@ pub(super) async fn terminal_put_begin(core: Ctx<'_>, p: PutBeginParams) -> Resu
         }
     }
     let (state, handle) = (core.paths.state.clone(), p.transfer.clone());
-    let part = blocking(move || Ok(put::open_part(&state, id, &handle))).await?.map_err(|e| match e.kind() {
+    let opened = blocking(move || Ok((put::open_part(&state, &to, &handle), to))).await?;
+    let (part, to) = opened;
+    let part = part.map_err(|e| match e.kind() {
         std::io::ErrorKind::AlreadyExists => taken(),
         _ => cannot_write(e),
     })?;
@@ -128,8 +150,8 @@ pub(super) async fn terminal_put_begin(core: Ctx<'_>, p: PutBeginParams) -> Resu
         Some(RpcError::new("not_found", format!("put {} was aborted", p.transfer), ""))
     } else if st.puts.contains_key(&p.transfer) {
         Some(taken())
-    } else if !is_live(&st, id) {
-        Some(finished(id))
+    } else if let Some(e) = unread(&st, &to) {
+        Some(e)
     } else if st.puts.len() >= put::MAX_TRANSFERS {
         Some(busy())
     } else {
@@ -144,7 +166,7 @@ pub(super) async fn terminal_put_begin(core: Ctx<'_>, p: PutBeginParams) -> Resu
         }
         return Err(e);
     }
-    let t = Transfer { terminal: id, conn, name: p.name, part, total: p.bytes, got: 0, writing: false };
+    let t = Transfer { to, conn, name: p.name, part, total: p.bytes, got: 0, writing: false };
     st.puts.insert(p.transfer.clone(), t);
     Ok(PutBeginResult { transfer: p.transfer })
 }
@@ -169,10 +191,9 @@ pub(super) async fn terminal_put_chunk(core: Ctx<'_>, p: PutPieceParams) -> Resu
         if t.got + bytes.len() > t.total {
             return Err(RpcError::invalid_params(format!("more than the {} bytes begun with", t.total)));
         }
-        let id = t.terminal;
-        if !is_live(&st, id) {
+        if let Some(e) = st.puts.get(&p.transfer).and_then(|t| unread(&st, &t.to)) {
             drop_transfer(&mut st, &p.transfer);
-            return Err(finished(id));
+            return Err(e);
         }
         let t = transfer(&mut st, conn, &p.transfer)?;
         t.writing = true;
@@ -214,19 +235,36 @@ pub(super) async fn terminal_put_finish(core: Ctx<'_>, p: PutTransferParams) -> 
         }
         st.puts.remove(&p.transfer).expect("found above")
     };
-    let published = if t.got != t.total {
-        Err(RpcError::invalid_params(format!("got {} of {} bytes", t.got, t.total)))
-    } else if !is_live(&core.lock(), t.terminal) {
-        Err(finished(t.terminal))
+    let refused = if t.got != t.total {
+        Some(RpcError::invalid_params(format!("got {} of {} bytes", t.got, t.total)))
     } else {
-        let (part, name) = (t.part.clone(), t.name.clone());
-        blocking(move || put::publish(&part, &name).map_err(cannot_write)).await
+        unread(&core.lock(), &t.to)
     };
-    match published {
-        Ok(path) => Ok(PutResult { path: path.display().to_string(), bytes: t.total }),
-        Err(e) => {
-            let _ = std::fs::remove_file(&t.part);
-            Err(e)
+    if let Some(e) = refused {
+        let _ = std::fs::remove_file(&t.part);
+        return Err(e);
+    }
+    // The part is gone after either step, also when the caller left meanwhile.
+    let (part, name) = (t.part, t.name);
+    match t.to {
+        Target::Here(_) => {
+            let publish = move || {
+                put::publish(&part, &name).map_err(|e| {
+                    let _ = std::fs::remove_file(&part);
+                    cannot_write(e)
+                })
+            };
+            Ok(PutResult { path: blocking(publish).await?.display().to_string(), bytes: t.total })
+        }
+        Target::There(machine, terminal) => {
+            let read = move || {
+                let bytes = std::fs::read(&part);
+                let _ = std::fs::remove_file(&part);
+                bytes.map_err(|e| RpcError::internal(format!("cannot read what came: {e}")))
+            };
+            let params = json!({"terminal": terminal, "name": name, "data": put::encode(&blocking(read).await?)});
+            let done = crate::remote::forward(core, &machine, "terminal.put", params).await?;
+            serde_json::from_value(done).map_err(|e| RpcError::internal(e.to_string()))
         }
     }
 }

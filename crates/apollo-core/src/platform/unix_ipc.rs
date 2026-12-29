@@ -106,7 +106,12 @@ impl Listener {
     pub fn incoming(&self) -> impl Iterator<Item = io::Result<Stream>> + '_ {
         std::iter::from_fn(move || {
             Some(match &self.0 {
-                ListenerInner::Unix(l) => l.accept().map(|(s, _)| Stream::Unix(s)),
+                ListenerInner::Unix(l) => loop {
+                    match l.accept() {
+                        Ok((s, _)) if !admitted(&s) => {}
+                        accepted => break accepted.map(|(s, _)| Stream::Unix(s)),
+                    }
+                },
                 ListenerInner::Tcp(l) => l.accept().map(Stream::Tcp),
             })
         })
@@ -120,6 +125,54 @@ pub fn connect(path: &Path) -> io::Result<Stream> {
     std::os::unix::net::UnixStream::connect(path).map(Stream::Unix)
 }
 
+/// Binds a socket only this user can open, from the moment it exists: made in a folder of its
+/// own, then moved to `path`. (A umask would also change what other threads create meanwhile.)
+fn bind_private(path: &Path, replace: bool) -> io::Result<std::os::unix::net::UnixListener> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    // Shorter than a holder's name beside it, so it always fits.
+    let dir = path.with_file_name(format!(".apc-{}", &crate::platform::random_hex()[..8]));
+    let made = dir.join("s");
+    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let bound = std::os::unix::net::UnixListener::bind(&made).and_then(|listener| {
+        std::fs::set_permissions(&made, std::fs::Permissions::from_mode(0o600))?;
+        match replace {
+            true => std::fs::rename(&made, path)?,
+            false => super::rename_noreplace(&made, path)?,
+        }
+        Ok(listener)
+    });
+    let _ = std::fs::remove_file(&made);
+    let _ = std::fs::remove_dir(&dir);
+    bound
+}
+
+/// Whether the other side of a connection may talk to us: this user, or root.
+fn may_connect(peer: libc::uid_t, me: libc::uid_t) -> bool {
+    peer == me || peer == 0
+}
+
+/// Checked before a byte is read. An unknown user is nobody we know.
+fn admitted(stream: &impl AsRawFd) -> bool {
+    peer_uid(stream.as_raw_fd()).is_ok_and(|peer| may_connect(peer, unsafe { libc::geteuid() }))
+}
+
+#[cfg(target_os = "macos")]
+fn peer_uid(fd: i32) -> io::Result<libc::uid_t> {
+    let (mut uid, mut gid) = (libc::uid_t::MAX, 0); // nobody, until the system says who
+    match unsafe { libc::getpeereid(fd, &mut uid, &mut gid) } {
+        0 => Ok(uid),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn peer_uid(fd: i32) -> io::Result<libc::uid_t> {
+    let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut peer).cast(), &mut len) };
+    if rc == 0 { Ok(peer.uid) } else { Err(io::Error::last_os_error()) }
+}
+
 fn fallback_error(unix_err: io::Error, tcp_err: io::Error) -> io::Error {
     io::Error::new(unix_err.kind(), format!("{unix_err}; loopback TCP fallback failed: {tcp_err}"))
 }
@@ -128,7 +181,7 @@ pub fn listen(path: &Path) -> io::Result<Listener> {
     if tcp::force_tcp() {
         return tcp::SyncTcpListener::bind(path).map(|l| Listener(ListenerInner::Tcp(l)));
     }
-    match std::os::unix::net::UnixListener::bind(path) {
+    match bind_private(path, false) {
         Ok(l) => Ok(Listener(ListenerInner::Unix(l))),
         Err(err) if tcp::should_fallback(&err) => tcp::SyncTcpListener::bind(path)
             .map(|l| Listener(ListenerInner::Tcp(l)))
@@ -233,8 +286,7 @@ impl AsyncListener {
         if tcp::force_tcp() {
             return tcp::bind(path, true).map(|l| BoundListener(BoundListenerInner::Tcp(l)));
         }
-        let _ = std::fs::remove_file(path);
-        match std::os::unix::net::UnixListener::bind(path) {
+        match bind_private(path, true) {
             Ok(listener) => {
                 listener.set_nonblocking(true)?;
                 Ok(BoundListener(BoundListenerInner::Unix(listener)))
@@ -257,11 +309,13 @@ impl AsyncListener {
 
     pub async fn accept(&mut self) -> io::Result<(AsyncRead, AsyncWrite)> {
         match &mut self.0 {
-            AsyncListenerInner::Unix(l) => {
+            AsyncListenerInner::Unix(l) => loop {
                 let (stream, _) = l.accept().await?;
-                let (r, w) = stream.into_split();
-                Ok((AsyncRead::Unix(r), AsyncWrite::Unix(w)))
-            }
+                if admitted(&stream) {
+                    let (r, w) = stream.into_split();
+                    return Ok((AsyncRead::Unix(r), AsyncWrite::Unix(w)));
+                }
+            },
             AsyncListenerInner::Tcp(l) => {
                 let (r, w) = l.accept().await?;
                 Ok((AsyncRead::Tcp(r), AsyncWrite::Tcp(w)))
@@ -272,4 +326,33 @@ impl AsyncListener {
 
 pub fn remove_endpoint(path: &Path) {
     let _ = std::fs::remove_file(path);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_this_user_and_root_may_connect() {
+        assert!(may_connect(501, 501) && may_connect(0, 501) && may_connect(0, 0));
+        assert!(!may_connect(502, 501) && !may_connect(501, 0) && !may_connect(u32::MAX, 501));
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert_eq!(peer_uid(a.as_raw_fd()).unwrap(), unsafe { libc::geteuid() });
+        assert!(admitted(&b));
+        assert!(!admitted(&std::fs::File::open("/dev/null").unwrap()), "no known user");
+    }
+
+    #[test]
+    fn a_private_socket_never_takes_anothers_place_unless_told_to() {
+        let dir = crate::test_tmp().join(format!("apc-ipc-{}", &crate::platform::random_hex()[..8]));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("h.sock");
+        let _first = bind_private(&path, false).unwrap();
+        assert_eq!(bind_private(&path, false).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        let second = bind_private(&path, true).unwrap();
+        let _client = connect(&path).unwrap();
+        assert!(admitted(&second.accept().unwrap().0));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing else is left");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

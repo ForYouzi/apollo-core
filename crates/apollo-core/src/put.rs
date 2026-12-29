@@ -4,8 +4,10 @@ use std::io::{self, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Raw bytes one put may carry (inline in one message).
-pub const MAX_BYTES: usize = 8 << 20;
+/// Raw bytes one put may carry.
+pub const MAX_BYTES: usize = 16 << 20;
+/// Raw bytes that fit in one framed message, as base64 beside the other params.
+pub const MAX_WHOLE: usize = (crate::wire::MAX_PAYLOAD - (64 << 10)) / 4 * 3;
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -25,7 +27,15 @@ pub fn decode(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() * 3 / 4);
     let (mut acc, mut bits) = (0u32, 0);
     for c in text {
-        acc = acc << 6 | B64.iter().position(|b| b == c)? as u32;
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        acc = acc << 6 | u32::from(value);
         bits += 6;
         if bits >= 8 {
             bits -= 8;
@@ -37,7 +47,11 @@ pub fn decode(text: &str) -> Option<Vec<u8>> {
 
 /// Where a terminal's files go; removed with its record.
 pub fn dir(state: &Path, id: u32) -> PathBuf {
-    state.join("files").join(crate::terminals::address(id))
+    root(state).join(crate::terminals::address(id))
+}
+
+fn root(state: &Path) -> PathBuf {
+    state.join("files")
 }
 
 /// The basename, safe on any machine; `file` if nothing is left.
@@ -79,7 +93,9 @@ fn land(dir: &Path, name: &str, mut make: impl FnMut(&Path) -> io::Result<()>) -
 
 // A put to another machine comes in pieces (`terminal.put_begin`, `_chunk`,
 // `_finish`), each acknowledged, so typing there never waits behind a whole
-// file. The pieces gather in a hidden part file beside where it will land.
+// file. Clients send pieces too, for what doesn't fit in one message. The
+// pieces gather in a hidden part file: beside where it will land, or, for
+// another machine, in the folder of all puts until it is whole.
 
 /// Raw bytes one piece may carry.
 pub const MAX_PIECE: usize = 1 << 20;
@@ -100,9 +116,16 @@ pub fn valid_handle(handle: &str) -> bool {
     (16..=64).contains(&handle.len()) && handle.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Where a put in pieces goes once it is whole.
+pub enum Target {
+    Here(u32),
+    /// A terminal of another machine, as it is called there.
+    There(Box<crate::machines::Machine>, String),
+}
+
 /// A chunked put in progress, bound to the connection that began it.
 pub struct Transfer {
-    pub terminal: u32,
+    pub to: Target,
     pub conn: usize,
     pub name: String,
     pub part: PathBuf,
@@ -111,9 +134,12 @@ pub struct Transfer {
     pub writing: bool,
 }
 
-/// A new empty part file beside terminal `id`'s files.
-pub fn open_part(state: &Path, id: u32, handle: &str) -> io::Result<PathBuf> {
-    let dir = dir(state, id);
+/// A new empty part file where a put to `target` gathers.
+pub fn open_part(state: &Path, target: &Target, handle: &str) -> io::Result<PathBuf> {
+    let dir = match target {
+        Target::Here(id) => dir(state, *id),
+        Target::There(..) => root(state),
+    };
     std::fs::create_dir_all(&dir)?;
     let part = dir.join(format!("{PART}{handle}"));
     std::fs::OpenOptions::new().write(true).create_new(true).open(&part)?;
@@ -150,16 +176,18 @@ fn publish_with_link(
 
 /// Part files a previous core left (it stopped mid-transfer).
 pub fn sweep(state: &Path) {
-    let files = state.join("files");
+    let files = root(state);
     let real_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !crate::platform::is_link(&m));
     if !real_dir(&files) {
         return;
     }
-    for dir in std::fs::read_dir(files).into_iter().flatten().flatten() {
-        if dir.file_name().to_str().and_then(crate::terminals::parse_id).is_none() || !real_dir(&dir.path()) {
-            continue;
-        }
-        for file in std::fs::read_dir(dir.path()).into_iter().flatten().flatten() {
+    let terminals =
+        std::fs::read_dir(&files).into_iter().flatten().flatten().filter(|dir| {
+            dir.file_name().to_str().and_then(crate::terminals::parse_id).is_some() && real_dir(&dir.path())
+        });
+    let dirs: Vec<PathBuf> = terminals.map(|dir| dir.path()).chain([files]).collect();
+    for dir in dirs {
+        for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let name = file.file_name();
             if name.to_str().and_then(|n| n.strip_prefix(PART)).is_some_and(valid_handle)
                 && file.metadata().is_ok_and(|m| m.is_file() && !crate::platform::is_link(&m))
@@ -199,7 +227,7 @@ mod tests {
     fn a_finished_part_lands_beside_the_others_and_never_replaces_one() {
         let state = crate::test_tmp().join(format!("apc-put-{}", crate::platform::random_hex()));
         let first = stage(&state, 3, "shot.png", b"first").unwrap();
-        let part = open_part(&state, 3, "abc").unwrap();
+        let part = open_part(&state, &Target::Here(3), "abc").unwrap();
         write_at(&part, 0, b"sec").unwrap();
         write_at(&part, 3, b"ond").unwrap();
         let second = publish(&part, "shot.png").unwrap();
@@ -210,10 +238,12 @@ mod tests {
         assert!(second.ends_with("shot-2.png") && !part.exists());
         assert!(write_at(&part, 0, b"late").is_err(), "a removed part is not made again");
 
-        let left = open_part(&state, 3, "0abcdE0123456789").unwrap();
-        let unrelated = open_part(&state, 3, "left").unwrap();
+        let left = open_part(&state, &Target::Here(3), "0abcdE0123456789").unwrap();
+        let elsewhere = state.join("files").join(".apc-put-0abcdE0123456789");
+        std::fs::write(&elsewhere, b"for another machine").unwrap();
+        let unrelated = open_part(&state, &Target::Here(3), "left").unwrap();
         sweep(&state);
-        assert!(!left.exists() && unrelated.exists() && first.exists() && second.exists());
+        assert!(!left.exists() && !elsewhere.exists() && unrelated.exists() && first.exists() && second.exists());
         std::fs::remove_dir_all(state).unwrap();
     }
 
@@ -222,7 +252,7 @@ mod tests {
         let root = crate::test_tmp().join(format!("apc-put-{}", crate::platform::random_hex()));
         let state = root.join("state");
         let outside = root.join("outside");
-        let part = open_part(&outside, 3, "abcdef0123456789").unwrap();
+        let part = open_part(&outside, &Target::Here(3), "abcdef0123456789").unwrap();
         std::fs::create_dir_all(&state).unwrap();
         link_dir(&outside.join("files"), &state.join("files"));
         sweep(&state);
@@ -255,11 +285,11 @@ mod tests {
     fn a_finished_part_can_land_where_hard_links_are_unavailable() {
         let state = crate::test_tmp().join(format!("apc-put-{}", crate::platform::random_hex()));
         let first = stage(&state, 3, "shot.png", b"first").unwrap();
-        let abandoned = open_part(&state, 3, "0123456789abcdef").unwrap();
+        let abandoned = open_part(&state, &Target::Here(3), "0123456789abcdef").unwrap();
         write_at(&abandoned, 0, b"interrupted").unwrap();
         sweep(&state);
         assert!(!abandoned.exists() && !first.with_file_name("shot-2.png").exists());
-        let part = open_part(&state, 3, "0123456789abcdef").unwrap();
+        let part = open_part(&state, &Target::Here(3), "0123456789abcdef").unwrap();
         write_at(&part, 0, b"second").unwrap();
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;

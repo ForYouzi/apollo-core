@@ -27,7 +27,7 @@ Talk to programs
                               --children: your helpers). Use it instead of sleep.
   report <state>              a hook says what the agent in its terminal does:
                               working, idle, done, blocked, error (clear: forget)
-  put <t> <file>              send a file beside it, print where it landed
+  put <t> <file>              send a file beside it (16 MB at most), print where it landed
 
 Machines
   machine add|ls|login|update|rename|rm   machines over SSH or a command
@@ -46,8 +46,9 @@ More
   templates                   list templates
   events                      follow changes live (--topic 'tui.*': what clients send)
   emit <topic> [json]         send a topic to clients of this core that follow it
-  server start|stop|status|restart
+  server start|stop|status|restart|ls
                               stop parks kept terminals; next start resumes them or opens shells
+                              ls: every session and whether its core runs
   update [--version X|--from <file>]   latest release, at least X, or a build
   connect                     the API over stdin/stdout (ssh box apc connect)
   schema                      the API as JSON Schema, for app builders

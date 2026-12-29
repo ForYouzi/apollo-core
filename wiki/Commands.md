@@ -15,12 +15,14 @@ Usage: apc <command> [options]
 
 Terminals
   run <cmd|template> [task]   run it and wait like a shell (--bg: don't wait)
+                              (--unset X: without that variable, --literal: no template)
   ls                          list live terminals (--all: finished too)
                               --table prints a table even when piped
   get <t>                     show one terminal
   ps <t>                      its processes as a tree; a filled dot is in front
   attach [t]                  put this terminal on it (ctrl+\ detaches)
-  read <t>                    print its screen and history
+  read <t>                    print its screen and history (--ansi: with colors and links)
+  clear <t>                   empty both, except the line with the cursor
   kill <t>                    end its program
   rm <t>                      remove a finished terminal
   label <t> k=v...            set labels
@@ -35,7 +37,7 @@ Talk to programs
                               --children: your helpers). Use it instead of sleep.
   report <state>              a hook says what the agent in its terminal does:
                               working, idle, done, blocked, error (clear: forget)
-  put <t> <file>              send a file beside it, print where it landed
+  put <t> <file>              send a file beside it (16 MB at most), print where it landed
 
 Machines
   machine add|ls|login|update|rename|rm   machines over SSH or a command
@@ -54,14 +56,15 @@ More
   templates                   list templates
   events                      follow changes live (--topic 'tui.*': what clients send)
   emit <topic> [json]         send a topic to clients of this core that follow it
-  server start|stop|status|restart
+  server start|stop|status|restart|ls
                               stop parks kept terminals; next start resumes them or opens shells
+                              ls: every session and whether its core runs
   update [--version X|--from <file>]   latest release, at least X, or a build
   connect                     the API over stdin/stdout (ssh box apc connect)
   schema                      the API as JSON Schema, for app builders
 
-<t> is an address like t7 or t1b, or a name. In a terminal, attach, read, get,
-ps, kill, rm, wait and interrupt pick one when it's left out.
+<t> is an address like t7 or t1b, or a name. In a terminal, attach, read,
+clear, get, ps, kill, rm, wait and interrupt pick one when it's left out.
 Options: --json (default when piped; run and read print text), -V --version,
 --licenses (what apc includes, and their licenses).
 Per command: apc <command> --help
@@ -95,6 +98,21 @@ Options:
       --observe            Watch only: never type or resize
       --history <HISTORY>  Scrollback lines to show first (main screen only) [default: 0]
   -h, --help               Print help
+```
+
+## apc clear
+
+```text
+Empty a terminal's screen and history, except the line with the cursor
+
+Usage: apc clear [OPTIONS] [TERMINAL]
+
+Arguments:
+  [TERMINAL]  The terminal: `t7`, a name, or `machine/t7`
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
 ```
 
 ## apc connect
@@ -521,6 +539,7 @@ Arguments:
 Options:
       --json           JSON output even in a terminal
       --lines <LINES>  Lines of history above the screen [default: 0]
+      --ansi           With colors, styles and links
   -h, --help           Print help
 ```
 
@@ -613,6 +632,8 @@ Options:
       --name <NAME>        Name, unique among live terminals: 1-32 of a-z 0-9 - _ 
       --cwd <CWD>          Working directory (default: where apc runs; through the API, the core's; with --on, that machine's home)
       --on <MACHINE>       Run it on another machine (see `apc machine ls`); its address is `machine/t7`
+      --unset <NAME>       Leave this variable of the core out (repeatable). One that `env` sets is set. Not APC_*, TERM or PWD: those are the program's own
+      --literal            The first word is a program, even when a template has that name
       --label <K=V>        Labels, key=value (repeatable)
       --parent <PARENT>    Parent terminal (default: the terminal it is started from)
       --no-parent          No parent, even when started from a terminal
@@ -668,8 +689,21 @@ Commands:
   start    Start a stopped core using this shell's environment
   stop     
   status   
+  ls       List every session of this user and whether its core runs. Starts none
   restart  Restart the core with its existing environment. Running programs stay alive
   help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## apc server ls
+
+```text
+List every session of this user and whether its core runs. Starts none
+
+Usage: apc server ls [OPTIONS]
 
 Options:
       --json  JSON output even in a terminal

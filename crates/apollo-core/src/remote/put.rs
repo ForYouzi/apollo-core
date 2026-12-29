@@ -29,10 +29,20 @@ fn late(machine: &str, what: &str, deadline: Duration) -> RpcError {
     )
 }
 
+/// A put in one message, which must fit in one: a longer one would end the line.
+async fn whole(core: &Core, m: &Machine, params: Value) -> Result<Value, RpcError> {
+    if params["data"].as_str().is_some_and(|data| data.len() > put::MAX_WHOLE / 3 * 4) {
+        let most = put::MAX_WHOLE >> 20;
+        return Err(RpcError::invalid_params(format!("at most {most} MB per put on this way through {}", m.name))
+            .with_hint("add the terminal's own machine here, or send less"));
+    }
+    forward_once(core, m, "terminal.put", params).await
+}
+
 pub(super) async fn forward(core: &Core, m: &Machine, params: Value) -> Result<Value, RpcError> {
-    // Only terminal.put carries a terminal address the next core can route again.
+    // The next core sends it on, in pieces of its own.
     if params["terminal"].as_str().is_some_and(|t| t.contains('/')) {
-        return forward_once(core, m, "terminal.put", params).await;
+        return whole(core, m, params).await;
     }
     let line = line(core, m).await?;
     let mut p: crate::api::PutParams = crate::rpc::parse_params(params)?;

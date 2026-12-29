@@ -20,7 +20,9 @@ A status of blocked can prevent a normal send, but it is not an access boundary 
 On Unix, core listens on a local Unix socket, not a public TCP port.
 It creates its state and socket directories with mode 0700.
 It does not repair permissions on directories that already exist.
-Keep custom socket paths in directories only your account can enter.
+Its sockets, for clients and for holders, have mode 0600 from the moment they exist, whatever the umask or the directory.
+Core and holders also ask the system who connects. They hang up on everyone but your account and root, before reading anything.
+Keep custom socket paths in directories only your account can enter: in an open one, others can still replace the socket.
 There is no separate API password or per-client permission check.
 Other programs running as your account are part of the trust boundary.
 
@@ -38,6 +40,15 @@ Setting `APC_SESSION` selects a separate core, terminals, and state directory. A
 ```sh
 APC_SESSION=scratch apc ls
 ```
+
+`apc server ls` lists every session of your account: whether its core runs, its socket, and how many terminals are live.
+It starts no core and creates nothing. It works over SSH too:
+
+```sh
+ssh box apc server ls --json
+```
+
+A core that does not answer within a second counts as stopped.
 
 Sessions are useful for tests and separate sets of work.
 They are not security boundaries: another process under the same account can select the same session.

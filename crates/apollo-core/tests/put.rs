@@ -32,17 +32,110 @@ fn a_file_lands_beside_the_terminal_keeps_its_name_and_goes_with_it() {
     s.json(&["rm", &here]);
     assert!(!std::path::Path::new(path).exists(), "removed with the terminal");
 
-    std::fs::write(&file, vec![0u8; 9 << 20]).unwrap();
-    assert_eq!(
-        s.err(&["--json", "put", &there, file.to_str().unwrap()]).1["error"]["kind"],
-        "invalid_params",
-        "too big"
-    );
-    // Too big even to carry to rohan: refused here, and the line lives on.
-    std::fs::write(&file, vec![0u8; 13 << 20]).unwrap();
-    assert_eq!(s.err(&["--json", "put", &there, file.to_str().unwrap()]).1["error"]["kind"], "invalid_params");
+    // The most there is: 16 MiB, here and there. A byte more is refused, and the line lives on.
+    let here = run(&s, &["sleep", "100"]);
+    let mut most = big(16 << 20);
+    std::fs::write(&file, &most).unwrap();
+    for t in [&here, &there] {
+        let landed = s.json(&["put", t, file.to_str().unwrap()]);
+        assert!(std::fs::read(landed["path"].as_str().unwrap()).unwrap() == most, "{landed}");
+    }
+    most.push(0);
+    std::fs::write(&file, &most).unwrap();
+    for t in [&here, &there] {
+        let (_, err) = s.err(&["--json", "put", t, file.to_str().unwrap()]);
+        assert_eq!(err["error"]["kind"], "invalid_params", "{err}");
+    }
     std::fs::write(&file, b"small").unwrap();
     s.json(&["put", &there, file.to_str().unwrap()]);
+}
+
+/// Bytes that never repeat at a piece's length.
+fn big(len: usize) -> Vec<u8> {
+    (0..len as u32).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect()
+}
+
+/// Every file put beside a terminal of `s`, finished or not.
+fn landed(s: &Session) -> Vec<std::path::PathBuf> {
+    fn below(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if entry.path().is_dir() { below(&entry.path(), found) } else { found.push(entry.path()) }
+        }
+    }
+    let mut found = Vec::new();
+    below(&s.root.join("state/apollo-core/test/files"), &mut found);
+    found
+}
+
+#[test]
+fn a_client_sends_the_biggest_file_in_pieces_here_and_to_a_machine() {
+    let rohan = Session::new();
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
+    s.json(&["machine", "add", "rohan"]);
+    let bytes = big(16 << 20);
+    let mut conn = framed_conn(&s);
+    let mut id = 1;
+    let mut call = |method: &str, params: serde_json::Value| {
+        id += 1;
+        framed(&mut conn, id, method, params)
+    };
+    for (on, machine) in [(&[][..], &s), (&["--on", "rohan"], &rohan)] {
+        let t = run(&s, &[on, &["sleep", "100"]].concat());
+        // In one message it doesn't fit: the answer says what does, and the connection goes on.
+        let data = apollo_core::put::encode(&bytes);
+        let whole = call("terminal.put", serde_json::json!({"terminal": t, "name": "whole.png", "data": data}));
+        assert_eq!(whole["error"]["data"]["kind"], "invalid_params", "{whole}");
+        assert!(whole["error"]["data"]["hint"].as_str().unwrap().contains("terminal.put_begin"), "{whole}");
+
+        let begin = |bytes: usize| serde_json::json!({"terminal": t, "name": "a.png", "bytes": bytes, "transfer": "abcdef0123456789"});
+        let over = call("terminal.put_begin", begin(bytes.len() + 1));
+        assert_eq!(over["error"]["data"]["kind"], "invalid_params", "{over}");
+        assert!(call("terminal.put_begin", begin(bytes.len()))["result"].is_object());
+        for (n, piece) in bytes.chunks(1 << 20).enumerate() {
+            let piece = serde_json::json!({"transfer": "abcdef0123456789", "offset": n << 20, "data": apollo_core::put::encode(piece)});
+            assert_eq!(call("terminal.put_chunk", piece)["result"]["bytes"], (n + 1) << 20);
+        }
+        let done = call("terminal.put_finish", serde_json::json!({"transfer": "abcdef0123456789"}));
+        let path = std::path::PathBuf::from(done["result"]["path"].as_str().unwrap_or_else(|| panic!("{done}")));
+        assert!(path.starts_with(&machine.root) && path.ends_with("a.png"), "{done}");
+        assert!(std::fs::read(&path).unwrap() == bytes);
+        assert_eq!(landed(machine), [path], "and nothing else");
+    }
+    assert_eq!(landed(&s).len(), 1, "no copy of what went to rohan stays here");
+    let unknown =
+        serde_json::json!({"terminal": "nowhere/t1", "name": "a", "bytes": 1, "transfer": "abcdef0123456789"});
+    assert_eq!(call("terminal.put_begin", unknown)["error"]["data"]["kind"], "machine_unknown");
+}
+
+#[test]
+fn a_client_that_goes_halfway_leaves_nothing_here_or_on_a_machine() {
+    let rohan = Session::new();
+    let mut s = Session::new();
+    slow_uplink(&mut s, &rohan);
+    let here = run(&s, &["sleep", "100"]);
+    let there = run(&s, &["--on", "rohan", "sleep", "100"]);
+    let bytes = big(400_000);
+    for (t, finish) in [(&here, false), (&there, false), (&there, true)] {
+        let mut conn = framed_conn(&s);
+        let begin =
+            serde_json::json!({"terminal": t, "name": "a.png", "bytes": bytes.len(), "transfer": "abcdef0123456789"});
+        assert!(framed(&mut conn, 2, "terminal.put_begin", begin)["result"].is_object());
+        let sent = if finish { &bytes[..] } else { &bytes[..1000] };
+        let piece =
+            serde_json::json!({"transfer": "abcdef0123456789", "offset": 0, "data": apollo_core::put::encode(sent)});
+        assert_eq!(framed(&mut conn, 3, "terminal.put_chunk", piece)["result"]["bytes"], sent.len());
+        assert_eq!(landed(&s).len(), 1, "gathering");
+        if finish {
+            // The whole file is on its way to rohan (4 s) when the client goes.
+            send(&mut conn, Some(4), "terminal.put_finish", serde_json::json!({"transfer": "abcdef0123456789"}));
+            wait_until("a piece arrived", || !landed(&rohan).is_empty());
+        }
+        drop(conn);
+        wait_until("all of it is gone", || landed(&s).is_empty() && landed(&rohan).is_empty());
+    }
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(landed(&s).is_empty() && landed(&rohan).is_empty());
 }
 
 #[test]
@@ -61,6 +154,12 @@ fn a_put_can_cross_two_machines() {
     let path = std::path::Path::new(result["path"].as_str().unwrap());
     assert!(path.starts_with(&end.root), "{result}");
     assert_eq!(std::fs::read(path).unwrap(), b"through two machines");
+    // The second line takes a whole file in one message: too big for one is refused, and both lines live on.
+    std::fs::write(&file, vec![0u8; 13 << 20]).unwrap();
+    let (_, err) = s.err(&["--json", "put", &format!("middle/end/{t}"), file.to_str().unwrap()]);
+    assert_eq!(err["error"]["kind"], "invalid_params", "{err}");
+    std::fs::write(&file, b"again").unwrap();
+    s.json(&["put", &format!("middle/end/{t}"), file.to_str().unwrap()]);
 }
 
 /// `s` with rohan behind a fake ssh whose uplink carries ~100 KB/s, and calls
@@ -248,7 +347,7 @@ fn pieces_must_come_in_order_and_whole_and_go_with_their_connection() {
 
     let begin = |name: &str, bytes: usize, transfer: &str| serde_json::json!({"terminal": t, "name": name, "bytes": bytes, "transfer": transfer});
     assert_eq!(
-        kind(&call(&mut conn, "terminal.put_begin", begin("a.png", 9 << 20, "aaaaaaaaaaaaaaaa"))),
+        kind(&call(&mut conn, "terminal.put_begin", begin("a.png", 17 << 20, "aaaaaaaaaaaaaaaa"))),
         "invalid_params"
     );
     assert_eq!(kind(&call(&mut conn, "terminal.put_begin", begin("a.png", 6, "../not-hex-at-all"))), "invalid_params");

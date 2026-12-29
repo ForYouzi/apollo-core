@@ -8,6 +8,8 @@ pub(super) enum ServerCmd {
     Start,
     Stop,
     Status,
+    /// List every session of this user and whether its core runs. Starts none.
+    Ls,
     /// Restart the core with its existing environment. Running programs stay alive.
     ///
     /// If the core is stopped, it starts with the platform's default environment.
@@ -17,6 +19,76 @@ pub(super) enum ServerCmd {
         #[arg(long)]
         fresh: bool,
     },
+}
+
+/// Every session, and what its core says of itself if it answers in time.
+pub(super) fn sessions() -> Result<Out, RpcError> {
+    let sessions = crate::paths::sessions()?;
+    let (tx, answers) = std::sync::mpsc::channel();
+    for (n, socket) in sessions.iter().map(|s| s.socket.clone()).enumerate() {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let status = crate::platform::connect(&socket)
+                .ok()
+                .and_then(|stream| client::call(&stream, "server.status", json!({})).ok());
+            let _ = tx.send((n, status));
+        });
+    }
+    drop(tx);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    let mut statuses = vec![None; sessions.len()];
+    while let Ok((n, status)) = answers.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+        statuses[n] = status;
+    }
+    let mut rows: Vec<Value> = sessions
+        .iter()
+        .zip(statuses)
+        .map(|(s, status)| {
+            // Sessions can share a socket set in the config: only one core has it.
+            let status = status.filter(|r| s.core.as_ref().is_none_or(|id| r["core"]["id"] == id.as_str()));
+            let mut row = json!({"session": s.name, "running": status.is_some(), "socket": s.socket});
+            if let Some(r) = status {
+                row["pid"] = r["pid"].clone();
+                row["version"] = r["version"].clone();
+                row["terminals"] = r["live"].clone();
+            }
+            row
+        })
+        .collect();
+    // A socket chosen by hand is where its session would start now: not at the one it last had, too.
+    for chosen in sessions.iter().filter(|s| s.core.is_none()) {
+        rows.retain(|r| {
+            r["running"] == true || r["session"] != chosen.name.as_str() || r["socket"] == json!(chosen.socket)
+        });
+    }
+    let human = session_table(&rows);
+    Ok(Out { json: json!({"sessions": rows}), human })
+}
+
+pub(super) fn session_table(sessions: &[Value]) -> String {
+    if sessions.is_empty() {
+        return "no sessions".into();
+    }
+    let text = |v: &Value| v.as_str().map_or_else(|| v.to_string().replace("null", "-"), String::from);
+    let mut rows = vec![["SESSION", "CORE", "TERMINALS", "PID", "VERSION", "SOCKET"].map(String::from)];
+    rows.extend(sessions.iter().map(|s| {
+        let core = if s["running"] == true { "running" } else { "stopped" };
+        [
+            text(&s["session"]),
+            core.into(),
+            text(&s["terminals"]),
+            text(&s["pid"]),
+            text(&s["version"]),
+            text(&s["socket"]),
+        ]
+    }));
+    let width = |c: usize| rows.iter().map(|row| row[c].chars().count()).max().unwrap_or(0);
+    let widths: Vec<usize> = (0..5).map(width).collect();
+    let line = |row: &[String; 6]| {
+        let cells: String = widths.iter().zip(row).map(|(w, cell)| format!("{cell:<w$}  ")).collect();
+        cells + &row[5]
+    };
+    rows.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
 pub(super) fn restart(paths: &Paths, fresh: bool) -> Result<(), RpcError> {

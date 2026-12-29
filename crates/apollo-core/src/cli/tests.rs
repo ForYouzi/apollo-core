@@ -250,3 +250,18 @@ fn processes_are_a_tree_with_what_is_in_front_marked() {
     assert_eq!(lines[2], "\u{25cb} 90    sudo");
     assert!(lines[3].starts_with("[apc] incomplete"), "{tree}");
 }
+
+#[test]
+fn sessions_line_up_for_a_person() {
+    let table = session_table(&[
+        json!({"session": "default", "running": true, "socket": "/run/default.sock", "pid": 7, "version": "0.0.1", "terminals": 12}),
+        json!({"session": "x", "running": false, "socket": "/run/x.sock"}),
+    ]);
+    assert_eq!(
+        table,
+        "SESSION  CORE     TERMINALS  PID  VERSION  SOCKET\n\
+         default  running  12         7    0.0.1    /run/default.sock\n\
+         x        stopped  -          -    -        /run/x.sock"
+    );
+    assert_eq!(session_table(&[]), "no sessions");
+}

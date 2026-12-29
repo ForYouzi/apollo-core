@@ -184,16 +184,16 @@ methods! { Ctx<'_>;
         "Write bytes to a file beside a live terminal, on its machine, for its program to read (a pasted image). Lands in a folder of its own, removed with the terminal; the name is kept (a suffix when taken). On a direct route with chunk support, the timeout applies to each piece. A core sending the whole file to a relay applies its machine timeout to that call. Types nothing: paste the path yourself.",
         errors ["not_found", "machine_unknown", "finished", "invalid_params", "unavailable", "internal", "denied"];
     "terminal.put_begin" => terminal_put_begin, PutBeginParams => PutBeginResult,
-        "Between cores: begin a put that comes in pieces, so a big file never holds up a line. The file appears only once finished.",
-        errors ["not_found", "finished", "invalid_params", "unavailable", "internal", "needs_framed"];
+        "Begin a put in pieces: for a file too big for one message, and between cores, so it never holds up a line. The file appears only once finished.",
+        errors ["not_found", "machine_unknown", "finished", "invalid_params", "unavailable", "internal", "needs_framed", "denied"];
     "terminal.put_chunk" => terminal_put_chunk, PutPieceParams => PutPieceResult,
-        "Between cores: the next piece of a put, at exactly the offset received so far. Answers once written.",
+        "The next piece of a put, at exactly the offset received so far. Answers once written.",
         errors ["not_found", "finished", "invalid_params", "internal", "needs_framed"];
     "terminal.put_finish" => terminal_put_finish, PutTransferParams => PutResult,
-        "Between cores: the put is whole: the file lands as terminal.put lands it, never replacing another.",
-        errors ["not_found", "finished", "invalid_params", "internal", "needs_framed"];
+        "The put is whole: the file lands as terminal.put lands it, never replacing another. For a terminal on another machine it is sent there now.",
+        errors ["not_found", "machine_unknown", "finished", "invalid_params", "unavailable", "needs_update", "internal", "needs_framed", "denied"];
     "terminal.put_abort" => terminal_put_abort, PutTransferParams => Empty,
-        "Between cores: give up a put; what came is removed. Also happens when its connection or terminal goes.",
+        "Give up a put; what came is removed. Also happens when its connection or terminal goes.",
         errors ["invalid_params", "unavailable", "needs_framed"];
     "stream.check" => local_stream, StreamCheck => StreamReady,
         "Local plain socket after hello only. Check an Apollo Network line and hold the connection until that session ends or the caller disconnects.",

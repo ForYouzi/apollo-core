@@ -21,19 +21,71 @@ pub(crate) fn config_path(config_home: PathBuf) -> PathBuf {
     xdg("XDG_CONFIG_HOME", config_home).join("apollo-core").join("config.toml")
 }
 
+/// The folder with a state folder for each session.
+fn sessions_dir() -> PathBuf {
+    xdg("XDG_STATE_HOME", crate::platform::data_dirs().0).join("apollo-core")
+}
+
+/// `APC_SOCKET`, else `socket` in config: one socket, whatever the session.
+fn chosen_socket(config: &Path) -> Option<PathBuf> {
+    std::env::var_os("APC_SOCKET")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| crate::config::load(config).ok()?.socket.map(PathBuf::from))
+}
+
+/// A session as its files tell it, whether or not its core runs.
+pub(crate) struct Session {
+    pub name: String,
+    pub socket: PathBuf,
+    /// The id of its core, unless only its socket is known.
+    pub core: Option<String>,
+}
+
+/// Every session a core ever ran for, by name, and the one of a socket chosen by hand. Makes nothing.
+pub(crate) fn sessions() -> Result<Vec<Session>, RpcError> {
+    let own = Paths::from_env()?;
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(sessions_dir()).into_iter().flatten().flatten() {
+        let Some(name) = entry.file_name().to_str().map(String::from) else { continue };
+        let lock = entry.path().join("core.lock");
+        if !lock.is_file() {
+            continue;
+        }
+        // Where its core listens or last did. Empty if it never came that far; Windows doesn't show
+        // a file its core has locked.
+        let listens = std::fs::read_to_string(lock).unwrap_or_default();
+        let socket = match listens.is_empty() {
+            true => match Paths::of(&name, None) {
+                Ok(paths) => paths.socket,
+                Err(_) => continue,
+            },
+            false => listens.into(),
+        };
+        let core = read_state::<serde_json::Value>(&entry.path().join("core.json"));
+        let core = core.ok().and_then(|core| core["id"].as_str().map(String::from));
+        found.push(Session { name, socket, core });
+    }
+    if chosen_socket(&own.config).is_some() && !found.iter().any(|s| s.socket == own.socket) {
+        found.push(Session { name: session_name()?, socket: own.socket, core: None });
+    }
+    found.sort_by(|a, b| (&a.name, &a.socket).cmp(&(&b.name, &b.socket)));
+    Ok(found)
+}
+
 impl Paths {
     pub fn from_env() -> Result<Paths, RpcError> {
-        let session = session(std::env::var("APC_SESSION").ok())?;
-        let (state_home, config_home) = crate::platform::data_dirs();
-        let state = xdg("XDG_STATE_HOME", state_home).join("apollo-core").join(&session);
-        let config = config_path(config_home);
+        let config = config_path(crate::platform::data_dirs().1);
+        Paths::of(&session_name()?, chosen_socket(&config))
+    }
+
+    /// The paths of one session. Its socket is `chosen`, else in the runtime folder.
+    fn of(session: &str, chosen: Option<PathBuf>) -> Result<Paths, RpcError> {
+        let state = sessions_dir().join(session);
+        let config = config_path(crate::platform::data_dirs().1);
         // Where sockets go (Windows: the named pipe namespace), and their name prefix.
         let (run, prefix) = crate::platform::endpoints(&state);
-        // APC_SOCKET, else `socket` in config, else the runtime dir. The holder sits beside it.
-        let chosen = std::env::var_os("APC_SOCKET")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| crate::config::load(&config).ok()?.socket.map(PathBuf::from));
+        // The holder sits beside it.
         let (socket, holder_socket) = match chosen {
             Some(socket) => (socket.clone(), socket.with_extension("holder.sock")),
             None => (run.join(format!("{prefix}{session}.sock")), run.join(format!("{prefix}{session}.holder.sock"))),

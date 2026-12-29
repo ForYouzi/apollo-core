@@ -679,6 +679,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             Out { json: r, human }
         }
         Cmd::Server { action: ServerCmd::Stop } => stop(&paths)?,
+        Cmd::Server { action: ServerCmd::Ls } => sessions()?,
         Cmd::Update { from: None, version, force } => {
             let this = format!("apc {}", env!("CARGO_PKG_VERSION"));
             if let Some(v) = &version
@@ -945,6 +946,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("schema", "rpc.discover"),
     ("server start", "server.status"),
     ("server status", "server.status"),
+    ("server ls", "server.status"),
     ("server stop", "server.stop"),
     ("server restart", "server.restart"),
     ("invite", "network.invite.create"),

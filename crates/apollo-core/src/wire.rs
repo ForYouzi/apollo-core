@@ -6,6 +6,8 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub const HEADER: usize = 9;
 pub const MAX_PAYLOAD: usize = 16 << 20;
+/// A longer length is no message but a broken stream.
+const MAX_SKIPPED: usize = 64 << 20;
 
 /// Payload bytes: JSON-RPC on channel 0, terminal bytes on streams.
 pub const DATA: u8 = 0;
@@ -50,18 +52,45 @@ pub fn decode_header(h: &[u8; HEADER]) -> Result<(u32, u8, usize), String> {
     Ok((channel, h[4], len))
 }
 
+pub type Frame = (u32, u8, Vec<u8>);
+
 /// Reads one frame; `Ok(None)` on a clean end of stream between frames.
-pub async fn read_frame(r: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Option<(u32, u8, Vec<u8>)>> {
+pub async fn read_frame(r: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Option<Frame>> {
+    let Some(header) = read_header(r).await? else { return Ok(None) };
+    read_payload(r, &header).await.map(Some)
+}
+
+/// `read_frame`, but a JSON-RPC message too big for a frame is skipped, and its start returned
+/// (`Err`): whoever sent it can hear why, and go on.
+pub async fn read_frame_or_start(r: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Option<Result<Frame, Vec<u8>>>> {
+    let Some(header) = read_header(r).await? else { return Ok(None) };
+    let len = u32::from_le_bytes(header[5..].try_into().unwrap()) as usize;
+    if header[..5] != [0, 0, 0, 0, DATA] || len <= MAX_PAYLOAD || len > MAX_SKIPPED {
+        return read_payload(r, &header).await.map(|frame| Some(Ok(frame)));
+    }
+    let mut start = vec![0; 1024];
+    r.read_exact(&mut start).await?;
+    let rest = (len - start.len()) as u64;
+    if tokio::io::copy(&mut r.take(rest), &mut tokio::io::sink()).await? < rest {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(Some(Err(start)))
+}
+
+async fn read_header(r: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Option<[u8; HEADER]>> {
     let mut header = [0u8; HEADER];
     match r.read_exact(&mut header).await {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(e) => return Err(e),
+        Ok(_) => Ok(Some(header)),
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
+        Err(e) => Err(e),
     }
-    let (channel, kind, len) = decode_header(&header).map_err(std::io::Error::other)?;
+}
+
+async fn read_payload(r: &mut (impl AsyncRead + Unpin), header: &[u8; HEADER]) -> std::io::Result<Frame> {
+    let (channel, kind, len) = decode_header(header).map_err(std::io::Error::other)?;
     let mut payload = vec![0; len];
     r.read_exact(&mut payload).await?;
-    Ok(Some((channel, kind, payload)))
+    Ok((channel, kind, payload))
 }
 
 /// When bytes last came in on the readers it watches.
