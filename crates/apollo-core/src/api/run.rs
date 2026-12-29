@@ -155,13 +155,7 @@ async fn start<'a>(
     dialed_in: bool,
 ) -> Result<(Terminal, Option<RemoveAfterRun<'a>>), RpcError> {
     not_stopping(&core.lock())?;
-    core.ensure_holder().await.map_err(|e| {
-        RpcError::new(
-            "unavailable",
-            format!("no holder: {e}"),
-            "run apc server restart on this machine, then retry; see holder.log and core.log in the state directory",
-        )
-    })?;
+    core.ensure_holder().await.map_err(no_holder)?;
     let settings = crate::config::load(&core.paths.config)?;
     let (cols, rows) = match p.size {
         Some(size) if size.cols > 0 && size.rows > 0 => (size.cols, size.rows),
@@ -206,6 +200,7 @@ async fn start<'a>(
             notify: !p.no_notify,
             rm: p.rm,
             keep: p.keep,
+            recovery: p.recovery.unwrap_or_default(),
             name: p.name,
             labels: labels(&p.labels),
             argv: p.argv.clone(),
@@ -247,8 +242,7 @@ async fn start<'a>(
         (id, rx)
     };
     let removal = if p.wait && p.rm { Some(RemoveAfterRun { core, id }) } else { None };
-    let spawn_ms = std::env::var("APC_SPAWN_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000);
-    let answer = tokio::time::timeout(Duration::from_millis(spawn_ms), &mut rx).await;
+    let answer = tokio::time::timeout(spawn_timeout(), &mut rx).await;
     conclude(core, id, answer.ok().and_then(Result::ok), &mut rx).map(|started| (started, removal))
 }
 
@@ -286,15 +280,31 @@ pub(crate) fn conclude(
                 Some(Err(failed)) => failed,
                 _ => proto::SpawnFailed::uncertain("the holder did not answer"),
             };
-            let mut error = RpcError::new("spawn_failed", failed.error, "check the program name and cwd")
-                .with("cause", failed.cause);
-            if failed.uncertain {
-                error = error.with("started", "unknown");
-            }
+            let error = not_started(failed);
             // Only a kept one stays. Without it, its program is ended should it still start.
             Err(if keep { error.with("terminal", crate::terminals::address(id)) } else { error })
         }
     }
+}
+
+/// Why a program did not start, or that nobody can tell.
+pub(super) fn not_started(failed: proto::SpawnFailed) -> RpcError {
+    let error =
+        RpcError::new("spawn_failed", failed.error, "check the program name and cwd").with("cause", failed.cause);
+    if failed.uncertain { error.with("started", "unknown") } else { error }
+}
+
+/// How long a call waits for the holder to say whether a program started.
+pub(super) fn spawn_timeout() -> Duration {
+    Duration::from_millis(std::env::var("APC_SPAWN_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000))
+}
+
+pub(super) fn no_holder(e: impl std::fmt::Display) -> RpcError {
+    RpcError::new(
+        "unavailable",
+        format!("no holder: {e}"),
+        "run apc server restart on this machine, then retry; see holder.log and core.log in the state directory",
+    )
 }
 
 /// Per-program runtime fields, shared by initial runs and replacement shells.

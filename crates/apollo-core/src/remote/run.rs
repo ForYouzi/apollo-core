@@ -88,7 +88,7 @@ fn not_started(e: &RpcError, kept: bool) -> bool {
 fn not_started_v0_0_1(e: &RpcError, kept: bool) -> bool {
     match e.kind.as_str() {
         "invalid_params" | "invalid_template" | "config" | "name_taken" | "not_found" | "machine_unknown"
-        | "unknown_method" => true,
+        | "unknown_method" | "needs_update" => true,
         // A kept one stays when its holder exits, and gets a shell later.
         "spawn_failed" => e.message != "the holder did not answer" && !(kept && e.message == "the holder exited"),
         "unavailable" => {

@@ -132,6 +132,30 @@ async fn a_read_an_older_core_would_do_differently_is_refused() {
 }
 
 #[tokio::test]
+async fn what_an_older_core_would_leave_out_is_refused_before_it_is_sent() {
+    let (frames, mut sent) = mpsc::unbounded_channel();
+    let line = Line::new(frames, None);
+    line.learn(&json!({"features": ["framed"]}));
+    let call = |method: &'static str, params: Value| line.call("away", method, params, Duration::from_millis(1));
+    for (method, params) in [
+        ("terminal.run", json!({"argv": ["x"], "keep": true, "recovery": "manual"})),
+        ("terminal.keep", json!({"terminal": "t1", "keep": true, "recovery": "manual"})),
+        ("terminal.keep", json!({"terminal": "t1", "keep": true, "outlive_parent": true})),
+    ] {
+        assert_eq!(call(method, params).await.unwrap_err().kind, "needs_update");
+        assert!(sent.try_recv().is_err());
+    }
+    // It has known these from the start.
+    let _ = call("terminal.run", json!({"argv": ["x"], "outlive_parent": true})).await;
+    let _ = call("terminal.keep", json!({"terminal": "t1", "keep": true})).await;
+    assert!(sent.try_recv().is_ok() && sent.try_recv().is_ok());
+    while sent.try_recv().is_ok() {}
+    line.learn(&json!({"features": crate::api::FEATURES}));
+    let _ = call("terminal.keep", json!({"terminal": "t1", "recovery": "manual"})).await;
+    assert!(sent.try_recv().is_ok());
+}
+
+#[tokio::test]
 async fn a_send_on_an_already_closed_line_fails_without_waiting() {
     for writer_gone in [false, true] {
         let (frames, mut rx) = mpsc::unbounded_channel();

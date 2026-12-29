@@ -113,7 +113,7 @@ impl std::str::FromStr for Label {
 }
 
 /// Labels as a JSON object of strings (the last of a repeated key wins).
-mod label_map {
+pub(super) mod label_map {
     use super::Label;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use std::collections::BTreeMap;
@@ -207,6 +207,8 @@ pub struct HelloResult {
     pub keeps_running_after_logout: Option<bool>,
     /// Account for the administrator's loginctl enable-linger command.
     pub logout_linger_user: Option<String>,
+    /// See `server.status`.
+    pub resume_commands: bool,
 }
 
 #[derive(Serialize, JsonSchema, Clone)]
@@ -244,6 +246,9 @@ pub struct StatusResult {
     /// one of them has its rights. Left out when it doesn't.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unelevated_clients: bool,
+    /// Whether it can keep a command to start again (`terminal.resume`, OSC 7577). False: it runs
+    /// elevated or as root, or others can open its state folder. Kept terminals get a shell then.
+    pub resume_commands: bool,
     /// How the saved documents came back when this core started. Not `ok`: tell the person, and
     /// don't take a document that isn't there for one that was never written. Older cores don't say.
     #[serde(default)]
@@ -438,6 +443,11 @@ pub struct RunParams {
     #[arg(long)]
     #[serde(default)]
     pub keep: bool,
+    /// Who starts it again after a loss: core (auto, the default), or a client with
+    /// terminal.recover (manual), and until then it waits. Counts while it is kept.
+    #[arg(long, requires = "keep")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<crate::terminals::Recovery>,
     /// Then wait until it is not working, like `terminal.wait`, and return its
     /// output (the CLI waits unless --bg).
     #[arg(skip)]
@@ -506,15 +516,6 @@ pub struct LabelParams {
     #[serde(with = "label_map")]
     #[schemars(with = "BTreeMap<String, String>")]
     pub labels: Vec<Label>,
-}
-
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct KeepParams {
-    /// The terminal: `t7`, a name, or `machine/t7`.
-    pub terminal: String,
-    /// Keep this live terminal after loss. Existing streams end with the loss reason; reattach after `restarted`.
-    #[arg(long = "off", action = clap::ArgAction::SetFalse, default_value_t = true)]
-    pub keep: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, clap::ValueEnum, Serialize, Deserialize, JsonSchema)]

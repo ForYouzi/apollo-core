@@ -24,6 +24,9 @@ Terminals
   label <t> k=v...            set labels
   keep <t> [--off]            recover lost terminals in place (also run --keep)
                               signal death recovers too; streams end on loss, reattach
+                              --recovery manual: it waits for recover instead
+  recover <t> [cmd]           start a waiting terminal: cmd, else its resume command,
+                              else a shell (--cwd, --env K=V, --screen true|false)
 
 Talk to programs
   send <t> <text>             paste text and press enter (refused while the agent there is

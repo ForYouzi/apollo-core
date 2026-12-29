@@ -137,7 +137,8 @@ impl Core {
         let st = self.lock();
         let started = Instant::now();
         let seq = st.output_seq.get(&id).copied();
-        let t = st.reg.terminals.get(&id).filter(|t| t.is_live() && t.keep)?;
+        // Until a recovered program runs, the screen before it is the one to have.
+        let t = st.reg.terminals.get(&id).filter(|t| t.is_live() && t.keep && t.before.is_none())?;
         if st.live_screens.get(&id) == Some(&seq) || st.stitching.contains(&id) {
             return None;
         }
@@ -190,6 +191,9 @@ impl Core {
     pub(crate) fn forget_live_screen(&self, st: &mut State, id: u32) {
         let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.keep) else { return };
         t.screen_epoch += 1;
+        if let Some(before) = &mut t.before {
+            before.screen_epoch = t.screen_epoch; // also if its recovery fails
+        }
         st.live_screens.remove(&id);
         st.stale_screens.insert(id);
     }
@@ -212,7 +216,7 @@ impl Core {
         let marks: HashMap<String, Mark> = {
             let st = self.lock();
             let kept = st.reg.terminals.values().filter(|t| t.is_live() && t.keep);
-            kept.map(|t| (format!("{}-live.snap", t.address), mark(t))).collect()
+            kept.map(|t| (format!("{}-live.snap", t.address), mark(t.before.as_deref().unwrap_or(t)))).collect()
         };
         for file in std::fs::read_dir(self.paths.state.join("screens")).into_iter().flatten().flatten() {
             let Some(name) = file.file_name().to_str().map(String::from).filter(|name| name.contains("-live.")) else {
@@ -235,10 +239,20 @@ impl Core {
         ids.iter().filter(|id| !st.screens.contains_key(id)).map(of).collect()
     }
 
-    /// The last that is known of its screen: what the loss or a planned restart saved, if that is
-    /// still to be read, else what was saved while it ran; or the other if that can't be read.
+    /// The last that is known of its screen, rebuilt for a new shell.
     pub(crate) fn lost_screen(&self, losing: &Losing) -> Lost {
         let &Losing { id, mark, grid: (cols, rows), history, kept } = losing;
+        let Some((old, live)) = self.last_saved(id, mark, history, kept) else {
+            return Lost { mark, screen: None, live: false };
+        };
+        let mut screen = Screen::new(cols, rows, history);
+        screen.write(&old.replay());
+        Lost { mark, screen: Some(screen), live }
+    }
+
+    /// What the loss or a planned restart saved, if that is still to be read (`kept`), else what was
+    /// saved while it ran (then true); or the other if that can't be read.
+    pub(crate) fn last_saved(&self, id: u32, mark: Mark, history: usize, kept: bool) -> Option<(Screen, bool)> {
         let mut files = [(self.snapshot_path(id), 0), (self.live_screen_path(id), size_of::<Mark>())];
         if !kept {
             files.reverse();
@@ -249,12 +263,11 @@ impl Core {
             if is_live && !bytes.starts_with(&mark) {
                 continue;
             }
-            let Some(old) = Screen::restore(&bytes[skip..], history) else { continue };
-            let mut screen = Screen::new(cols, rows, history);
-            screen.write(&old.replay());
-            return Lost { mark, screen: Some(screen), live: is_live };
+            if let Some(screen) = Screen::restore(&bytes[skip..], history) {
+                return Some((screen, is_live));
+            }
         }
-        Lost { mark, screen: None, live: false }
+        None
     }
 }
 
@@ -408,6 +421,99 @@ mod tests {
         set_restore(&core, true);
         core.live_screens_round(false).await;
         assert_eq!(lost(&core, ids[0]).as_deref(), Some("one more"));
+        end(core, root);
+    }
+
+    /// What `terminal.recover` does to a lost terminal, up to its order to the holder.
+    fn claim(core: &Core, id: u32, show: bool) {
+        let losing = core.losing(&core.lock(), &[id]).pop().filter(|_| show);
+        let lost = losing.map(|losing| core.lost_screen(&losing));
+        let mut st = core.lock();
+        if st.holders.is_empty() {
+            st.holders.push(Link::fake("fake").0);
+        }
+        let shell = ["sh".to_string()];
+        let usual = crate::kept::Usual { shell: &shell, env: &Default::default(), restore_screen: show };
+        let by_hand = crate::kept::ByHand { argv: None, cwd: None, env: Default::default() };
+        assert!(core.claim(&mut st, id, &usual, lost, Some(by_hand)));
+    }
+
+    fn waits(core: &Core, id: u32) {
+        let mut st = core.lock();
+        let t = st.reg.terminals.get_mut(&id).unwrap();
+        (t.waiting, t.reason) = (true, Some("parked".into()));
+        st.screens.remove(&id);
+    }
+
+    fn shown(core: &Core, id: u32) -> String {
+        core.with_screen(&core.lock(), id, |screen| screen.plain_text()).unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn a_recovery_by_hand_gives_up_no_file_until_its_program_runs() {
+        for show in [true, false] {
+            for planned in [true, false] {
+                let (core, root) = restoring_core();
+                let id = kept(&core, "old");
+                if planned {
+                    core.save_screen(id, &mut core.lock())
+                } else {
+                    save(&core, id)
+                }
+                waits(&core, id);
+                claim(&core, id, show);
+                assert_eq!(shown(&core, id).contains("old"), show);
+                core.lock().output_seq.insert(id, 1);
+                assert!(core.capture(id).is_none(), "the start may still fail");
+                core.live_screens_round(true).await;
+                core.sweep_live_screens();
+                core.spawn_failed(&mut core.lock(), id);
+                assert_eq!((shown(&core, id).as_str(), files(&core)), ("old", 1));
+
+                claim(&core, id, show);
+                core.spawn_result(&mut core.lock(), "fake", id, Ok(1));
+                // Read from the file it stays, for a power loss before the next save.
+                assert_eq!(files(&core), usize::from(!planned));
+                core.lock().screens.remove(&id);
+                assert_eq!(shown(&core, id).contains("old"), show && !planned);
+                core.live_screens_round(true).await;
+                assert_eq!(files(&core), usize::from(show && !planned), "one left out is removed");
+                end(core, root);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_screen_only_in_memory_comes_back_when_a_recovery_fails() {
+        let (core, root) = restoring_core();
+        let id = kept(&core, "old");
+        waits(&core, id);
+        let mut screen = Screen::new(40, 5, 0);
+        screen.write(b"tried");
+        core.lock().screens.insert(id, screen);
+        for show in [false, true] {
+            claim(&core, id, show);
+            assert_eq!(shown(&core, id).contains("tried"), show);
+            core.spawn_failed(&mut core.lock(), id);
+            assert_eq!(shown(&core, id), "tried");
+        }
+        assert!(core.lock().set_aside.is_empty());
+        core.shutdown().await.unwrap();
+        core.lock().screens.clear();
+        assert_eq!(shown(&core, id), "tried", "a stop saves it");
+        end(core, root);
+    }
+
+    #[test]
+    fn a_screen_that_became_invalid_during_a_recovery_stays_so_when_that_fails() {
+        let (core, root) = restoring_core();
+        let id = kept(&core, "secret");
+        save(&core, id);
+        waits(&core, id);
+        claim(&core, id, false);
+        core.forget_live_screen(&mut core.lock(), id);
+        core.spawn_failed(&mut core.lock(), id);
+        assert_eq!(lost(&core, id), None);
         end(core, root);
     }
 

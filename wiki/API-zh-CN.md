@@ -239,10 +239,11 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 | type | data | 应用方式 |
 |---|---|---|
 | `created` | 完整的 `Terminal` 记录 | 添加该记录 |
-| `lost` | `{reason, exit_code, signal, finished_ms: null}` | 保留终端仍为 `live`；设置这些字段，清除 `pid` 和 `progress`，并移除 `foreground` |
+| `lost` | `{reason, exit_code, signal, finished_ms: null, waiting}` | 保留终端仍为 `live`；设置这些字段，清除 `pid` 和 `progress`，并移除 `foreground` |
+| `waiting` | `{waiting}`：`terminal.recover` 开始时为 false，它失败时或终端从此刻起等待时为 true | 设置 `waiting` |
 | `restarted` | 完整的 `Terminal` 记录 | 替换该记录；重新附着到新的 shell |
-| `keep` | `{keep}` | 设置 `keep` |
-| `finished` | `{reason, exit_code, signal, finished_ms}` | 设置 `state: "finished"` 和这些字段，清除 `progress`，并移除 `foreground`；状态会在此前刚被清除（一条 `status` 事件） |
+| `keep` | `{keep, recovery, waiting, die_with_parent}` | 设置全部四个字段 |
+| `finished` | `{reason, exit_code, signal, finished_ms, waiting: false}` | 设置 `state: "finished"` 和这些字段，清除 `progress`，并移除 `foreground`；状态会在此前刚被清除（一条 `status` 事件） |
 | `removed` | `{}` | 移除该记录 |
 | `status` | `{status, records, reported, status_ms, status_by}`：根状态（清除时为 null）、按键索引的全部记录、是否曾报告过状态、有效状态最后一次变更的时间（epoch 毫秒，或为 null），以及根状态由谁报告（`terminal`、某个来源，或为 null） | 替换全部五个字段 |
 | `suspended` | `{suspended}`：该状态所属的程序是否[停在 shell 后面](#状态) | 设置 `suspended` |
@@ -259,7 +260,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 本 core 添加的其他机器上的终端也在同一事件流中，按本地视角寻址（`rohan/t7`），并沿用相同的顺序和过滤条件（`terminal`、`children_of`、标签）。当某台机器的连接恢复时，期间发生变化的终端会再次以 `created` 到达（替换原记录），消失的终端则以 `removed` 到达；忘记或暂停该机器会移除其终端。
 
-`run --keep` 或 `terminal.keep {terminal, keep}` 会让丢失的终端在没有程序的情况下保持存活，直到它能在最后观测到的目录中恢复（随后依次回退到启动目录、主目录）：优先使用其继续命令（由程序通过 OSC 7577 报告，或通过 `terminal.resume` 设置），否则使用本机的 shell。原始命令绝不会被重新运行。丢失会以对应的原因关闭现有的附着流；等待 `restarted` 后再重新附着。带退出码的退出与显式终止仍为终态。对于保留终端，无退出码的信号终止属于丢失（`signaled`）；非保留终端的行为不变。Windows 不报告信号，因此 `signaled` 在该平台从不触发：原生终止通常会报告退出码。若替代程序被关机信号终止，它会再次进入丢失状态，而不会关闭其记录。连续失败会按 1.5、3、6、12、30 秒退避，之后永久保持 60 秒；存活至少 10 秒的程序会重置该延迟。恢复会在每个操作系统上经过一段宽限延迟后执行，但在 core 停止/重启期间，或 Windows 报告会话关机时不会执行。恢复期间，send/keys/interrupt/attach 会返回 `unavailable`："lost, waiting for its new shell"；请在 `restarted` 后重试。服务器停止会暂存保留终端；下次 core 启动时会以同样的方式恢复它们。等待操作在 `lost` 时会像在 `finished` 时一样结束：它们跟踪的是程序，而不是保留记录。
+`run --keep` 或 `terminal.keep {terminal, keep: true}` 会让丢失的终端在没有程序的情况下保持存活，直到它能在最后观测到的目录中恢复（随后依次回退到启动目录、主目录）：优先使用其继续命令（由程序通过 OSC 7577 报告，或通过 `terminal.resume` 设置），否则使用本机的 shell。原始命令绝不会被重新运行。丢失会以对应的原因关闭现有的附着流；等待 `restarted` 后再重新附着。带退出码的退出与显式终止仍为终态。对于保留终端，无退出码的信号终止属于丢失（`signaled`）；非保留终端的行为不变。Windows 不报告信号，因此 `signaled` 在该平台从不触发：原生终止通常会报告退出码。若替代程序被关机信号终止，它会再次进入丢失状态，而不会关闭其记录。连续失败会按 1.5、3、6、12、30 秒退避，之后永久保持 60 秒；存活至少 10 秒的程序会重置该延迟。恢复会在每个操作系统上经过一段宽限延迟后执行，但在 core 停止/重启期间，或 Windows 报告会话关机时不会执行。恢复期间，send/keys/interrupt/attach 会返回 `unavailable`："lost, waiting for its new shell"；请在 `restarted` 后重试。服务器停止会暂存保留终端；下次 core 启动时会以同样的方式恢复它们。客户端也可以自己决定这一切：参阅[手动恢复](#手动恢复)。等待操作在 `lost` 时会像在 `finished` 时一样结束：它们跟踪的是程序，而不是保留记录。
 
 `terminal.resume {terminal, argv, cwd?, how?, pid?}` 从外部设置继续命令，适用于由钩子或客户端得知应重新启动什么的智能体。它返回终端记录，其中不显示该命令。此时不会启动任何程序。
 
@@ -269,12 +270,12 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 - 未指定 `cwd` 时，在 `pid` 所在的目录启动，否则在终端最后所在的目录启动。如果恢复时 `cwd` 已不存在，则启动普通 shell。
 - 以最后一次为准：之后的 OSC 7577 报告会替换它，它也会替换之前的报告。清除报告不会移除为另一个 `pid` 设置的命令。
 - `argv` 和 `cwd` 遵循 OSC 7577 的规则：1 到 64 个参数，合计不超过 8192 字节；程序用名称或绝对路径表示；目录为绝对路径；不含控制字符。其他情况返回 `invalid_params`。
-- 仅在恢复保留终端时使用。在 core 重启后仍存活的程序不会再次启动。恢复后 10 秒内又丢失的命令会被忘记。终止和退出也会忘记它。
-- 以 root 运行的 core，或状态目录可被他人访问的 core，不保存命令，并返回 `unavailable`。
+- 仅在恢复保留终端时使用。在 core 重启后仍存活的程序不会再次启动。恢复后 10 秒内又丢失的命令会被忘记，除非终端随后等待 `terminal.recover`。终止和退出也会忘记它。
+- 以 root 运行的 core，或状态目录可被他人访问的 core，不保存命令，并返回 `unavailable`。`hello` 和 `server.status` 中的 `resume_commands` 会事先说明：此时为 false，Windows 上提升权限的 core 也为 false。
 
 初始启动超时时，该终端仍保持被占位状态，原因为 `reason: "spawn_pending"`；在 holder 应答之前，输入与附着均不可用。它可能已经在运行，因此 core 不会凭猜测清除占位或启动另一个程序。显式终止会取消该占位；重启 core 会与 holder 重新对账。延迟到达的启动失败会清除占位：若启用了保留则重试，若已关闭保留则结束终端。
 
-已结束终端上的 `reason`：`exited`、`killed`、`server_stop`、`host_shutdown`、`holder_lost`、`stopped_by_restart`。存活的保留记录在等待新 shell 期间也可能带有 `reason: "signaled"`。`seq` 按顺序每条事件递增一。`heartbeat` 每 15 s 到达一次，携带当前 `seq`（当队列中没有发给你的事件时）。落后的订阅者会收到 `missed` 及一份新快照：丢弃 `seq` 不大于该快照的所有事件。`seq` 会随每个 core 进程重新计数；重连后需获取新的快照。
+已结束终端上的 `reason`：`exited`、`killed`、`server_stop`、`host_shutdown`、`holder_lost`、`stopped_by_restart`。存活的保留记录在等待新 shell 期间也可能带有 `reason: "signaled"`，或 `"parked"`。`seq` 按顺序每条事件递增一。`heartbeat` 每 15 s 到达一次，携带当前 `seq`（当队列中没有发给你的事件时）。落后的订阅者会收到 `missed` 及一份新快照：丢弃 `seq` 不大于该快照的所有事件。`seq` 会随每个 core 进程重新计数；重连后需获取新的快照。
 
 ### 效果
 
@@ -303,6 +304,39 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 剪贴板中可能有机密。每个以 `effects: true` 订阅的客户端都能看到被复制的内容。
 
 在 shell 中：`apc events --effects`。
+
+## 手动恢复
+
+按自己的规则恢复终端的客户端可以从 core 手中接管：
+
+- 使用带 `keep: true, recovery: "manual"` 的 `terminal.run`，或对正在运行的终端使用 `terminal.keep {terminal, recovery: "manual"}`。默认值为 `"auto"`：core 自行重新启动终端，如[上文](#事件)所述。没有 `recovery` 的记录来自较旧的 core：即 `auto`。
+- 凡是 `auto` 会重新启动的丢失，`manual` 终端都会等待。其记录带有 `waiting: true`，没有 `pid`，但名称、标签、屏幕和继续命令都还在。没有任何进程属于它。core 重启后它继续等待。只有 `terminal.recover` 会启动它。
+- 等待期间，`terminal.read` 显示它最后的屏幕。send、keys、attach 等调用返回 `unavailable`："waits for terminal.recover"。等待操作会立即结束。终止和 `terminal.rm` 会结束这种等待。
+- 对正在等待的终端设置 `recovery: "auto"`，core 会立即启动它，但 `terminal.park` 之后除外。
+
+`terminal.recover {terminal, argv?, line?, cwd?, env?, screen?}` 启动一个正在等待的终端，并在程序运行后返回其记录。
+
+| 参数 | 省略时 |
+|---|---|
+| `argv`，或由该机器的 shell 运行的 `line` | 继续命令，否则为 shell |
+| `cwd`：绝对路径，按给定值使用 | 最后所在的目录，然后是启动目录，然后是主目录 |
+| `env`：添加到运行时设置的变量之上，之后的恢复也会使用 | 运行时设置的变量 |
+| `screen`：true 将旧屏幕放在上方，false 不显示 | 配置中的 `restore_screen` |
+
+- `cwd` 不存在时，以 `spawn_failed` 和 `data.cause: "no_folder"` 失败。在此之后，以及在其他任何 `spawn_failed` 之后，终端保持不变并继续等待。
+- 一次只能有一个：如果终端已有程序、正在启动，或由 core 启动，调用会得到 `refused`。两次调用绝不会启动两个程序。如果中途崩溃，终端要么拥有该程序，要么重新等待。
+- holder 未及时应答时，错误带有 `data.started: "unknown"`。在 holder 说明结果之前，终端不处于等待状态。
+- 使用 `argv` 或 `line` 时，由 `terminal.resume` 设置的命令会留待下次使用。程序自己报告的命令则不会保留。
+
+`terminal.park {terminals: [...]}` 结束这些保留终端的程序，方式与 `server.stop` 对全部终端的方式相同：先请求，一秒后强制。它返回这些终端的记录。无论程序的退出码是什么，它们都会等待，并带有 `reason: "parked"`。`manual` 终端等待 `terminal.recover`；`auto` 终端在 core 下次启动时也会恢复。如果其中一个未被保留或正在启动，调用会得到 `refused`，并且不会触及任何终端。已经失去程序的终端也会被暂存。一次调用中的终端必须位于同一台机器上。如果 core 在此期间崩溃，下一个 core 会完成这项工作。在 Windows 上不会先请求程序：与 `server.stop` 一样，程序会立即结束。
+
+`terminal.keep {terminal, outlive_parent: true}` 让正在运行的终端在其父终端的程序结束后继续运行，父终端位于另一台机器上时也是如此。`false` 会再次将它与父终端绑定。这与 `keep` 和 `recovery` 无关，反之亦然：调用中省略的内容保持不变。记录中的 `die_with_parent` 会显示它。已经结束的父终端不会再结束任何终端。已经在随父终端结束的终端无法挽救：返回 `refused`。
+
+`manual` 终端在暂存和 `server.stop` 之后仍保留其继续命令，即使程序因被要求结束而清除了它。
+
+退回 v0.0.1 会自动启动正在等待的终端：该版本不认识它们。
+
+以上全部适用于 `box/t7`。如果 `box` 上的 core 过旧而不支持，则返回 `needs_update`，那里不会发生任何变化。
 
 ## 机器
 
