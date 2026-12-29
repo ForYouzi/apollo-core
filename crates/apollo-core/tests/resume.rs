@@ -301,20 +301,27 @@ fn a_first_process_resume_survives_shutdown_signals_only() {
 }
 
 #[test]
-fn parking_keeps_the_command_of_a_program_that_clears_it_when_it_is_asked_to_end() {
+fn parking_and_a_stop_keep_the_command_of_a_manual_program_that_clears_it_when_it_is_asked_to_end() {
     if !can_resume() {
         return;
     }
-    let f = Fixture::new(bash());
-    let s = &f.session;
-    let t = f.start("clear-when-asked", true);
-    wait_until("saved command", || f.has_word(&t));
-    s.json(&["keep", &t, "--recovery", "manual"]);
-    let parked = s.connect().call(1, "terminal.park", json!({"terminals": [t]}));
-    assert_eq!(parked["result"]["terminals"][0]["waiting"], true, "{parked}");
-    assert!(s.root.join("cleared").exists());
-    assert_eq!(s.json(&["recover", &t])["waiting"], false);
-    f.verify_resume(&t);
+    for stop in [false, true] {
+        let f = Fixture::new(bash());
+        let s = &f.session;
+        let t = f.start("clear-when-asked", true);
+        wait_until("saved command", || f.has_word(&t));
+        s.json(&["keep", &t, "--recovery", "manual"]);
+        if stop {
+            s.json(&["server", "stop"]);
+            s.json(&["server", "start"]);
+        } else {
+            let parked = s.connect().call(1, "terminal.park", json!({"terminals": [t]}));
+            assert_eq!(parked["result"]["terminals"][0]["waiting"], true, "{parked}");
+        }
+        assert!(s.root.join("cleared").exists());
+        assert_eq!(s.json(&["recover", &t])["waiting"], false);
+        f.verify_resume(&t);
+    }
 }
 
 #[test]

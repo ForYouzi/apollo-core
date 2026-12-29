@@ -7,6 +7,7 @@ use protocol::Stream;
 
 use crate::platform::{self, ProcessState};
 use crate::runtime::{Core, State};
+use crate::terminals::{Recovery, Terminal};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -308,8 +309,10 @@ impl Resume {
 
 impl Core {
     pub(crate) fn resume_output(&self, st: &mut State, id: u32, bytes: &[u8], now: u64) {
-        // While it is parked, its program clears because it is asked to end: the command stays.
-        let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.is_live() && !t.parking && !st.killing.contains(&id))
+        // Its program clears because it is asked to end, which a client wants to take back: the command
+        // stays. With `auto`, a stop of the core lets it clear.
+        let ending = |t: &Terminal| t.parking || (st.stopping && t.recovery == Recovery::Manual);
+        let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.is_live() && !ending(t) && !st.killing.contains(&id))
         else {
             return;
         };

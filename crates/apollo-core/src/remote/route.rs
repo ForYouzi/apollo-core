@@ -237,7 +237,7 @@ pub fn tell_peer(core: &Core, st: &mut State, parent: &str, notes: &[String]) {
 /// A parent here finished: machines it started work on end its children that
 /// asked to die with it (once the line is back, if it is down).
 pub fn orphaned_afar(core: &Core, st: &mut State, parent: u32) {
-    let afar = st.reg.terminals.get(&parent).map(|t| t.afar.clone()).unwrap_or_default();
+    let afar = st.reg.terminals.get(&parent).map(|t| &t.afar | &t.reached).unwrap_or_default();
     let network_id = st.network_id;
     let message = json!({"jsonrpc": "2.0", "method": "$/orphaned", "params": {"parent": format!("{}/{}", core.info.id, crate::terminals::address(parent))}});
     let targets: Vec<String> = st

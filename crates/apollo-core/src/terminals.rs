@@ -213,6 +213,10 @@ pub struct Terminal {
     /// Machines (core ids) it started work on: they may call back to it.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub afar: std::collections::BTreeSet<String>,
+    /// Those an earlier program of it started work on: they only hear when it ends (private).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    #[schemars(skip)]
+    pub(crate) reached: std::collections::BTreeSet<String>,
 }
 
 impl Terminal {
@@ -237,7 +241,12 @@ impl Terminal {
 
     /// Kept and lost: core starts it again by itself, after a delay.
     pub(crate) fn comes_back(&self) -> bool {
-        self.is_live() && self.keep && self.holder.is_none() && !self.waiting
+        self.is_lost() && self.recovery == Recovery::Auto && !self.waiting
+    }
+
+    /// Kept, and nothing runs it nor is about to.
+    pub(crate) fn is_lost(&self) -> bool {
+        self.is_live() && self.keep && self.holder.is_none()
     }
 
     /// Takes back a claim for `terminal.recover` whose program never ran. Whether there was one.
@@ -249,6 +258,7 @@ impl Terminal {
             labels: std::mem::take(&mut self.labels),
             keep: self.keep,
             recovery: self.recovery,
+            waiting: was.waiting || self.recovery == Recovery::Manual,
             parent: self.parent.take(),
             die_with_parent: self.die_with_parent,
             news: self.news,
@@ -451,6 +461,7 @@ impl Registry {
                 paste_gap_ms: new.template.as_ref().and_then(|t| t.paste_gap_ms),
                 foreground: None,
                 afar: Default::default(),
+                reached: Default::default(),
                 template: new.template.map(|t| t.name),
                 first_message: None,
                 holder: None,
@@ -587,6 +598,7 @@ const PRIVATE: &[&str] = &[
     "full_screen",
     "win32_input",
     "afar",
+    "reached",
     "last_cwd",
     "restart_env",
     "unset_env",

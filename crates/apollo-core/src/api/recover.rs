@@ -84,6 +84,11 @@ pub(super) async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public
         if !t.is_live() {
             return Err(RpcError::invalid_params("only live terminals can be kept"));
         }
+        if p.outlive_parent == Some(true) && st.killing.contains(&id) {
+            let message = format!("{} is being ended already", crate::terminals::address(id));
+            return Err(RpcError::new("refused", message, "start it again with outlive_parent"));
+        }
+        let t = st.reg.terminals.get_mut(&id).expect("resolved");
         // Of a lost one, also while it is being recovered, it is the last screen.
         let runs = t.holder.is_some() && t.before.is_none();
         if p.keep == Some(false) {
@@ -102,7 +107,7 @@ pub(super) async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public
         }
         let lost = (!t.keep && t.holder.is_none()).then(|| t.reason.clone().unwrap_or_else(|| "holder_lost".into()));
         match t.recovery {
-            Recovery::Manual if t.comes_back() => t.waiting = true,
+            Recovery::Manual if t.is_lost() => t.waiting = true,
             // Parked: only the next start of core brings it back.
             Recovery::Auto if was == Recovery::Manual && t.reason.as_deref() != Some("parked") => {
                 t.waiting = false;
@@ -233,11 +238,15 @@ pub(super) async fn terminal_park(core: Ctx<'_>, p: ParkParams) -> Result<ParkRe
             }
         }
         for id in &ids {
+            st.unparking.remove(id);
             let t = st.reg.terminals.get_mut(id).expect("checked");
-            t.parking = t.pid.is_some();
-            if t.comes_back() {
-                t.waiting = true;
-                core.emit(&mut st, "waiting", *id, json!({"waiting": true}));
+            if t.waiting && t.reason.as_deref() == Some("parked") {
+                continue;
+            }
+            t.parking = true;
+            if t.pid.is_none() {
+                let last = proto::Exit { code: t.exit_code, signal: t.signal };
+                core.record_finish(&mut st, *id, last, "parked");
             }
         }
         core.save(&st);
@@ -266,4 +275,35 @@ pub(super) async fn terminal_park(core: Ctx<'_>, p: ParkParams) -> Result<ParkRe
     let terminals = ids.into_iter().filter_map(|id| record(core, id).ok()).map(Public).collect();
     core.flush_saved().await?;
     Ok(ParkResult { terminals })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_helper_already_being_ended_cannot_be_told_to_outlive_its_parent() {
+        let (core, root) = crate::runtime::tests::test_core();
+        let id = {
+            let mut st = core.lock();
+            let parent = st.reg.create(NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
+            let parent = Some(crate::terminals::address(parent));
+            let new = NewTerminal { argv: vec!["sh".into()], parent, die_with_parent: true, ..Default::default() };
+            let id = st.reg.create(new, 0).unwrap();
+            st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
+            st.killing.insert(id);
+            id
+        };
+        let call = Call { core: &core, conn: None, peer: None, plain: None, can_wait: false };
+        let keep = |params: serde_json::Value| dispatch(&call, "terminal.keep", params);
+        let t = crate::terminals::address(id);
+        let refused = keep(json!({"terminal": t, "keep": true, "outlive_parent": true})).await.unwrap_err();
+        assert_eq!(refused.kind, "refused");
+        let was = core.lock().reg.terminals[&id].clone();
+        assert_eq!((was.keep, was.die_with_parent), (false, true), "nothing changed");
+        core.lock().killing.clear();
+        assert_eq!(keep(json!({"terminal": t, "outlive_parent": true})).await.unwrap()["die_with_parent"], false);
+        drop(core);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

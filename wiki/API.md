@@ -615,15 +615,24 @@ terminal and returns its record once the program runs.
 records. They wait, with `reason: "parked"`, whatever the program's exit code. A
 `manual` one waits for `terminal.recover`; an `auto` one also comes back when core
 starts the next time. When one isn't kept or is being started, the call is
-`refused` and none is touched. The terminals of one call are on one machine. If core
-crashes meanwhile, the next one finishes the job.
+`refused` and none is touched. One that had lost its program already is parked too.
+The terminals of one call are on one machine. If core
+crashes meanwhile, the next one finishes the job. On Windows a program isn't asked:
+it is ended at once, as with `server.stop`.
 
 `terminal.keep {terminal, outlive_parent: true}` lets a running terminal go on when
 the program of its parent ends, also when that parent is on another machine.
 `false` ties it to its parent again. This says nothing about `keep` and `recovery`,
 and those say nothing about it: what a call leaves out stays as it was.
 `die_with_parent` in the record shows it. A parent that has ended already ends
-nothing any more.
+nothing any more. A terminal that is being ended with its parent already can't be
+saved: `refused`.
+
+A `manual` terminal keeps its resume command through a park and a `server.stop`,
+also when its program clears it because it is asked to end.
+
+Going back to v0.0.1 starts waiting terminals by itself: that version doesn't know
+them.
 
 All of this works for `box/t7`. If core on `box` is too old for it, the answer is
 `needs_update` and nothing happens there.

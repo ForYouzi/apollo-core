@@ -182,6 +182,15 @@ fn recovery_by_hand_works_for_what_an_older_build_started_and_is_refused_by_an_o
     s.json(&["machine", "add", "rohan"]);
     let afar = start(&s, &["--on", "rohan", "sleep", "300"]);
     install(&mut s, &new);
+    // The new command, while the older core still runs.
+    let was = s.json(&["ls"]);
+    for args in [
+        &["keep", &hand, "--recovery", "manual"][..],
+        &["run", "--bg", "--keep", "--recovery", "manual", "sleep", "300"],
+    ] {
+        assert_eq!(s.err(args).1["error"]["kind"], "needs_update", "{args:?}");
+    }
+    assert_eq!(s.json(&["ls"]), was, "nothing happened");
     s.apc(&["server", "restart"]);
 
     // Their records and their holder are of the older build.

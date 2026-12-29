@@ -7,7 +7,7 @@ use crate::paths::Paths;
 use crate::paths::{read_state, write_secret};
 use crate::platform::{self, Stream as UnixStream, signal};
 use crate::relay::Relay;
-use crate::terminals::Registry;
+use crate::terminals::{Recovery, Registry};
 use crate::viewers::Viewer;
 use ghostty_vt::Terminal as Screen;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -101,6 +101,9 @@ pub struct State {
     pub live_screens: HashMap<u32, Option<u64>>,
     /// Terminals whose file from then counts no more and is still to be removed.
     pub stale_screens: HashSet<u32>,
+    /// What the last core was still parking when this one started: ended now, and then not parked
+    /// any more, unless a client parks it again.
+    pub unparking: HashSet<u32>,
     /// During a `terminal.recover`: the screen in memory it replaced, if there was one. Back when it fails.
     pub set_aside: HashMap<u32, Option<Screen>>,
     /// Terminals a read is scrolling right now (viewers paused).
@@ -510,6 +513,11 @@ impl Core {
             self.status_changed(st, id, change);
         }
         st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
+        if st.unparking.remove(&id)
+            && let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.recovery == Recovery::Auto)
+        {
+            t.waiting = false;
+        }
         st.progress_told.remove(&id); // nothing of it is due any more
         st.foreground.remove(&id); // the holder forgets it, and what it was asked
         let finished_ms = st.reg.terminals.get(&id).and_then(|t| t.finished_ms);

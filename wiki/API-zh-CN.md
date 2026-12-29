@@ -328,9 +328,13 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 - holder 未及时应答时，错误带有 `data.started: "unknown"`。在 holder 说明结果之前，终端不处于等待状态。
 - 使用 `argv` 或 `line` 时，由 `terminal.resume` 设置的命令会留待下次使用。程序自己报告的命令则不会保留。
 
-`terminal.park {terminals: [...]}` 结束这些保留终端的程序，方式与 `server.stop` 对全部终端的方式相同：先请求，一秒后强制。它返回这些终端的记录。无论程序的退出码是什么，它们都会等待，并带有 `reason: "parked"`。`manual` 终端等待 `terminal.recover`；`auto` 终端在 core 下次启动时也会恢复。如果其中一个未被保留或正在启动，调用会得到 `refused`，并且不会触及任何终端。一次调用中的终端必须位于同一台机器上。如果 core 在此期间崩溃，下一个 core 会完成这项工作。
+`terminal.park {terminals: [...]}` 结束这些保留终端的程序，方式与 `server.stop` 对全部终端的方式相同：先请求，一秒后强制。它返回这些终端的记录。无论程序的退出码是什么，它们都会等待，并带有 `reason: "parked"`。`manual` 终端等待 `terminal.recover`；`auto` 终端在 core 下次启动时也会恢复。如果其中一个未被保留或正在启动，调用会得到 `refused`，并且不会触及任何终端。已经失去程序的终端也会被暂存。一次调用中的终端必须位于同一台机器上。如果 core 在此期间崩溃，下一个 core 会完成这项工作。在 Windows 上不会先请求程序：与 `server.stop` 一样，程序会立即结束。
 
-`terminal.keep {terminal, outlive_parent: true}` 让正在运行的终端在其父终端的程序结束后继续运行，父终端位于另一台机器上时也是如此。`false` 会再次将它与父终端绑定。这与 `keep` 和 `recovery` 无关，反之亦然：调用中省略的内容保持不变。记录中的 `die_with_parent` 会显示它。已经结束的父终端不会再结束任何终端。
+`terminal.keep {terminal, outlive_parent: true}` 让正在运行的终端在其父终端的程序结束后继续运行，父终端位于另一台机器上时也是如此。`false` 会再次将它与父终端绑定。这与 `keep` 和 `recovery` 无关，反之亦然：调用中省略的内容保持不变。记录中的 `die_with_parent` 会显示它。已经结束的父终端不会再结束任何终端。已经在随父终端结束的终端无法挽救：返回 `refused`。
+
+`manual` 终端在暂存和 `server.stop` 之后仍保留其继续命令，即使程序因被要求结束而清除了它。
+
+退回 v0.0.1 会自动启动正在等待的终端：该版本不认识它们。
 
 以上全部适用于 `box/t7`。如果 `box` 上的 core 过旧而不支持，则返回 `needs_update`，那里不会发生任何变化。
 

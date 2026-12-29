@@ -96,26 +96,12 @@ impl Core {
         self.changed.notify_waiters();
     }
 
-    /// What only the start of core does: it ends what the last one was still parking, and what was
-    /// parked comes back, unless a client decides about it.
-    async fn unpark(&self) {
-        let parking: Vec<u32> = {
-            let st = self.lock();
-            st.reg.terminals.values().filter(|t| t.parking).map(Terminal::id).collect()
-        };
-        if !parking.is_empty() {
-            self.kill(&parking).await;
-        }
-        let mut st = self.lock();
-        for t in st.reg.terminals.values_mut().filter(|t| t.recovery == Recovery::Auto) {
-            t.waiting = false;
-        }
-        self.save(&st);
-    }
-
     pub(crate) async fn recover_kept(self: Arc<Self>, startup: bool) {
         if startup {
-            self.unpark().await;
+            let unfinished: Vec<u32> = self.lock().unparking.iter().copied().collect();
+            if !unfinished.is_empty() {
+                self.kill(&unfinished).await;
+            }
         }
         let pending = self.lock().reg.terminals.values().any(Terminal::comes_back);
         if !pending || crate::platform::host_shutdown_in_progress() {
@@ -236,7 +222,8 @@ impl Core {
         t.template = None;
         t.reported = false;
         if !resuming {
-            t.afar.clear();
+            // They may not type into this program. Their helpers still end with the terminal.
+            t.reached.append(&mut t.afar);
         }
         t.title.clear();
         t.full_screen = false;

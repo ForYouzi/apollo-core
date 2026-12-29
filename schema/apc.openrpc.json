@@ -4239,6 +4239,13 @@
           "message": "needs_update"
         },
         {
+          "code": -32000,
+          "data": {
+            "kind": "refused"
+          },
+          "message": "refused"
+        },
+        {
           "code": -32602,
           "data": {
             "kind": "invalid_params"

@@ -83,6 +83,11 @@ impl Core {
         for id in lost {
             self.record_finish(&mut st, id, Exit { code: None, signal: None }, "stopped_by_restart");
         }
+        // Before anybody can ask for something: what was parked until now comes back at this start.
+        for t in st.reg.terminals.values_mut().filter(|t| t.is_lost()) {
+            t.waiting = t.recovery == crate::terminals::Recovery::Manual;
+        }
+        st.unparking = st.reg.terminals.values().filter(|t| t.parking).map(|t| t.id()).collect();
         // Whatever lost holders left running, even if a crash cut an earlier
         // cleanup short: sweeping again is harmless.
         let leftovers = st
