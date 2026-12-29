@@ -240,6 +240,10 @@ pub struct StatusResult {
     pub keeps_running_after_logout: Option<bool>,
     /// Account for the administrator's loginctl enable-linger command.
     pub logout_linger_user: Option<String>,
+    /// Windows: this elevated core lets programs of its account in that aren't elevated, so every
+    /// one of them has its rights. Left out when it doesn't.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unelevated_clients: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]

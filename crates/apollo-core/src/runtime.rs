@@ -32,6 +32,8 @@ pub struct Core {
     pub stop: Notify,
     /// Set by `server.restart`: on stop, hand over instead of ending programs.
     pub restart: std::sync::atomic::AtomicBool,
+    /// That restart takes a new environment: what this core's start allowed ends with it.
+    pub restart_fresh: std::sync::atomic::AtomicBool,
     pub paths: Paths,
     pub state: Mutex<State>,
     /// Woken on every lifecycle change; waiters re-check what they need.
@@ -261,6 +263,7 @@ impl Core {
             started: Instant::now(),
             stop: Notify::new(),
             restart: Default::default(),
+            restart_fresh: Default::default(),
             registry_writer: RegistryWriter::new(paths.state.join("terminals.json"))?,
             ssh_agents: platform::SshAgents::new(paths.ssh_agent()),
             paths,

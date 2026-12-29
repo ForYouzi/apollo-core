@@ -167,7 +167,10 @@ enum Cmd {
         session: Option<String>,
     },
     #[command(hide = true)]
-    Serve,
+    Serve {
+        #[arg(long)]
+        allow_unelevated_clients: bool,
+    },
     #[command(hide = true)]
     Hold {
         #[arg(long)]
@@ -408,7 +411,10 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
         }
         Cmd::Join(args) => join(&paths, args)?,
         Cmd::Network { action } => network(&paths, action, call)?,
-        Cmd::Serve => {
+        Cmd::Serve { allow_unelevated_clients } => {
+            if allow_unelevated_clients {
+                crate::platform::allow_unelevated_clients()?;
+            }
             // Serving starts single-threaded. Never pass this core's parent pane token on.
             unsafe { std::env::remove_var(crate::resume::TOKEN) };
             crate::platform::prepare_core();
@@ -666,24 +672,28 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             let human = serde_json::to_string_pretty(&r).unwrap_or_default();
             Out { json: r, human }
         }
-        Cmd::Server { action: action @ (ServerCmd::Start | ServerCmd::Status | ServerCmd::Restart { .. }) } => {
+        Cmd::Server { action: action @ (ServerCmd::Start { .. } | ServerCmd::Status | ServerCmd::Restart { .. }) } => {
             if let ServerCmd::Restart { fresh } = action {
                 restart(&paths, fresh)?;
             }
             let stream = match action {
-                ServerCmd::Start | ServerCmd::Restart { fresh: true } => client::connect_or_start_explicit(&paths)?,
+                ServerCmd::Start { allow_unelevated_clients } => start(&paths, allow_unelevated_clients)?,
+                ServerCmd::Restart { fresh: true } => client::connect_or_start_explicit(&paths, false)?,
                 ServerCmd::Status if !crate::platform::status_may_start_core() => client::require_existing(&paths)?,
                 _ => client::connect_or_start(&paths)?,
             };
             let r = client::call(&stream, "server.status", json!({})).map_err(|e| client::explain_closed(&paths, e))?;
             let id = r["core"]["id"].as_str().unwrap_or("?");
-            let human = format!(
+            let mut human = format!(
                 "core {} ({}) running, pid {}, up {}s",
                 r["core"]["name"].as_str().unwrap_or("?"),
                 id.get(..8).unwrap_or(id),
                 r["pid"],
                 r["uptime_ms"].as_u64().unwrap_or(0) / 1000
             );
+            if r["unelevated_clients"] == true {
+                human.push_str("\nevery program of this account has the rights of this elevated core");
+            }
             Out { json: r, human }
         }
         Cmd::Server { action: ServerCmd::Stop } => stop(&paths)?,

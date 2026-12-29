@@ -93,6 +93,15 @@ pub fn status_may_start_core() -> bool {
     true
 }
 
+pub fn allow_unelevated_clients() -> Result<(), crate::rpc::RpcError> {
+    let message = "--allow-unelevated-clients is only for an elevated core on Windows";
+    Err(crate::rpc::RpcError::new("usage", message, "leave it out"))
+}
+
+pub fn unelevated_clients() -> bool {
+    false
+}
+
 pub fn connect_error(_error: &io::Error, _existing_only: bool) -> Option<crate::rpc::RpcError> {
     None
 }

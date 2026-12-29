@@ -61,6 +61,18 @@ fn autostarts_and_keeps_its_identity_across_restarts() {
 }
 
 #[test]
+fn letting_unelevated_programs_in_is_refused_where_no_core_is_elevated() {
+    let s = Session::new();
+    for args in [&["server", "start", "--allow-unelevated-clients"][..], &["serve", "--allow-unelevated-clients"]] {
+        let (code, err) = s.err(args);
+        assert_eq!((code, err["error"]["kind"].as_str()), (2, Some("usage")), "{args:?}: {err}");
+        assert!(err["error"]["message"].as_str().unwrap().contains("elevated core on Windows"), "{args:?}: {err}");
+        assert!(!s.socket().exists(), "{args:?} left a core");
+    }
+    assert!(s.json(&["server", "start"]).get("unelevated_clients").is_none());
+}
+
+#[test]
 fn concurrent_commands_start_one_core() {
     let s = Session::new();
     let children: Vec<_> =

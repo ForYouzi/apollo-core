@@ -34,6 +34,7 @@ pub(crate) fn prepare(core: &Core, environment: Option<BTreeMap<String, String>>
         return Err(io::Error::other("the core is stopping or restarting"));
     }
     drop(state);
+    core.restart_fresh.store(fresh, Ordering::SeqCst);
     discard(&core.paths);
     if let Err(error) = save(&core.paths, vars, fresh) {
         let _ = writeln!(io::stderr(), "core: cannot preserve restart environment; using normal start rules: {error}");

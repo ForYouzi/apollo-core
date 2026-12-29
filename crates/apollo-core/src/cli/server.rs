@@ -5,7 +5,14 @@ use super::*;
 #[derive(Subcommand)]
 pub(super) enum ServerCmd {
     /// Start a stopped core using this shell's environment.
-    Start,
+    Start {
+        /// Windows, elevated: gives every program of this account the rights of the elevated core.
+        ///
+        /// Without it, an elevated core refuses programs that aren't elevated. It lasts through restarts
+        /// and updates, until the core stops or restarts with --fresh. Refused on a core that isn't elevated.
+        #[arg(long)]
+        allow_unelevated_clients: bool,
+    },
     Stop,
     Status,
     /// List every session of this user and whether its core runs. Starts none.
@@ -89,6 +96,23 @@ pub(super) fn session_table(sessions: &[Value]) -> String {
         cells + &row[5]
     };
     rows.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// The core, started if none runs. One that runs already can't be opened to normal programs.
+pub(super) fn start(paths: &Paths, unelevated_clients: bool) -> Result<crate::platform::Stream, RpcError> {
+    if !unelevated_clients {
+        return client::connect_or_start_explicit(paths, false);
+    }
+    crate::platform::allow_unelevated_clients()?;
+    let stream = client::connect_or_start_explicit(paths, true)?;
+    if client::call(&stream, "server.status", json!({}))?["unelevated_clients"] != true {
+        return Err(RpcError::new(
+            "refused",
+            "a core runs already that was started without --allow-unelevated-clients: nothing changed",
+            "end it and its programs with apc server stop, then start it again with the option",
+        ));
+    }
+    Ok(stream)
 }
 
 pub(super) fn restart(paths: &Paths, fresh: bool) -> Result<(), RpcError> {

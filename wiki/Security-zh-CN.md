@@ -29,9 +29,27 @@ core 没有独立的 API 密码，也不做按客户端区分的权限检查。
 
 在 Windows 上，core 使用命名管道，其访问规则允许当前账户和 SYSTEM 访问。
 完整性标签会阻止低完整性进程控制提权运行的 core。
+例外情况见 [Windows：提权运行的 core](#windows提权运行的-core)。
 core 创建的状态目录只允许该账户和 SYSTEM 访问。已经存在的目录，core 不会更改其权限。
 
 如果你不信任某人在该机器上拥有 shell，就不要向其暴露套接字或转发原始 API。
+
+## Windows：提权运行的 core
+
+以管理员身份启动的 core，或以管理员账户通过 SSH 启动的 core，是提权运行的。它会拒绝未提权的程序，例如桌面应用。要允许它们连接，请先停止该 core，再在提权的终端中这样启动：
+
+```sh
+apc server start --allow-unelevated-clients
+```
+
+**这会让该账户的每个程序都拥有这个提权 core 的权限。** 它们中的任何一个都可以以管理员身份运行命令，而且不会有提示。除非这正是你想要的，否则不要开启。
+
+- 默认关闭，任何文件或环境变量都不能开启它。
+- 其他账户、级别低于普通程序的进程（如浏览器沙箱）以及其他会话仍被拒绝。holder 的管道同样保持关闭。
+- 无论由谁发起，`apc server restart` 和 `apc update` 之后它仍然有效。此时由 core 自己用它的程序文件启动下一个提权的 core。
+- core 停止或崩溃，或执行 `apc server restart --fresh` 后，它即失效。
+- 开启期间，`server.status` 中有 `unelevated_clients: true`。
+- 在 Unix 上或未提权的终端中，会以 `usage` 拒绝；如果已有 core 在运行且未开启它，会以 `refused` 拒绝。
 
 ## 会话
 

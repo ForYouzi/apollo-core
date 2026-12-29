@@ -59,6 +59,8 @@ More
   server start|stop|status|restart|ls
                               stop parks kept terminals; next start resumes them or opens shells
                               ls: every session and whether its core runs
+                              start --allow-unelevated-clients: Windows, gives every
+                              program of this account the rights of an elevated core
   update [--version X|--from <file>]   latest release, at least X, or a build
   connect                     the API over stdin/stdout (ssh box apc connect)
   schema                      the API as JSON Schema, for app builders
@@ -738,8 +740,16 @@ Start a stopped core using this shell's environment
 Usage: apc server start [OPTIONS]
 
 Options:
-      --json  JSON output even in a terminal
-  -h, --help  Print help
+      --allow-unelevated-clients
+          Windows, elevated: gives every program of this account the rights of the elevated core.
+          
+          Without it, an elevated core refuses programs that aren't elevated. It lasts through restarts and updates, until the core stops or restarts with --fresh. Refused on a core that isn't elevated.
+
+      --json
+          JSON output even in a terminal
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## apc server status

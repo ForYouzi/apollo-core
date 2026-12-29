@@ -85,7 +85,8 @@ pub fn serve() -> io::Result<()> {
     let core = Core::start(paths, info)?;
     let bound = AsyncListener::bind(&socket)?;
 
-    tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
+    let mut starts = None;
+    let stopped = tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
         let mut listener = AsyncListener::serve(bound)?;
         platform::start_logout_linger();
         crate::restart::discard(&core.paths);
@@ -130,13 +131,30 @@ pub fn serve() -> io::Result<()> {
                 }
             }
         }
+        if starts_next(&core) {
+            starts = crate::client::hold_starts(&core.paths).await;
+        }
         platform::remove_endpoint(&socket);
         // Programs that outlive a restart still have it as their agent.
         if !core.restart.load(std::sync::atomic::Ordering::SeqCst) {
             platform::remove_endpoint(&core.paths.ssh_agent());
         }
         finish(&core).await
-    })
+    });
+    if starts_next(&core) {
+        drop(lock); // The pipe closed with the runtime.
+        let unelevated_clients = !core.restart_fresh.load(std::sync::atomic::Ordering::SeqCst);
+        if let Err(e) = crate::client::spawn_core(&core.paths, true, unelevated_clients, starts) {
+            let _ = writeln!(io::stderr(), "core: cannot start the next core: {}", e.message);
+        }
+    }
+    stopped
+}
+
+/// Whoever asks for a restart starts the next core, except when that may be a program that isn't
+/// elevated: the core it starts could not reach the elevated holders, and their terminals.
+fn starts_next(core: &Core) -> bool {
+    platform::unelevated_clients() && core.restart.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Finish queued registry work before the runtime cancels its tasks (which still own Core).

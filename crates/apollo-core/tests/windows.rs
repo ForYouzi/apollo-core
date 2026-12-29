@@ -393,14 +393,12 @@ fn the_exe_needs_no_visual_cpp_runtime_installed() {
     }
 }
 
-#[test]
-fn only_this_account_may_open_the_cores_pipe() {
-    let s = Session::new();
-    s.out(&["server", "start"]);
+/// Who may open the core's pipe, as Windows says it.
+fn pipe_access(s: &Session) -> String {
     let user: String = std::env::var("USERNAME").unwrap().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     let pipe = format!(r"\\.\pipe\apollo-core-{user}-{}.sock", s.name);
     // From Windows itself: Get-Acl sometimes answers for the pipe root instead.
-    let sddl = unsafe {
+    unsafe {
         use windows_sys::Win32::Security::Authorization::*;
         use windows_sys::Win32::Security::*;
         let name: Vec<u16> = pipe.encode_utf16().chain(Some(0)).collect();
@@ -429,7 +427,14 @@ fn only_this_account_may_open_the_cores_pipe() {
             0
         );
         String::from_utf16_lossy(std::slice::from_raw_parts(text, (0..).take_while(|&i| *text.add(i) != 0).count()))
-    };
+    }
+}
+
+#[test]
+fn only_this_account_may_open_the_cores_pipe() {
+    let s = Session::new();
+    s.out(&["server", "start"]);
+    let sddl = pipe_access(&s);
     // SYSTEM and exactly one account: this one (a SID, or an alias such as
     // LA when running as the built-in Administrator, as CI does).
     let account = sddl
@@ -788,6 +793,9 @@ fn interrupt_is_ctrl_c_the_program_takes() {
 
 #[path = "windows/restart.rs"]
 mod restart;
+
+#[path = "windows/elevated.rs"]
+mod elevated;
 
 #[test]
 fn what_a_shell_runs_is_in_front_until_it_ends() {

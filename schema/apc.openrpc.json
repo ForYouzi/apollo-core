@@ -2048,6 +2048,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "unelevated_clients": {
+            "description": "Windows: this elevated core lets programs of its account in that aren't elevated, so every\none of them has its rights. Left out when it doesn't.",
+            "type": "boolean"
+          },
           "uptime_ms": {
             "format": "uint64",
             "minimum": 0,
@@ -2499,7 +2503,7 @@
       "name": "Apache-2.0"
     },
     "title": "apollo-core",
-    "version": "0.0.1"
+    "version": "0.0.2"
   },
   "methods": [
     {

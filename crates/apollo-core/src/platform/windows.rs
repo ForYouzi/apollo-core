@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::*;
@@ -265,6 +266,42 @@ fn pipe_security() -> io::Result<*const SECURITY_ATTRIBUTES> {
     })
 }
 
+/// This core was started to let the programs of its account in that aren't elevated.
+static UNELEVATED_CLIENTS: AtomicBool = AtomicBool::new(false);
+
+/// Before the core's pipe is made. Refused where it would do nothing.
+pub fn allow_unelevated_clients() -> Result<(), crate::rpc::RpcError> {
+    let (_, level) = owner_sid_and_level()
+        .map_err(|e| crate::rpc::RpcError::internal(format!("cannot tell whether this process is elevated: {e}")))?;
+    if level != "HI" {
+        return Err(crate::rpc::RpcError::new(
+            "usage",
+            "--allow-unelevated-clients is only for an elevated core on Windows, and this process isn't elevated",
+            "leave it out: every program of this account can use a core that isn't elevated",
+        ));
+    }
+    UNELEVATED_CLIENTS.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+pub fn unelevated_clients() -> bool {
+    UNELEVATED_CLIENTS.load(Ordering::SeqCst)
+}
+
+/// Who may open the core's pipe for clients. With `--allow-unelevated-clients` its label is that of
+/// normal programs, so only lower ones (a browser's sandbox) stay out, and the account may read and
+/// write but not change who has access. Holder pipes and files never get this.
+fn client_pipe_security() -> io::Result<*const SECURITY_ATTRIBUTES> {
+    if !unelevated_clients() {
+        return pipe_security();
+    }
+    static MADE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    security_attributes_from_sddl(&MADE, || {
+        let (sid_text, _) = owner_sid_and_level()?;
+        Ok(format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{sid_text})S:(ML;;NRNW;;;ME)"))
+    })
+}
+
 /// Protected owner-only DACL for state directories (no inherited ACLs; files created
 /// inside inherit SYSTEM + current user full control).
 fn dir_security() -> io::Result<*const SECURITY_ATTRIBUTES> {
@@ -432,7 +469,7 @@ impl AsyncListener {
     fn create(name: &Path, first: bool) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
         let mut options = tokio::net::windows::named_pipe::ServerOptions::new();
         options.first_pipe_instance(first).reject_remote_clients(true);
-        unsafe { options.create_with_security_attributes_raw(name, pipe_security()? as *mut c_void) }
+        unsafe { options.create_with_security_attributes_raw(name, client_pipe_security()? as *mut c_void) }
     }
 
     pub async fn accept(&mut self) -> io::Result<(AsyncRead, AsyncWrite)> {

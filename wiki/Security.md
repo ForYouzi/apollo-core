@@ -29,9 +29,27 @@ Other programs running as your account are part of the trust boundary.
 
 On Windows, core uses named pipes. Their access rules allow the current account and SYSTEM.
 The integrity label prevents a lower-integrity process from controlling an elevated core.
+See [Windows: an elevated core](#windows-an-elevated-core) for the exception.
 A state directory that core creates is open only to that account and SYSTEM. It does not change one that already exists.
 
 Do not expose the socket or forward the raw API to people you would not trust with a shell on that machine.
+
+## Windows: an elevated core
+
+A core started as administrator, or over SSH as one, is elevated. It refuses programs that aren't elevated, such as the desktop app. To let them in, stop it and start it from an elevated terminal with:
+
+```sh
+apc server start --allow-unelevated-clients
+```
+
+**This gives every program of this account the rights of the elevated core.** Any of them can then run commands as administrator, without a prompt. Leave it off unless you want exactly that.
+
+- It is off by default, and no file or variable turns it on.
+- Another account, anything below a normal program (a browser's sandbox), and other sessions stay out. Holder pipes stay closed too.
+- It lasts through `apc server restart` and `apc update`, whoever asks for them. The core then starts the next one itself, elevated, from its own program file.
+- It ends when the core stops or crashes, and with `apc server restart --fresh`.
+- `server.status` has `unelevated_clients: true` while it is on.
+- It is refused with `usage` on Unix and in a terminal that isn't elevated, and with `refused` when a core already runs without it.
 
 ## Sessions
 

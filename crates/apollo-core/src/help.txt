@@ -49,6 +49,8 @@ More
   server start|stop|status|restart|ls
                               stop parks kept terminals; next start resumes them or opens shells
                               ls: every session and whether its core runs
+                              start --allow-unelevated-clients: Windows, gives every
+                              program of this account the rights of an elevated core
   update [--version X|--from <file>]   latest release, at least X, or a build
   connect                     the API over stdin/stdout (ssh box apc connect)
   schema                      the API as JSON Schema, for app builders

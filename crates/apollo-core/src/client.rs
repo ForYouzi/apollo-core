@@ -75,14 +75,14 @@ pub fn connect_existing(paths: &Paths) -> Option<Stream> {
 
 /// Connects to this session's core, starting it if nobody is listening.
 pub fn connect_or_start(paths: &Paths) -> Result<Stream, RpcError> {
-    connect_starting(paths, false)
+    connect_starting(paths, false, false)
 }
 
-pub fn connect_or_start_explicit(paths: &Paths) -> Result<Stream, RpcError> {
-    connect_starting(paths, true)
+pub fn connect_or_start_explicit(paths: &Paths, unelevated_clients: bool) -> Result<Stream, RpcError> {
+    connect_starting(paths, true, unelevated_clients)
 }
 
-fn connect_starting(paths: &Paths, explicit: bool) -> Result<Stream, RpcError> {
+fn connect_starting(paths: &Paths, explicit: bool, unelevated_clients: bool) -> Result<Stream, RpcError> {
     match platform::connect(&paths.socket) {
         Ok(stream) => return Ok(stream),
         Err(e) => {
@@ -95,17 +95,40 @@ fn connect_starting(paths: &Paths, explicit: bool) -> Result<Stream, RpcError> {
         return Err(err);
     }
     platform::may_autostart(explicit)?;
-    spawn_core(paths, explicit)
+    spawn_core(paths, explicit, unelevated_clients, None)
+}
+
+/// Whoever has it locked is the only one to start a core.
+fn start_lock(paths: &Paths) -> io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(paths.state.join("start.lock"))
+}
+
+/// For a core about to start the next one itself: from now on everyone else waits for that one.
+/// None if another start doesn't end.
+pub(crate) async fn hold_starts(paths: &Paths) -> Option<std::fs::File> {
+    let lock = start_lock(paths).ok()?;
+    let start = Instant::now();
+    while !platform::try_lock(&lock) {
+        if start.elapsed() > START_WAIT {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    Some(lock)
 }
 
 /// Serialize client and holder starts so login hooks run once per core.
-pub(crate) fn spawn_core(paths: &Paths, explicit: bool) -> Result<Stream, RpcError> {
+/// `held`: the start lock, by a caller that has it already.
+pub(crate) fn spawn_core(
+    paths: &Paths,
+    explicit: bool,
+    unelevated_clients: bool,
+    held: Option<std::fs::File>,
+) -> Result<Stream, RpcError> {
     paths.create_dirs().map_err(|e| unavailable(format!("cannot start core: {e}")))?;
-    let start_lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(paths.state.join("start.lock"))
+    let mut starting = held.is_some();
+    let start_lock = held
+        .map_or_else(|| start_lock(paths), Ok)
         .map_err(|e| unavailable(format!("cannot open core start lock: {e}")))?;
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -114,10 +137,11 @@ pub(crate) fn spawn_core(paths: &Paths, explicit: bool) -> Result<Stream, RpcErr
         .open(paths.state.join("core.lock"))
         .map_err(|e| unavailable(format!("cannot open core lock: {e}")))?;
     let start = Instant::now();
-    let mut starting = false;
     loop {
-        if let Ok(stream) = platform::connect(&paths.socket) {
-            return Ok(stream);
+        match platform::connect(&paths.socket) {
+            Ok(stream) => return Ok(stream),
+            // Someone started one that doesn't let us in.
+            Err(e) => platform::connect_error(&e, false).map_or(Ok(()), Err)?,
         }
         if !starting {
             starting = platform::try_lock(&start_lock);
@@ -136,7 +160,10 @@ pub(crate) fn spawn_core(paths: &Paths, explicit: bool) -> Result<Stream, RpcErr
         std::thread::sleep(Duration::from_millis(10));
     }
     drop(lock);
-    spawn_with_environment(paths, &["serve"], "core.log", explicit)
+    // Only ever an argument, from one elevated process to the next: normal programs can write to
+    // the state directory, so a file there must not turn it on.
+    let args: &[&str] = if unelevated_clients { &["serve", "--allow-unelevated-clients"] } else { &["serve"] };
+    spawn_with_environment(paths, args, "core.log", explicit)
         .map_err(|e| unavailable(format!("cannot start core: {e}")))?;
     wait_for_socket(&paths.socket, "core").map_err(unavailable)
 }
