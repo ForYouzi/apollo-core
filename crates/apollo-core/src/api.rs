@@ -466,12 +466,14 @@ async fn terminal_get(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcErr
 
 async fn terminal_kill(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {
     let id = resolve(core, &p.terminal)?;
+    let removal = run::RemoveAfterAnswer::hold(core, id);
     if core.lock().reg.terminals.get(&id).is_some_and(|t| t.is_live()) {
         core.lock().killing.insert(id);
         core.kill(&[id]).await;
     }
     core.saw(p.caller.as_deref(), id); // covers the exit it caused
     let result = record(core, id).map(Public);
+    drop(removal);
     core.flush_saved().await?;
     result
 }

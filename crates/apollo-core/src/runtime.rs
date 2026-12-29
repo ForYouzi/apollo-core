@@ -88,7 +88,7 @@ pub struct State {
     pub last_send: HashMap<(String, u32), u64>,
     /// Waits in progress by (caller, terminal): a parent waiting needs no note.
     pub waiting: HashMap<(String, u32), usize>,
-    /// Waited runs holding their `--rm` terminal through output collection.
+    /// Waited runs and kills holding their `--rm` terminal until they answered.
     pub waited_removals: HashSet<u32>,
     /// A message was typed into this agent while it worked (so it sits in its
     /// queue) and no wait of its has returned since: who sent it.
@@ -192,6 +192,12 @@ pub struct Link {
 }
 
 impl State {
+    /// Whether the parent of `t` is in a wait that tells it how `t` ended.
+    pub(crate) fn parent_waits_for(&self, t: &crate::terminals::Terminal) -> bool {
+        let key = |parent| (crate::remote::stable_address(self, parent), t.id());
+        t.parent.as_ref().is_some_and(|parent| self.waiting.contains_key(&key(parent)))
+    }
+
     /// Whether a machine's record may differ from when this was last asked.
     pub(crate) fn machines_touched(&mut self) -> bool {
         let marks = [
@@ -587,15 +593,11 @@ impl Core {
             self.screens_due.notify_one();
         }
         // `--rm`: gone now, unless a run or its parent is waiting for the result.
-        let rm = st.reg.terminals.get(&id).is_some_and(|t| {
-            !t.is_live()
-                && t.rm
-                && !st.waited_removals.contains(&id)
-                && !t
-                    .parent
-                    .as_ref()
-                    .is_some_and(|p| st.waiting.contains_key(&(crate::remote::stable_address(st, p), id)))
-        });
+        let rm = st
+            .reg
+            .terminals
+            .get(&id)
+            .is_some_and(|t| !t.is_live() && t.rm && !st.waited_removals.contains(&id) && !st.parent_waits_for(t));
         if rm {
             self.remove(st, id);
         }
