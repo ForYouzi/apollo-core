@@ -65,7 +65,8 @@ try {
 
     New-Item -ItemType Directory -Force $dir | Out-Null
     $exe = Join-Path $dir "apc.exe"
-    if ((Test-Path $exe) -and (& $exe --version) -notmatch "^apollo-core ") {
+    # As one string: of a program that says nothing, -notmatch would compare nothing.
+    if ((Test-Path $exe) -and "$(& $exe --version)" -notmatch "^apollo-core ") {
         Fail "$exe is another program; move it, or set APC_INSTALL_DIR"
     }
     if (Test-Path $exe) {
