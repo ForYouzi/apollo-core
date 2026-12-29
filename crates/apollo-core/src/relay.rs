@@ -364,8 +364,9 @@ impl Relay {
     }
 
     /// Takes over a screen another relay fed: what viewers don't get of an
-    /// unfinished image, they still don't get.
+    /// unfinished image, they still don't get, and what it replayed is no viewer's to answer.
     pub(crate) fn resume(&mut self, screen: &Screen) {
+        self.asked.clear();
         let unfinished = screen.continuation().unwrap_or_default();
         if unfinished.starts_with(b"\x1b_") {
             self.apc = Some(screen.pending_responses());
@@ -687,6 +688,16 @@ mod tests {
         assert!(relay.answered(&viewer.feed(b"\x1b_Gi=31;OK\x1b\\")).is_empty());
         assert_eq!(relay.answered(&viewer.feed(b"\x1b_Gi=32;OK\x1b\\")), b"\x1b[?62;22c");
         assert!(relay.expire(wait.unwrap()).is_empty());
+    }
+
+    #[test]
+    fn a_query_replayed_after_a_restart_is_no_viewers() {
+        let mut screen = Screen::new(80, 24, 1 << 20);
+        let mut relay = Relay::default();
+        relay.feed(&mut screen, b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\");
+        relay.resume(&screen);
+        relay.feed(&mut screen, b"x");
+        assert!(relay.take_asked().is_empty());
     }
 
     #[test]
