@@ -68,6 +68,8 @@ pub struct Line {
     network_peer: Option<crate::network::Peer>,
     /// The core there knows `rows` and `scroll` of `terminal.read`; an older one would ignore them.
     read_modes: AtomicBool,
+    /// The core there knows `recovery` and `outlive_parent` of `terminal.keep`; an older one would ignore them.
+    recovery: AtomicBool,
     /// It knows `steps` and conditions of `terminal.write`, and `after_turn` of `terminal.wait`.
     write_steps: AtomicBool,
     closed: AtomicBool,
@@ -87,6 +89,7 @@ impl Line {
             network_peer,
             frames,
             read_modes: AtomicBool::new(false),
+            recovery: AtomicBool::new(false),
             write_steps: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             over: AtomicBool::new(false),
@@ -141,6 +144,7 @@ impl Line {
     fn learn(&self, hello: &Value) {
         let known = |name: &str| hello["features"].as_array().is_some_and(|all| all.iter().any(|f| f == name));
         self.read_modes.store(known("read_modes"), Ordering::Relaxed);
+        self.recovery.store(known("recovery"), Ordering::Relaxed);
         self.write_steps.store(known("write_steps"), Ordering::Relaxed);
     }
 
@@ -158,6 +162,20 @@ impl Line {
                 "needs_update",
                 format!("{machine}'s apc is older: it can't read rows, nor leave a program unscrolled"),
                 "update apc there, or read without `rows` and `scroll`",
+            ));
+        }
+        let recovery = match method {
+            "terminal.run" => !params["recovery"].is_null(),
+            "terminal.keep" => !params["recovery"].is_null() || !params["outlive_parent"].is_null(),
+            _ => false,
+        };
+        if recovery && !self.recovery.load(Ordering::Relaxed) {
+            return Err(RpcError::new(
+                "needs_update",
+                format!(
+                    "{machine}'s apc is older: it knows neither recovery by hand nor outlive_parent of a running one"
+                ),
+                "update apc there; nothing was changed",
             ));
         }
         let steps = match method {
@@ -917,6 +935,7 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
                 record["pid"] = Value::Null;
             }
             set(record, &["reason", "exit_code", "signal", "finished_ms"]);
+            record["waiting"] = (data["waiting"] == true).into();
             record.as_object_mut().map(|r| r.remove("foreground"));
             record["progress"] = Value::Null;
         }
@@ -925,7 +944,12 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
         "turn" => set(record, &["turn"]),
         "title" => set(record, &["title"]),
         "labels" => set(record, &["labels"]),
-        "keep" => set(record, &["keep"]),
+        "waiting" => set(record, &["waiting"]),
+        // A core of v0.0.1 only tells `keep`.
+        "keep" => ["keep", "recovery", "waiting", "die_with_parent"]
+            .iter()
+            .filter(|k| data.get(**k).is_some())
+            .for_each(|k| record[*k] = data[*k].clone()),
         "size" => set(record, &["cols", "rows"]),
         "foreground" => record["foreground"] = data.clone(),
         "progress" => record["progress"] = crate::progress::told(data),

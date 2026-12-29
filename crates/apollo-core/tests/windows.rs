@@ -815,6 +815,9 @@ mod restart;
 #[path = "windows/state.rs"]
 mod state;
 
+#[path = "windows/recover.rs"]
+mod recover;
+
 #[path = "windows/elevated.rs"]
 mod elevated;
 

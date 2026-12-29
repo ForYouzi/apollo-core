@@ -188,7 +188,13 @@ fn what_the_terminal_around_apc_attach_answers_is_not_typing() {
     let mut s = Session::new();
     s.env.push(("APC_IMAGE_ANSWER_MS".into(), "60000".into()));
     // A question that only a terminal can answer, and one about images.
-    let (t, input) = program(&s, &format!("w go; printf '\\033P+q544e\\033\\\\{QUERY}\\033[c'"));
+    let (t, input) = program(
+        &s,
+        &format!(
+            "w go; printf '\\033P+q544e\\033\\\\{QUERY}\\033[c'; \
+        w both; printf '\\033_Ga=q,i=31,e=T,U=1\\033\\\\{QUERY}\\033[c'"
+        ),
+    );
     let outside = Session::new();
     let attach = attach_from_outside(&s, &t);
     let console = run(&outside, &["sh", "-c", &script(&outside, &format!("w go; {attach}"))]);
@@ -218,8 +224,37 @@ fn what_the_terminal_around_apc_attach_answers_is_not_typing() {
     gets(&input, &format!("{long}{OK}{DA1}{long}{late}"));
     assert_eq!(get(&s, &t)["cols"], 100, "nor do the parts of one");
     v.typed(b"key");
-    gets(&input, &format!("{long}{OK}{DA1}{long}{late}key"));
+    let so_far = format!("{long}{OK}{DA1}{long}{late}key");
+    gets(&input, &so_far);
     assert_eq!(get(&s, &t)["cols"], 80, "keys do");
+    // Pasted text stays what it is, whatever it looks like and however it is cut.
+    let looks =
+        [OK, "\x1b]11;rgb:1/2/3\x07", "\x1b[48;24;80;384;640t", "\x1b[6;18;9t", "\x1b[I", "\x1b[?62;22c"].concat();
+    let pastes = [
+        format!("a\x1b[200~x{looks}y\x1b[201~b"),
+        format!("\x1b[200~\x1b]0;{}\x1b[201~c", "z".repeat(600)),
+        "\x1b[200~\x1b_G\x1b[201~d".into(),
+    ];
+    let pasted = pastes.concat();
+    v.typed(pasted.as_bytes());
+    gets(&input, &format!("{so_far}{pasted}"));
+    for part in
+        [&pastes[0][..9], &pastes[0][9..18], &pastes[0][18..pastes[0].len() - 3], &pastes[0][pastes[0].len() - 3..]]
+    {
+        v.typed(part.as_bytes());
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    // Behind it, answers are told from keys again. Two that come together stay together: the
+    // first is for the question about a feature, the second for the other with the same ID.
+    leader.conn.send(leader.channel, wire::FOCUS, &[1]);
+    wait_until("the other viewer leads again", || get(&s, &t)["cols"] == 100);
+    v.raw.clear();
+    touch(&s, "both");
+    v.until("both questions", |v| v.raw.windows(6).any(|w| w == b"AAAA\x1b\\"));
+    let no = "\x1b_Gi=31;EINVAL:no\x1b\\";
+    v.typed(format!("{no}{OK}").as_bytes());
+    gets(&input, &format!("{so_far}{pasted}{}{no}{OK}{DA1}", pastes[0]));
+    assert_eq!(get(&s, &t)["cols"], 100);
     leader.drain(Duration::from_millis(50));
 }
 

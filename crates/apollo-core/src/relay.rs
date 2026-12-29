@@ -695,10 +695,10 @@ mod tests {
         let (now, wait) = relay.take_replies(&mut screen, true, false);
         assert!(now.is_empty() && wait.is_some());
         let reply = b"\x1b_Gi=31,r=2;OK\x1b\\";
-        let (forwarded, answered) = first.input(reply, true);
+        let (forwarded, answered) = first.input(reply, true, 0);
         assert_eq!(forwarded, reply);
         assert_eq!(relay.answered(&answered), b"\x1b[?62;22c");
-        assert_eq!(second.input(reply, true), (Vec::new(), Vec::new()));
+        assert_eq!(second.input(reply, true, 0), (Vec::new(), Vec::new()));
     }
 
     #[test]

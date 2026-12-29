@@ -48,6 +48,10 @@ case "$1" in
             report clear=1
             touch "$RESUME_CLEARED"
         fi
+        if [ "$1" = clear-when-asked ]; then
+            trap 'report clear=1; touch "$RESUME_CLEARED"; exit 0' HUP
+            while :; do sleep 0.03; done
+        fi
         if [ "$1" = survive ]; then
             exec env -u APC_SCOPE sh -c 'trap "" HUP; touch "$RESUME_TRIGGER"; while [ ! -f "$RESUME_CLEARED" ]; do sleep 0.03; done' </dev/null >/dev/null 2>&1
         fi
@@ -294,6 +298,30 @@ fn a_first_process_resume_survives_shutdown_signals_only() {
             });
         }
     });
+}
+
+#[test]
+fn parking_and_a_stop_keep_the_command_of_a_manual_program_that_clears_it_when_it_is_asked_to_end() {
+    if !can_resume() {
+        return;
+    }
+    for stop in [false, true] {
+        let f = Fixture::new(bash());
+        let s = &f.session;
+        let t = f.start("clear-when-asked", true);
+        wait_until("saved command", || f.has_word(&t));
+        s.json(&["keep", &t, "--recovery", "manual"]);
+        if stop {
+            s.json(&["server", "stop"]);
+            s.json(&["server", "start"]);
+        } else {
+            let parked = s.connect().call(1, "terminal.park", json!({"terminals": [t]}));
+            assert_eq!(parked["result"]["terminals"][0]["waiting"], true, "{parked}");
+        }
+        assert!(s.root.join("cleared").exists());
+        assert_eq!(s.json(&["recover", &t])["waiting"], false);
+        f.verify_resume(&t);
+    }
 }
 
 #[test]

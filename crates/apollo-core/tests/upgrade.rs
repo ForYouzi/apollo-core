@@ -168,6 +168,58 @@ fn an_update_keeps_terminals_and_machines_running() {
     assert!(list["terminals"].as_array().unwrap().iter().any(|t| t["address"] == live.as_str()), "{list}");
 }
 
+#[test]
+#[ignore = "needs another build: scripts/upgrade-test.sh"]
+fn recovery_by_hand_works_for_what_an_older_build_started_and_is_refused_by_an_older_machine() {
+    let (old, new) = (old_build(), std::path::PathBuf::from(BIN));
+    let mut rohan = Session::new();
+    let mut s = Session::new();
+    install(&mut rohan, &old);
+    install(&mut s, &old);
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
+    let kept = || start(&s, &["--keep", "sh", "-c", "echo before; exec sleep 300"]);
+    let (hand, auto) = (kept(), kept());
+    s.json(&["machine", "add", "rohan"]);
+    let afar = start(&s, &["--on", "rohan", "sleep", "300"]);
+    install(&mut s, &new);
+    // The new command, while the older core still runs.
+    let was = s.json(&["ls"]);
+    for args in [
+        &["keep", &hand, "--recovery", "manual"][..],
+        &["run", "--bg", "--keep", "--recovery", "manual", "sleep", "300"],
+    ] {
+        assert_eq!(s.err(args).1["error"]["kind"], "needs_update", "{args:?}");
+    }
+    assert_eq!(s.json(&["ls"]), was, "nothing happened");
+    s.apc(&["server", "restart"]);
+
+    // Their records and their holder are of the older build.
+    assert_eq!(get(&s, &auto)["recovery"], "auto");
+    assert_eq!(s.json(&["keep", &hand, "--recovery", "manual"])["recovery"], "manual");
+    let pids = [&hand, &auto].map(|t| get(&s, t)["pid"].as_i64().unwrap());
+    let park = |terminals: &[&str]| s.connect().call(1, "terminal.park", serde_json::json!({"terminals": terminals}));
+    let parked = park(&[&hand]);
+    assert_eq!(parked["result"]["terminals"][0]["waiting"], true, "{parked}");
+    unsafe { libc::kill(pids[1] as i32, libc::SIGTERM) };
+    wait_until("the automatic one", || get(&s, &auto)["pid"].as_i64().is_some_and(|pid| pid != pids[1]));
+    assert!(get(&s, &hand)["pid"].is_null() && !pid_alive(pids[0]));
+    assert!(s.json(&["recover", &hand])["pid"].is_number());
+
+    // rohan would leave out what it doesn't know: it isn't even asked.
+    wait_until("the line to the old rohan", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
+    let was = rohan.json(&["ls"]);
+    for args in [
+        &["keep", &afar, "--recovery", "manual"][..],
+        &["run", "--bg", "--on", "rohan", "--keep", "--recovery", "manual", "sleep", "300"],
+        &["recover", &afar],
+    ] {
+        assert_eq!(s.err(args).1["error"]["kind"], "needs_update", "{args:?}");
+    }
+    assert_eq!(park(&[&afar])["error"]["data"]["kind"], "needs_update");
+    assert_eq!(rohan.json(&["ls"]), was);
+    assert_eq!(s.json(&["keep", &afar])["keep"], true, "what it knows still works");
+}
+
 /// Its holder is of the old build, and answers what is in front as it always did.
 #[test]
 #[ignore = "needs another build: scripts/upgrade-test.sh"]

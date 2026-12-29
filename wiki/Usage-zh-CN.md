@@ -25,6 +25,16 @@ apc clear web                      # empty its screen and history
 
 如果希望即使程序意外丢失也保留终端，请使用 `apc run --keep`。恢复时会优先使用程序或其应用提供的继续命令，若没有则启动一个新的 shell，绝不会重新执行原任务。正常退出或显式终止仍会结束该终端。
 
+若想自己决定它何时恢复，请添加 `--recovery manual`，或之后再设置：
+
+```sh
+apc keep web --recovery manual      # after a loss it waits, without a program
+apc recover web                     # its resume command, else a shell
+apc recover web --cwd /srv/app bun dev
+```
+
+`apc ls` 将其显示为 `waiting`。重启后它会继续等待。详情参阅 [API 文档](API-zh-CN#手动恢复)。
+
 若想在新 shell 上方显示已丢失的保留程序最后保存的屏幕内容，可在下文提到的 config.toml 中设置 `restore_screen = true`。该选项默认为 false。修改在下一次恢复时生效。一条分隔线会标出旧程序结束的位置；在 Windows 上，旧屏幕内容位于历史记录中。`apc read` 包含这部分旧输出，因此读取输出的脚本可以匹配到已丢失程序的文本。每份已保存的屏幕只会被使用或丢弃一次，即使该选项处于关闭状态也是如此。
 
 启用该选项后，core 还会大约每分钟保存一次每个仍在运行、且有新输出的保留终端的屏幕和历史，因此断电大约只会丢失最后一分钟的内容。图像不会保存；占用内存超过 110 MB 的终端在运行期间也不会保存。如果在下一次保存之前再次断电，会再次显示同一份屏幕。执行 `apc clear` 或 `apc keep --off`、程序结束，或 core 发现该选项已关闭之后，之前保存的屏幕不再有效。

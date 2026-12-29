@@ -83,6 +83,11 @@ impl Core {
         for id in lost {
             self.record_finish(&mut st, id, Exit { code: None, signal: None }, "stopped_by_restart");
         }
+        // Before anybody can ask for something: what was parked until now comes back at this start.
+        for t in st.reg.terminals.values_mut().filter(|t| t.is_lost()) {
+            t.waiting = t.recovery == crate::terminals::Recovery::Manual;
+        }
+        st.unparking = st.reg.terminals.values().filter(|t| t.parking).map(|t| t.id()).collect();
         // Whatever lost holders left running, even if a crash cut an earlier
         // cleanup short: sweeping again is harmless.
         let leftovers = st
@@ -529,8 +534,9 @@ impl Core {
         // always comes before `finished`.
         let waiting = st.pending.get(&id).is_some_and(|tx| !tx.is_closed());
         let result = match (result, st.reg.terminals.get_mut(&id)) {
-            (Ok(pid), Some(t)) if t.is_live() => {
+            (Ok(pid), Some(t)) if t.is_live() && t.holder.as_deref() == Some(instance) => {
                 let restarted = t.reason.is_some();
+                let before = t.before.take();
                 t.pid = Some(pid);
                 if let Some(resume) = &mut t.resume {
                     resume.set_root(pid);
@@ -540,6 +546,16 @@ impl Core {
                 t.exit_code = None;
                 t.signal = None;
                 let created = t.clone();
+                if let Some(before) = before {
+                    // The new screen has the old one, or was asked to leave it out.
+                    st.set_aside.remove(&id);
+                    let _ = self.forget_saved_screen(id);
+                    st.live_screens.remove(&id);
+                    if before.screen_epoch != created.screen_epoch {
+                        st.stale_screens.insert(id);
+                    }
+                    self.screens_due.notify_one();
+                }
                 let public = serde_json::to_value(crate::terminals::Public(created.clone())).unwrap_or_default();
                 self.emit(st, if restarted { "restarted" } else { "created" }, id, public);
                 self.save(st);
@@ -553,7 +569,9 @@ impl Core {
                 }
                 Err(proto::SpawnFailed::uncertain("removed while starting"))
             }
-            (Err(e), Some(t)) if t.is_live() && (t.reason.is_some() || !waiting) => {
+            (Err(e), Some(t))
+                if t.is_live() && t.holder.as_deref() == Some(instance) && (t.reason.is_some() || !waiting) =>
+            {
                 self.spawn_failed(st, id);
                 Err(e)
             }
