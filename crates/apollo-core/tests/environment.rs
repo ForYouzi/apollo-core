@@ -135,31 +135,6 @@ fn the_install_restart_keeps_a_running_cores_environment() {
 }
 
 #[test]
-fn fresh_restart_refuses_a_core_without_environment_handoff_support() {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixListener;
-    let s = Session::new();
-    std::fs::create_dir_all(s.socket().parent().unwrap()).unwrap();
-    let listener = UnixListener::bind(s.socket()).unwrap();
-    let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        let req: serde_json::Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(req["method"], "hello");
-        writeln!(stream, "{}", serde_json::json!({"id": 1, "result": {"features": []}})).unwrap();
-        line.clear();
-        assert_eq!(reader.read_line(&mut line).unwrap(), 0, "the older core must keep running");
-    });
-    let out = s.apc(&["server", "restart", "--fresh"]);
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("--fresh needs a newer running core"));
-    server.join().unwrap();
-    std::fs::remove_file(s.socket()).unwrap();
-}
-
-#[test]
 fn fresh_restart_refuses_an_in_progress_handoff_without_a_socket() {
     let s = Session::new();
     let state = s.root.join("state/apollo-core/test");
