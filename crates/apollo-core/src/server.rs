@@ -345,7 +345,7 @@ pub(crate) async fn framed_connection(
     if !network.map_or_else(register, |peer| peer.while_trusted(register).unwrap_or(false)) {
         return Ok(());
     }
-    let mut writer = tokio::spawn(write_frames(core.clone(), conn.clone(), write));
+    let mut writer = tokio::spawn(write_frames(conn.clone(), write));
     // It ends when it closes, can't be written to, or stopped reading so long
     // that its replies passed `MAX_CONTROL`.
     let result = tokio::select! {
@@ -452,14 +452,9 @@ pub fn heartbeat(core: Arc<Core>, conn: Arc<Conn>, channel: u32) {
 }
 
 /// Sends whatever the outbox hands out: control first, then streams by credit.
-async fn write_frames(
-    core: Arc<Core>,
-    conn: Arc<Conn>,
-    mut write: impl tokio::io::AsyncWrite + Unpin,
-) -> io::Result<()> {
+async fn write_frames(conn: Arc<Conn>, mut write: impl tokio::io::AsyncWrite + Unpin) -> io::Result<()> {
     loop {
         conn.wake.notified().await;
-        core.prepare_repaints(&conn);
         loop {
             let next = conn.outbox().next_frame();
             match next {

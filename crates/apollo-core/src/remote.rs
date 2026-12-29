@@ -25,12 +25,10 @@ struct Stream {
     sink: Sink,
     /// The last grid forwarded to a size-following viewer.
     remote_cols: Option<u16>,
-    size_control: bool,
 }
 
-/// A pending reply, its stream sink and any size feature required on resume.
-type StreamSink = (Sink, Option<&'static str>);
-type Waiting = (oneshot::Sender<Value>, Option<StreamSink>);
+/// A pending reply and where a stream it opens goes.
+type Waiting = (oneshot::Sender<Value>, Option<Sink>);
 
 mod peers;
 mod put;
@@ -44,9 +42,7 @@ pub use route::*;
 use route::{deadline_for, line, line_lost, localize_in, map_addresses};
 use run::forward_once;
 pub(crate) use run::grant_key;
-#[cfg(test)]
-use viewers::automatic_input;
-use viewers::{RESIZE_LOST, SIZE_CONTROL_LOST, negotiate_size, reattach};
+use viewers::reattach;
 pub use viewers::{Relayed, attach, conn_gone, relay_in};
 
 #[cfg(test)]
@@ -67,8 +63,6 @@ pub struct Line {
     /// The events subscription that keeps this machine's mirror: its call id,
     /// then its channel, and a line of events not yet whole.
     mirror: Mutex<(u64, Option<u32>, Vec<u8>)>,
-    /// What the core there said it can do (its `hello`).
-    features: Vec<String>,
     network_peer: Option<crate::network::Peer>,
     closed: AtomicBool,
     /// Puts in pieces take turns on it.
@@ -78,15 +72,9 @@ pub struct Line {
 }
 
 impl Line {
-    fn new(
-        frames: mpsc::UnboundedSender<Vec<u8>>,
-        hello: &Value,
-        network_peer: Option<crate::network::Peer>,
-    ) -> Arc<Line> {
-        let features = hello["features"].as_array().into_iter().flatten();
+    fn new(frames: mpsc::UnboundedSender<Vec<u8>>, network_peer: Option<crate::network::Peer>) -> Arc<Line> {
         Arc::new(Line {
             network_peer,
-            features: features.filter_map(|f| f.as_str().map(String::from)).collect(),
             frames,
             closed: AtomicBool::new(false),
             pending: Mutex::default(),
@@ -108,22 +96,10 @@ impl Line {
     }
 
     /// A reply to one of our calls: to whoever waits for it.
-    fn take_reply(&self, mut reply: Value) {
+    fn take_reply(&self, reply: Value) {
         let Some((waiter, sink)) = reply["id"].as_u64().and_then(|id| lock(&self.pending).remove(&id)) else { return };
-        if let (Some((sink, required)), Some(there)) = (sink, reply["result"]["channel"].as_u64()) {
-            let supported =
-                |feature: &str| self.features.iter().any(|f| f == feature) && reply["result"][feature] == true;
-            if let Some(feature) = required.filter(|feature| !supported(feature)) {
-                let reason = if feature == "size_control" { SIZE_CONTROL_LOST } else { RESIZE_LOST };
-                let _ = self.frames.send(wire::encode(there as u32, wire::CLOSE, b""));
-                reply = crate::rpc::response(
-                    reply["id"].clone(),
-                    Err(RpcError::new("unavailable", reason, "attach again")),
-                );
-            } else {
-                lock(&self.streams)
-                    .insert(there as u32, Stream { sink, remote_cols: None, size_control: supported("size_control") });
-            }
+        if let (Some(sink), Some(there)) = (sink, reply["result"]["channel"].as_u64()) {
+            lock(&self.streams).insert(there as u32, Stream { sink, remote_cols: None });
         }
         let _ = waiter.send(reply);
     }
@@ -150,7 +126,7 @@ impl Line {
         machine: &str,
         method: &str,
         params: Value,
-        sink: Option<StreamSink>,
+        sink: Option<Sink>,
         deadline: Duration,
     ) -> Result<Value, RpcError> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
@@ -505,7 +481,7 @@ async fn refresh_status(core: &Arc<Core>, m: &Machine, line: &Arc<Line>, interva
 /// Serves one open line until it closes.
 async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     let (frames, mut out) = mpsc::unbounded_channel::<Vec<u8>>();
-    let line = Line::new(frames, &d.hello, d.network.clone());
+    let line = Line::new(frames, d.network.clone());
     {
         let mut st = core.lock();
         st.lines.insert(m.id.clone(), LineState::Connected(line.clone()));
@@ -629,16 +605,11 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
                     });
                 }
             }
-            (there, wire::RESIZE | wire::SIZE_CONTROL)
-                if (kind == wire::RESIZE && payload.len() == 4)
-                    || (kind == wire::SIZE_CONTROL && payload.len() == 5) =>
-            {
-                if let Some(stream) = lock(&line.streams).get_mut(&there)
-                    && (kind == wire::SIZE_CONTROL) == stream.size_control
-                {
+            (there, wire::SIZE_CONTROL) if payload.len() == 5 => {
+                if let Some(stream) = lock(&line.streams).get_mut(&there) {
                     stream.remote_cols = Some(u16::from_le_bytes([payload[0], payload[1]]));
                     let (conn, here) = &stream.sink;
-                    conn.with(|out| out.size_marker(*here, kind, &payload));
+                    conn.with(|out| out.size_marker(*here, &payload));
                 }
             }
             (there, wire::CLOSE) => {
@@ -675,9 +646,7 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
                 core.lock()
                     .relayed
                     .get(&(conn_key(&conn), here))
-                    .filter(|viewer| {
-                        viewer.params["resize_notifications"] != true && viewer.params["size_control"] != true
-                    })
+                    .filter(|viewer| viewer.params["size_control"] != true)
                     .and_then(|viewer| viewer.params["cols"].as_u64())
             })
             .unwrap_or(1);

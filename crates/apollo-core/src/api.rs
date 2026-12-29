@@ -20,7 +20,6 @@ pub const FEATURES: &[&str] = &[
     "events",
     "status",
     "shell",
-    "resize_notifications",
     "automatic_input",
     "size_control",
     "restart_environment",
@@ -542,24 +541,18 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
         ));
     };
     let id = resolve(core, &p.terminal)?;
+    let size_control = !p.observe || p.size_control;
     let req = crate::viewers::AttachRequest {
         caller: p.caller.as_deref().and_then(crate::terminals::parse_id),
         observe: p.observe,
-        resize_notifications: p.resize_notifications,
-        size_control: p.size_control,
+        size_control,
         history: p.history,
         size: (p.cols, p.rows),
         display: p.display,
         resumed: p.resumed,
     };
     let channel = core.attach(conn, id, req)?;
-    Ok(AttachResult {
-        channel,
-        terminal: Public(record(core, id)?),
-        resize_notifications: p.observe && p.resize_notifications && !p.size_control,
-        size_control: p.size_control,
-        automatic_input: true,
-    })
+    Ok(AttachResult { channel, terminal: Public(record(core, id)?), size_control, automatic_input: true })
 }
 
 async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendResult, RpcError> {

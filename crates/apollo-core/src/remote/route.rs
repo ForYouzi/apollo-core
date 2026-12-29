@@ -1,6 +1,6 @@
 //! Peer lines, call routing, forwarding, and address localization.
 
-use super::{CALLS_BACK, Line, LineState, forward_once, negotiate_size, put, save_peers};
+use super::{CALLS_BACK, Line, LineState, forward_once, put, save_peers};
 use crate::machines::Machine;
 use crate::rpc::RpcError;
 use crate::runtime::{Core, State};
@@ -105,7 +105,7 @@ pub fn peer_joined(core: &Arc<Core>, conn: &Arc<Conn>, hello: &Value) -> bool {
         return false;
     }
     let (frames, mut out) = mpsc::unbounded_channel::<Vec<u8>>();
-    let line = Line::new(frames, hello, None);
+    let line = Line::new(frames, None);
     let c = conn.clone();
     tokio::spawn(async move {
         while let Some(frame) = out.recv().await {
@@ -175,9 +175,6 @@ pub fn from_peer(core: &Core, conn: Option<&Arc<Conn>>, mut params: Value) -> Va
     };
     let st = core.lock();
     let active = st.peer_lines.get(id).filter(|(current, _)| Arc::ptr_eq(current, conn));
-    if let Some((_, line)) = active {
-        negotiate_size(line, &mut params);
-    }
     // Only the current connection can claim callers belonging to this core.
     if let Some(caller) = params["caller"].as_str()
         && (active.is_none() || caller.split_once('/').is_none_or(|(prefix, _)| prefix != id))

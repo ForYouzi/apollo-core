@@ -13,7 +13,7 @@ pub const DATA: u8 = 0;
 pub const CREDIT: u8 = 1;
 /// The channel is over (JSON reason from the core, empty from a client).
 pub const CLOSE: u8 = 2;
-/// u16 LE cols, u16 LE rows: viewer → core, core → observer.
+/// Viewer → core: u16 LE cols, u16 LE rows.
 pub const RESIZE: u8 = 3;
 /// Viewer → core: 1 = gained focus, 0 = lost it.
 pub const FOCUS: u8 = 4;
@@ -132,8 +132,6 @@ pub struct Conn {
     pub puts_pending: std::sync::Mutex<std::collections::HashMap<String, (usize, bool)>>,
     /// The core ends it: it misbehaved.
     pub end: tokio::sync::Notify,
-    /// A viewer on it may have a resize repaint waiting, so its writer must look in the state.
-    pub repaints: std::sync::atomic::AtomicBool,
 }
 
 impl Conn {
@@ -163,7 +161,8 @@ impl Conn {
 
 struct Stream {
     pending: VecDeque<u8>,
-    markers: VecDeque<(usize, u8, Vec<u8>)>,
+    /// SIZE_CONTROL payloads, each with how many pending bytes go before it.
+    markers: VecDeque<(usize, Vec<u8>)>,
     paused: bool,
     credit: usize,
     /// The program ended: CLOSE (with this reason) once `pending` is out.
@@ -234,25 +233,21 @@ impl Outbox {
         }
     }
 
-    pub fn can_send(&self, channel: u32) -> bool {
-        self.streams.get(&channel).is_some_and(|s| !s.paused && s.credit > 0)
-    }
-
     /// Supersede pending output with a new grid and an authoritative repaint.
     /// A partly delivered escape sequence is cancelled by the repaint's CAN.
-    pub fn repaint(&mut self, channel: u32, kind: u8, size: &[u8]) {
+    pub fn repaint(&mut self, channel: u32, size: &[u8]) {
         if let Some(s) = self.streams.get_mut(&channel) {
             s.pending.clear();
             s.markers.clear();
-            s.markers.push_back((0, kind, size.to_vec()));
+            s.markers.push_back((0, size.to_vec()));
         }
     }
 
     /// Keep the marker at its DATA boundary, including on relayed streams
     /// whose bytes are already charged against upstream credit.
-    pub fn size_marker(&mut self, channel: u32, kind: u8, size: &[u8]) {
+    pub fn size_marker(&mut self, channel: u32, size: &[u8]) {
         if let Some(s) = self.streams.get_mut(&channel) {
-            s.markers.push_back((s.pending.len(), kind, size.to_vec()));
+            s.markers.push_back((s.pending.len(), size.to_vec()));
         }
     }
 
@@ -282,8 +277,8 @@ impl Outbox {
             s.pending.clear();
             let latest = s.markers.pop_back();
             s.markers.clear();
-            if let Some((_, kind, size)) = latest {
-                s.markers.push_back((0, kind, size));
+            if let Some((_, size)) = latest {
+                s.markers.push_back((0, size));
             }
             return false;
         }
@@ -320,12 +315,11 @@ impl Outbox {
             self.control_bytes -= frame.len();
             return Some(frame);
         }
-        if let Some((&channel, _)) = self.streams.iter().find(|(_, s)| {
-            !s.paused
-                && s.ending.is_some()
-                && s.pending.is_empty()
-                && s.markers.front().is_none_or(|(_, kind, _)| *kind != SIZE_CONTROL)
-        }) {
+        if let Some((&channel, _)) = self
+            .streams
+            .iter()
+            .find(|(_, s)| !s.paused && s.ending.is_some() && s.pending.is_empty() && s.markers.is_empty())
+        {
             let reason = self.streams.remove(&channel).and_then(|s| s.ending).unwrap_or_default();
             return Some(encode(channel, CLOSE, &reason));
         }
@@ -334,21 +328,20 @@ impl Outbox {
             .iter()
             .filter(|(_, s)| {
                 !s.paused
-                    && ((s.credit > 0 && !s.pending.is_empty())
-                        || s.markers.front().is_some_and(|(at, kind, _)| *at == 0 && *kind == SIZE_CONTROL))
+                    && ((s.credit > 0 && !s.pending.is_empty()) || s.markers.front().is_some_and(|(at, _)| *at == 0))
             })
             .map(|(ch, _)| *ch)
             .collect();
         let channel = *ready.iter().find(|ch| **ch > self.turn).or(ready.first())?;
         self.turn = channel;
         let s = self.streams.get_mut(&channel).expect("ready stream");
-        if s.markers.front().is_some_and(|(at, _, _)| *at == 0) {
-            let (_, kind, size) = s.markers.pop_front().unwrap();
-            return Some(encode(channel, kind, &size));
+        if s.markers.front().is_some_and(|(at, _)| *at == 0) {
+            let (_, size) = s.markers.pop_front().unwrap();
+            return Some(encode(channel, SIZE_CONTROL, &size));
         }
-        let boundary = s.markers.front().map_or(usize::MAX, |(at, _, _)| *at);
+        let boundary = s.markers.front().map_or(usize::MAX, |(at, _)| *at);
         let n = s.pending.len().min(s.credit).min(CHUNK).min(boundary);
-        for (at, _, _) in &mut s.markers {
+        for (at, _) in &mut s.markers {
             *at -= n;
         }
         s.credit -= n;
@@ -362,29 +355,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resize_replaces_stalled_and_partially_sent_paints_atomically() {
+    fn a_repaint_replaces_stalled_output_and_an_overflow_keeps_the_latest_grid() {
         let mut out = Outbox::default();
         out.open(1);
         out.data(1, &vec![b'a'; WINDOW + 10]);
         while out.next_frame().is_some() {}
-        out.repaint(1, RESIZE, &[80, 0, 24, 0]);
-        out.data(1, b"paint A");
-        out.repaint(1, RESIZE, &[90, 0, 30, 0]);
-        out.data(1, &vec![b'b'; CHUNK * 2]);
-        assert!(out.next_frame().is_none(), "no size transition ahead of stalled DATA");
-        out.credit(1, CHUNK);
+        out.repaint(1, &[90, 0, 30, 0, 1]);
+        out.data(1, b"\x18paint");
         let size = out.next_frame().unwrap();
-        assert_eq!(size[4], RESIZE);
-        assert_eq!(&size[HEADER..], &[90, 0, 30, 0]);
-        assert_eq!(out.next_frame().unwrap()[4], DATA);
-        out.repaint(1, RESIZE, &[100, 0, 40, 0]);
+        assert_eq!((size[4], &size[HEADER..]), (SIZE_CONTROL, &[90, 0, 30, 0, 1][..]), "a grid needs no credit");
+        assert!(out.next_frame().is_none(), "its paint does");
+        out.size_marker(1, &[100, 0, 40, 0, 1]);
         assert!(!out.data(1, &vec![0; MAX_PENDING + 1]));
         out.data(1, b"\x18latest");
+        assert_eq!(&out.next_frame().unwrap()[HEADER..], &[100, 0, 40, 0, 1]);
         assert!(out.next_frame().is_none());
         out.credit(1, 100);
-        let size = out.next_frame().unwrap();
-        assert_eq!(size[4], RESIZE);
-        assert_eq!(&size[HEADER..], &[100, 0, 40, 0]);
         assert_eq!(&out.next_frame().unwrap()[HEADER..], b"\x18latest");
         assert!(out.next_frame().is_none());
     }
@@ -394,9 +380,9 @@ mod tests {
         let mut out = Outbox::default();
         out.open(1);
         out.data(1, b"old");
-        out.size_marker(1, SIZE_CONTROL, &[80, 0, 24, 0, 1]);
+        out.size_marker(1, &[80, 0, 24, 0, 1]);
         out.data(1, b"new");
-        out.size_marker(1, SIZE_CONTROL, &[80, 0, 24, 0, 0]);
+        out.size_marker(1, &[80, 0, 24, 0, 0]);
         out.finish(1, b"");
         for (kind, payload) in [
             (DATA, &b"old"[..]),
@@ -416,13 +402,13 @@ mod tests {
         out.open(1);
         out.data(1, &vec![b'a'; WINDOW + 10]);
         while out.next_frame().is_some() {}
-        out.size_marker(1, RESIZE, &[90, 0, 30, 0]);
+        out.size_marker(1, &[90, 0, 30, 0, 0]);
         out.data(1, b"paint");
         assert_eq!(out.queued(1), 15, "upstream bytes must not lose their eventual CREDIT");
         assert!(out.next_frame().is_none());
         out.credit(1, 15);
         assert_eq!(&out.next_frame().unwrap()[HEADER..], &[b'a'; 10]);
-        assert_eq!(out.next_frame().unwrap()[4], RESIZE);
+        assert_eq!(out.next_frame().unwrap()[4], SIZE_CONTROL);
         assert_eq!(&out.next_frame().unwrap()[HEADER..], b"paint");
         assert!(out.next_frame().is_none());
     }
@@ -431,13 +417,13 @@ mod tests {
     fn attach_stream_waits_for_its_reply_before_announcing_the_grid() {
         let mut out = Outbox::default();
         out.open_paused(1);
-        out.repaint(1, RESIZE, &[80, 0, 24, 0]);
+        out.size_marker(1, &[80, 0, 24, 0, 1]);
         out.data(1, b"paint");
         assert!(out.next_frame().is_none());
         out.control(encode(0, DATA, b"attach reply"));
         out.resume(1);
         assert_eq!(&out.next_frame().unwrap()[HEADER..], b"attach reply");
-        assert_eq!(out.next_frame().unwrap()[4], RESIZE);
+        assert_eq!(out.next_frame().unwrap()[4], SIZE_CONTROL);
         assert_eq!(out.next_frame().unwrap()[4], DATA);
     }
 

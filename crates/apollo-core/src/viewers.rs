@@ -10,7 +10,6 @@ use ghostty_vt::Rgb;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 #[cfg(test)]
@@ -35,10 +34,9 @@ pub struct Viewer {
     /// The terminal here that this viewer runs in, which shows what it receives.
     caller: Option<u32>,
     pub observe: bool,
-    resize_notifications: bool,
+    /// It applies the terminal's grid, so it hears of every change.
     size_control: bool,
     leads: bool,
-    repaint_pending: bool,
     size: (u16, u16),
     display: Display,
     /// An unfinished sequence exceeded continuation tracking; skip its tail.
@@ -68,7 +66,7 @@ impl Viewer {
 
     pub(crate) fn recover_paint(&self, out: &mut wire::Outbox, cols: u16, rows: u16, paint: &[u8]) {
         if self.size_control {
-            out.repaint(self.channel, wire::SIZE_CONTROL, &self.size_notice(cols, rows));
+            out.repaint(self.channel, &self.size_notice(cols, rows));
         }
         out.data(self.channel, paint);
     }
@@ -90,7 +88,6 @@ fn rgb(hex: &Option<String>) -> Option<Rgb> {
 pub struct AttachRequest {
     pub caller: Option<u32>,
     pub observe: bool,
-    pub resize_notifications: bool,
     pub size_control: bool,
     pub history: usize,
     pub size: (u16, u16),
@@ -155,10 +152,8 @@ impl Core {
             channel,
             caller: req.caller,
             observe: req.observe,
-            resize_notifications: req.observe && req.resize_notifications && !req.size_control,
             size_control: req.size_control,
             leads: false,
-            repaint_pending: false,
             size: req.size,
             display: req.display,
             recovering,
@@ -170,15 +165,11 @@ impl Core {
         let paint = first_paint(&st, id, req.history, req.size_control);
         let t = &st.reg.terminals[&id];
         let (cols, rows) = (t.cols, t.rows);
-        let v = st.viewers.get_mut(&id).unwrap().last_mut().unwrap();
-        v.repaint_pending = false;
+        let v = st.viewers[&id].last().unwrap();
         conn.with(|out| {
             out.open_paused(channel);
             if v.size_control {
-                out.size_marker(channel, wire::SIZE_CONTROL, &v.size_notice(cols, rows));
-            } else if v.resize_notifications {
-                let size = [cols.to_le_bytes(), rows.to_le_bytes()].concat();
-                out.repaint(channel, wire::RESIZE, &size);
+                out.size_marker(channel, &v.size_notice(cols, rows));
             }
             out.data(channel, &paint);
         });
@@ -250,7 +241,7 @@ impl Core {
         }
         relay.expect_answers(viewers.get_mut(&id).into_iter().flatten().filter(|v| !v.observe).map(|v| &mut v.answers));
         let viewers_here = viewers.get(&id);
-        let (replies, wait) = relay.take_replies(screen, answering(viewers_here), owns_size_reports(viewers_here));
+        let (replies, wait) = relay.take_replies(screen, answering(viewers_here), answering(viewers_here));
         let replies = ordered_replies(gates.entry(id).or_default(), &replies);
         if let Some(link) = holder {
             link.input(id, &replies);
@@ -278,9 +269,6 @@ impl Core {
         });
         let mut behind = Vec::new();
         for (index, v) in st.viewers.get_mut(&id).into_iter().flatten().enumerate().filter(|_| !scrolling) {
-            if v.repaint_pending {
-                continue;
-            }
             let bytes = if v.recovering {
                 let Some(paint) = &recovered[v.paint_slot()] else { continue };
                 v.recovering = false;
@@ -411,19 +399,13 @@ impl Core {
         if viewer.observe || bytes.is_empty() {
             return;
         }
-        let negotiated = viewer.size_control;
         let (bytes, answered) = if automatic {
-            let filtered;
-            let bytes = if negotiated || owns_size_reports(st.viewers.get(&id)) {
-                filtered = crate::relay::without_resize_reports(bytes);
-                &filtered[..]
-            } else {
-                bytes
-            };
+            // The core reports the grid: a follower's local one can differ from it.
+            let bytes = crate::relay::without_resize_reports(bytes);
             if bytes.is_empty() {
                 return;
             }
-            st.viewers.get_mut(&id).unwrap()[index].answers.input(bytes, true)
+            viewer.answers.input(&bytes, true)
         } else {
             let input = viewer.answers.input(bytes, false);
             self.apply_size(&mut st, id, index);
@@ -460,9 +442,7 @@ impl Core {
         v.display.bg = display.bg.or(v.display.bg.take());
         v.display.cursor = display.cursor.or(v.display.cursor.take());
         v.display.cell = display.cell.or(v.display.cell);
-        if v.size_control
-            && let Some(size) = size.filter(|s| s.cols > 0 && s.rows > 0)
-        {
+        if let Some(size) = size.filter(|s| s.cols > 0 && s.rows > 0) {
             v.size = (size.cols, size.rows);
         }
         if v.leads {
@@ -523,25 +503,13 @@ impl Core {
         if resized {
             screen.resize(cols, rows);
         }
-        let relay = st.relays.entry(id).or_default();
-        let negotiated = viewers[leader].size_control;
-        let report_geometry = negotiated && (resized || cell_changed || relay.geometry_owed);
-        if !negotiated {
-            relay.geometry_owed = false;
-        }
+        let report_geometry = resized || cell_changed || st.relays.entry(id).or_default().geometry_owed;
         for (i, v) in viewers.iter_mut().enumerate() {
             let leads = leader == i;
             let changed = v.leads != leads;
             v.leads = leads;
-            if v.size_control {
-                if resized || changed {
-                    v.conn.with(|out| out.size_marker(v.channel, wire::SIZE_CONTROL, &v.size_notice(cols, rows)));
-                }
-            } else if v.resize_notifications && resized {
-                let size = [cols.to_le_bytes(), rows.to_le_bytes()].concat();
-                v.repaint_pending = true;
-                v.conn.repaints.store(true, Ordering::SeqCst);
-                v.conn.with(|out| out.repaint(v.channel, wire::RESIZE, &size));
+            if v.size_control && (resized || changed) {
+                v.conn.with(|out| out.size_marker(v.channel, &v.size_notice(cols, rows)));
             }
         }
         let rec = st.reg.terminals.get_mut(&id).expect("live terminal");
@@ -564,41 +532,6 @@ impl Core {
             self.save(st);
         }
         self.answer_display_change(st, id, report_geometry);
-    }
-
-    /// Serialize only the latest grid, when a viewer has credit to receive it.
-    pub fn prepare_repaints(&self, conn: &Arc<Conn>) {
-        // Most wakes have nothing to repaint: they must not wait while output is parsed.
-        if !conn.repaints.load(Ordering::SeqCst) {
-            return;
-        }
-        let mut st = self.lock();
-        let ids: Vec<u32> = st.viewers.keys().copied().collect();
-        for id in ids {
-            self.queue_resize_paints(&mut st, id, Some(conn));
-        }
-        // Still set for a viewer without credit: its paint goes when credit wakes the writer.
-        let waiting = st.viewers.values().flatten().any(|v| v.repaint_pending && Arc::ptr_eq(&v.conn, conn));
-        conn.repaints.store(waiting, Ordering::SeqCst);
-    }
-
-    /// On exit there will be no later writer pass over this screen.
-    pub(crate) fn queue_resize_paints(&self, st: &mut State, id: u32, conn: Option<&Arc<Conn>>) {
-        let ready = |v: &Viewer| {
-            v.repaint_pending && conn.is_none_or(|conn| Arc::ptr_eq(&v.conn, conn) && conn.outbox().can_send(v.channel))
-        };
-        if !st.viewers.get(&id).into_iter().flatten().any(ready) {
-            return;
-        }
-        let paint = first_paint(st, id, 0, false);
-        let recovering = st.screens[&id].continuation().is_none();
-        for v in st.viewers.get_mut(&id).into_iter().flatten().filter(|v| ready(v)) {
-            v.conn.with(|out| {
-                out.data(v.channel, &paint);
-            });
-            v.repaint_pending = false;
-            v.recovering = recovering;
-        }
     }
 
     fn answer_display_change(&self, st: &mut State, id: u32, report_geometry: bool) {
@@ -642,14 +575,6 @@ fn ordered_replies(gate: &mut crate::input::Gate, replies: &[u8]) -> Vec<u8> {
         }
     }
     now
-}
-
-fn owns_size_reports(viewers: Option<&Vec<Viewer>>) -> bool {
-    // A follower's local grid can differ from the applied grid.
-    viewers.is_some_and(|vs| match vs.iter().find(|v| v.leads) {
-        Some(leader) => leader.size_control,
-        None => vs.iter().any(|v| !v.observe),
-    })
 }
 
 /// Whether a viewer could answer an image: observers' replies never reach the program.

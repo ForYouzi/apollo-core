@@ -113,7 +113,7 @@ async fn removing_or_replacing_a_machine_drops_its_status_poll() {
 async fn a_send_on_an_already_closed_line_fails_without_waiting() {
     for writer_gone in [false, true] {
         let (frames, mut rx) = mpsc::unbounded_channel();
-        let line = Line::new(frames, &json!({}), None);
+        let line = Line::new(frames, None);
         if writer_gone {
             rx.close();
         } else {
@@ -130,91 +130,60 @@ async fn a_send_on_an_already_closed_line_fails_without_waiting() {
     }
 }
 
-#[test]
-fn automatic_input_requires_support_at_every_hop() {
-    for features in [json!([]), json!(["automatic_input"])] {
-        let (frames, _rx) = mpsc::unbounded_channel();
-        let line = Line::new(frames, &json!({"features": features}), None);
-        for reply in [json!({}), json!({"automatic_input": false}), json!({"automatic_input": true})] {
-            assert_eq!(
-                automatic_input(&line, &reply),
-                !features.as_array().unwrap().is_empty() && reply["automatic_input"] == true
-            );
-        }
-    }
-}
-
 #[tokio::test]
-async fn automatic_input_survives_relays_but_not_a_capability_downgrade() {
-    for (feature, confirmed) in [(false, true), (true, false), (true, true)] {
-        let root = crate::test_tmp().join(format!(
-            "apc-automatic-relay-{}-{}",
-            std::process::id(),
-            crate::platform::random_hex()
-        ));
-        let paths = Paths {
-            socket: root.join("core.sock"),
-            holder_socket: root.join("holder.sock"),
-            state: root.clone(),
-            config: root.join("config.toml"),
-        };
-        paths.create_dirs().unwrap();
-        let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
-        let machine = Machine {
-            name: "away".into(),
-            target: "away".into(),
-            via: false,
-            temporary: false,
-            session: None,
-            id: "remote".into(),
-            host: "away".into(),
-            version: "test".into(),
-            keeps_running_after_logout: None,
-            logout_linger_user: None,
-        };
-        let conn = Arc::new(Conn::default());
-        conn.with(|out| out.open(7));
-        let (old_frames, mut old_rx) = mpsc::unbounded_channel();
-        conn.outbox().set_relayed(7, true);
-        core.lock().relayed.insert(
-            (conn_key(&conn), 7),
-            Relayed {
-                active_at: std::time::Instant::now(),
-                automatic_input: true,
-                line: Line::new(old_frames, &json!({"features": ["automatic_input"]}), None),
-                there: 9,
-                conn: conn.clone(),
-                machine: machine.id.clone(),
-                terminal: "t1".into(),
-                params: json!({"terminal": "t1"}),
-                size_pending: false,
-            },
-        );
-        assert!(relay_in(&core, &conn, 7, wire::AUTOMATIC_INPUT, b"\x1b"));
-        let frame = old_rx.recv().await.unwrap();
-        assert_eq!(frame, wire::encode(9, wire::AUTOMATIC_INPUT, b"\x1b"));
-        let (frames, mut rx) = mpsc::unbounded_channel();
-        let line =
-            Line::new(frames, &json!({"features": if feature { vec!["automatic_input"] } else { vec![] }}), None);
-        let task = tokio::spawn(reattach(core.clone(), machine, line.clone()));
-        let request = rx.recv().await.unwrap();
-        let request: Value = serde_json::from_slice(&request[wire::HEADER..]).unwrap();
-        line.take_reply(json!({"id": request["id"], "result": {"channel": 10, "automatic_input": confirmed}}));
-        task.await.unwrap();
-        if feature && confirmed {
-            assert!(core.lock().relayed.contains_key(&(conn_key(&conn), 7)));
-            assert!(relay_in(&core, &conn, 7, wire::AUTOMATIC_INPUT, b"[48;24;80t"));
-            assert_eq!(rx.recv().await.unwrap(), wire::encode(10, wire::AUTOMATIC_INPUT, b"[48;24;80t"));
-        } else {
-            assert!(!core.lock().relayed.contains_key(&(conn_key(&conn), 7)));
-            assert!(!lock(&line.streams).contains_key(&10));
-            assert_eq!(rx.recv().await.unwrap(), wire::encode(10, wire::CLOSE, b""));
-            let close = conn.outbox().next_frame().unwrap();
-            assert_eq!(close[4], wire::CLOSE);
-        }
-        drop(core);
-        let _ = std::fs::remove_dir_all(root);
-    }
+async fn automatic_input_survives_a_relays_reconnect() {
+    let root =
+        crate::test_tmp().join(format!("apc-automatic-relay-{}-{}", std::process::id(), crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let machine = Machine {
+        name: "away".into(),
+        target: "away".into(),
+        via: false,
+        temporary: false,
+        session: None,
+        id: "remote".into(),
+        host: "away".into(),
+        version: "test".into(),
+        keeps_running_after_logout: None,
+        logout_linger_user: None,
+    };
+    let conn = Arc::new(Conn::default());
+    conn.with(|out| out.open(7));
+    let (old_frames, mut old_rx) = mpsc::unbounded_channel();
+    conn.outbox().set_relayed(7, true);
+    core.lock().relayed.insert(
+        (conn_key(&conn), 7),
+        Relayed {
+            active_at: std::time::Instant::now(),
+            line: Line::new(old_frames, None),
+            there: 9,
+            conn: conn.clone(),
+            machine: machine.id.clone(),
+            terminal: "t1".into(),
+            params: json!({"terminal": "t1"}),
+        },
+    );
+    assert!(relay_in(&core, &conn, 7, wire::AUTOMATIC_INPUT, b"\x1b"));
+    let frame = old_rx.recv().await.unwrap();
+    assert_eq!(frame, wire::encode(9, wire::AUTOMATIC_INPUT, b"\x1b"));
+    let (frames, mut rx) = mpsc::unbounded_channel();
+    let line = Line::new(frames, None);
+    let task = tokio::spawn(reattach(core.clone(), machine, line.clone()));
+    let request = rx.recv().await.unwrap();
+    let request: Value = serde_json::from_slice(&request[wire::HEADER..]).unwrap();
+    line.take_reply(json!({"id": request["id"], "result": {"channel": 10}}));
+    task.await.unwrap();
+    assert!(relay_in(&core, &conn, 7, wire::AUTOMATIC_INPUT, b"[48;24;80t"));
+    assert_eq!(rx.recv().await.unwrap(), wire::encode(10, wire::AUTOMATIC_INPUT, b"[48;24;80t"));
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[tokio::test]
@@ -237,8 +206,8 @@ async fn detaching_a_relay_drops_output_waiting_for_credit() {
         assert_eq!(out.queued(7), 1);
     });
     let (frames, mut rx) = mpsc::unbounded_channel();
-    let line = Line::new(frames, &json!({}), None);
-    lock(&line.streams).insert(17, Stream { sink: (conn.clone(), 7), remote_cols: None, size_control: false });
+    let line = Line::new(frames, None);
+    lock(&line.streams).insert(17, Stream { sink: (conn.clone(), 7), remote_cols: None });
     core.lock().relayed.insert(
         (conn_key(&conn), 7),
         Relayed {
@@ -249,8 +218,6 @@ async fn detaching_a_relay_drops_output_waiting_for_credit() {
             terminal: "t1".into(),
             params: json!({}),
             active_at: std::time::Instant::now(),
-            size_pending: false,
-            automatic_input: false,
         },
     );
 
@@ -281,9 +248,9 @@ async fn reattach_applies_missed_sizes_without_replaying_delivered_activity() {
     .unwrap();
     let conn = Arc::new(Conn::default());
     let (old_frames, _old_rx) = mpsc::unbounded_channel();
-    let old = Line::new(old_frames, &json!({}), None);
+    let old = Line::new(old_frames, None);
     let (frames, mut rx) = mpsc::unbounded_channel();
-    let line = Line::new(frames, &json!({}), None);
+    let line = Line::new(frames, None);
     let now = std::time::Instant::now();
     for (ch, active_at, target, via) in
         [(7, now - Duration::from_secs(1), "t1", &old), (8, now, "t1", &old), (9, now, "t2", &line)]
@@ -296,14 +263,12 @@ async fn reattach_applies_missed_sizes_without_replaying_delivered_activity() {
             (conn_key(&conn), ch),
             Relayed {
                 active_at,
-                automatic_input: false,
                 line: via.clone(),
                 there: ch,
                 conn: conn.clone(),
                 machine: machine.id.clone(),
                 terminal: target.into(),
                 params: json!({"terminal": target, "cols": 80, "rows": 24}),
-                size_pending: false,
             },
         );
     }
@@ -311,79 +276,35 @@ async fn reattach_applies_missed_sizes_without_replaying_delivered_activity() {
     let frame = rx.recv().await.unwrap();
     let first: Value = serde_json::from_slice(&frame[wire::HEADER..]).unwrap();
     let size = [132, 0, 45, 0];
-    assert!(relay_in(&core, &conn, 7, wire::RESIZE, &size));
-    line.take_reply(json!({"id": first["id"], "result": {"channel": 17}}));
-    assert_eq!(rx.recv().await.unwrap(), wire::encode(17, wire::RESIZE, &size));
+    let facts = |there, cols: u16, rows: u16| {
+        let size = json!({"size": {"cols": cols, "rows": rows}}).to_string();
+        wire::encode(there, wire::FACTS, size.as_bytes())
+    };
+    assert!(relay_in(&core, &conn, 8, wire::RESIZE, &size));
+    line.take_reply(json!({"id": first["id"], "result": {"channel": 18}}));
+    assert_eq!(rx.recv().await.unwrap(), facts(18, 132, 45));
+    assert_eq!(rx.recv().await.unwrap(), wire::encode(18, wire::RESIZE, &size));
     let frame = rx.recv().await.unwrap();
     let second: Value = serde_json::from_slice(&frame[wire::HEADER..]).unwrap();
     let missed = [90, 0, 30, 0];
-    assert!(relay_in(&core, &conn, 8, wire::RESIZE, &missed));
-    assert!(relay_in(&core, &conn, 7, wire::FOCUS, &[1]));
+    assert!(relay_in(&core, &conn, 7, wire::RESIZE, &missed));
+    assert!(relay_in(&core, &conn, 8, wire::FOCUS, &[1]));
     assert!(relay_in(&core, &conn, 9, wire::RESIZE, &size));
-    assert_eq!(rx.try_recv().unwrap(), wire::encode(17, wire::FOCUS, &[1]));
+    assert_eq!(rx.try_recv().unwrap(), wire::encode(18, wire::FOCUS, &[1]));
     assert_eq!(rx.try_recv().unwrap(), wire::encode(9, wire::RESIZE, &size));
-    line.take_reply(json!({"id": second["id"], "result": {"channel": 18}}));
+    line.take_reply(json!({"id": second["id"], "result": {"channel": 17}}));
     task.await.unwrap();
+    assert_eq!(rx.try_recv().unwrap(), facts(17, 90, 30), "its size is known there, but claims nothing");
     assert!(rx.try_recv().is_err(), "a newer viewer is already in control and B was never disconnected");
     {
         let st = core.lock();
-        assert_eq!(st.relayed[&(conn_key(&conn), 7)].params["cols"], 132);
-        assert_eq!(st.relayed[&(conn_key(&conn), 8)].params["cols"], 90);
+        assert_eq!(st.relayed[&(conn_key(&conn), 8)].params["cols"], 132);
+        assert_eq!(st.relayed[&(conn_key(&conn), 7)].params["cols"], 90);
     }
-    assert!(relay_in(&core, &conn, 8, wire::FOCUS, &[1]));
-    assert_eq!(rx.try_recv().unwrap(), wire::encode(18, wire::RESIZE, &missed));
-    assert_eq!(rx.try_recv().unwrap(), wire::encode(18, wire::FOCUS, &[1]));
+    assert!(relay_in(&core, &conn, 7, wire::FOCUS, &[1]));
+    assert_eq!(rx.try_recv().unwrap(), wire::encode(17, wire::FOCUS, &[1]));
     drop(core);
     std::fs::remove_dir_all(root).unwrap();
-}
-
-#[tokio::test]
-async fn reconnect_rejects_downgrade_before_mapping_fallback_data() {
-    for (feature, stalled) in ["resize_notifications", "size_control"].into_iter().flat_map(|f| [(f, false), (f, true)])
-    {
-        // The immediate relay is capable, but its deeper path has downgraded.
-        let (frames, mut rx) = mpsc::unbounded_channel();
-        let line = Line::new(frames, &json!({"features": [feature]}), None);
-        let conn = Arc::new(Conn::default());
-        conn.with(|out| {
-            out.open(7);
-            if stalled {
-                out.data(7, &vec![120; wire::WINDOW]);
-                while out.next_frame().is_some() {}
-            }
-        });
-        let calling = line.clone();
-        let sink = conn.clone();
-        let task = tokio::spawn(async move {
-            calling
-                .call_into(
-                    "relay",
-                    "terminal.attach",
-                    json!({"observe": true, "resumed": true, (feature): true}),
-                    Some(((sink, 7), Some(feature))),
-                    Duration::from_secs(1),
-                )
-                .await
-        });
-        let request = rx.recv().await.unwrap();
-        let request: Value = serde_json::from_slice(&request[wire::HEADER..]).unwrap();
-        line.take_reply(json!({"id": request["id"], "result": {"channel": 9, (feature): false}}));
-        // Model buffered DATA consumed before the awakened caller can run.
-        if let Some(Stream { sink: (sink, here), .. }) = lock(&line.streams).get(&9) {
-            sink.with(|out| {
-                out.data(*here, b"unsupported fallback paint");
-            });
-        }
-        assert!(task.await.unwrap().is_err(), "downgraded reattach must be rejected");
-        conn.with(|out| {
-            assert_eq!(out.queued(7), 0, "rejected fallback DATA must not enter the downstream queue");
-            out.close(7, b"");
-            let frame = out.next_frame().expect("CLOSE must not wait for credit");
-            assert_eq!(wire::decode_header(frame[..wire::HEADER].try_into().unwrap()).unwrap().1, wire::CLOSE);
-            assert!(out.next_frame().is_none());
-        });
-        assert!(!lock(&line.streams).contains_key(&9), "rejected stream must never be mapped");
-    }
 }
 
 #[tokio::test]
@@ -419,24 +340,22 @@ async fn failed_reattach_drains_pending_data_before_close() {
         assert!(out.next_frame().is_none(), "pending output must wait for credit");
     });
     let (old_frames, old_rx) = mpsc::unbounded_channel();
-    let old_line = Line::new(old_frames, &json!({}), None);
+    let old_line = Line::new(old_frames, None);
     core.lock().relayed.insert(
         (conn_key(&conn), 7),
         Relayed {
             active_at: std::time::Instant::now(),
-            automatic_input: true,
             line: old_line,
             there: 9,
             conn: conn.clone(),
             machine: machine.id.clone(),
             terminal: "t1".into(),
             params: json!({"terminal": "t1"}),
-            size_pending: false,
         },
     );
     drop(old_rx); // The viewer survives its old line.
     let (frames, mut rx) = mpsc::unbounded_channel();
-    let line = Line::new(frames, &json!({}), None);
+    let line = Line::new(frames, None);
     let task = tokio::spawn(reattach(core.clone(), machine, line.clone()));
     let request = rx.recv().await.unwrap();
     let request: Value = serde_json::from_slice(&request[wire::HEADER..]).unwrap();
@@ -498,7 +417,7 @@ fn remote_misses_and_renames_keep_subscribers_on_the_current_machine() {
         );
     }
     let (frames, _rx) = mpsc::unbounded_channel();
-    let line = Line::new(frames, &json!({}), None);
+    let line = Line::new(frames, None);
     mirror_events(&core, &machine, &line, b"{\"method\":\"missed\",\"params\":{\"seq\":9999,\"terminals\":[]}}\n");
     let msg: Value = serde_json::from_str(&rx.try_recv().expect("local missed notification")).unwrap();
     assert_eq!(msg["method"], "missed");
@@ -683,7 +602,7 @@ async fn outbound_off_callbacks_mirror_caps_key_grants_and_ssh_peer_protection()
     }
 
     let (frames, mut rx) = mpsc::unbounded_channel();
-    let line = Line::new(frames, &json!({}), None);
+    let line = Line::new(frames, None);
     let call_reply = |rx: &mut mpsc::UnboundedReceiver<Vec<u8>>| -> Value {
         let frame = rx.try_recv().expect("reply frame");
         serde_json::from_slice(&frame[wire::HEADER..]).unwrap()
@@ -941,7 +860,7 @@ async fn tell_peer_frames_each_child_note_separately() {
     paths.create_dirs().unwrap();
     let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
     let (ptx, mut prx) = mpsc::unbounded_channel();
-    let pline = Line::new(ptx, &json!({}), None);
+    let pline = Line::new(ptx, None);
     {
         let mut st = core.lock();
         st.peers.insert(

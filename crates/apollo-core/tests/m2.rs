@@ -136,25 +136,6 @@ fn display_changes_notify_an_idle_subscribed_program() {
 }
 
 #[test]
-fn in_band_resize_reports_belong_to_the_viewer_not_the_core() {
-    let s = Session::new();
-    let probe = script(
-        &s,
-        "stty raw -echo min 0 time 2; printf '\\033[?2048h'; echo READY; w resized; \
-         echo OUTPUT; r=''; for i in 1 2 3; do r=\"$r$(dd bs=256 count=1 2>/dev/null)\"; done; \
-         printf '%s' \"$r\" | od -An -tx1; echo END; sleep 100",
-    );
-    let t = run(&s, &["sh", "-c", &probe]);
-    wait_until("2048 enabled", || text(&s, &t).contains("READY"));
-    let mut v = Viewer::attach(&s, &t, 100, 30, json!({}));
-    v.conn.send(v.channel, wire::RESIZE, &[90, 0, 20, 0]);
-    wait_until("resized", || size(&s, &t) == (90, 20));
-    touch(&s, "resized");
-    v.shows("END");
-    assert!(!v.text().contains("1b"), "core injected a resize report: {}", v.text());
-}
-
-#[test]
 fn size_stays_at_the_last_active_viewers_grid() {
     let s = Session::new();
     let t = run(&s, &["sh", "-c", "trap 'stty size' WINCH; while :; do sleep 0.05; done"]);
@@ -435,68 +416,24 @@ fn an_observer_keeps_the_size_a_terminal_started_with() {
 }
 
 #[test]
-fn observers_receive_the_terminal_grid_and_a_repaint_when_it_changes() {
+fn an_observer_follows_the_grid_when_it_asks_to() {
     let s = Session::new();
     let t = run(&s, &["sh", "-c", "echo retained; exec sleep 100"]);
     wait_until("retained", || text(&s, &t).contains("retained"));
-    let mut observer = Viewer::attach(&s, &t, 40, 10, json!({"observe": true, "resize_notifications": true}));
-    let mut initial: Vec<_> = observer.conn.stash.drain(..).collect();
-    while let Some(frame) = observer.conn.read(Duration::from_millis(200)) {
-        initial.push(frame);
-    }
-    let mut active = Viewer::attach(&s, &t, 60, 20, json!({}));
+    let mut follows = Viewer::attach(&s, &t, 40, 10, json!({"observe": true, "size_control": true}));
+    let mut watches = Viewer::attach(&s, &t, 40, 10, json!({"observe": true}));
+    follows.shows("retained");
+    assert_eq!((follows.leads, follows.screen.size()), (Some(false), (200, 120)), "the grid before the paint");
+    watches.shows("retained");
+    watches.drain(Duration::from_millis(100));
 
-    let mut check = |cols: u16, rows: u16| {
-        wait_until("terminal resized", || size(&s, &t) == (cols.into(), rows.into()));
-        let mut frames = Vec::new();
-        while let Some(frame) = observer.conn.read(Duration::from_millis(200)) {
-            frames.push(frame);
-        }
-        let payload = [cols.to_le_bytes(), rows.to_le_bytes()].concat();
-        eprintln!(
-            "terminal {cols}x{rows}; observer frames: {:?}",
-            frames.iter().map(|(_, k, p)| (*k, p.len())).collect::<Vec<_>>()
-        );
-        let resize = frames
-            .iter()
-            .position(|(ch, kind, p)| *ch == observer.channel && *kind == wire::RESIZE && *p == payload)
-            .expect("observer must learn the terminal's size");
-        let paint: Vec<_> = frames[resize + 1..]
-            .iter()
-            .filter(|(ch, kind, _)| *ch == observer.channel && *kind == wire::DATA)
-            .flat_map(|(_, _, p)| p.iter().copied())
-            .collect();
-        let mut screen = ghostty_vt::Terminal::new(cols, rows, 1 << 20);
-        screen.write(&paint);
-        assert!(screen.plain_text().contains("retained"), "observer needs a fresh paint");
-    };
-    check(60, 20);
-    active.conn.send(active.channel, wire::RESIZE, &[100, 0, 30, 0]);
-    check(100, 30);
-    active.conn.send(active.channel, wire::CLOSE, b"");
-    active.until("the last typing viewer detached", |v| v.closed.is_some());
-    assert_eq!(size(&s, &t), (100, 30));
-    assert!(observer.conn.read(Duration::from_millis(100)).is_none());
-    assert!(
-        initial.iter().any(|(_, kind, p)| *kind == wire::RESIZE && p == &[200, 0, 120, 0]),
-        "first paint must also announce the actual grid"
-    );
-}
-
-#[test]
-fn legacy_observers_do_not_receive_unsolicited_resize_paints() {
-    let s = Session::new();
-    let t = run(&s, &["sh", "-c", "echo retained; exec sleep 100"]);
-    wait_until("retained", || text(&s, &t).contains("retained"));
-    let mut observer = Viewer::attach(&s, &t, 40, 10, json!({"observe": true}));
-    observer.conn.stash.clear();
-    while observer.conn.read(Duration::from_millis(100)).is_some() {}
-    let _active = Viewer::attach(&s, &t, 60, 20, json!({}));
+    let active = Viewer::attach(&s, &t, 60, 20, json!({}));
+    follows.until("the new grid", |v| v.screen.size() == (60, 20));
+    drop(active);
     wait_until("terminal resized", || size(&s, &t) == (60, 20));
-    assert!(
-        observer.conn.read(Duration::from_millis(200)).is_none(),
-        "legacy mobile ignores RESIZE and must not paint before its size event"
-    );
+    assert!(follows.text().contains("retained"));
+    // `apc attach --observe` shows the bytes in a window of its own size.
+    assert_eq!((watches.leads, watches.conn.read(Duration::from_millis(200))), (None, None));
 }
 
 #[test]

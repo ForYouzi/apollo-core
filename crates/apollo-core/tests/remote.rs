@@ -777,51 +777,26 @@ fn attaching_to_a_terminal_on_another_machine() {
 
 #[test]
 fn remote_observer_receives_grid_and_paint_including_after_reconnect() {
-    use apollo_core::wire;
-    use std::time::Duration;
     let (rohan, s) = with_rohan();
     let t = run(&s, &["--on", "rohan", "sh", "-c", "echo retained; exec sleep 100"]);
     wait_until("retained", || text(&rohan, "t1").contains("retained"));
     let mut leader = Viewer::attach(&rohan, "t1", 12, 24, json!({}));
-    let mut observer = Viewer::attach(&s, &t, 11, 10, json!({"observe": true, "resize_notifications": true}));
-    let check = |observer: &mut Viewer, cols: u16, rows: u16| {
-        let mut frames: Vec<_> = observer.conn.stash.drain(..).collect();
-        let until = std::time::Instant::now() + Duration::from_secs(5);
-        observer.screen = ghostty_vt::Terminal::new(cols, rows, 1 << 20);
-        let mut sized = false;
-        loop {
-            for (ch, kind, payload) in frames.drain(..) {
-                if ch != observer.channel {
-                    continue;
-                }
-                if kind == wire::RESIZE {
-                    assert_eq!(payload, [cols.to_le_bytes(), rows.to_le_bytes()].concat());
-                    sized = true;
-                } else if kind == wire::DATA && sized {
-                    observer.screen.write(&payload);
-                }
-            }
-            if sized && observer.text().contains("retained") {
-                break;
-            }
-            assert!(std::time::Instant::now() < until, "missing remote grid or paint");
-            if let Some(frame) = observer.conn.read(Duration::from_millis(100)) {
-                frames.push(frame);
-            }
-        }
-    };
-    check(&mut observer, 12, 24);
+    let mut observer = Viewer::attach(&s, &t, 11, 10, json!({"observe": true, "size_control": true}));
+    observer.shows("retained");
+    assert_eq!(observer.screen.size(), (12, 24));
     leader.conn.send(leader.channel, wire::RESIZE, &[80, 0, 24, 0]);
-    check(&mut observer, 80, 24);
+    observer.until("the new grid", |v| v.screen.size() == (80, 24));
     std::fs::write(s.root.join("down"), "").unwrap();
     rohan.json(&["server", "restart"]);
     wait_until("remote disconnected", || s.json(&["machine", "ls"])["machines"][0]["state"] == "unreachable");
     observer.shows("[line to rohan lost; reconnecting...]");
     let mut leader = Viewer::attach(&rohan, "t1", 90, 30, json!({}));
     std::fs::remove_file(s.root.join("down")).unwrap();
-    check(&mut observer, 90, 30);
+    observer.until("the grid and paint after the reconnect", |v| {
+        v.screen.size() == (90, 30) && v.text().contains("retained") && !v.text().contains("reconnecting")
+    });
     leader.conn.send(leader.channel, wire::RESIZE, &[100, 0, 40, 0]);
-    check(&mut observer, 100, 40);
+    observer.until("the next grid", |v| v.screen.size() == (100, 40));
 }
 
 #[test]
