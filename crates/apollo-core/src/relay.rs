@@ -34,6 +34,8 @@ const MAX_STRING: usize = 512;
 pub struct Relay {
     /// An escape sequence still arriving, kept back until it can be judged.
     held: Vec<u8>,
+    /// How much of `held` the screen has already: what a restart cut off.
+    known: usize,
     /// Inside an APC: how many reply bytes were waiting when it began.
     apc: Option<usize>,
     /// Inside an APC no viewer gets.
@@ -245,9 +247,10 @@ impl Relay {
             self.held.push(b);
             if let Seq::Done { maybe_query } = self.judge() {
                 let seq = std::mem::take(&mut self.held);
+                let new = &seq[std::mem::take(&mut self.known)..];
                 if maybe_query {
                     let before = screen.pending_responses();
-                    screen.write(&seq);
+                    screen.write(new);
                     if conpty && seq == b"\x1b[?9001$p" {
                         // Ghostty doesn't track this mode. Keep the reply in its original position.
                         let reply = if self.win32_input { b"\x1b[?9001;1$y" } else { b"\x1b[?9001;2$y" };
@@ -274,12 +277,12 @@ impl Relay {
                         [_, _, _, .., ESC, _] | [_, _, ESC, _] => 2,
                         _ => 0,
                     };
+                    screen.write(new);
                     if self.left_out && next > 0 {
                         self.left_out = false;
-                        screen.write(&seq);
                         out.extend_from_slice(&seq[seq.len() - next..]);
-                    } else {
-                        self.pass(screen, &mut out, &seq);
+                    } else if !self.left_out {
+                        out.extend_from_slice(&seq);
                     }
                     if seq == b"\x1b\\" || begins && seq.ends_with(b"\x1b\\") {
                         self.image_ended(screen, image.as_deref(), out.len());
@@ -326,9 +329,9 @@ impl Relay {
         }
     }
 
-    /// The start of an unfinished sequence, for a viewer that will get its end.
+    /// The start of an unfinished sequence, for a viewer that will get its end only.
     pub(crate) fn continuation(&self, screen: &Screen) -> Vec<u8> {
-        if self.left_out { Vec::new() } else { screen.continuation().unwrap_or_default() }
+        if self.left_out || self.known > 0 { Vec::new() } else { screen.continuation().unwrap_or_default() }
     }
 
     /// A viewer missed a sequence too large to replay. Consume just its tail,
@@ -341,6 +344,7 @@ impl Relay {
         forms: [bool; crate::viewers::FORMS],
         shows_images: bool,
     ) -> (Vec<u8>, Option<Ground>) {
+        debug_assert_eq!(self.known, 0, "a sequence kept from before a restart is short enough to replay");
         let mut bytes = std::mem::take(&mut self.held);
         bytes.extend_from_slice(input);
         let Some(n) = screen.write_until_ground(&bytes) else {
@@ -360,7 +364,7 @@ impl Relay {
 
     /// Writes a half-received sequence to the screen (before a snapshot).
     pub fn flush(&mut self, screen: &mut Screen) {
-        screen.write(&std::mem::take(&mut self.held));
+        screen.write(&std::mem::take(&mut self.held)[std::mem::take(&mut self.known)..]);
     }
 
     /// Takes over a screen another relay fed: what viewers don't get of an
@@ -368,10 +372,20 @@ impl Relay {
     pub(crate) fn resume(&mut self, screen: &Screen) {
         self.asked.clear();
         let unfinished = screen.continuation().unwrap_or_default();
+        self.graphics = Default::default();
+        unfinished.iter().for_each(|b| drop(self.graphics.push(*b)));
+        if unfinished.first() != Some(&ESC) {
+            return;
+        }
+        self.held = unfinished;
+        if matches!(self.judge(), Seq::Pending) {
+            self.known = self.held.len();
+            return;
+        }
+        let unfinished = std::mem::take(&mut self.held);
         if unfinished.starts_with(b"\x1b_") {
             self.apc = Some(screen.pending_responses());
-            self.left_out |=
-                unfinished.starts_with(b"\x1b_G") && !unfinished.contains(&b';') || graphics::names_a_file(&unfinished);
+            self.left_out |= graphics::names_a_file(&unfinished);
         }
     }
 
@@ -698,6 +712,33 @@ mod tests {
         relay.resume(&screen);
         relay.feed(&mut screen, b"x");
         assert!(relay.take_asked().is_empty());
+    }
+
+    #[test]
+    fn a_sequence_cut_by_a_restart_is_judged_when_the_rest_of_it_comes() {
+        let image = "\x1b_Ga=T,i=7,f=24,s=1,v=1,c=2,r=1,q=2;AAAA\x1b\\";
+        let file = "\x1b_Ga=T,i=7,t=f,f=100,q=2;L3NlY3JldA==\x1b\\";
+        for (sequence, shown, replies) in
+            [(image, image, ""), (file, "", ""), ("\x1b]2;title\x07", "\x1b]2;title\x07", ""), ("\x1b[c", "", "\x1b[?62;22c")]
+        {
+            for cut in 1..sequence.find(';').unwrap_or(sequence.len()).min(sequence.len()) {
+                let mut screen = Screen::new(80, 24, 1 << 20);
+                let mut relay = Relay::default();
+                // What the core before had read, and what the program printed meanwhile.
+                screen.write(&sequence.as_bytes()[..1]);
+                relay.feed(&mut screen, &sequence.as_bytes()[1..cut]);
+                relay.flush(&mut screen);
+                relay.resume(&screen);
+                let early = relay.continuation(&screen);
+                let rest = relay.feed(&mut screen, format!("{}after", &sequence[cut..]).as_bytes());
+                let got = String::from_utf8([early, rest].concat()).unwrap();
+                assert_eq!(got, format!("{shown}after"), "{sequence:?} cut at {cut}");
+                assert_eq!(String::from_utf8(screen.take_responses()).unwrap(), replies, "{sequence:?} cut at {cut}");
+                assert_eq!(screen.images(false).len(), usize::from(sequence == image), "{sequence:?} cut at {cut}");
+                assert_eq!(screen.title(), if sequence.contains("title") { "title" } else { "" });
+                assert_eq!(screen.plain_text().trim(), "after");
+            }
+        }
     }
 
     #[test]

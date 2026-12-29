@@ -327,7 +327,9 @@ fn a_planned_restart_keeps_the_images() {
         "w start; i=0; while [ $i -lt 30 ]; do printf 'line\\r\\n'; i=$((i+1)); [ $i = 5 ] && printf '\\033_Ga=T,f=100,i=7,p=3,c=4,r=2,z=-2,q=2;{PNG}\\033\\\\'; done; \
          printf '\\033[?1049h\\033[2;3Hfull\\033_Ga=T,f=100,i=8,q=2;{PNG}\\033\\\\'; printf '\\033]2;'; \
          head -c 600 /dev/zero | tr '\\0' T; touch {}/ready; w back; printf 'END\\007\\033[?1049lback'; \
-         w file; printf '\\033_Gi=31,a=q,t=f;L3Nl'; touch {}/half; w rest; printf 'Y3JldA==\\033\\\\over'",
+         w file; printf '\\033_Gi=31,a=q,t=f;L3Nl'; touch {}/half; w rest; printf 'Y3JldA==\\033\\\\over'; \
+         w header; printf '\\033_Ga=T,f=1'; touch {}/cut; w image; printf '00,i=9,q=2;{PNG}\\033\\\\end'",
+        s.root.display(),
         s.root.display(),
         s.root.display()
     );
@@ -378,6 +380,18 @@ fn a_planned_restart_keeps_the_images() {
     }
     wait_until("core's answer to it", || input().contains("EINVAL"));
     assert_eq!(input().matches("\x1b_G").count(), 1, "{:?}", input());
+
+    // Any other image arrives, even when a restart cuts the part that says what it is.
+    touch(&s, "header");
+    wait_until("half a header", || s.root.join("cut").exists());
+    std::thread::sleep(Duration::from_millis(200));
+    s.json(&["server", "restart"]);
+    let mut viewers = late_viewers(&s, &t);
+    touch(&s, "image");
+    for v in &mut viewers {
+        v.shows("end");
+        assert!(v.screen.images(false).iter().any(|i| i.id == 9), "{:?}", String::from_utf8_lossy(&v.raw));
+    }
 }
 
 #[test]
