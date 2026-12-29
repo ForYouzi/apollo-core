@@ -244,6 +244,13 @@ pub struct StatusResult {
     /// one of them has its rights. Left out when it doesn't.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unelevated_clients: bool,
+    /// How the saved documents came back when this core started. Not `ok`: tell the person, and
+    /// don't take a document that isn't there for one that was never written. Older cores don't say.
+    #[serde(default)]
+    pub documents: crate::documents::DocumentsState,
+    /// Why it isn't `ok`, with the files a broken one was put aside as.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub documents_why: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]

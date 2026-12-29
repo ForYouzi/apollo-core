@@ -1,7 +1,7 @@
 //! What clients share: documents, topics, and the events that carry both.
 
 use super::*;
-use crate::paths::write_atomic;
+use crate::documents::DocumentsState;
 use crate::runtime::State;
 
 /// A topic or an ephemeral document is only for this core's own clients.
@@ -9,12 +9,29 @@ pub(super) fn own_clients_only(what: &str) -> RpcError {
     RpcError::new("denied", format!("{what} only for this core's own clients"), "ask on the machine itself")
 }
 
+/// Looks again whether the saved documents can be read. While they can't, nobody knows what is
+/// saved, and nothing may be written over it.
+pub(super) fn readable(core: &Core, st: &mut State) -> Result<(), RpcError> {
+    if st.documents.state != DocumentsState::Unreadable {
+        return Ok(());
+    }
+    let (docs, documents) = crate::documents::load(&core.paths.state);
+    if documents.state == DocumentsState::Unreadable {
+        let why = documents.why.unwrap_or_default();
+        return Err(RpcError::new("unavailable", format!("the documents can't be read: {why}"), "nothing was changed"));
+    }
+    (st.docs, st.documents) = (docs, documents);
+    core.documents_missed(st);
+    Ok(())
+}
+
 pub(super) async fn doc_get(core: Ctx<'_>, p: DocGetParams) -> Result<DocGetResult, RpcError> {
     crate::addr::check_doc_name(&p.name)?;
-    let st = core.lock();
+    let mut st = core.lock();
     if let Some(doc) = st.ephemeral_docs.get(&p.name) {
         return if from_afar(core) { Err(own_clients_only("this document is")) } else { Ok(doc.clone()) };
     }
+    readable(core, &mut st)?;
     Ok(st.docs.get(&p.name).cloned().unwrap_or_default())
 }
 
@@ -34,6 +51,9 @@ pub(super) async fn doc_set(core: Ctx<'_>, p: DocSetParams) -> Result<DocSetResu
         if !p.emit.is_empty() {
             return Err(own_clients_only("topics are"));
         }
+    }
+    if !p.ephemeral {
+        readable(core, st)?;
     }
     let name = p.name;
     if p.ephemeral != in_memory && (in_memory || st.docs.contains_key(&name)) {
@@ -55,19 +75,18 @@ pub(super) async fn doc_set(core: Ctx<'_>, p: DocSetParams) -> Result<DocSetResu
     }
     let version = current.checked_add(1).ok_or_else(|| RpcError::internal("document version exhausted"))?;
     let previous = docs.insert(name.clone(), DocGetResult { value: p.value, version });
-    if !p.ephemeral {
-        let bytes = serde_json::to_vec(docs).expect("documents serialize");
-        if let Err(e) = write_atomic(&core.paths.state.join("docs.json"), &bytes) {
-            match previous {
-                Some(doc) => {
-                    docs.insert(name, doc);
-                }
-                None => {
-                    docs.remove(&name);
-                }
+    if !p.ephemeral
+        && let Err(e) = crate::documents::save(&core.paths.state, docs)
+    {
+        match previous {
+            Some(doc) => {
+                docs.insert(name, doc);
             }
-            return Err(RpcError::internal(format!("cannot save document: {e}")));
+            None => {
+                docs.remove(&name);
+            }
         }
+        return Err(RpcError::internal(format!("cannot save document: {e}")));
     }
     core.doc_event(st, &name, json!({"name": name, "version": version}), None);
     for Emit { topic, data } in &p.emit {
@@ -78,7 +97,9 @@ pub(super) async fn doc_set(core: Ctx<'_>, p: DocSetParams) -> Result<DocSetResu
 
 pub(super) async fn doc_list(core: Ctx<'_>, p: DocListParams) -> Result<DocListResult, RpcError> {
     let prefix = p.prefix.unwrap_or_default();
-    Ok(DocListResult { docs: versions(&core.lock(), from_afar(core), |name| name.starts_with(&prefix)) })
+    let mut st = core.lock();
+    readable(core, &mut st)?;
+    Ok(DocListResult { docs: versions(&st, from_afar(core), |name| name.starts_with(&prefix)) })
 }
 
 /// Documents by name, without deleted ones; `afar` sees no ephemeral ones.

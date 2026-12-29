@@ -60,7 +60,8 @@ pub struct Core {
 #[derive(Default)]
 pub struct State {
     pub reg: Registry,
-    pub docs: std::collections::BTreeMap<String, crate::api::DocGetResult>,
+    pub docs: crate::documents::Docs,
+    pub documents: crate::documents::Documents,
     /// Documents that must never reach the disk or another machine: apart from
     /// `docs`, so nothing that saves those can take them along.
     pub ephemeral_docs: std::collections::BTreeMap<String, crate::api::DocGetResult>,
@@ -302,14 +303,10 @@ impl Core {
     pub fn start(paths: Paths, info: CoreInfo) -> io::Result<Arc<Core>> {
         let mut reg: Registry = read_state(&paths.state.join("terminals.json"))?;
         crate::resume::prepare_state(&paths.state, &mut reg);
-        let docs_path = paths.state.join("docs.json");
-        let docs = read_state(&docs_path).unwrap_or_else(|e| {
-            let _ = writeln!(io::stderr(), "core: cannot load documents, starting empty: {e}");
-            if let Err(e) = std::fs::rename(&docs_path, paths.state.join("docs.json.bad")) {
-                let _ = writeln!(io::stderr(), "core: cannot quarantine documents: {e}");
-            }
-            Default::default()
-        });
+        let (docs, documents) = crate::documents::load(&paths.state);
+        if let Some(why) = &documents.why {
+            let _ = writeln!(io::stderr(), "core: documents {:?}: {why}", documents.state);
+        }
         std::fs::create_dir_all(paths.state.join("screens"))?;
         let mut machines: Vec<crate::machines::Machine> = read_state(&paths.state.join("machines.json"))?;
         machines.retain(|machine| !machine.is_network());
@@ -331,6 +328,7 @@ impl Core {
             state: Mutex::new(State {
                 reg,
                 docs,
+                documents,
                 machines: Tracked { value: machines, touched: false },
                 peers,
                 ..Default::default()

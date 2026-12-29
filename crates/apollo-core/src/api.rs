@@ -324,7 +324,8 @@ async fn hello(core: Ctx<'_>, p: HelloParams) -> Result<HelloResult, RpcError> {
 
 async fn server_status(core: Ctx<'_>, _: Empty) -> Result<StatusResult, RpcError> {
     let (keeps_running_after_logout, logout_linger_user) = crate::platform::logout_linger();
-    let st = core.lock();
+    let mut st = core.lock();
+    let _ = readable(core, &mut st); // what it says of them is as of now
     let live = st.reg.terminals.values().filter(|t| t.is_live()).count();
     let holders: Vec<HolderInfo> = st
         .holders
@@ -354,6 +355,8 @@ async fn server_status(core: Ctx<'_>, _: Empty) -> Result<StatusResult, RpcError
         keeps_running_after_logout,
         logout_linger_user,
         unelevated_clients: crate::platform::unelevated_clients(),
+        documents: st.documents.state,
+        documents_why: st.documents.why.clone(),
     })
 }
 

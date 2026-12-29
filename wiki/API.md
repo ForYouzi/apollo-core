@@ -612,9 +612,27 @@ name starts with `prefix`, sorted, without deleted ones.
 A name is 1 to 128 of `a-z 0-9 - _ .` and starts with a letter or digit. Each value is limited to 1 MiB of
 serialized JSON. Documents persist atomically in `docs.json` in core state,
 survive restart and handover, and disappear when that state is wiped. Core
-never interprets their contents. A broken document file is warned about and
-renamed to `docs.json.bad`; the core starts with empty documents rather than
-making terminals unavailable. These methods are API-only, with no CLI verb.
+never interprets their contents. These methods are API-only, with no CLI verb.
+
+Each save keeps the file before it as `docs.json.bak`. When core starts, it reads the
+documents back, and `documents` in `server.status` says how that went. When it isn't `ok`,
+`documents_why` has the reason, for a person.
+
+| `documents` | what happened | what you find |
+|---|---|---|
+| `ok` | the file was good, or nothing was ever saved | the documents as saved |
+| `recovered` | the file was broken or gone, and the backup was good | the documents before the last change |
+| `lost` | the file was broken, and so was the backup, or there was none | no documents |
+| `unreadable` | a file is there, but reading it failed, for example without access | nothing until it can be read |
+
+- A broken file is never deleted. It is put aside as `docs.json.bad`, a broken backup as
+  `docs.json.bak.bad`, and `documents_why` names them. A later broken file takes their place.
+- `recovered` and `lost` stay until core starts again after a document was saved.
+- While they are `unreadable`, `doc.get`, `doc.list` and a `doc.set` that saves fail with
+  `unavailable`, and core changes no file. It looks again at each of these calls and at
+  `server.status`. Once it can read them, document subscribers get `missed`.
+- `doc.get` answers version 0 for a name that isn't there, also after documents were lost.
+  So read `documents` before you take that for a first start.
 
 `doc.set` with `ephemeral: true` keeps a document only in core's memory, for what
 must not reach the disk, such as an access token.

@@ -210,6 +210,31 @@
         ],
         "type": "object"
       },
+      "DocumentsState": {
+        "description": "How the saved documents came back when this core started.",
+        "oneOf": [
+          {
+            "const": "ok",
+            "description": "As they were saved, or none ever was.",
+            "type": "string"
+          },
+          {
+            "const": "recovered",
+            "description": "Their file was broken or gone: they are as before the last change.",
+            "type": "string"
+          },
+          {
+            "const": "lost",
+            "description": "Their file was broken, and there is no good one before it. There are none now.",
+            "type": "string"
+          },
+          {
+            "const": "unreadable",
+            "description": "Their file is there but can't be read. Nothing is saved until it can be.",
+            "type": "string"
+          }
+        ]
+      },
       "Edit": {
         "properties": {
           "new": {
@@ -2265,6 +2290,18 @@
         "properties": {
           "core": {
             "$ref": "#/components/schemas/CoreInfo"
+          },
+          "documents": {
+            "$ref": "#/components/schemas/DocumentsState",
+            "default": "ok",
+            "description": "How the saved documents came back when this core started. Not `ok`: tell the person, and\ndon't take a document that isn't there for one that was never written. Older cores don't say."
+          },
+          "documents_why": {
+            "description": "Why it isn't `ok`, with the files a broken one was put aside as.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "finished": {
             "format": "uint",

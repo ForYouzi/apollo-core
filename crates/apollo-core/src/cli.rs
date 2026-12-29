@@ -704,6 +704,9 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                     eprintln!("apc: {warning}");
                 }
             }
+            if let Some(why) = r["documents_why"].as_str() {
+                human.push_str(&format!("\ndocuments {}: {why}", r["documents"].as_str().unwrap_or("?")));
+            }
             Out { json: r, human }
         }
         Cmd::Server { action: ServerCmd::Stop } => stop(&paths)?,
