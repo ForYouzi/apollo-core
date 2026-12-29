@@ -14,14 +14,14 @@ static EXE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new()
 /// asking the OS again would name the deleted old binary.
 pub fn remember_exe() {
     if let Ok(exe) = std::env::current_exe() {
-        let _ = EXE.set(exe);
+        let _ = EXE.set(crate::names::own(exe));
     }
     build_id();
 }
 
-/// The file this process was started from, as it was called then.
+/// The file this process was started from, as it was called then: `apollo-core` also when by its link.
 pub(crate) fn exe() -> io::Result<std::path::PathBuf> {
-    EXE.get().cloned().map_or_else(std::env::current_exe, Ok)
+    EXE.get().cloned().map_or_else(std::env::current_exe, Ok).map(crate::names::present)
 }
 
 /// The package manager this apc came from, or "system package manager" as a

@@ -163,7 +163,7 @@ async fn update(updating: Arc<Updating>, m: Machine) -> Result<MachineUpdateResu
         drop(working); // the answer comes after its end
         let _ = done.send(result);
     });
-    let version =
+    let crate::machines::Installed { version, .. } =
         installed.await.map_err(|e| RpcError::internal(e.to_string()))?.map_err(|e| match e.kind.as_str() {
             "needs_login" if !cfg!(windows) => e.with_hint(format!("in a terminal: apc machine login {}", m.name)),
             _ => e,

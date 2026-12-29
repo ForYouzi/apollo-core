@@ -449,6 +449,7 @@ fn a_box_without_apc_gets_this_one_when_you_say_yes() {
     wait_until("connected again", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
 
     // Another program took the name there since: it stays.
+    bare.bin = bare.root.join(".local/bin/apollo-core");
     let ours = bare.root.join("ours");
     std::fs::rename(&bare.bin, &ours).unwrap();
     std::fs::write(&bare.bin, "#!/bin/sh\necho apc 9.9.9\necho of another kind\n").unwrap();

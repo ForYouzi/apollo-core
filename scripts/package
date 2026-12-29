@@ -12,14 +12,16 @@ trap 'rm -rf "$work"' EXIT HUP INT TERM
 if [ -d "$1/Contents/MacOS" ]; then
     cp -R "$1" "$work/Apollo Core.app"
     # For installs that take no bundle: the one inside is sealed and cannot be copied out.
-    cp "$(dirname "$1")/apc" "$work/apc"
+    cp "$(dirname "$1")/apollo-core" "$work/apollo-core"
 else
-    cp "$1" "$work/apc"
+    cp "$1" "$work/apollo-core"
 fi
+# v0.0.1 looks for `apc`, and copies what the link leads to.
+ln -s apollo-core "$work/apc"
 cp "$root/LICENSE" "$root/NOTICE" "$work/"
 cp "$root/crates/apollo-core/THIRD-PARTY-NOTICES" "$work/THIRD-PARTY-NOTICES"
 if [ -d "$work/Apollo Core.app" ]; then
-    tar -czf "$2" -C "$work" apc 'Apollo Core.app' LICENSE NOTICE THIRD-PARTY-NOTICES
+    tar -czf "$2" -C "$work" apollo-core apc 'Apollo Core.app' LICENSE NOTICE THIRD-PARTY-NOTICES
 else
-    tar -czf "$2" -C "$work" apc LICENSE NOTICE THIRD-PARTY-NOTICES
+    tar -czf "$2" -C "$work" apollo-core apc LICENSE NOTICE THIRD-PARTY-NOTICES
 fi

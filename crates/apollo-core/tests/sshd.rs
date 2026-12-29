@@ -403,8 +403,9 @@ fn a_machine_gets_apc_over_ssh_and_an_update_keeps_its_programs() {
 
     let before = there.sshd.logins();
     add_from_a_terminal(&here.s, "box --install");
-    let installed = there.s.bin.symlink_metadata().unwrap();
+    let installed = there.s.bin.with_file_name("apollo-core").symlink_metadata().unwrap();
     assert!(installed.is_file() && installed.len() == Path::new(BIN).metadata().unwrap().len());
+    assert_eq!(std::fs::read_link(&there.s.bin).unwrap(), Path::new("apollo-core"));
     // To do here once copies resume (#23): an install over a line that is cut after some of its bytes.
     connected(&here.s);
     let out = here.s.apc(&["exec", "--on", "box", "pwd"]);

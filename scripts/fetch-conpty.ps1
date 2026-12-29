@@ -1,4 +1,4 @@
-# Puts Microsoft's ConPTY beside apc.exe: <Dest>\conpty\conpty.dll and
+# Puts Microsoft's ConPTY beside apollo-core.exe: <Dest>\conpty\conpty.dll and
 # <Dest>\conpty\x64\OpenConsole.exe. Windows' own ConPTY swallows the answers
 # apc gives programs (7501, DA), so apc ships this one. Pinned and checked.
 param([Parameter(Mandatory)][string]$Dest)

@@ -67,6 +67,8 @@ flowchart LR
   publish --> links["install through the public links"]
 ```
 
+The program is built and packed as `apollo-core`, with `apc` beside it: a link, on macOS also inside the app, and in the Windows zip a copy. v0.0.1 updates itself from what is called `apc`, so it must stay there. `scripts/try-upgrade.sh` updates the published v0.0.1 with the new packages, goes back to it, and forward again.
+
 Nothing is public before all five packages have been installed, run and updated on their own systems, and the draft holds the very same files. So an update never sees half of a release. A manual run of the workflow on a branch does all of this except publishing. Once a release is published, the workflow installs it on Linux, macOS and Windows with the commands from [Install](Install). Its notes list the issues of the milestone that were closed as completed. A tag is never moved, and a release is never replaced: a mistake is fixed in the next one.
 
 ## macOS signing

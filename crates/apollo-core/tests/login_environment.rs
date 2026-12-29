@@ -288,7 +288,7 @@ fn systemd_autostart_overlays_login_exports_on_the_user_manager_environment() {
     s.json(&["ls"]);
     let pid = s.json(&["server", "status"])["pid"].as_i64().unwrap();
     let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap();
-    assert!(cgroup.contains("/apc-serve-"), "{cgroup}");
+    assert!(cgroup.contains("/apollo-core-serve-"), "{cgroup}");
     let out = s.apc(&["exec", "env"]);
     assert!(out.status.success(), "{out:?}");
     let env = String::from_utf8(out.stdout).unwrap();

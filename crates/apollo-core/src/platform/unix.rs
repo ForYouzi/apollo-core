@@ -397,9 +397,20 @@ pub(crate) fn set_stderr(file: File) -> io::Result<()> {
     Ok(())
 }
 
-/// Puts the apc at `from` where `dest` is: a copy beside it that `works`,
-/// then renamed over it (InvalidData: the copy doesn't run).
-pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::Result<()> {
+/// Whether both names lead to one file.
+pub(crate) fn same_program(a: &Path, b: &Path) -> bool {
+    a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(a, b)| a == b)
+}
+
+/// Makes `at` a link to the program at `to`, unless something is there.
+pub(crate) fn link_program(to: &Path, at: &Path) -> io::Result<()> {
+    let beside = to.parent() == at.parent();
+    std::os::unix::fs::symlink(to.file_name().filter(|_| beside).map_or(to, Path::new), at)
+}
+
+/// Puts the build at `from` in the place of the one at `dest`: a copy beside it that `works`, then
+/// renamed over it (InvalidData: the copy doesn't run), and its other name with it. Where it is now.
+pub fn swap_in(from: &Path, dest: &Path, short_only: bool, works: impl Fn(&Path) -> bool) -> io::Result<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         if super::macos_bundle::source_is_bundle(from) {
@@ -412,6 +423,7 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
             ));
         }
     }
+    let plan = crate::names::plan(dest, short_only, crate::names::look)?;
     let tmp = dest.with_file_name(format!(".apc.new.{}", std::process::id()));
     let staged = std::fs::copy(from, &tmp).and_then(|_| make_executable(&tmp));
     if staged.is_err() || !works(&tmp) {
@@ -419,7 +431,15 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
         staged?;
         return Err(io::ErrorKind::InvalidData.into());
     }
-    std::fs::rename(&tmp, dest)
+    std::fs::rename(&tmp, &plan.file)?;
+    if let Some(link) = plan.link
+        && std::fs::read_link(&link).ok().as_deref() != Some(Path::new(crate::names::NAME))
+    {
+        link_program(&plan.file, &tmp)?;
+        std::fs::rename(&tmp, link)?;
+    }
+    plan.remove.map_or(Ok(()), std::fs::remove_file)?;
+    Ok(plan.file)
 }
 
 pub fn parent_pid() -> u32 {
@@ -845,7 +865,7 @@ pub fn process_exe(pid: u32) -> Option<PathBuf> {
 pub fn default_install_candidates() -> Vec<PathBuf> {
     let Some(home) = std::env::var_os("HOME") else { return Vec::new() };
     let dir = PathBuf::from(home).join(".local/bin");
-    vec![dir.join("apc")]
+    [crate::names::NAME, crate::names::SHORT].map(|name| dir.join(name)).into()
 }
 
 // --- Terminals -------------------------------------------------------------

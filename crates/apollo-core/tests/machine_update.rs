@@ -147,11 +147,80 @@ fn cuts(s: &Session) -> usize {
     std::fs::read_to_string(s.root.join("cuts")).unwrap_or_default().lines().count()
 }
 
-/// Only apc itself, and nothing of a copy.
+/// Only core by its two names, and nothing of a copy.
 fn nothing_left(bare: &Session) {
-    let names: Vec<_> =
+    let mut names: Vec<_> =
         std::fs::read_dir(bare.bin.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(names, ["apc"]);
+    names.sort();
+    assert_eq!(names, ["apc", "apollo-core"]);
+}
+
+fn both_names(bare: &Session) {
+    nothing_left(bare);
+    let dir = bare.bin.parent().unwrap();
+    assert!(dir.join("apollo-core").symlink_metadata().unwrap().is_file());
+    assert_eq!(std::fs::read_link(dir.join("apc")).unwrap(), std::path::Path::new("apollo-core"));
+}
+
+#[test]
+fn a_machine_is_found_by_either_name_and_has_both_after_an_update() {
+    let foreign = "#!/bin/sh\necho apc 1.0 of another kind\n";
+    let executable = |path: &std::path::Path, script: &str| {
+        std::fs::write(path, script).unwrap();
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    };
+    for there in ["apc", "apollo-core", "apollo-core and another apc on PATH"] {
+        let mut bare = Session::new();
+        let dir = bare.root.join(".local/bin");
+        std::fs::create_dir_all(&dir).unwrap();
+        bare.bin = dir.join(there.split(' ').next().unwrap());
+        std::fs::copy(BIN, &bare.bin).unwrap();
+        let taken = there.contains("another");
+        // Not on PATH, as in a login over SSH: only the other program is.
+        let mut on_path = Session::new();
+        std::mem::swap(&mut on_path.root, &mut bare.root);
+        on_path.bin = on_path.root.join("elsewhere/apc");
+        std::fs::create_dir_all(on_path.bin.parent().unwrap()).unwrap();
+        if taken {
+            executable(&on_path.bin, foreign);
+            executable(&dir.join("apc"), foreign);
+        }
+        let mut s = Session::new();
+        s.env.push(fake_ssh(&s, &[("bare", &on_path)]));
+        std::mem::swap(&mut on_path.root, &mut bare.root);
+        on_path.bin = BIN.into();
+        s.json(&["machine", "add", "bare"]);
+        let t = run(&s, &["--on", "bare", "sh", "-c", "while read l; do echo got-$l; done"]);
+        s.json(&["machine", "update", "bare"]);
+        if taken {
+            nothing_left(&bare);
+            assert_eq!(std::fs::read_to_string(dir.join("apc")).unwrap(), foreign);
+        } else {
+            both_names(&bare);
+        }
+        s.json(&["send", &t, "after"]);
+        wait_until("its terminal goes on", || text(&s, &t).contains("got-after"));
+        bare.bin = dir.join("apollo-core");
+    }
+}
+
+#[test]
+fn an_install_beside_another_program_called_apc_says_so() {
+    let mut bare = Session::new();
+    let dir = bare.root.join(".local/bin");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("apc"), "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(dir.join("apc"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    bare.bin = bare.root.join("bin/apollo-core"); // nothing there
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("bare", &bare)]));
+    let out = s.apc(&["--json", "machine", "add", "bare", "--install"]);
+    bare.bin = dir.join("apollo-core");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert_eq!(said.lines().filter(|l| l.contains("another program")).count(), 1, "{said}");
+    assert_eq!(std::fs::read_to_string(dir.join("apc")).unwrap(), "#!/bin/sh\nexit 0\n");
+    nothing_left(&bare);
 }
 
 #[test]
@@ -165,7 +234,7 @@ fn a_copy_goes_on_where_a_broken_line_stopped_it() {
     s.json(&["machine", "update", "bare"]);
     assert_eq!(cuts(&s), 4, "each time only the rest");
     assert!(std::fs::read(&bare.bin).unwrap() == std::fs::read(BIN).unwrap(), "whole");
-    nothing_left(&bare);
+    both_names(&bare);
     let mut copying = update_events(&mut events);
     copying.retain(|e| e["data"]["updating"] == "copying");
     let percent: Vec<_> = copying.iter().map(|e| e["data"]["percent"].as_u64().unwrap()).collect();
@@ -272,7 +341,7 @@ fn a_machine_without_apc_gets_it_over_a_line_that_cuts_every_copy() {
     assert_eq!(s.json(&["machine", "add", "bare", "--install"])["name"], "bare");
     assert_eq!(cuts(&s), 4);
     assert!(std::fs::read(&bare.bin).unwrap() == std::fs::read(BIN).unwrap(), "whole");
-    nothing_left(&bare);
+    both_names(&bare);
 }
 
 #[test]

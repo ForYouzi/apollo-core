@@ -1,17 +1,52 @@
 //! The independently signed core bundle. Installation never downloads on startup.
 
+use crate::names::{NAME, Place, SHORT, look, plan};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const EXECUTABLE: &str = "Contents/MacOS/apc";
+/// Where the program is in a bundle, and beside it `apc`, a link to it.
+const PROGRAMS: &str = "Contents/MacOS";
 const REQUIREMENT: &str = "=identifier \"io.github.foryouzi.apollo-core\"";
 const LSREGISTER: &str =
     "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
 fn bundle(exe: &Path) -> Option<&Path> {
     let root = exe.parent()?.parent()?.parent()?;
-    (exe.strip_prefix(root).ok()? == Path::new(EXECUTABLE) && root.file_name()? == "Apollo Core.app").then_some(root)
+    let ours = [NAME, SHORT].iter().any(|name| exe == root.join(PROGRAMS).join(name));
+    (ours && root.file_name()? == "Apollo Core.app").then_some(root)
+}
+
+/// The program in the bundle at `root`. One from before v0.0.2 only has `apc`.
+pub fn executable(root: &Path) -> PathBuf {
+    crate::names::present(root.join(PROGRAMS).join(NAME))
+}
+
+/// The folders an install or a person puts links to core in.
+fn folders() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/bin"));
+    let own = std::env::var_os("APC_INSTALL_DIR").map(PathBuf::from);
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for dir in home.into_iter().chain(own).chain(std::env::var_os("PATH").iter().flat_map(std::env::split_paths)) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+/// The links called `name` that lead right into the bundle `exe` is in: not those that lead to such a link.
+pub fn links_to(exe: &Path, name: &str) -> Vec<PathBuf> {
+    let Some(programs) = exe.canonicalize().ok().filter(|exe| bundle(exe).is_some()) else { return Vec::new() };
+    let mut dirs = folders();
+    if let Some(dir) = exe.parent().filter(|dir| !dirs.iter().any(|d| d == dir)) {
+        dirs.push(dir.into());
+    }
+    let inside = |entry: &PathBuf| {
+        let target = std::fs::read_link(entry).ok().filter(|to| to.is_absolute());
+        target.and_then(|to| to.parent()?.canonicalize().ok()).as_deref() == programs.parent()
+    };
+    dirs.into_iter().map(|dir| dir.join(name)).filter(inside).collect()
 }
 
 fn checked(program: &str, args: &[&std::ffi::OsStr]) -> io::Result<()> {
@@ -161,7 +196,8 @@ fn activate(staged: &Path, active: &Path) -> io::Result<()> {
 
 /// Keep the newest bundle at one physical path. Old live executables remain
 /// reachable after an atomic rename into retained storage.
-pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::Result<()> {
+/// Where the program is now.
+pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::Result<PathBuf> {
     if unsafe { libc::geteuid() } == 0 {
         return Err(io::Error::other("install Apollo Core as your user, not with sudo"));
     }
@@ -173,11 +209,9 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
             dest.display()
         )));
     }
-    if dest.symlink_metadata().is_ok() && !is_apc(dest) {
-        return Err(io::Error::other(format!("{} is another program; move it first", dest.display())));
-    }
     let source = bundle(source).ok_or_else(|| io::Error::other("source is not a core app bundle"))?;
     verify(source)?;
+    let short_only = !source.join(PROGRAMS).join(NAME).is_file();
     let enclosing_app = dest.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"));
     if let Some(app) = enclosing_app {
         if bundle(dest) != Some(app) {
@@ -185,6 +219,8 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
         }
         verify(app)?;
     }
+    let in_bundle = bundle(dest).is_some();
+    let names = if in_bundle { None } else { Some(plan(dest, short_only, look)?) };
     let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("HOME is unset"))?;
     let home = PathBuf::from(home);
     let base = if let Some(root) = bundle(dest) {
@@ -207,31 +243,46 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
     // process means nothing is reclaimed, rather than risking a live bundle.
     let live = live_executables().and_then(|mut live| {
         if let Ok(path) = current.canonicalize() {
-            live.push(path.join(EXECUTABLE));
+            live.push(path);
         }
-        live.push(source.join(EXECUTABLE).canonicalize()?);
-        if bundle(dest).is_some() {
+        live.push(source.canonicalize()?);
+        if in_bundle {
             live.push(dest.to_path_buf());
         }
         Ok(live)
     });
     let _ = reclaim(&versions, live);
-    let mut entries = Vec::new();
-    if bundle(dest).is_none() {
-        entries.push(dest.to_path_buf());
-    } else if dest != active.join(EXECUTABLE) {
+    // Each name leads to the one inside: v0.0.1 has only `apc` there, and takes over with that link as it is.
+    let inside = |name: &str| current.join(PROGRAMS).join(name);
+    let entry = |path: PathBuf| {
+        let name = path.file_name().and_then(|name| name.to_str()).filter(|name| [NAME, SHORT].contains(name));
+        let target = name.map_or_else(|| inside(if short_only { SHORT } else { NAME }), inside);
+        (target, path)
+    };
+    let mut entries: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut gone = Vec::new();
+    let mut placed = active.join(PROGRAMS).join(if short_only { SHORT } else { NAME });
+    if let Some(names) = names {
+        placed = names.file.clone();
+        entries.extend(std::iter::once(names.file).chain(names.link).map(entry));
+        gone.extend(names.remove);
+    } else if short_only {
+        gone = links_to(dest, NAME);
+        for short in gone.iter().map(|name| name.with_file_name(SHORT)) {
+            if look(&short) == Place::Taken {
+                let why = format!("{} is another program", short.display());
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, why));
+            }
+            entries.push(entry(short));
+        }
+    } else if bundle(dest) != Some(active.as_path()) {
         // Links to active survive swaps; links to a retained version move to the new one.
-        let mut dirs = vec![home.join(".local/bin")];
-        if let Some(dir) = std::env::var_os("APC_INSTALL_DIR") {
-            dirs.push(PathBuf::from(dir));
-        }
-        if let Some(path) = std::env::var_os("PATH") {
-            dirs.extend(std::env::split_paths(&path));
-        }
-        for dir in dirs {
-            let entry = dir.join("apc");
-            if entry.is_symlink() && entry.canonicalize().ok().as_deref() == Some(dest) && !entries.contains(&entry) {
-                entries.push(entry);
+        for path in folders().into_iter().flat_map(|dir| [NAME, SHORT].map(|name| dir.join(name))) {
+            if path.is_symlink() && path.canonicalize().ok().as_deref() == dest.canonicalize().ok().as_deref() {
+                let entry = entry(path);
+                if !entries.contains(&entry) {
+                    entries.push(entry);
+                }
             }
         }
     }
@@ -242,13 +293,11 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
     let result = (|| {
         checked("/usr/bin/ditto", &[source.as_os_str(), staged.as_os_str()])?;
         verify(&staged)?;
-        if !works(&staged.join(EXECUTABLE)) {
+        if !works(&executable(&staged)) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut links = Vec::new();
-        for (target, entry) in std::iter::once((active.clone(), current.clone()))
-            .chain(entries.into_iter().map(|entry| (current.join(EXECUTABLE), entry)))
-        {
+        for (target, entry) in std::iter::once((active.clone(), current.clone())).chain(entries) {
             if let Some(link) = Link::stage(&target, &entry)? {
                 links.push(link);
             }
@@ -277,21 +326,20 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
     }
     // LaunchServices doesn't find apps in hidden folders by itself. Unknown to
     // it, the first Local Network prompt names `apollo-core` with Apple's generic text.
-    if result.is_ok() {
-        let _ = Command::new(LSREGISTER).arg("-f").arg(&active).output();
+    result?;
+    let _ = Command::new(LSREGISTER).arg("-f").arg(&active).output();
+    for name in gone {
+        if let Err(e) = std::fs::remove_file(&name) {
+            crate::logs::error!("{} leads nowhere now and can't be removed: {e}", name.display());
+        }
     }
-    result
-}
-
-fn is_apc(path: &Path) -> bool {
-    let says = Command::new(path).arg("--version").stdin(std::process::Stdio::null()).output();
-    says.is_ok_and(|out| out.status.success() && out.stdout.starts_with(b"apollo-core "))
+    Ok(placed)
 }
 
 pub fn core_executable(exe: &Path) -> PathBuf {
     if let Some(root) = bundle(exe) {
         let base = base_directory(root);
-        let current = base.join("current").join(EXECUTABLE);
+        let current = executable(&base.join("current"));
         if current.is_file() && verify(&base.join("current")).is_ok() {
             return current;
         }
@@ -327,10 +375,10 @@ mod tests {
     use super::*;
     #[test]
     fn only_the_exact_bundle_executable_has_a_bundle_root() {
-        assert_eq!(
-            bundle(Path::new("/share/Apollo Core.app/Contents/MacOS/apc")),
-            Some(Path::new("/share/Apollo Core.app"))
-        );
+        for name in ["apollo-core", "apc"] {
+            let exe = Path::new("/share/Apollo Core.app/Contents/MacOS").join(name);
+            assert_eq!(bundle(&exe), Some(Path::new("/share/Apollo Core.app")));
+        }
         for path in
             ["/bin/apc", "/x.app/Contents/MacOS/apc", "/x/Contents/MacOS/apc", "/Apollo Core.app/Contents/MacOS/other"]
         {
@@ -390,7 +438,7 @@ mod tests {
         // Unknown process inventory must preserve it, just like a live holder.
         reclaim(&versions, Err(io::Error::other("unreadable process"))).unwrap();
         assert!(second.exists());
-        reclaim(&versions, Ok(vec![second.join(EXECUTABLE)])).unwrap();
+        reclaim(&versions, Ok(vec![executable(&second)])).unwrap();
         assert!(second.exists());
         reclaim(&versions, Ok(vec![])).unwrap();
         assert!(!second.exists());

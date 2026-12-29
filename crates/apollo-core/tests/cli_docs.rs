@@ -6,14 +6,19 @@ use std::process::Command;
 type Reference = BTreeMap<String, String>;
 
 fn read_help(words: &[&str]) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_apc"))
+    let output = Command::new(env!("CARGO_BIN_EXE_apollo-core"))
         .args(words)
         .env("NO_COLOR", "1")
         .env("COLUMNS", "100")
         .output()
         .unwrap();
     assert!(output.status.success(), "help {words:?}: {}", String::from_utf8_lossy(&output.stderr));
-    String::from_utf8(output.stdout).unwrap().replace("\r\n", "\n").replace("Usage: apc.exe", "Usage: apc")
+    // The usage line has the name it was called by; the examples in the docs keep the short one.
+    let help = String::from_utf8(output.stdout).unwrap().replace("\r\n", "\n");
+    let called = Path::new(env!("CARGO_BIN_EXE_apollo-core"));
+    let help = help.replace(&format!("Usage: {}", called.file_name().unwrap().display()), "Usage: apc");
+    let bare = |name: &str| format!("       {name:<17} ");
+    help.replace("Usage: apollo-core", "Usage: apc").replace(&bare("apollo-core"), &bare("apc"))
 }
 
 fn reference() -> Reference {

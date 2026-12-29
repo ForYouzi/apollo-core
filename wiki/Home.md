@@ -2,7 +2,7 @@
 
 [简体中文](Home-zh-CN)
 
-`apc` runs programs and coding agents in terminals that stay alive after you leave. Agents can start other agents, send them work, and hear back. You can attach to any terminal and take over.
+The command is `apollo-core`; `apc` is short for it. It runs programs and coding agents in terminals that stay alive after you leave. Agents can start other agents, send them work, and hear back. You can attach to any terminal and take over.
 
 Core draws nothing. Use it from your shell, from an agent, or from an app: it is the server for the [Apollo app](https://github.com/ForYouzi/apollo-app) and [Apollo TUI](https://github.com/ForYouzi/apollo-tui).
 
