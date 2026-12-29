@@ -57,6 +57,15 @@ fn a_full_screen_agent_is_read_whole_and_left_where_it_was() {
     assert!(whole(r["text"].as_str().unwrap(), 50), "{}", r["text"]);
     wait_until("view restored", || screen(&s, &t).contains("line 050"));
 
+    // Scrolled pages carry no styles: asked for them, it gives the text and says so.
+    let styled = s.json(&["read", &t, "--lines", "200", "--ansi"]);
+    assert_eq!((styled["how"].as_str(), &styled["text"]), (Some("stitched_text"), &r["text"]), "{styled}");
+    let printed = String::from_utf8(s.apc(&["read", &t, "--lines", "200", "--ansi"]).stdout).unwrap();
+    assert!(
+        printed.ends_with("[apc] text only: its history was read by scrolling, which keeps no styles\n"),
+        "{printed}"
+    );
+
     // Nothing printed since: the same read comes from memory, without scrolling again.
     let wheels = |text: &str| text.split("wheels=").nth(1).and_then(|w| w.split_whitespace().next()).map(String::from);
     let after = wheels(&screen(&s, &t));

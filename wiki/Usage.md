@@ -10,9 +10,12 @@ apc run --bg --name web bun dev     # start it and return
 apc ls                             # see live terminals
 apc attach web                     # take over; Ctrl+\ detaches
 apc read web --lines 100            # read without attaching
+apc read web --ansi                 # the same with colors and links
+apc clear web                      # empty its screen and history
 ```
 
 Closing your viewer does not end the program.
+`apc clear` keeps the line with the cursor, so a half-typed command stays. It leaves full-screen programs alone.
 A waiting run checks in after 180 seconds by default, leaving the program running.
 It prints the terminal's address so you can read it or wait again.
 

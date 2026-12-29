@@ -364,6 +364,13 @@ fn state_word(t: &Terminal) -> Option<String> {
     crate::status::state(t).map(String::from)
 }
 
+/// Whether these keys leave the input line empty (Enter, ctrl+c).
+pub(crate) fn ends_draft(bytes: &[u8]) -> bool {
+    let mut keys = Gate::default();
+    keys.track(bytes, None);
+    keys.draft_ended
+}
+
 /// A paste the way a terminal sends one: bracketed when the program asked.
 pub fn paste(bracketed: bool, text: &str) -> Vec<u8> {
     let text = text.replace("\x1b[201~", "");
@@ -614,9 +621,7 @@ impl Core {
             let mut steps = Vec::new();
             for name in names {
                 let bytes = crate::keys::encode(screen, name)?;
-                let mut key = Gate::default();
-                key.track(&bytes, None);
-                steps.push(if key.draft_ended { Step::EndDraft(bytes) } else { Step::Write(bytes) });
+                steps.push(if ends_draft(&bytes) { Step::EndDraft(bytes) } else { Step::Write(bytes) });
                 steps.push(Step::Pause(KEY_GAP));
             }
             Ok(((state_word(t), t.turn), steps))

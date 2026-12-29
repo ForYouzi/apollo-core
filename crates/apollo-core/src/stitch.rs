@@ -272,19 +272,7 @@ impl StitchGuard {
             link.input(self.id, &held);
         }
         if st.screens.contains_key(&self.id) {
-            let paints = crate::viewers::recovery_paints(&st, self.id, st.viewers.get(&self.id).into_iter().flatten());
-            let recovering = st.screens[&self.id].continuation().is_none();
-            let t = &st.reg.terminals[&self.id];
-            let (cols, rows) = (t.cols, t.rows);
-            for v in st.viewers.get_mut(&self.id).into_iter().flatten() {
-                v.recovering = recovering;
-                let paint = paints[v.paint_slot()].as_deref().unwrap();
-                v.conn.with(|out| {
-                    if !out.data(v.channel, paint) {
-                        v.recover_paint(out, cols, rows, paint);
-                    }
-                });
-            }
+            self.core.repaint(&mut st, self.id, b"");
         }
         let seq = st.output_seq.get(&self.id).copied().unwrap_or(0);
         (held, seq)

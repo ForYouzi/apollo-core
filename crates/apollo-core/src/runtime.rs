@@ -447,14 +447,14 @@ impl Core {
         }
     }
 
-    /// The screen text of a live or finished terminal.
-    pub fn screen_text(&self, st: &State, id: u32) -> Option<String> {
+    /// Looks at the screen of a live or finished terminal.
+    pub fn with_screen<T>(&self, st: &State, id: u32, look: impl FnOnce(&Screen) -> T) -> Option<T> {
         match st.screens.get(&id) {
-            Some(screen) => Some(screen.plain_text()),
-            None => std::fs::read(self.snapshot_path(id))
-                .ok()
-                .and_then(|bytes| Screen::restore(&bytes, self.history_bytes()))
-                .map(|s| s.plain_text()),
+            Some(screen) => Some(look(screen)),
+            None => {
+                let bytes = std::fs::read(self.snapshot_path(id)).ok()?;
+                Screen::restore(&bytes, self.history_bytes()).map(|screen| look(&screen))
+            }
         }
     }
 

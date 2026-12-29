@@ -658,6 +658,44 @@ pub struct ReadParams {
     #[arg(long, default_value_t = 0)]
     #[serde(default)]
     pub lines: usize,
+    /// `text`, or `ansi`: the same lines with their styles (SGR) and links
+    /// (OSC 8), each line complete in itself.
+    #[arg(skip)]
+    #[serde(default)]
+    pub format: ReadFormat,
+    /// With colors, styles and links.
+    #[arg(long)]
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub ansi: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadFormat {
+    #[default]
+    Text,
+    Ansi,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ClearResult {
+    /// False: a full-screen program runs in it, and nothing changed.
+    pub cleared: bool,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct WriteParams {
+    /// The terminal: `t7`, a name, or `machine/t7`.
+    pub terminal: String,
+    /// The bytes, base64; at most 1 MiB raw.
+    pub data: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct WriteResult {
+    /// Bytes handed on.
+    pub written: usize,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -666,6 +704,7 @@ pub struct ReadResult {
     /// False when part of what was asked for may be missing.
     pub complete: bool,
     /// "screen", "history", or "stitched" (a full-screen app, read by scrolling it).
+    /// "stitched_text": stitched for `ansi`, but as plain text; scrolled pages keep no styles.
     pub how: String,
     /// Why it is incomplete. Only the screen: "working", "blocked" or "error"
     /// (a full-screen app is not scrolled in these states). Stitched: "gap" (it

@@ -1,8 +1,8 @@
 //! `apc`: one API call per command. Tables for people, JSON when piped or `--json`.
 
 use crate::api::{
-    AttachParams, Emit, ExecParams, InterruptParams, KeysParams, LabelParams, ListParams, PutParams, ReadParams,
-    ReportParams, RunParams, SendParams, SubscribeParams, TerminalParams, WaitParams,
+    AttachParams, Emit, ExecParams, InterruptParams, KeysParams, LabelParams, ListParams, PutParams, ReadFormat,
+    ReadParams, ReportParams, RunParams, SendParams, SubscribeParams, TerminalParams, WaitParams,
 };
 use crate::client;
 use crate::paths::Paths;
@@ -76,6 +76,8 @@ enum Cmd {
     Attach(AttachParams),
     /// Print a terminal's screen and history.
     Read(ReadParams),
+    /// Empty a terminal's screen and history, except the line with the cursor.
+    Clear(TerminalParams),
     /// Send a local file beside a terminal (on its machine); prints where it landed.
     Put(PutParams),
     /// Run one program without a terminal, here or on a machine: exactly what it wrote, and its exit code.
@@ -546,6 +548,9 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
         Cmd::Read(mut p) => {
             p.terminal = pick(p.terminal)?;
             p.caller = Some(caller());
+            if p.ansi {
+                p.format = ReadFormat::Ansi;
+            }
             let r = call("terminal.read", to(&p))?;
             let mut human = r["text"].as_str().unwrap_or_default().to_string();
             if r["why"] == "working" {
@@ -563,12 +568,21 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             } else if r["complete"] == false {
                 human.push_str("\n[apc] incomplete: older output may be missing");
             }
+            if r["how"] == "stitched_text" {
+                human.push_str("\n[apc] text only: its history was read by scrolling, which keeps no styles");
+            }
             // Its output is text: plain even when piped, JSON only when asked.
             if !asked {
                 print(&Out { json: Value::Null, human }, false);
                 return Ok(None);
             }
             Out { json: r, human }
+        }
+        Cmd::Clear(mut p) => {
+            p.terminal = pick(p.terminal)?;
+            let r = call("terminal.clear", to(&p))?;
+            let human = if r["cleared"] == true { "cleared" } else { "not cleared: a full-screen program runs in it" };
+            Out { human: human.into(), json: r }
         }
         Cmd::Put(mut p) => {
             let bytes = std::fs::read(&p.name)
@@ -914,6 +928,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("report", "terminal.report"),
     ("attach", "terminal.attach"),
     ("read", "terminal.read"),
+    ("clear", "terminal.clear"),
     ("put", "terminal.put"),
     ("exec", "machine.exec"),
     ("stream", "stream.open"),
@@ -947,10 +962,12 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("machine access", "machine.access"),
     ("machine block", "machine.block"),
 ];
-/// Methods without a command: handshake, opaque document storage, what a
-/// client has recovery start, and the pieces of a put between cores.
+/// Methods without a command: handshake, exact input (a person has send and
+/// keys), opaque document storage, what a client has recovery start, and the
+/// pieces of a put between cores.
 pub const API_ONLY: &[&str] = &[
     "hello",
+    "terminal.write",
     "doc.get",
     "doc.set",
     "doc.list",

@@ -10,7 +10,8 @@ Terminals
   get <t>                     show one terminal
   ps <t>                      its processes as a tree; a filled dot is in front
   attach [t]                  put this terminal on it (ctrl+\ detaches)
-  read <t>                    print its screen and history
+  read <t>                    print its screen and history (--ansi: with colors and links)
+  clear <t>                   empty both, except the line with the cursor
   kill <t>                    end its program
   rm <t>                      remove a finished terminal
   label <t> k=v...            set labels
@@ -50,8 +51,8 @@ More
   connect                     the API over stdin/stdout (ssh box apc connect)
   schema                      the API as JSON Schema, for app builders
 
-<t> is an address like t7 or t1b, or a name. In a terminal, attach, read, get,
-ps, kill, rm, wait and interrupt pick one when it's left out.
+<t> is an address like t7 or t1b, or a name. In a terminal, attach, read,
+clear, get, ps, kill, rm, wait and interrupt pick one when it's left out.
 Options: --json (default when piped; run and read print text), -V --version,
 --licenses (what apc includes, and their licenses).
 Per command: apc <command> --help

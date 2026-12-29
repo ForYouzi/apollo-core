@@ -130,6 +130,27 @@ When the program ends, the core sends CLOSE with
 `{"reason":"exited","exit_code":0,"signal":null}` (`reason` as in the
 terminal record: exited, killed, server_stop, ...).
 
+## Exact input, clear, and styled reads
+
+`terminal.write {terminal, data}` gives the program exactly these bytes: base64,
+at most 1 MiB. There is no paste, no Enter and no translation. It keeps its place
+among `terminal.send`, `terminal.keys` and viewers' typing. It waits for another
+delivery to end, but not for a person's draft or for quiet. It is no viewer: size,
+colors and leadership stay. It answers `{written}` once core has passed the bytes on.
+
+`terminal.clear {terminal}` drops the scrollback and the main screen, except the line
+with the cursor. That line moves to the top, with all the rows it wraps over. The program isn't told.
+Every viewer gets a repaint that also empties its own scrollback (`CSI 3J`). On the
+alternate screen nothing changes and the answer is `{"cleared": false}`. Core never cuts
+a sequence of the program in two: if one stays unfinished for a second, the
+call fails with `unavailable`. After a crash of core, the screen is rebuilt from the
+program's last output, so cleared text can come back. A planned restart keeps it cleared.
+
+`terminal.read` with `"format": "ansi"` returns the same lines with styles (SGR) and
+links (OSC 8), and no other sequences. Every line ends its own styles and links, so you
+can cut out one line. Colored space at the end of a line stays. A full-screen program's history
+is read by scrolling, which keeps no styles: then `how` is `stitched_text` and the text is plain.
+
 ## Events
 
 `events.subscribe` replies with a snapshot (`seq`, matching terminals, and `docs`:

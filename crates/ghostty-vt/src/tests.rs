@@ -374,3 +374,75 @@ fn legacy_paint_keeps_wrapped_rows_on_a_wider_viewer() {
     viewer.write(&source.paint(0));
     assert_eq!(viewer.plain_text(), "ABCDE\nFGH");
 }
+
+#[test]
+fn clear_keeps_the_cursors_whole_line_and_everything_that_is_not_text() {
+    // At 10 columns: a prompt over three rows, the cursor on its second, a full region and row below.
+    let screen = |place: &str| {
+        let mut t = Terminal::new(10, 8, 1 << 20);
+        for n in 0..20 {
+            t.write(format!("old {n}\r\n").as_bytes());
+        }
+        t.write(b"\x1b[2J\x1b[H\x1b[?2004h\x1b[2;7r\x1b[2;1Habove\x1b[4;1H$ abcdefghijklmnopqrstuvw\r\nbelow\x1b[8;1Hpinned\x1b[42m");
+        t.write(place.as_bytes());
+        t
+    };
+    let mut t = screen("\x1b[5;4H");
+    assert!(t.clear());
+    assert_eq!(t.plain_text(), "$ abcdefghijklmnopqrstuvw");
+    assert_eq!(t.screen_rows()[1], "ijklmnopqr");
+    assert!(t.dec_mode(2004));
+    t.write(b"\x1b[6nX");
+    assert_eq!(t.take_responses(), b"\x1b[2;4R");
+    assert!(String::from_utf8_lossy(&t.format(ffi::FORMAT_VT, None, false)).contains("\x1b[48;5;2mX"), "its color");
+    // The region is still set: a line feed on its last row scrolls inside it.
+    t.write(b"\x1b[7;1H\n\n\x1b[8;1Hlast");
+    assert!(t.screen_rows()[0].starts_with("$ abcdefgh") && t.screen_rows()[7].starts_with("last"));
+
+    // The cursor waits behind the last column: the next character still wraps, wide or not.
+    for (typed, next) in [("12345678", "$ 12345678X"), ("123456界", "$ 123456界X")] {
+        let mut t = Terminal::new(10, 4, 1 << 20);
+        t.write(format!("old\r\nold\r\nold\r\nold\r\n$ {typed}").as_bytes());
+        assert!(t.clear());
+        t.write(b"X");
+        assert_eq!(t.plain_text(), next);
+        assert!(t.screen_rows()[1].starts_with('X'));
+    }
+
+    let mut t = screen("\x1b[?1049hfull");
+    let before = t.snapshot();
+    assert!(!t.clear());
+    assert_eq!(t.snapshot(), before);
+    t.write(b"\x1b[");
+    assert!(!t.at_ground());
+}
+
+#[test]
+fn styled_lines_are_the_plain_ones_with_links_in_place() {
+    let link = |uri: &str, text: &str| format!("\x1b]8;;{uri}\x1b\\{text}\x1b]8;;\x1b\\");
+    let mut t = Terminal::new(10, 4, 1 << 20);
+    // Wide and combined characters before a link that wraps, a gap, a link across a style.
+    t.write(format!("界e\u{301} {} z\r\n\r\n", link("a:1", "0123456789")).as_bytes());
+    t.write(format!("\x1b[3Cx\x1b[7m{}\x1b[0m  \r\n", link("a:2", "y\x1b[1mz")).as_bytes());
+    t.write(format!("{}{}\r\n\r\nend\r\n\r\n", link("a:3", "p"), link("a:4", "q")).as_bytes());
+    let strip = |text: &str| {
+        let mut plain = Terminal::new(80, 24, 0);
+        plain.write(text.replace('\n', "\r\n").as_bytes());
+        plain.plain_text()
+    };
+    let plain = t.plain_text();
+    let count = plain.trim_end_matches('\n').lines().count();
+    let all = t.styled_text(0..count, true);
+    assert_eq!(strip(&all), plain.trim_end_matches('\n'), "{all:?}");
+    let lines: Vec<&str> = all.split('\n').collect();
+    assert_eq!(lines[0], format!("界e\u{301} {} z", link("a:1", "0123456789")));
+    assert_eq!(lines[3], format!("{}{}", link("a:3", "p"), link("a:4", "q")));
+    assert!(
+        lines[2].starts_with("   x\x1b[0m\x1b[7m\x1b]8;;a:2\x1b\\y") && lines[2].ends_with("\x1b]8;;\x1b\\"),
+        "{all:?}"
+    );
+    assert_eq!(t.styled_text(2..4, true), lines[2..4].join("\n"));
+    // As screen rows, the wrapped line is two.
+    let rows = t.styled_text(0..2, false);
+    assert_eq!(rows, format!("界e\u{301} {}\n{} z", link("a:1", "012345"), link("a:1", "6789")));
+}

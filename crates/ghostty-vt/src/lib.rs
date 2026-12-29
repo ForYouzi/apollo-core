@@ -3,6 +3,9 @@
 use std::ffi::c_void;
 use std::ptr;
 
+mod clear;
+mod styled;
+
 /// The version from the vendored Ghostty manifest.
 pub const VERSION: &str = env!("GHOSTTY_VERSION");
 
@@ -37,6 +40,7 @@ mod ffi {
     }
 
     pub const SUCCESS: i32 = 0;
+    pub const OUT_OF_SPACE: i32 = -3;
     pub const OPT_USERDATA: i32 = 0;
     pub const OPT_WRITE_PTY: i32 = 1;
     pub const OPT_XTVERSION: i32 = 4;
@@ -53,6 +57,7 @@ mod ffi {
     pub const OPT_MODE_DEFAULT: i32 = 33;
     pub const DATA_COLS: i32 = 1;
     pub const DATA_ROWS: i32 = 2;
+    pub const DATA_CURSOR_Y: i32 = 4;
     pub const DATA_ACTIVE_SCREEN: i32 = 6;
     pub const DATA_SCROLLBAR: i32 = 9;
     pub const DATA_TITLE: i32 = 12;
@@ -61,9 +66,16 @@ mod ffi {
     pub const DATA_COLOR_BACKGROUND_DEFAULT: i32 = 23;
     pub const DATA_COLOR_CURSOR_DEFAULT: i32 = 24;
     pub const DATA_MODE: i32 = 37;
+    pub const DATA_VT_GROUND: i32 = 38;
+    pub const ROW_WRAP: i32 = 1;
+    pub const ROW_WRAP_CONTINUATION: i32 = 2;
+    pub const ROW_HYPERLINK: i32 = 5;
+    pub const CELL_WIDE: i32 = 3;
+    pub const CELL_HAS_TEXT: i32 = 4;
     pub const FORMAT_PLAIN: i32 = 0;
     pub const FORMAT_VT: i32 = 1;
     pub const POINT_ACTIVE: i32 = 0;
+    pub const POINT_SCREEN: i32 = 2;
     pub const POINT_HISTORY: i32 = 3;
 
     #[repr(C)]
@@ -211,6 +223,10 @@ mod ffi {
         pub fn ghostty_terminal_grid_ref(t: Terminal, point: Point, out: *mut GridRef) -> i32;
         pub fn ghostty_grid_ref_row(grid: *const GridRef, row: *mut u64) -> i32;
         pub fn ghostty_row_get(row: u64, data: i32, out: *mut c_void) -> i32;
+        pub fn ghostty_grid_ref_cell(grid: *const GridRef, cell: *mut u64) -> i32;
+        pub fn ghostty_cell_get(cell: u64, data: i32, out: *mut c_void) -> i32;
+        pub fn ghostty_grid_ref_graphemes(grid: *const GridRef, buf: *mut u32, cap: usize, len: *mut usize) -> i32;
+        pub fn ghostty_grid_ref_hyperlink_uri(grid: *const GridRef, buf: *mut u8, cap: usize, len: *mut usize) -> i32;
         pub fn ghostty_formatter_terminal_new(
             alloc: *const c_void,
             out: *mut Formatter,
@@ -671,15 +687,7 @@ impl Terminal {
     }
 
     fn continues_wrap(&self, tag: i32, y: u32) -> bool {
-        const ROW_WRAP_CONTINUATION: i32 = 2;
-        let Some(grid) = self.grid_ref(tag, 0, y) else { return false };
-        let mut row = 0;
-        let mut wrapped = false;
-        unsafe {
-            ffi::ghostty_grid_ref_row(&grid, &mut row) == ffi::SUCCESS
-                && ffi::ghostty_row_get(row, ROW_WRAP_CONTINUATION, (&raw mut wrapped).cast()) == ffi::SUCCESS
-                && wrapped
-        }
+        self.grid_ref(tag, 0, y).is_some_and(|grid| row_flag(&grid, ffi::ROW_WRAP_CONTINUATION))
     }
 
     fn history_rows(&self) -> u32 {
@@ -703,22 +711,33 @@ impl Terminal {
             kitty_keyboard: extras,
             charsets: extras,
         };
+        let extra = ffi::TerminalExtra {
+            size: size_of::<ffi::TerminalExtra>(),
+            // The full palette would paint over the viewer's own theme.
+            palette: false,
+            modes: extras,
+            scrolling_region: extras,
+            tabstops: extras,
+            pwd: extras,
+            keyboard: extras,
+            screen,
+        };
+        self.format_extra(emit, selection, extra, joined)
+    }
+
+    fn format_extra(
+        &self,
+        emit: i32,
+        selection: Option<&ffi::Selection>,
+        extra: ffi::TerminalExtra,
+        joined: bool,
+    ) -> Vec<u8> {
         let opts = ffi::FormatterOptions {
             size: size_of::<ffi::FormatterOptions>(),
             emit,
             unwrap: joined,
             trim: emit == ffi::FORMAT_PLAIN && joined,
-            extra: ffi::TerminalExtra {
-                size: size_of::<ffi::TerminalExtra>(),
-                // The full palette would paint over the viewer's own theme.
-                palette: false,
-                modes: extras,
-                scrolling_region: extras,
-                tabstops: extras,
-                pwd: extras,
-                keyboard: extras,
-                screen,
-            },
+            extra,
             selection: selection.map_or(ptr::null(), |s| s as *const _),
         };
         let mut f = ptr::null_mut();
@@ -883,6 +902,15 @@ impl Terminal {
 impl Drop for Terminal {
     fn drop(&mut self) {
         unsafe { ffi::ghostty_terminal_free(self.raw) }
+    }
+}
+
+fn row_flag(grid: &ffi::GridRef, flag: i32) -> bool {
+    let (mut row, mut set) = (0, false);
+    unsafe {
+        ffi::ghostty_grid_ref_row(grid, &mut row) == ffi::SUCCESS
+            && ffi::ghostty_row_get(row, flag, (&raw mut set).cast()) == ffi::SUCCESS
+            && set
     }
 }
 

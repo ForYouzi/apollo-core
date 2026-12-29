@@ -68,6 +68,14 @@ API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API�
 
 查看端通过发送 CLOSE 分离。core 会丢弃排队中的输出并回复一个空的 CLOSE，在中继流上同样如此。程序结束时，core 会发送 CLOSE，载荷为 `{"reason":"exited","exit_code":0,"signal":null}`（`reason` 同终端记录中的取值：exited、killed、server_stop 等）。
 
+## 原样输入、清屏与带样式读取
+
+`terminal.write {terminal, data}` 把这些字节原样交给程序：base64 编码，最多 1 MiB。不作为粘贴，不加回车，也不做转换。它与 `terminal.send`、`terminal.keys` 以及查看端的输入保持先后顺序。它会等待另一次投递结束，但不等待人的草稿，也不等待静默。它不是查看端：尺寸、颜色和主控权都不变。core 把字节转交出去后，回复 `{written}`。
+
+`terminal.clear {terminal}` 清除回滚历史和主屏幕，只保留光标所在的行。该行连同它折行占用的所有行一起移到顶部。程序不会收到通知。每个查看端都会收到一次重绘，同时清空它自己的回滚历史（`CSI 3J`）。在备用屏幕上不做任何更改，回复 `{"cleared": false}`。core 绝不会把程序的序列切成两半：如果某个序列一秒后仍未结束，调用会以 `unavailable` 失败。core 崩溃后，屏幕会根据程序最近的输出重建，因此已清除的文本可能重新出现。计划内的重启会保持清除后的状态。
+
+`terminal.read` 带上 `"format": "ansi"` 时，返回相同的行，并带有样式（SGR）和链接（OSC 8），不含其他序列。每一行都会结束自己的样式和链接，因此可以单独截取一行。行尾带颜色的空白会保留。全屏程序的历史是通过滚动读取的，无法保留样式：此时 `how` 为 `stitched_text`，文本为纯文本。
+
 ## 事件
 
 `events.subscribe` 返回一份快照（`seq`、匹配的终端，以及 `docs`：订阅时指定的[文档](#文档)的版本号），并在帧模式下返回一个通道；在纯文本模式下，该连接随后仅承载通知。通知是不带 id 的 JSON-RPC 消息：

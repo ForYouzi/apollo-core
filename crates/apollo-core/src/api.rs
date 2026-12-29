@@ -9,7 +9,7 @@ use crate::terminals::{NewTerminal, Public, Terminal};
 use crate::wait::{WaitResult, WaitSpec};
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::io::{self, Write};
+use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -33,12 +33,14 @@ pub const FINISHED_LINES: usize = 1000;
 pub const IDENTITY_VARS: &[&str] = &["TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM"];
 
 mod doc;
+mod io;
 mod processes;
 mod put;
 mod report;
 mod run;
 mod ssh_agent;
 mod types;
+use self::io::*;
 pub(crate) use doc::versions as doc_versions;
 use doc::*;
 use processes::*;
@@ -146,10 +148,13 @@ methods! { Ctx<'_>;
         "Set or remove labels (free-form `key=value`, never interpreted).",
         errors ["not_found", "machine_unknown", "invalid_params", "unavailable", "denied"];
     "terminal.read" => terminal_read, ReadParams => ReadResult,
-        "The screen plus `lines` of history as text, live or finished.",
-        errors ["not_found", "machine_unknown", "denied"];
+        "The screen plus `lines` of history as text, or with styles and links (`format`), live or finished.",
+        errors ["not_found", "machine_unknown", "invalid_params", "denied"];
     "terminal.processes" => terminal_processes, TerminalParams => ProcessesResult,
         "Every process of a live terminal, by pid: its session (Windows: its job) and what left it but was started in it. Read when asked.",
+        errors ["not_found", "machine_unknown", "finished", "unavailable", "denied"];
+    "terminal.clear" => terminal_clear, TerminalParams => ClearResult,
+        "Drop the scrollback and the screen except the line with the cursor, which moves to the top. The program isn't told. A full-screen program is left alone: cleared false.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "denied"];
     "terminal.attach" => terminal_attach, AttachParams => AttachResult,
         "Open a raw stream to a live terminal on this framed connection (see `hello` with `framed`). Loss ends the stream even when kept; reattach after the restarted event.",
@@ -168,6 +173,9 @@ methods! { Ctx<'_>;
         errors ["not_found", "machine_unknown", "invalid_params", "needs_target", "config", "unavailable", "denied"];
     "terminal.keys" => terminal_keys, KeysParams => KeysResult,
         "Press named keys, encoded for the program's current keyboard modes, after ~3 s of quiet. Does not wait for an unsent draft.",
+        errors ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params", "denied"];
+    "terminal.write" => terminal_write, WriteParams => WriteResult,
+        "Give the program exactly these bytes: no paste, no Enter. In order with send and keys, but waits for no person. Changes no size or colors. Answers once the bytes are on their way to the program.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params", "denied"];
     "terminal.interrupt" => terminal_interrupt, InterruptParams => InterruptResult,
         "Press the stop key (esc if it reports status, else ctrl+c), then report what was observed. Never escalates.",
@@ -333,7 +341,7 @@ async fn server_stop(core: Ctx<'_>, _: Empty) -> Result<StopResult, RpcError> {
     }
     crate::restart::discard(&core.paths);
     if let Err(e) = core.shutdown().await {
-        let _ = writeln!(io::stderr(), "core: shutdown registry flush failed: {}", e.message);
+        let _ = writeln!(std::io::stderr(), "core: shutdown registry flush failed: {}", e.message);
     }
     Ok(StopResult { stopped: true })
 }
@@ -479,63 +487,6 @@ async fn terminal_label(core: Ctx<'_>, p: LabelParams) -> Result<Public, RpcErro
     let result = record(core, id).map(Public);
     core.flush_saved().await?;
     result
-}
-
-async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcError> {
-    let id = resolve(core, &p.terminal)?;
-    core.saw(p.caller.as_deref(), id);
-    // A full-screen app keeps its history to itself: scroll it to read it.
-    let full_screen = core.lock().screens.get(&id).is_some_and(|s| s.alt_screen());
-    if full_screen && p.lines > 0 {
-        let lines = p.lines.min(FINISHED_LINES);
-        let result = match core.stitch(id, lines).await {
-            Some((text, complete, why)) => {
-                ReadResult { text, complete, how: "stitched".into(), why: why.map(Into::into) }
-            }
-            None => {
-                let st = core.lock();
-                let text = st.screens.get(&id).map(|s| crate::stitch::text(&s.screen_rows())).unwrap_or_default();
-                let why = st
-                    .reg
-                    .terminals
-                    .get(&id)
-                    .and_then(crate::status::state)
-                    .filter(|w| matches!(*w, "working" | "blocked" | "error"))
-                    .map(String::from);
-                ReadResult { text, complete: false, how: "screen".into(), why }
-            }
-        };
-        core.flush_observed().await?;
-        return Ok(result);
-    }
-    let result = {
-        let st = core.lock();
-        let t = st.reg.terminals.get(&id).expect("resolved");
-        let lines = if t.is_live() { p.lines } else { p.lines.min(FINISHED_LINES) };
-        let rows = t.rows as usize;
-        let exact = t.screen == "exact";
-        let text = core.screen_text(&st, id);
-        let mut complete = exact && text.is_some();
-        let text = text.unwrap_or_default();
-        let all: Vec<&str> = text.trim_end_matches('\n').lines().collect();
-        let start = all.len().saturating_sub(rows + lines);
-        // Asked for more than is kept, and more was printed than is kept: some is gone.
-        let kept = all.len().saturating_sub(rows).min(lines);
-        if p.lines > kept && t.printed > (kept + rows) as u64 {
-            complete = false;
-        }
-        if p.lines > 0 && !t.is_live() && t.full_screen {
-            complete = false;
-        }
-        ReadResult {
-            text: all[start..].join("\n"),
-            complete,
-            how: if p.lines == 0 { "screen" } else { "history" }.into(),
-            why: None,
-        }
-    };
-    core.flush_observed().await?;
-    Ok(result)
 }
 
 async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult, RpcError> {

@@ -209,6 +209,24 @@ impl Core {
         }
     }
 
+    /// Gives every viewer the screen as it is now, then `after`.
+    pub(crate) fn repaint(&self, st: &mut State, id: u32, after: &[u8]) {
+        let mut paints = recovery_paints(st, id, st.viewers.get(&id).into_iter().flatten());
+        paints.iter_mut().flatten().for_each(|paint| paint.extend_from_slice(after));
+        let recovering = st.screens[&id].continuation().is_none();
+        let t = &st.reg.terminals[&id];
+        let (cols, rows) = (t.cols, t.rows);
+        for v in st.viewers.get_mut(&id).into_iter().flatten() {
+            v.recovering = recovering;
+            let paint = paints[v.paint_slot()].as_deref().expect("painted for this viewer");
+            v.conn.with(|out| {
+                if !out.data(v.channel, paint) {
+                    v.recover_paint(out, cols, rows, paint);
+                }
+            });
+        }
+    }
+
     /// Program output: through the relay to the screen and every viewer,
     /// then whatever status or title it reported.
     pub fn output(self: &Arc<Self>, st: &mut State, id: u32, bytes: &[u8]) {

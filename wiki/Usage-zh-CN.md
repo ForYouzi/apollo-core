@@ -10,7 +10,11 @@ apc run --bg --name web bun dev     # start it and return
 apc ls                             # see live terminals
 apc attach web                     # take over; Ctrl+\ detaches
 apc read web --lines 100            # read without attaching
+apc read web --ansi                 # the same with colors and links
+apc clear web                      # empty its screen and history
 ```
+
+`apc clear` 会保留光标所在的行，因此输入到一半的命令不会丢失。它不会改动全屏程序。
 
 关闭查看器不会结束程序。默认情况下，等待中的运行会在 180 秒后返回并汇报状态，程序继续运行。它会输出该终端的地址，方便你读取输出或再次等待。
 
