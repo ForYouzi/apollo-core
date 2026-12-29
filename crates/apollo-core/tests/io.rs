@@ -132,9 +132,14 @@ fn clear_also_drops_the_rows_below_the_cursor_and_keeps_its_place_and_colors() {
 #[test]
 fn clear_loses_nothing_a_program_prints_meanwhile_and_cuts_no_sequence_in_two() {
     let s = Session::new();
-    let t = run(&s, &["sh", "-c", "seq 1 100000; printf 'end \\033[3'; read -r _; printf '1mred'; exec cat"]);
+    let body =
+        script(&s, "seq 1 1000; w go; seq 1001 100000; printf 'end \\033[3'; read -r _; printf '1mred'; exec cat");
+    let t = run(&s, &["sh", "-c", &body]);
     let mut v = Viewer::attach(&s, &t, 40, 10, json!({}));
-    let mut cleared = 0;
+    // One for sure, and as many as fit while the rest is printed.
+    shows(&s, &t, "1000");
+    let mut cleared = u32::from(call(&s, "terminal.clear", json!({"terminal": t}))["result"]["cleared"] == true);
+    touch(&s, "go");
     while !read(&s, &t, &[])["text"].as_str().unwrap().contains("end") {
         cleared += u32::from(call(&s, "terminal.clear", json!({"terminal": t}))["result"]["cleared"] == true);
     }
