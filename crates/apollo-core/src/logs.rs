@@ -3,15 +3,15 @@
 //!
 //! A process holds the file, not its name, whoever opened it (launchd, systemd,
 //! apc): after a rename it goes on in the older file until it opens its log
-//! again. So no line is lost in between. Several holders can share a log, so
-//! the core alone renames: a log just begun never moves in turn.
+//! again. That file is only replaced long after, when everybody has left it.
+//! Several holders can share a log, so the core alone renames.
 
 use crate::platform;
 use crate::runtime::Core;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, TryLockError};
+use std::time::{Duration, SystemTime};
 
 pub(crate) const CORE: &str = "core.log";
 pub(crate) const HOLDER: &str = "holder.log";
@@ -26,10 +26,21 @@ fn older(log: &Path) -> PathBuf {
     log.with_extension("log.1")
 }
 
+/// Whether everybody had plenty of time to leave the older log: an hour, in which a process looks
+/// at its log 24 times. The file tells when it was moved, also to the next core.
+fn left(older: &Path) -> bool {
+    let Ok(moved) = std::fs::metadata(older).and_then(|file| file.modified()) else { return true };
+    // A clock set back must not hold it up for longer than that either.
+    moved.elapsed().unwrap_or_else(|ahead| ahead.duration()) >= every() * 12
+}
+
 fn shorten(log: &Path) {
-    if std::fs::metadata(log).is_ok_and(|log| log.len() > LIMIT)
-        && let Err(e) = std::fs::rename(log, older(log))
-    {
+    if !std::fs::metadata(log).is_ok_and(|log| log.len() > LIMIT) || !left(&older(log)) {
+        return;
+    }
+    let now = |file: std::fs::File| file.set_modified(SystemTime::now());
+    let stamped = std::fs::OpenOptions::new().append(true).open(log).and_then(now);
+    if let Err(e) = stamped.and_then(|()| std::fs::rename(log, older(log))) {
         let _ = writeln!(io::stderr(), "core: cannot move {} aside: {e}", log.display());
     }
 }
@@ -63,7 +74,7 @@ impl Log {
         self.reopen();
     }
 
-    /// Twice as often as the core renames: before a log moves again, everybody has left the older one.
+    /// Twice as often as the core looks.
     pub fn follow(self) {
         std::thread::spawn(move || {
             loop {
@@ -78,15 +89,61 @@ impl Core {
     pub(crate) async fn limit_logs(self: Arc<Self>, own: Log) {
         loop {
             own.limit();
-            // A holder that can't open its log again (v0.0.1) goes on in this file: it stays until that one is gone.
-            let all_follow = {
-                let st = self.lock();
-                st.disconnected.is_empty() && st.holders.iter().all(|holder| holder.follows_log)
-            };
-            if all_follow {
-                shorten(&self.paths.state.join(HOLDER));
-            }
+            self.limit_holder_log();
             tokio::time::sleep(every()).await;
         }
+    }
+
+    /// A holder that can't open its log again (v0.0.1) goes on in this file: it stays until that
+    /// one is gone, and as long as there may be one we don't know.
+    fn limit_holder_log(&self) {
+        // Held by whoever starts a holder or connects to one again.
+        let _none_on_its_way = match self.holder_start.try_lock() {
+            Ok(held) => held,
+            Err(TryLockError::Poisoned(held)) => held.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        let all_follow = {
+            let st = self.lock();
+            !st.unknown_holder && st.disconnected.is_empty() && st.holders.iter().all(|holder| holder.follows_log)
+        };
+        if all_follow {
+            shorten(&self.paths.state.join(HOLDER));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::{Link, tests::test_core};
+
+    #[test]
+    fn the_holders_log_moves_only_when_every_holder_is_known_to_follow() {
+        let (core, root) = test_core();
+        let log = core.paths.state.join(HOLDER);
+        std::fs::write(&log, vec![b'x'; LIMIT as usize + 1]).unwrap();
+        let stays = |why: &str| {
+            core.limit_holder_log();
+            assert!(log.exists(), "{why}");
+        };
+        let starting = core.holder_start.lock().unwrap();
+        stays("one starts, or is connected to again");
+        drop(starting);
+        core.lock().disconnected.insert("lost".into(), "socket".into());
+        stays("one is out of reach");
+        core.lock().disconnected.clear();
+        core.lock().unknown_holder = true;
+        stays("one didn't answer when the core started");
+        core.lock().unknown_holder = false;
+        let (mut old, _frames) = Link::fake("old");
+        old.follows_log = false;
+        core.lock().holders.push(old);
+        stays("one is of v0.0.1");
+        core.lock().holders[0].follows_log = true;
+        core.limit_holder_log();
+        assert!(!log.exists() && older(&log).exists());
+        drop(core);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

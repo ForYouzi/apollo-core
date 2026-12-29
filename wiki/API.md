@@ -147,28 +147,30 @@ one answer to each, in the order of its commands:
   nothing to say to the ones before. Core answers those at once, unless another
   viewer still can.
 - What a viewer answers after core did is dropped. So is what a viewer that comes
-  back (`resumed: true`) answers to a question from before.
+  back (`resumed: true`) answers to a question from before, whole or the rest.
 - Typing between the parts of an answer goes to the program at once, and never
   into the answer.
 
 Core can't know which features a viewer has. So it leaves a feature probe
 (`a=q` with `U=` or `e=`) to the viewers that show images. The reply to a
 `CSI c` behind it waits up to 100 ms for their answer. Without one, the program
-gets only that reply, and a later answer is dropped. The reply doesn't wait for
-a probe when the same read has a query before it, and the answer to that query
-comes alone. With no such viewer, core answers the probe for itself.
+gets only that reply, and a later answer is dropped. With no such viewer, the
+program gets that reply at once.
 
-An answer has no mark of its question, only the ID. When several questions have
-the same ID, the next answer is for the oldest one that core didn't answer. Of
-two answers that arrive together, the first can be for one that core did answer.
-Use another ID for each question to be sure.
+An answer has no mark of its question, only the ID and the placement ID. It is
+for a question with just these, or else for one with the same image. A question
+that came after the first byte of the answer can't be the one. When several are
+left, the answer is for the oldest one that core didn't answer. Of two answers
+that arrive together, the first can be for one that core did answer. Use another
+ID for each question to be sure. An answer of more than 4 KB passes as it is.
 
 An image given as a file or as shared memory (`t=f`, `t=t`, `t=s`) is on the
 program's machine, not the viewer's. No viewer gets such a command, on any
 machine, and core answers `EINVAL: unsupported medium`. Programs that ask first
 then send the data itself. `apc attach` asks the terminal it runs in whether it
 shows images. It sends what that terminal answers as AUTOMATIC_INPUT, and only
-keys and pastes as DATA.
+keys and pastes as DATA. An answer that stops for more than a second in the
+middle can't be told from keys any more.
 
 Core keeps the images that are on the screen or in its history, and sends them
 with each paint to viewers that said `graphics: true`. They are ordinary kitty
@@ -187,8 +189,11 @@ paint at the place where the upload ends, then all output behind it.
   is lost. The program has to send it again.
 - The images of an alternate screen that is hidden now come too, as `CSI ? 47 h`
   shows it again.
-- With `paint: "ansi"`, images above the `history` lines aren't sent. That paint
-  begins by deleting the images on the viewer's screen (`a=d`).
+- An image without a placement is only sent, not placed, so that the program can
+  still place it. A planned restart keeps it too.
+- With `paint: "ansi"`, images above the `history` lines aren't sent, unless a
+  visible one is placed relative to them. That paint begins by deleting the
+  images on the viewer's screen (`a=d`).
 - An image in the history is placed relative to an invisible one-pixel image at
   the top left of the screen (`P=`, `Q=`, `H=`, `V=`), as nothing else can place
   it there. When a program deletes all images on the screen, that viewer loses
@@ -319,7 +324,30 @@ a restarted core and a saved screen use the same values.
 at most 1 MiB. There is no paste, no Enter and no translation. It keeps its place
 among `terminal.send`, `terminal.keys` and viewers' typing. It waits for another
 delivery to end, but not for a person's draft or for quiet. It is no viewer: size,
-colors and leadership stay. It answers `{written}` once core has passed the bytes on.
+colors and leadership stay. It answers `{written, turn}` once core has passed the bytes on.
+
+Give `steps` in place of `data` for input that must go in as one piece, like a paste, a pause and Enter:
+
+```
+{"terminal":"t7","steps":[{"data":"aGVsbG8="},{"pause_ms":200},{"data":"DQ=="}],"if_front":4242,"if_not_blocked":true}
+```
+
+- A step has `data` or `pause_ms`. There are 1 to 16 steps, with at most 1 MiB and 2 seconds of pauses together.
+  Core checks all of them before it types the first one.
+- Nothing else goes in between. Agents wait, and what people type in a viewer is held and goes in after the last step.
+  Once begun, the steps go on when the caller leaves.
+- `if_front: <pid>`: only while this process is the one in front, the `pid` in the terminal's `foreground`.
+  `if_not_blocked: true`: not while the status is `blocked`. Both also work with `data`.
+- Core looks at the conditions right before each step, also before a pause. When one fails, or core can't tell
+  what is in front, the call fails with `refused` and the rest stays out.
+- `data.steps` in the error is the number of steps that went in, pauses too. `finished` and `unavailable`
+  have it as well when the program or its holder went away. An `unavailable` without it, from a machine
+  whose line broke, means that nobody knows.
+- `turn` is the terminal's turn before the first step. `terminal.wait {terminal, after_turn: <turn>}`
+  ends when a later turn has ended, also if that was before the wait. A program that is
+  blocked, has an error or exits ends it too.
+- A core that knows all this has the feature `write_steps` in `hello`. For a terminal on a machine with an
+  older one, steps, conditions and `after_turn` fail with `needs_update`, and nothing is typed.
 
 `terminal.clear {terminal}` drops the scrollback and the main screen, except the line
 with the cursor. That line moves to the top, with all the rows it wraps over. The program isn't told.
@@ -327,14 +355,32 @@ Every viewer gets a repaint that also empties its own scrollback (`CSI 3J`). On 
 alternate screen, or in origin mode (`CSI ?6h`), nothing changes and the answer is
 `{"cleared": false}`. Rows of the line that are in the scrollback already go with it. Core never cuts
 a sequence of the program in two: if one stays unfinished for a second, the
-call fails with `unavailable`. After a crash of core, the screen is rebuilt from the
-program's last output, so cleared text can come back. A planned restart keeps it cleared,
-and so does a power loss.
+call fails with `unavailable`. Cleared text doesn't come back: not
+after a planned restart, a power loss, or a crash of core. After a crash the screen is rebuilt from
+what the program printed since the clear, so the line with the cursor is missing until the program draws it again.
 
 `terminal.read` with `"format": "ansi"` returns the same lines with styles (SGR) and
 links (OSC 8), and no other sequences. Every line ends its own styles and links, so you
 can cut out one line. Colored space at the end of a line stays. A full-screen program's history
 is read by scrolling, which keeps no styles: then `how` is `stitched_text` and the text is plain.
+
+A line the terminal wrapped is one line, and `lines` counts such lines. With `rows: true`
+you get the rows as they are on the screen, and `lines` counts rows. Most full-screen programs
+wrap their text themselves. Core can't tell which of their rows belong together, so it never joins them.
+
+`scroll` says when core may turn the mouse wheel in a full-screen program to read its history:
+
+| `scroll` | Core scrolls |
+| --- | --- |
+| `auto` | unless the program reports `working`, `blocked` or `error` (the default) |
+| `never` | never: you get the screen, with `complete: false` |
+| `idle` | only while it reports `idle` or `done` |
+
+With `idle`, core stops when the state changes and puts the view back. You get the screen, with
+`complete: false` and the new state in `why`. It is `changed` if the program was idle again by then,
+and `no_status` if it reports no state.
+A core that knows `rows` and `scroll` has the feature `read_modes` in `hello`. For a terminal on a
+machine with an older one, the call fails with `needs_update`.
 
 ## Folders and paths
 
@@ -369,23 +415,6 @@ the home folder of the machine that is asked. In `~name` nothing is replaced.
   gone. Four of these calls run at once. A stuck one keeps its place until the
   system lets go of it, and others wait for a place within their 10 seconds.
 - `on` takes a machine that this core added, not one behind it (`box/vps`).
-
-A line the terminal wrapped is one line, and `lines` counts such lines. With `rows: true`
-you get the rows as they are on the screen, and `lines` counts rows. Most full-screen programs
-wrap their text themselves. Core can't tell which of their rows belong together, so it never joins them.
-
-`scroll` says when core may turn the mouse wheel in a full-screen program to read its history:
-
-| `scroll` | Core scrolls |
-| --- | --- |
-| `auto` | unless the program reports `working`, `blocked` or `error` (the default) |
-| `never` | never: you get the screen, with `complete: false` |
-| `idle` | only while it reports `idle` or `done` |
-
-With `idle`, core stops when the state changes and puts the view back. You get the screen, with
-`complete: false` and the new state in `why`. For a program that reports no state, `why` is `no_status`.
-A core that knows `rows` and `scroll` has the feature `read_modes` in `hello`. For a terminal on a
-machine with an older one, the call fails with `needs_update`.
 
 ## Files in pieces
 
@@ -434,6 +463,7 @@ Each event's `data`, and how to apply it to a snapshot:
 | `size` | `{cols, rows}` | set both |
 | `machine` | only with `machines: true`: the machine's whole record, or `{name, id, removed: true}` | replace or add it by `id`, or drop it |
 | `foreground` | `{pid, name, argv, cwd}`, or null: what runs in it now (the foreground process group's leader) and its folder; read about twice a second | set `foreground` |
+| `effect` | what the program did to the person's machine, only with `effects: true`, see [Effects](#effects) | nothing: no record changes |
 
 On Linux, if the core can identify the process but is denied access to its
 working directory, it uses the terminal's latest OSC 7 directory report if it
@@ -501,6 +531,42 @@ gets `missed` with a fresh snapshot: drop events whose `seq` is not above
 it. `seq` restarts with each core process; take a fresh snapshot after
 reconnecting.
 
+### Effects
+
+A bell, a notification and a clipboard write are in the raw stream, so only a viewer of the
+terminal notices them, and two viewers notice them twice. With `effects: true`,
+`events.subscribe` also tells them as events, whether or not anybody is attached:
+
+```
+{"jsonrpc":"2.0","method":"event","params":{"seq":45,"type":"effect","terminal":"t7","data":{"kind":"bell"}}}
+```
+
+| `data` | the program printed |
+|---|---|
+| `{kind: "bell"}` | BEL |
+| `{kind: "notify", title?, body}` | OSC 9 with text, or OSC 777 |
+| `{kind: "clipboard", data}` | OSC 52 that writes the clipboard; `data` is base64 of at most 1 MiB |
+| `{kind: "clipboard", too_big: true}` | the same with more than that |
+
+- One effect is one event with one `seq`, the same for every subscriber. It is in its place among
+  the terminal's other events: a bell printed after a status comes after that `status`.
+- Clients decide which of them acts. Core shows nothing and has no clipboard of its own.
+- Effects are only live. They are never in a snapshot, never sent again after `missed`, and never
+  told for output that core reads again after a planned restart or a crash.
+- Core tells at most 10 effects a second for each terminal, and drops the rest.
+- `effects` adds to what you hear and narrows nothing. The filters for terminals apply to it;
+  naming only documents or topics does not turn it off.
+- Effects of [other machines](Machines) come too. A machine sends them only while a client here asks,
+  and an older core sends none.
+- What viewers get stays the same: the raw stream still has all of it.
+- Not told: progress (OSC 9;4), Kitty notifications (OSC 99), which Ghostty's terminal library
+  doesn't report, a question for the clipboard, a write to the X selection, and one that empties
+  the clipboard. Neither is a bell that rings while `terminal.read` scrolls a full-screen program.
+
+A clipboard can hold a secret. Every client that subscribes with `effects: true` sees what is copied.
+
+From a shell: `apc events --effects`.
+
 ## Machines
 
 `machine.list` gives a record for each machine: what `machine.add` saved, how its line is
@@ -528,14 +594,20 @@ answers `{machine, version}` once that core has said hello with this version. Pr
   `copying` with `percent`, then `restarting`. It is gone when the call ends, also after an error.
 - It goes on when the caller leaves. A second update to the same target fails with `busy`.
 - It asks nobody: `needs_login` means a person must log in first.
-- A copy over a line that breaks goes on where it stopped. It is given up after 5 tries in a row
-  that brought nothing, or 10 minutes. The copy is checked by its SHA-256 before it is used.
-- `refused`: another program is called apc there, the version there is newer, the machine is
+- A copy over a line that breaks goes on where it stopped. A try ends after 60 seconds without a
+  byte. The copy is given up after 5 tries in a row that brought nothing, or after an hour.
+  To Windows it goes in one piece.
+- The copy is checked there before it is used: by its SHA-256, or by `cksum` where nothing makes one.
+- `refused`: another program is called apc there or took its place meanwhile, the version there is newer, the machine is
   paused, or apc here was replaced since core started (run `apc server restart` first).
 - `unavailable`: apc was replaced there, but its core did not come back. The message says why.
 
 Only this core's own clients can update, pause or unpause a machine, or follow machines. A core that
 dialed in, or a device of your network, gets `denied`.
+
+`network.status` has `login_configured`, with and without a network: whether `cloud_url` is set in this core's
+config, so that `network.login.start` works without an address. It doesn't say which address, and nothing is
+asked there. False also when the config can't be read. An older core leaves it out.
 
 ## Processes
 
@@ -591,7 +663,8 @@ itself when it runs in an SSH login with `SSH_AUTH_SOCK`, so a client that uses
 - Core chooses when an agent is registered, when the one in use ends, and when
   a program starts. No program and no answer waits for the rest: just after that,
   and every 30 seconds, core looks whether the agent hangs up within a second, as
-  a forwarded one does when nothing is behind it any more. Then it uses the next.
+  a forwarded one does when nothing is behind it any more. Then it uses the next
+  one that doesn't. If all do, the newest stays in use: it may come back.
 - On Windows, and when others can enter the folder of core's socket, it answers
   `unavailable`.
 
@@ -612,9 +685,27 @@ name starts with `prefix`, sorted, without deleted ones.
 A name is 1 to 128 of `a-z 0-9 - _ .` and starts with a letter or digit. Each value is limited to 1 MiB of
 serialized JSON. Documents persist atomically in `docs.json` in core state,
 survive restart and handover, and disappear when that state is wiped. Core
-never interprets their contents. A broken document file is warned about and
-renamed to `docs.json.bad`; the core starts with empty documents rather than
-making terminals unavailable. These methods are API-only, with no CLI verb.
+never interprets their contents. These methods are API-only, with no CLI verb.
+
+Each save keeps the file before it as `docs.json.bak`. When core starts, it reads the
+documents back, and `documents` in `server.status` says how that went. When it isn't `ok`,
+`documents_why` has the reason, for a person.
+
+| `documents` | what happened | what you find |
+|---|---|---|
+| `ok` | the file was good, or nothing was ever saved | the documents as saved |
+| `recovered` | the file was broken or gone, and the backup was good | the documents before the last change |
+| `lost` | the file was broken, and so was the backup, or there was none | no documents |
+| `unreadable` | a file is there, but reading it failed, for example without access | nothing until it can be read |
+
+- A broken file is never deleted. It is put aside as `docs.json.bad`, a broken backup as
+  `docs.json.bak.bad`, and `documents_why` names them. A later broken file takes their place.
+- `recovered` and `lost` stay until core starts again after a document was saved.
+- While they are `unreadable`, `doc.get`, `doc.list` and a `doc.set` that saves fail with
+  `unavailable`, and core changes no file. It looks again at each of these calls and at
+  `server.status`. Once it can read them, document subscribers get `missed`.
+- `doc.get` answers version 0 for a name that isn't there, also after documents were lost.
+  So read `documents` before you take that for a first start.
 
 `doc.set` with `ephemeral: true` keeps a document only in core's memory, for what
 must not reach the disk, such as an access token.

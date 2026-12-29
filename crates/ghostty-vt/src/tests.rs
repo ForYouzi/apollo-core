@@ -546,6 +546,12 @@ fn images_are_kept_where_they_were_placed_until_they_or_their_rows_go() {
     assert_eq!(kept(&short, false), [(7, vec![Some((0, -96))])]);
     short.write(&b"\r\n".repeat(50_000));
     assert_eq!(kept(&short, false), []);
+    // For good: only one that was never placed, or taken off by the program, waits for a place.
+    short.write(format!("\x1b_Ga=T,f=100,i=8,p=1,q=2;{PNG}\x1b\\\x1b_Ga=t,f=100,i=9,q=2;{PNG}\x1b\\").as_bytes());
+    let all = |t: &Terminal| t.kept_images(false).iter().map(|(i, kept)| (i.id, kept.len())).collect::<Vec<_>>();
+    assert_eq!(all(&short), [(8, 1), (9, 0)]);
+    short.write(b"\x1b_Ga=d,d=i,i=8,q=2\x1b\\");
+    assert_eq!(all(&short), [(8, 0), (9, 0)]);
 }
 
 #[test]
@@ -672,6 +678,25 @@ fn an_image_placed_relative_to_another_one_still_is_when_it_comes_back() {
 }
 
 #[test]
+fn an_image_without_a_place_on_the_screen_comes_back_too() {
+    let mut t = Terminal::new(20, 9, 1 << 20);
+    // One that was only sent, and one that hangs above the first row there is.
+    for command in ["a=t,i=1", "a=T,i=2,p=1", "a=T,i=3,P=2,Q=1,V=-1,c=2,r=3"] {
+        t.write(format!("\x1b[1;1H\x1b_G{command},f=100,q=2;{PNG}\x1b\\").as_bytes());
+    }
+    let mut back = Terminal::restore(&t.snapshot().unwrap(), 1 << 20).unwrap();
+    assert!(back.restore_images(&t.saved_images()));
+    for step in ["", "\x1b[4;5H\x1b_Ga=p,i=2,p=1\x1b\\", "\x1b_Ga=p,i=1,p=9\x1b\\"] {
+        let [ours, theirs] = [&mut t, &mut back].map(|t| {
+            t.write(step.as_bytes());
+            (kept(t, false), String::from_utf8(t.take_responses()).unwrap())
+        });
+        assert_eq!(ours, theirs, "{step:?}");
+        assert!(step.is_empty() || ours.1.ends_with("OK\x1b\\"), "{ours:?}");
+    }
+}
+
+#[test]
 fn a_restored_terminal_keeps_its_colors_and_tells_nobody() {
     let mut t = Terminal::new(20, 5, 0);
     t.set_display(Some([1, 2, 3]), Some([9; 3]), Some([4, 5, 6]), &[(1, [7, 8, 9])], Some(false));
@@ -718,4 +743,62 @@ fn a_row_says_whether_the_terminal_wrapped_it_and_where_its_padding_begins() {
     assert_eq!(rows, want.map(|(text, wrapped)| (text.to_string(), wrapped)));
     assert!(t.rows().iter().all(|row| row.text.chars().count() == 6));
     assert_eq!(t.plain_rows(), "ab cd\nef\nxxxxx\n修y\nend");
+}
+
+#[test]
+fn bells_notifications_and_clipboard_writes_reach_us_in_order_with_status_and_title() {
+    let mut t = Terminal::new(80, 24, 1 << 20);
+    let mut said = |text: &str| {
+        text.as_bytes().chunks(3).for_each(|part| t.write(part));
+        let effects = t.take_effects();
+        t.take_status_reports();
+        t.take_title_changed();
+        (effects, String::from_utf8(t.take_responses()).unwrap())
+    };
+    let at_start = |what| PlacedEffect { what, after_reports: 0, after_title: false };
+    let notify = |title: &str, body: &str| at_start(Effect::Notify { title: title.into(), body: body.into() });
+    let place = |list: Vec<PlacedEffect>| (list, String::new());
+    assert_eq!(said("a\x07b"), place(vec![at_start(Effect::Bell)]));
+    assert_eq!(said("\x1b]9;tests: pass\x07"), place(vec![notify("", "tests: pass")]), "its end is no bell");
+    assert_eq!(said("\x1b]777;notify;Build;done; ok\x1b\\"), place(vec![notify("Build", "done; ok")]));
+    let clipboard = |data: Option<&[u8]>| at_start(Effect::Clipboard(data.map(<[u8]>::to_vec)));
+    assert_eq!(said("\x1b]52;c;aGkAIQ==\x07"), place(vec![clipboard(Some(b"hi\0!"))]));
+    assert_eq!(said("\x1b]52;;aGk\x07"), place(vec![clipboard(Some(b"hi"))]));
+    let long = |raw: usize| format!("\x1b]52;c;{}\x07", "AAAA".repeat(raw.div_ceil(3)));
+    assert_eq!(said(&long(CLIPBOARD_MAX_BYTES - 1)).0, [clipboard(Some(&vec![0; CLIPBOARD_MAX_BYTES / 3 * 3]))]);
+    assert_eq!(said(&long(CLIPBOARD_MAX_BYTES + 1)), place(vec![clipboard(None)]));
+    // Progress, a question, the X selection, clearing it, and what isn't base64.
+    for nothing in ["9;4;1;40", "52;c;?", "52;p;aGk=", "52;c;", "52;c;a", "99;;hello", "2;title"] {
+        assert_eq!(said(&format!("\x1b]{nothing}\x07")), place(vec![]), "{nothing}");
+    }
+    // Kitty's clipboard is refused at once, as before.
+    let (none, reply) = said("\x1b]5522;type=write:id=7\x1b\\");
+    assert!(none.is_empty() && reply.contains("ENOSYS"), "{reply:?}");
+
+    let (placed, _) = said("\x07\x1b]7501;state=working\x07\x1b]7501;state=done\x07\x07\x1b]2;done\x07\x07");
+    let places: Vec<_> = placed.iter().map(|e| (e.after_reports, e.after_title)).collect();
+    assert_eq!(places, [(0, false), (2, false), (2, true)]);
+    assert_eq!(said(&"\x07".repeat(1000)).0.len(), MAX_EFFECTS, "no more than anyone is told");
+}
+
+#[test]
+fn a_wiped_terminal_keeps_modes_and_no_text() {
+    for before in [
+        "",
+        "\x1b[?1049hfull screen",
+        "\x1b[2;3r\x1b[?6h",
+        "\x1b[1\"qprotected\x1b[0\"q",
+        "\x1b]133;A\x07$ \x1b]133;B\x07",
+    ] {
+        let mut t = Terminal::new(20, 4, 1 << 20);
+        t.write(b"\x1b[?2004h\x1b]2;title\x07");
+        t.write("a secret line\r\n".repeat(30).as_bytes());
+        t.write(before.as_bytes());
+        t.write(b"secret\x1b[3");
+        t.wipe();
+        assert_eq!((t.plain_text().trim(), t.history_rows(), t.cursor()), ("", 0, (0, 0, false)), "{before:?}");
+        assert!(t.dec_mode(2004) && t.title() == "title");
+        t.write(b"new");
+        assert_eq!(t.plain_text(), "new");
+    }
 }

@@ -291,19 +291,26 @@ impl Network {
         Ok(view.state.is_live_member(remote, now))
     }
 
-    pub(super) async fn persist_view(&self, core: &Arc<Core>) -> io::Result<()> {
-        loop {
-            let core = core.clone();
-            let snapshot = self.lock_view().local.clone();
-            let saved = snapshot.clone();
-            tokio::task::spawn_blocking(move || store::save_matching_network(&core.paths, &snapshot))
-                .await
-                .map_err(io::Error::other)??;
-            // What was saved meanwhile (a pause, a block) may just have been written over.
-            if self.lock_view().local == saved {
-                return Ok(());
-            }
+    /// Writes what is current, after every write that began before: none can come later with
+    /// something older. What it wrote, or nothing if this network is no longer the one here.
+    pub(super) async fn save_view(&self, core: &Arc<Core>) -> io::Result<Option<store::LocalNetwork>> {
+        // It goes with the write, which goes on when whoever asked is gone.
+        let turn = core.network_enrollment.saves().lock_owned().await;
+        if core.network().is_some_and(|now| !std::ptr::eq(&*now, self)) {
+            return Ok(None);
         }
+        let (core, snapshot) = (core.clone(), self.lock_view().local.clone());
+        let write = move || {
+            let _turn = turn;
+            store::save_matching_network(&core.paths, &snapshot).map(|saved| saved.then_some(snapshot))
+        };
+        tokio::task::spawn_blocking(write).await.map_err(io::Error::other)?
+    }
+
+    pub(super) async fn persist_view(&self, core: &Arc<Core>) -> io::Result<()> {
+        // A block saves by itself, and this may just have written over it.
+        while self.save_view(core).await?.is_some_and(|saved| saved != self.lock_view().local) {}
+        Ok(())
     }
 
     pub(super) fn record_peer_identity(

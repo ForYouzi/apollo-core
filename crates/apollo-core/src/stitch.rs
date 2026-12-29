@@ -251,6 +251,8 @@ fn start(rows: &[Row], screen: usize, want: Want) -> Option<usize> {
 /// the bottom are exact (all, unless it crossed a blank stretch), and why it
 /// stopped short.
 pub struct Capture {
+    /// The size it was drawn for: at another one it is of no use.
+    grid: (u16, u16),
     rows: Vec<Row>,
     screen: usize,
     top: bool,
@@ -285,8 +287,36 @@ struct Stop {
     cancelled: AtomicBool,
     /// Only an idle program may be scrolled.
     idle: bool,
+    /// What it had reported when this began.
+    reported: Reported,
     /// Why it was no longer idle.
     why: Mutex<Option<String>>,
+}
+
+/// Tells reports apart, however short one stood: the turn, and since when the state is what it is.
+type Reported = (u64, Option<u64>);
+
+fn reported(st: &crate::runtime::State, id: u32) -> Reported {
+    st.reg.terminals.get(&id).map(|t| (t.turn, t.status_ms)).unwrap_or_default()
+}
+
+impl Stop {
+    /// Whether it lost what it may be scrolled for, and why.
+    fn busy(&self, st: &crate::runtime::State, id: u32) -> bool {
+        let Some(t) = st.reg.terminals.get(&id).filter(|_| self.idle) else { return false };
+        let changed = || (reported(st, id) != self.reported).then(|| "changed".into());
+        let Some(why) = not_idle(t).or_else(changed) else { return false };
+        self.why.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert(why);
+        true
+    }
+
+    /// A person pressed a key, the caller cancelled, or the program got to work: stop
+    /// scrolling (any held key goes in after we put the view back).
+    fn now(&self, st: &crate::runtime::State, id: u32) -> bool {
+        self.busy(st, id)
+            || self.cancelled.load(Ordering::Relaxed)
+            || st.gates.get(&id).is_some_and(|gate| gate.has_held())
+    }
 }
 
 /// Why a program that must be idle isn't.
@@ -369,7 +399,9 @@ impl Core {
             Ok(st
                 .stitched
                 .get(&id)
-                .filter(|(seq, capture)| st.output_seq.get(&id) == Some(seq) && capture.covers(want))
+                .filter(|(seq, capture)| {
+                    st.output_seq.get(&id) == Some(seq) && capture.grid == screen.size() && capture.covers(want)
+                })
                 .map(|(_, capture)| capture.answer(want)))
         };
         if let Some(answer) = ready(&self.lock())? {
@@ -378,7 +410,7 @@ impl Core {
         // The input queue: no send, keys or note in between. A person's keys wait.
         let queue = self.lock().queues.entry(id).or_default().clone();
         let turn = queue.lock_owned().await;
-        let guard = {
+        let (guard, reported) = {
             // Whatever went in while we queued (a send) may have changed that.
             let mut st = self.lock();
             if let Some(answer) = ready(&st)? {
@@ -386,11 +418,11 @@ impl Core {
             }
             st.gates.entry(id).or_default().set_busy(true);
             st.stitching.insert(id);
-            StitchGuard { core: Arc::clone(self), id, disarmed: false }
+            (StitchGuard { core: Arc::clone(self), id, disarmed: false }, reported(&st, id))
         };
         // Once scrolling starts, run it under local ownership so cancelling the caller
         // still restores the viewport before releasing queued typing and repainting.
-        let stop = Arc::new(Stop { idle: want.idle, ..Default::default() });
+        let stop = Arc::new(Stop { idle: want.idle, reported, ..Default::default() });
         let cancel_guard = CancelOnDrop(Arc::clone(&stop));
         let stopped = Arc::clone(&stop);
         let core = Arc::clone(self);
@@ -414,11 +446,14 @@ impl Core {
         let deadline = Instant::now() + limit();
         let mut pace = STEP;
         let initial = self.settled(id, deadline, stop).await?;
+        let grid = self.lock().screens.get(&id)?.size();
         // Already scrolled up by someone? Then we can't know where "back" is.
         // One notch: a view that close to the bottom still moves all of it,
         // so one notch up puts it back exactly. Judge the last frame of the
         // step: a notch may redraw via in-between frames ("loading...").
-        self.wheel(id, false, 1);
+        if !self.wheel_unless(id, false, 1, stop) {
+            return None;
+        }
         let started = Instant::now();
         let mut stoppable = Some(stop);
         let mut probe_deadline = deadline;
@@ -436,7 +471,11 @@ impl Core {
             }
         };
         if !similar(&probe, &initial) {
-            self.undo_probe(id).await;
+            // What it reports changed: it may have drawn something new, and not moved.
+            let same = reported(&self.lock(), id) == stop.reported;
+            if same || alignment(&identities(&probe), &identities(&initial)).is_some() {
+                self.undo_probe(id, &initial, same).await;
+            }
             return None;
         }
         stoppable?; // An interrupted probe only restores the view.
@@ -448,7 +487,10 @@ impl Core {
         let mut blank: Option<usize> = None;
         'scroll: while start(&history, initial.len(), want).is_none() {
             let before = self.lock().output_seq.get(&id).copied();
-            self.wheel(id, true, NOTCHES);
+            if !self.wheel_unless(id, true, NOTCHES, stop) {
+                valid = false;
+                break;
+            }
             ups += NOTCHES;
             let started = Instant::now();
             loop {
@@ -526,17 +568,35 @@ impl Core {
         }
         self.wheel(id, false, ups);
         let restored = self.put_back(id, &initial, &mut pace, ups).await;
-        (valid && restored).then_some(Capture { rows: history, screen: initial.len(), top, exact, stopped })
+        let valid = valid && restored && !stop.busy(&self.lock(), id);
+        valid.then_some(Capture { grid, rows: history, screen: initial.len(), top, exact, stopped })
     }
 
-    /// The probe moved a view someone scrolled up: one notch back, then let it draw.
-    async fn undo_probe(&self, id: u32) {
+    /// The probe moved a view someone scrolled up: one notch back, then let it draw. Unless we
+    /// are `sure`, new text only looked like that: then this doesn't bring `initial` back, and is undone.
+    async fn undo_probe(&self, id: u32, initial: &[Row], sure: bool) {
         self.wheel(id, true, 1);
-        let _ = self.quiet_page(id, Instant::now() + MAX_PACE * 2).await;
+        let page = self.quiet_page(id, Instant::now() + MAX_PACE * 2).await.or_else(|| self.rows(id));
+        if !sure && !page.is_some_and(|page| similar(&page, initial)) {
+            self.wheel(id, false, 1);
+        }
     }
 
     fn wheel(&self, id: u32, up: bool, notches: usize) {
+        self.turn_wheel(&self.lock(), id, up, notches);
+    }
+
+    /// False, and nothing sent, if the reading must stop.
+    fn wheel_unless(&self, id: u32, up: bool, notches: usize, stop: &Stop) -> bool {
         let st = self.lock();
+        let go = !stop.now(&st, id);
+        if go {
+            self.turn_wheel(&st, id, up, notches);
+        }
+        go
+    }
+
+    fn turn_wheel(&self, st: &crate::runtime::State, id: u32, up: bool, notches: usize) {
         if let (Some(screen), Some(link)) = (st.screens.get(&id), st.link(id)) {
             link.input(id, &screen.wheel(up).repeat(notches));
         }
@@ -544,19 +604,6 @@ impl Core {
 
     fn rows(&self, id: u32) -> Option<Vec<Row>> {
         self.lock().screens.get(&id).map(|s| s.rows())
-    }
-
-    /// A person pressed a key (or the caller cancelled, or the program got to work):
-    /// stop scrolling (any held key goes in after we put the view back).
-    fn interrupted(&self, id: u32, stop: &Stop) -> bool {
-        let st = self.lock();
-        if stop.idle
-            && let Some(why) = st.reg.terminals.get(&id).and_then(not_idle)
-        {
-            *stop.why.lock().unwrap_or_else(|p| p.into_inner()) = Some(why);
-            return true;
-        }
-        stop.cancelled.load(Ordering::Relaxed) || st.gates.get(&id).is_some_and(|g| g.has_held())
     }
 
     /// The screen once output has gone quiet.
@@ -570,7 +617,7 @@ impl Core {
             if quiet {
                 return self.rows(id);
             }
-            if Instant::now() >= deadline || self.interrupted(id, stop) {
+            if Instant::now() >= deadline || stop.now(&self.lock(), id) {
                 return None;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -593,7 +640,7 @@ impl Core {
         let mut measured = false;
         loop {
             tokio::time::sleep(Duration::from_millis(5)).await;
-            if Instant::now() >= deadline || stoppable.is_some_and(|c| self.interrupted(id, c)) {
+            if Instant::now() >= deadline || stoppable.is_some_and(|c| c.now(&self.lock(), id)) {
                 return None;
             }
             let (printed, quiet) = {
@@ -1024,10 +1071,20 @@ mod tests {
         let mut st = core.lock();
         st.output_seq.insert(1, 5);
         // Output advanced to 5 after capture took seq 4: must not cache stale text.
-        cache_capture(&mut st, 1, 4, Capture { rows: page(&["old"]), screen: 1, top: true, exact: 1, stopped: None });
+        cache_capture(
+            &mut st,
+            1,
+            4,
+            Capture { grid: (1, 1), rows: page(&["old"]), screen: 1, top: true, exact: 1, stopped: None },
+        );
         assert!(!st.stitched.contains_key(&1));
         // Matching seq 5 caches cleanly.
-        cache_capture(&mut st, 1, 5, Capture { rows: page(&["cur"]), screen: 1, top: true, exact: 1, stopped: None });
+        cache_capture(
+            &mut st,
+            1,
+            5,
+            Capture { grid: (1, 1), rows: page(&["cur"]), screen: 1, top: true, exact: 1, stopped: None },
+        );
         assert_eq!(st.stitched.get(&1).map(|(seq, _)| *seq), Some(5));
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);

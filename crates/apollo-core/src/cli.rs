@@ -2,7 +2,7 @@
 
 use crate::api::{
     AttachParams, Emit, ExecParams, InterruptParams, KeysParams, LabelParams, ListParams, PutParams, ReadFormat,
-    ReadParams, ReportParams, RunParams, SendParams, SubscribeParams, TerminalParams, WaitParams,
+    ReadParams, ReadScroll, ReportParams, RunParams, SendParams, SubscribeParams, TerminalParams, WaitParams,
 };
 use crate::client;
 use crate::paths::Paths;
@@ -392,8 +392,11 @@ fn bare(paths: &Paths, json: bool) -> Result<Option<Out>, RpcError> {
 /// `json`: print JSON (asked, or piped). `asked`: `--json` itself, not a
 /// program's argument that happens to read `--json`.
 fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcError> {
-    if matches!(cmd, Some(Cmd::Server { action: ServerCmd::Ls })) {
-        return Ok(Some(sessions()?)); // even where this shell's own session could not be
+    // These two even where this shell's own session could not be.
+    match &cmd {
+        Some(Cmd::Server { action: ServerCmd::Ls }) => return Ok(Some(sessions()?)),
+        Some(Cmd::Server { action: ServerCmd::Rm { session, force } }) => return Ok(Some(remove(session, *force)?)),
+        _ => {}
     }
     let paths = Paths::from_env()?;
     let Some(cmd) = cmd else {
@@ -568,6 +571,16 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             if p.ansi {
                 p.format = ReadFormat::Ansi;
             }
+            // An older core would ignore these, and scroll all the same.
+            if (p.rows || p.scroll != ReadScroll::Auto)
+                && !call("hello", json!({}))?["features"].as_array().is_some_and(|f| f.contains(&json!("read_modes")))
+            {
+                return Err(RpcError::new(
+                    "needs_update",
+                    "the core that runs here is older: it can't read rows, nor leave a program unscrolled",
+                    "apc server restart (programs keep running), or read without --rows and --scroll",
+                ));
+            }
             let r = call("terminal.read", to(&p))?;
             let mut human = r["text"].as_str().unwrap_or_default().to_string();
             if r["why"] == "working" {
@@ -578,6 +591,8 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                 ));
             } else if r["why"] == "no_status" {
                 human.push_str("\n[apc] only its screen: it reports no status, so nobody knows whether it is idle");
+            } else if r["why"] == "changed" {
+                human.push_str("\n[apc] only its screen: it did something while its history was read; read again");
             } else if r["why"] == "gap" {
                 human.push_str(
                     "\n[apc] incomplete: it scrolled past blank rows (like a picture); rows there may be missing",
@@ -701,10 +716,13 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                     eprintln!("apc: {warning}");
                 }
             }
+            if let Some(why) = r["documents_why"].as_str() {
+                human.push_str(&format!("\ndocuments {}: {why}", r["documents"].as_str().unwrap_or("?")));
+            }
             Out { json: r, human }
         }
         Cmd::Server { action: ServerCmd::Stop } => stop(&paths)?,
-        Cmd::Server { action: ServerCmd::Ls } => unreachable!("done above"),
+        Cmd::Server { action: ServerCmd::Ls | ServerCmd::Rm { .. } } => unreachable!("done above"),
         Cmd::Update { from: None, version, force } => {
             let this = format!("apollo-core {}", env!("CARGO_PKG_VERSION"));
             if let Some(v) = &version
@@ -797,13 +815,14 @@ fn caller() -> String {
 fn follow_events(paths: &Paths, params: Value, json: bool) -> Result<(), RpcError> {
     use std::io::BufRead;
     let stream = client::connect_or_start(paths)?;
-    let snapshot = client::call(&stream, "events.subscribe", params)?;
+    let mut stream = std::io::BufReader::new(&stream);
+    let snapshot = client::call_on(&mut stream, "events.subscribe", params)?;
     if json {
         println!("{snapshot}");
     } else {
         println!("{}", table(&json!({"terminals": snapshot["terminals"], "machines": snapshot["machines"]})));
     }
-    for line in std::io::BufReader::new(&stream).lines() {
+    for line in stream.lines() {
         let Ok(line) = line else { break };
         if json {
             println!("{line}");
@@ -843,9 +862,8 @@ fn follow_events(paths: &Paths, params: Value, json: bool) -> Result<(), RpcErro
 
 /// Copies bytes between stdin/stdout and the core: plain or framed, untouched.
 fn connect(paths: &Paths) -> Result<(), RpcError> {
-    let agent = crate::platform::forwarded_ssh_agent(); // first: it also counts for a core started now
     let stream = crate::platform::connect_for_app(paths)?;
-    if let Some(path) = agent {
+    if let Some(path) = crate::platform::forwarded_ssh_agent() {
         // Without an id the core doesn't answer: the caller gets only its own replies.
         let register = json!({"jsonrpc": "2.0", "method": "ssh_agent.register", "params": {"path": path}});
         let _ = std::io::Write::write_all(&mut &stream, format!("{register}\n").as_bytes());
@@ -981,6 +999,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("server start", "server.status"),
     ("server status", "server.status"),
     ("server ls", "server.status"),
+    ("server rm", "server.status"),
     ("server stop", "server.stop"),
     ("server restart", "server.restart"),
     ("invite", "network.invite.create"),

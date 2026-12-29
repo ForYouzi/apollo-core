@@ -291,3 +291,20 @@ async fn progress_that_came_since_the_last_look_is_of_what_is_in_front_now() {
     assert_eq!(percent(), None);
     rig.end();
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_write_to_a_terminal_that_lost_its_holder_is_an_error() {
+    let rig = Rig::new(Some("idle"));
+    let write = async || {
+        let call = crate::api::Call { core: &rig.core, conn: None, peer: None, plain: None, can_wait: true };
+        let params = json!({"terminal": crate::terminals::address(rig.id), "data": "aGk="});
+        crate::api::dispatch(&call, "terminal.write", params).await
+    };
+    assert_eq!(write().await.unwrap()["written"], 2);
+    rig.once_typed(1).await;
+    rig.core.lock().holders.clear();
+    let lost = write().await.unwrap_err();
+    assert_eq!(lost.kind, "unavailable", "{lost:?}");
+    assert_eq!((lost.hint.as_str(), rig.typed()), ("nothing was typed", vec!["hi".to_owned()]));
+    rig.end();
+}

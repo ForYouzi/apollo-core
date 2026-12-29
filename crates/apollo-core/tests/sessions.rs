@@ -1,4 +1,4 @@
-//! `apc server ls`: every session of this user; and who may open a session's sockets.
+//! `apc server ls` and `rm`: every session of this user; and who may open a session's sockets.
 
 #![cfg(unix)] // Unix sockets and their modes; Windows pipes carry their own access rules.
 
@@ -95,11 +95,12 @@ fn server_ls_shows_running_stopped_and_killed_sessions_and_starts_nothing() {
     let list = all.json(&session("elsewhere"), &["server", "ls"]);
     assert!(slow_runner() || started.elapsed() < Duration::from_secs(3), "took {:?}", started.elapsed());
     let expected = json!({"sessions": [
-        {"session": "killed", "running": false, "socket": socket("killed")},
-        {"session": "running", "running": true, "socket": socket("running"), "pid": running["pid"],
+        {"session": "killed", "running": false, "state": "stopped", "socket": socket("killed")},
+        {"session": "running", "running": true, "state": "running", "socket": socket("running"), "pid": running["pid"],
          "version": running["version"], "terminals": 1},
-        {"session": "silent", "running": false, "socket": socket("silent")},
-        {"session": "stopped", "running": false, "socket": socket("stopped")},
+        {"session": "silent", "running": false, "state": "unknown", "why": "no answer in time",
+         "socket": socket("silent")},
+        {"session": "stopped", "running": false, "state": "stopped", "socket": socket("stopped")},
     ]});
     assert_eq!(list, expected);
     assert_eq!(tree(&all.s.root), before, "nothing made");
@@ -111,6 +112,169 @@ fn server_ls_shows_running_stopped_and_killed_sessions_and_starts_nothing() {
     let mut cmd = all.cmd(&session("elsewhere"), &["server", "ls"]);
     cmd.env_remove("XDG_RUNTIME_DIR");
     assert_eq!(output(cmd), expected);
+}
+
+/// A lock another process would hold.
+fn hold(path: &Path) -> std::fs::File {
+    use std::os::fd::AsRawFd;
+    let file = std::fs::File::options().create(true).truncate(false).write(true).open(path).unwrap();
+    assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0, "{path:?} is held");
+    file
+}
+
+fn row(all: &Sessions, name: &str) -> Value {
+    let list = all.json(&session("elsewhere"), &["server", "ls"]);
+    list["sessions"].as_array().unwrap().iter().find(|s| s["session"] == name).cloned().unwrap_or_default()
+}
+
+/// `server rm` must refuse, leaving everything as it is: the kind and message of its error.
+fn refused(all: &Sessions, args: &[&str]) -> (String, String) {
+    let before = tree(&all.s.root);
+    let out = common::output(&mut all.cmd(&session("elsewhere"), &[&["server", "rm"], args].concat())).unwrap();
+    assert!(!out.status.success(), "{args:?} was removed");
+    assert_eq!(tree(&all.s.root), before, "{args:?}");
+    let error = serde_json::from_slice::<Value>(&out.stderr).unwrap()["error"].clone();
+    (error["kind"].as_str().unwrap().into(), error["message"].as_str().unwrap().into())
+}
+
+#[test]
+fn a_session_nobody_can_judge_is_unknown_and_never_removed() {
+    let mut all = Sessions::new();
+    all.start(&session("s"));
+    all.json(&session("s"), &["server", "stop"]);
+    let (state, sockets) = (all.s.root.join("state/apollo-core/s"), all.s.root.join("run/apollo-core"));
+    let unknown = |what: &str| {
+        let row = row(&all, "s");
+        assert_eq!((&row["state"], &row["running"]), (&json!("unknown"), &json!(false)), "{what}: {row}");
+        let why = row["why"].as_str().unwrap().to_string();
+        for force in [&[][..], &["--force"]] {
+            let (kind, message) = refused(&all, &[&["s"], force].concat());
+            assert!(kind == "refused" && message.contains(&why), "{what}: {kind} {message}");
+        }
+        why
+    };
+    // It is just starting: a starter has the first lock, then its core the second.
+    for lock in ["start.lock", "core.lock"] {
+        let held = hold(&state.join(lock));
+        assert!(unknown(lock).contains("starting"), "{lock}");
+        drop(held);
+    }
+    // Something listens and doesn't answer, or hangs up.
+    let socket = sockets.join("s.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    assert_eq!(unknown("silent"), "no answer in time");
+    // Nobody may open it.
+    if unsafe { libc::geteuid() } != 0 {
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(unknown("no access").contains("no access"));
+    }
+    drop(listener);
+    std::fs::remove_file(&socket).unwrap();
+    assert_eq!(row(&all, "s")["state"], "stopped");
+    assert_eq!(all.json(&session("elsewhere"), &["server", "rm", "s"]), json!({"removed": "s"}));
+    assert!(!state.exists());
+}
+
+#[test]
+fn server_rm_deletes_a_stopped_session_and_nothing_else() {
+    let mut all = Sessions::new();
+    for name in ["old", "old2", "killed"] {
+        all.start(&session(name));
+    }
+    let doc =
+        json!({"jsonrpc": "2.0", "id": 1, "method": "doc.set", "params": {"name": "app", "value": 1, "version": 0}});
+    let sockets = all.s.root.join("run/apollo-core");
+    let mut stream = std::os::unix::net::UnixStream::connect(sockets.join("old2.sock")).unwrap();
+    std::io::Write::write_all(&mut stream, format!("{doc}\n").as_bytes()).unwrap();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(&stream), &mut String::new()).unwrap();
+    // One was killed with its programs: its sockets are still there.
+    all.json(&session("killed"), &["run", "--bg", "sleep", "100"]);
+    let status = all.json(&session("killed"), &["server", "status"]);
+    for pid in [&status["holder"]["pid"], &status["pid"]] {
+        unsafe { libc::kill(pid.as_i64().unwrap() as i32, libc::SIGKILL) };
+        wait_until("it is dead", || !pid_alive(pid.as_i64().unwrap()));
+    }
+    all.json(&session("old"), &["server", "stop"]);
+    std::fs::write(sockets.join("old.sock.ssh-agent"), "").unwrap();
+    let of = |name: &str| -> Vec<PathBuf> {
+        let ours = |p: &PathBuf| {
+            let state = all.s.root.join("state/apollo-core").join(name);
+            p.starts_with(state) || p.to_string_lossy().contains(&format!("/{name}.sock"))
+        };
+        tree(&all.s.root).into_iter().filter(ours).collect()
+    };
+    assert!(of("killed").iter().any(|p| p.to_string_lossy().contains("killed.sock.h.")), "it left its holder's socket");
+    let others = of("old2");
+    for name in ["old", "killed"] {
+        assert!(!of(name).is_empty());
+        assert_eq!(all.json(&session("elsewhere"), &["server", "rm", name]), json!({"removed": name}));
+        assert_eq!(of(name), Vec::<PathBuf>::new());
+        assert_eq!(row(&all, name), Value::Null);
+    }
+    assert_eq!(of("old2"), others);
+    for name in ["old", "never", "../old2", ""] {
+        let kind = refused(&all, &[name]).0;
+        assert!(["not_found", "usage"].contains(&kind.as_str()), "{name}: {kind}");
+    }
+    let (kind, message) = refused(&all, &["old2", "--force"]);
+    assert!(kind == "refused" && message.contains("running"), "{kind} {message}");
+    // The name is free again: a new core, with a new identity.
+    assert_eq!(all.start(&session("old"))["live"], 0);
+}
+
+#[test]
+fn server_rm_leaves_programs_alone_whose_core_is_gone() {
+    let mut all = Sessions::new();
+    let env = [session("s"), vec![("APC_HOLDER_GRACE_MS", "600000".into())]].concat();
+    let core = all.start(&env)["pid"].as_i64().unwrap();
+    let pid = all.json(&env, &["run", "--bg", "sleep", "100"])["address"].clone();
+    unsafe { libc::kill(core as i32, libc::SIGKILL) };
+    wait_until("it is dead", || !pid_alive(core));
+    for force in [&["s"][..], &["s", "--force"]] {
+        let (kind, message) = refused(&all, force);
+        assert!(kind == "refused" && message.contains("programs"), "{kind} {message}");
+    }
+    let list = all.json(&env, &["ls"]);
+    assert_eq!(list["terminals"][0]["address"], pid, "the next core has it: {list}");
+}
+
+#[test]
+fn server_rm_asks_for_force_with_the_default_session_and_with_kept_terminals() {
+    let mut all = Sessions::new();
+    all.start(&session("default"));
+    all.json(&session("default"), &["server", "stop"]);
+    let (kind, message) = refused(&all, &["default"]);
+    assert!(kind == "refused" && message.contains("default"), "{kind} {message}");
+    all.json(&session("elsewhere"), &["server", "rm", "default", "--force"]);
+
+    all.start(&session("kept"));
+    all.json(&session("kept"), &["run", "--bg", "--keep", "sleep", "100"]);
+    all.json(&session("kept"), &["server", "stop"]);
+    let (kind, message) = refused(&all, &["kept"]);
+    assert!(kind == "refused" && message.contains("1 kept terminal"), "{kind} {message}");
+    // Not to be read: nobody knows whether some wait.
+    let registry = all.s.root.join("state/apollo-core/kept/terminals.json");
+    let saved = std::fs::read(&registry).unwrap();
+    std::fs::write(&registry, "{broken").unwrap();
+    assert_eq!(refused(&all, &["kept"]).0, "refused");
+    std::fs::write(&registry, saved).unwrap();
+    all.json(&session("elsewhere"), &["server", "rm", "kept", "--force"]);
+    assert_eq!(all.json(&session("elsewhere"), &["server", "ls"]), json!({"sessions": []}));
+}
+
+#[test]
+fn server_rm_leaves_a_socket_that_another_session_has_too() {
+    let mut all = Sessions::new();
+    let config = all.s.root.join("config/apollo-core/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, format!("socket = {:?}\n", all.s.root.join("shared.sock"))).unwrap();
+    all.start(&session("first"));
+    all.json(&session("first"), &["server", "stop"]);
+    let second = all.start(&session("second"));
+    all.json(&session("second"), &["run", "--bg", "sleep", "100"]);
+    assert_eq!(all.json(&session("elsewhere"), &["server", "rm", "first"]), json!({"removed": "first"}));
+    let now = all.json(&session("second"), &["server", "status"]);
+    assert_eq!((&now["pid"], &now["live"]), (&second["pid"], &json!(1)));
 }
 
 #[test]
@@ -154,7 +318,7 @@ fn server_ls_finds_a_core_on_a_socket_of_its_own() {
     let env = [session("own"), vec![own.clone()]].concat();
     let env_of = |socket: &(&'static str, String)| [session("own"), vec![socket.clone()]].concat();
     let core = all.start(&env);
-    let row = json!({"session": "own", "running": true, "socket": own.1, "pid": core["pid"],
+    let row = json!({"session": "own", "running": true, "state": "running", "socket": own.1, "pid": core["pid"],
         "version": core["version"], "terminals": 0});
     // Asked with the same socket, and by someone who knows only the state folder.
     for env in [&env, &session("x")] {
@@ -162,13 +326,13 @@ fn server_ls_finds_a_core_on_a_socket_of_its_own() {
     }
     // A socket named by hand is shown too, also when nothing is there.
     let env = [session("x"), vec![nowhere.clone()]].concat();
-    let missing = json!({"session": "x", "running": false, "socket": nowhere.1});
+    let missing = json!({"session": "x", "running": false, "state": "stopped", "socket": nowhere.1});
     assert_eq!(all.json(&env, &["server", "ls"]), json!({"sessions": [row, missing]}));
 
     // It stands for its session, not beside where that one last was.
     all.json(&env_of(&own), &["server", "stop"]);
     let moved = [session("own"), vec![nowhere.clone()]].concat();
-    let missing = json!({"session": "own", "running": false, "socket": nowhere.1});
+    let missing = json!({"session": "own", "running": false, "state": "stopped", "socket": nowhere.1});
     assert_eq!(all.json(&moved, &["server", "ls"]), json!({"sessions": [missing]}));
     all.start(&env_of(&own));
 

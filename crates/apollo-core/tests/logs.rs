@@ -130,6 +130,23 @@ fn the_log_of_a_holder_that_cannot_open_it_again_stays_until_that_holder_is_gone
 }
 
 #[test]
+fn a_log_that_was_moved_lately_is_not_moved_again_not_even_by_the_next_core() {
+    // The writers of the older log may not have left it yet.
+    for (age, moves) in [(60, false), (2 * 60 * 60, true)] {
+        let s = Session::new();
+        std::fs::create_dir_all(state(&s)).unwrap();
+        let log = state(&s).join("core.log");
+        fill(&log, 1);
+        std::fs::write(older(&log), "moved before\n").unwrap();
+        let moved = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+        std::fs::File::options().append(true).open(older(&log)).unwrap().set_modified(moved).unwrap();
+        s.json(&["server", "start"]);
+        assert_eq!(read(older(&log)).contains("round 1 line"), moves, "moved {age} s ago");
+        assert_eq!(read(&log).contains("round 1 line"), !moves);
+    }
+}
+
+#[test]
 fn a_starting_core_moves_full_logs() {
     let s = Session::new();
     std::fs::create_dir_all(state(&s)).unwrap();

@@ -55,9 +55,15 @@ struct EnrollmentState {
     removed_network: Option<[u8; 32]>,
     invites_owner: Option<([u8; 32], EndpointId)>,
     invites: Arc<Mutex<BTreeMap<String, sync::PendingInvite>>>,
+    saves: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Enrollment {
+    /// Whose turn it is to write `network.json`, also when the network is loaded again.
+    fn saves(&self) -> Arc<tokio::sync::Mutex<()>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).saves.clone()
+    }
+
     pub(super) fn invites_for(
         &self,
         network_id: [u8; 32],
@@ -185,6 +191,9 @@ pub struct NetworkMemberView {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct NetworkStatusResult {
     pub joined: bool,
+    /// Whether `cloud_url` is set in this core's config, so that `network.login.start` needs no address.
+    #[serde(default)]
+    pub login_configured: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

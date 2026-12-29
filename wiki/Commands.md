@@ -25,8 +25,9 @@ Terminals
   ps <t>                      its processes as a tree; a filled dot is in front
   attach [t]                  put this terminal on it (ctrl+\ detaches)
   read <t>                    print its screen and history (--ansi: with colors and links,
-                              --rows: wrapped lines as rows,
-                              --scroll never: without scrolling it for history)
+                              --rows: wrapped lines as rows)
+                              --scroll never: turn no wheel for a full-screen program's history
+                              --scroll idle: only while it reports idle or done
   clear <t>                   empty both, except the line with the cursor
   kill <t>                    end its program
   rm <t>                      remove a finished terminal
@@ -64,11 +65,13 @@ No terminal
 More
   templates                   list templates
   events                      follow changes live: status, suspended, progress and more
-                              (--topic 'tui.*': what clients send, --machines: machines too)
+                              (--topic 'tui.*': what clients send, --machines: machines too,
+                              --effects: bells, notifications and clipboard writes)
   emit <topic> [json]         send a topic to clients of this core that follow it
-  server start|stop|status|restart|ls
+  server start|stop|status|restart|ls|rm
                               stop parks kept terminals; next start resumes them or opens shells
                               ls: every session and whether its core runs
+                              rm <session>: delete a stopped one and all it saved
                               start --allow-unelevated-clients: Windows, gives every
                               program of this account the rights of an elevated core
   update [--version X|--from <file>]   latest release, at least X, or a build
@@ -171,6 +174,7 @@ Options:
       --doc <NAME>                 Documents by name (repeatable); a name ending in `*` is a prefix. Naming narrows, so documents alone hear only them — name a terminal for both
       --topic <NAME>               Topics other clients send with `events.emit`, named like documents (repeatable). Only named ones are heard
       --machines                   Changes of machines too: added, renamed, their line, removed
+      --effects                    Bells, notifications and clipboard writes of these terminals too, while they happen
   -h, --help                       Print help
 ```
 
@@ -795,6 +799,7 @@ Commands:
   stop     
   status   
   ls       List every session of this user and whether its core runs. Starts none
+  rm       Delete a stopped session: its documents, saved screens, machines and network credentials
   restart  Restart the core with its existing environment. Running programs stay alive
   help     Print this message or the help of the given subcommand(s)
 
@@ -827,6 +832,30 @@ Usage: apc server restart [OPTIONS]
 Options:
       --fresh
           Take this shell's environment for new terminals; run from a terminal outside Apollo
+
+      --json
+          JSON output even in a terminal
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## apc server rm
+
+```text
+Delete a stopped session: its documents, saved screens, machines and network credentials.
+
+Refused while its core or its programs run, while a core starts, and when that can't be told.
+
+Usage: apc server rm [OPTIONS] <SESSION>
+
+Arguments:
+  <SESSION>
+          
+
+Options:
+      --force
+          Also the default session, and one whose kept terminals wait to come back
 
       --json
           JSON output even in a terminal

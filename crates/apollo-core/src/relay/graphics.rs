@@ -42,9 +42,12 @@ mod tests {
     }
 }
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The most that is kept of a command or an answer. An error can have a long text.
+const MAX: usize = 4096;
 
 #[derive(Default)]
 pub(super) struct Parser {
@@ -97,7 +100,7 @@ impl Parser {
                 self.overflow = false;
             }
             2 => {
-                if self.bytes.len() < 512 {
+                if self.bytes.len() < MAX {
                     self.bytes.push(byte);
                 } else {
                     self.overflow = true;
@@ -127,7 +130,7 @@ impl Parser {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Key(Vec<(u8, u32)>);
 
 fn header(sequence: &[u8]) -> Option<&[u8]> {
@@ -238,26 +241,46 @@ impl Expected {
     }
 }
 
+#[derive(Default)]
+struct Stream {
+    parser: Parser,
+    /// The last command there was when the sequence it is in began.
+    asked: u64,
+}
+
 /// What one viewer is still to answer. Its automatic replies and its typing are two
 /// streams: each can be cut anywhere, and goes on after a part of the other.
 #[derive(Default)]
 pub(crate) struct Answers {
-    automatic: Parser,
-    typing: Parser,
+    automatic: Stream,
+    typing: Stream,
+    /// In the order of the commands, so of their numbers.
     pending: VecDeque<Expected>,
+    /// The last command it was sent.
+    asked: u64,
     /// The start of an answer in the automatic replies.
     held: Vec<u8>,
+    /// What may be the start of a resize report there, and the last command when it came.
+    report: (Vec<u8>, u64),
+    /// Nothing came since it is back: it may first send the rest of an answer.
+    returned: bool,
     /// It may answer commands that aren't in `pending`: an answer to nothing there is dropped.
     forgot: bool,
 }
 
-/// An answer found in the input: where it ends, its length and what it names.
-type Found = (usize, usize, Key);
+/// An answer found in the input.
+struct Found {
+    end: usize,
+    len: usize,
+    key: Key,
+    /// The last command there was when it began: it is for that one or an earlier one.
+    asked: u64,
+}
 
 impl Answers {
     /// For a viewer that was here before, and can still answer what it was asked then.
     pub(crate) fn of_returning_viewer(returns: bool) -> Self {
-        Self { forgot: returns, ..Self::default() }
+        Self { forgot: returns, returned: returns, ..Self::default() }
     }
 
     pub(crate) fn expect(&mut self, asked: &super::Asked, counts: bool, end: u64) {
@@ -267,6 +290,7 @@ impl Answers {
             self.forgot = true;
         }
         let (key, query, optional) = (asked.key.clone(), asked.query.clone(), asked.optional);
+        self.asked = query.number;
         self.pending.push_back(Expected { key, query, counts, optional, skipped: false, end });
     }
 
@@ -276,36 +300,63 @@ impl Answers {
     }
 
     pub(crate) fn expects(&self, number: u64) -> bool {
-        self.pending.iter().any(|p| p.counts && !p.skipped && p.query.number == number)
+        let at = self.pending.binary_search_by_key(&number, |p| p.query.number);
+        at.is_ok_and(|at| self.pending[at].counts && !self.pending[at].skipped)
     }
 
     /// Returns the bytes for the program, without the answers that don't count, and
     /// where in them each that does ends, with the number of its command.
     pub(crate) fn input(&mut self, bytes: &[u8], automatic: bool) -> (Vec<u8>, Vec<(usize, u64)>) {
-        let mut input = if automatic { std::mem::take(&mut self.held) } else { Vec::new() };
+        if !automatic {
+            let found = self.typing.answers(bytes, |_| self.asked);
+            return self.sort(bytes.to_vec(), 0, found, 0);
+        }
+        let bytes = if self.returned && !bytes.is_empty() { without_rest(bytes) } else { bytes };
+        self.returned &= bytes.is_empty();
+        // The core reports the grid: a follower's local one can differ from it.
+        let (began, since) = (self.report.0.len(), self.report.1);
+        let bytes = super::without_split_resize_reports(&mut self.report.0, bytes);
+        if began == 0 || !bytes.is_empty() {
+            self.report.1 = self.asked;
+        }
+        let found = self.automatic.answers(&bytes, |at| if at < began { since } else { self.asked });
+        let mut input = std::mem::take(&mut self.held);
         let before = input.len();
-        input.extend_from_slice(bytes);
-        let parser = if automatic { &mut self.automatic } else { &mut self.typing };
-        let found = answers(parser, bytes);
-        let unfinished = if automatic { parser.partial_kitty_len() } else { 0 };
+        input.extend(bytes);
+        let unfinished = self.automatic.parser.partial_kitty_len();
+        self.sort(input, before, found, unfinished)
+    }
+
+    /// The answers `found` behind the first `before` bytes of `input`. Keeps its `unfinished` end.
+    fn sort(
+        &mut self,
+        mut input: Vec<u8>,
+        before: usize,
+        found: Vec<Found>,
+        unfinished: usize,
+    ) -> (Vec<u8>, Vec<(usize, u64)>) {
+        let mut same = HashMap::new();
+        found.iter().for_each(|answer| *same.entry(answer.key.clone()).or_insert(0) += 1);
         let mut output = Vec::with_capacity(input.len());
         let mut answered = Vec::new();
         let mut from = 0;
-        for (n, (end, len, key)) in found.iter().enumerate() {
+        for Found { end, len, key, asked } in found {
             let end = before + end;
-            let same = found[n..].iter().filter(|(.., other)| other == key).count();
-            match self.take(key, same) {
+            let left = same.get_mut(&key).expect("counted");
+            let expected = self.take(&key, *left, asked);
+            *left -= 1;
+            match expected {
                 Some(expected) if expected.counts && !expected.query.replied.swap(true, Ordering::Relaxed) => {
                     output.extend_from_slice(&input[from..end]);
                     answered.push((output.len(), expected.query.number));
                 }
                 None if !self.forgot => continue,
                 // Typing isn't held, so the start of this one can be with the program already.
-                _ => output.extend_from_slice(&input[from..end.checked_sub(*len).unwrap_or(end)]),
+                _ => output.extend_from_slice(&input[from..end.checked_sub(len).unwrap_or(end)]),
             }
             from = end;
         }
-        if automatic {
+        if unfinished > 0 {
             let end = input.len() - unfinished;
             self.held = input.split_off(end.max(from));
         }
@@ -318,36 +369,56 @@ impl Answers {
         self.input(input, false).1
     }
 
-    /// What this answer is for. An answer has no mark of its command, only the ids, which
-    /// programs use again. So it is for the oldest open one, unless `answers`, this one and
-    /// those with the same ids that came with it, are more than are open: then the
-    /// first of them are for others.
-    fn take(&mut self, key: &Key, answers: usize) -> Option<Expected> {
-        let fits: Vec<usize> = (0..self.pending.len()).filter(|&at| self.pending[at].is_for(key)).collect();
-        let open = || fits.iter().copied().filter(|&at| self.pending[at].is_open());
-        let at = if open().count() >= answers {
-            open().next()
-        } else {
-            fits.get(fits.len().saturating_sub(answers)).copied()
-        }?;
+    /// What this answer is for: one of the commands up to `asked`. An answer has no mark of
+    /// its command, only the ids, which programs use again. So it is for the oldest open one
+    /// with just these ids, or else with some of them. Only when `answers`, this one and those
+    /// with the same ids that came with it, are more than are open, the first are for others.
+    fn take(&mut self, key: &Key, answers: usize, asked: u64) -> Option<Expected> {
+        let until = self.pending.partition_point(|p| p.query.number <= asked);
+        let exact = self.pending.range(..until).any(|p| p.key == *key);
+        let fits = || {
+            let all = self.pending.range(..until).enumerate();
+            all.filter(|(_, p)| if exact { p.key == *key } else { p.is_for(key) })
+        };
+        let mut open = fits().filter(|(_, p)| p.is_open());
+        let (first, enough) = (open.next(), answers == 1 || open.nth(answers - 2).is_some());
+        let (at, _) = match first.filter(|_| enough) {
+            Some(first) => first,
+            None => fits().nth(fits().count().saturating_sub(answers))?,
+        };
         // Viewers answer in order.
         self.pending.iter_mut().take(at).for_each(|earlier| earlier.skipped = true);
         self.pending.remove(at)
     }
 }
 
-/// The answers to image commands that end in `input`, which `parser` reads.
-fn answers(parser: &mut Parser, input: &[u8]) -> Vec<Found> {
-    let mut found = Vec::new();
-    for (at, &byte) in input.iter().enumerate() {
-        let Some(sequence) = parser.push(byte) else { continue };
-        if !parser.overflow
-            && let Some(key) = answer(&sequence)
-        {
-            found.push((at + 1, sequence.len(), key));
+impl Stream {
+    /// The answers to image commands that end in `input`. `asked`: the last command
+    /// there was when the byte at this place came.
+    fn answers(&mut self, input: &[u8], asked: impl Fn(usize) -> u64) -> Vec<Found> {
+        let mut found = Vec::new();
+        for (at, &byte) in input.iter().enumerate() {
+            if byte == 0x1b && self.parser.state < 2 {
+                self.asked = asked(at);
+            }
+            let Some(sequence) = self.parser.push(byte) else { continue };
+            if !self.parser.overflow
+                && let Some(key) = answer(&sequence)
+            {
+                found.push(Found { end: at + 1, len: sequence.len(), key, asked: self.asked });
+            }
         }
+        found
     }
-    found
+}
+
+/// Without the end of an answer that began before a viewer was back.
+fn without_rest(input: &[u8]) -> &[u8] {
+    match input.iter().position(|b| *b == 0x1b) {
+        _ if input[0] == b'\\' => &input[1..],
+        Some(at) if input.get(at + 1) == Some(&b'\\') => &input[at + 2..],
+        _ => input,
+    }
 }
 
 /// What an answer names. None: it isn't one.

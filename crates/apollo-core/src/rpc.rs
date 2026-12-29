@@ -147,6 +147,9 @@ pub fn openrpc(methods: Vec<Value>, defs: Map<String, Value>, version: &str, gen
                             data["terminal"] = "its address, only when it stays although the run failed (keep)".into();
                         }
                     }
+                    if m["name"] == "terminal.write" && matches!(kind, "refused" | "finished" | "unavailable") {
+                        data["steps"] = "how many steps went in; without it nobody knows".into();
+                    }
                     json!({"code": code, "message": kind, "data": data})
                 })
                 .collect();

@@ -18,7 +18,7 @@ impl Core {
         }
         // 8 hex: unique enough among one session's holders, and socket paths are short (macOS: 104 bytes).
         let socket =
-            format!("{}{}.sock", self.holder_prefix(), &crate::platform::random_hex()[..crate::paths::HOLDER_ID]);
+            format!("{}{}.sock", self.paths.holder_prefix(), &crate::platform::random_hex()[..crate::paths::HOLDER_ID]);
         crate::client::spawn_detached(&self.paths, &["hold", "--socket", &socket], crate::logs::HOLDER)?;
         let stream = crate::client::wait_for_socket(socket.as_ref(), "holder").map_err(io::Error::other)?;
         self.take_over(stream, true, socket.as_ref(), None)?
@@ -26,16 +26,10 @@ impl Core {
             .map(drop)
     }
 
-    /// Holder sockets are `<session>.sock.h.<id>.sock`.
-    pub(super) fn holder_prefix(&self) -> String {
-        let base = self.paths.holder_socket.display().to_string();
-        format!("{}.", base.strip_suffix(".sock").unwrap_or(&base))
-    }
-
     /// At startup: adopt from every holder still running. Live records no holder
     /// runs any more ended with it (a reboot, a killed holder).
     pub(super) fn attach_all(self: &Arc<Self>) -> io::Result<()> {
-        let prefix = self.holder_prefix();
+        let prefix = self.paths.holder_prefix();
         let sockets = platform::holder_endpoints(&prefix)?;
         let mut adopted = HashSet::new();
         for socket in sockets {
@@ -66,6 +60,7 @@ impl Core {
                 }
                 Err(err) => {
                     eprintln!("core: kept holder endpoint {} after transient error: {err}", socket.display());
+                    self.lock().unknown_holder = true;
                 }
             }
         }
@@ -271,11 +266,20 @@ impl Core {
             if let Some(dark) = st.reg.terminals[&id].dark {
                 screen.set_dark(dark);
             }
-            let replay_from =
-                if exact { h.saved_offset.saturating_sub(h.raw_offset).min(tail.len() as u64) as usize } else { 0 };
+            let within = |offset: u64| offset.saturating_sub(h.raw_offset).min(tail.len() as u64) as usize;
+            let mut replay_from = if exact { within(h.saved_offset) } else { 0 };
             // Through a relay, like live output, so requests the screen doesn't keep are seen.
             let mut relay = Relay::default();
             relay.win32_input = st.reg.terminals[&id].win32_input;
+            relay.received = h.raw_offset + tail.len() as u64;
+            // What was cleared leaves its modes, and no text.
+            let cleared = st.reg.terminals[&id].cleared_at.map_or(0, within);
+            if !exact && cleared > 0 {
+                relay.feed(&mut screen, &tail[..cleared]);
+                relay.flush(&mut screen);
+                screen.wipe();
+                replay_from = cleared;
+            }
             relay.feed(&mut screen, &tail[replay_from..]);
             relay.flush(&mut screen);
             // After a handover the tail is new output nobody answered yet; after a

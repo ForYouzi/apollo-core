@@ -1,5 +1,6 @@
 //! Lost kept terminals stay live without a holder until recovery starts.
 use crate::holder_proto as proto;
+use crate::runtime::screens::{Lost, mark};
 use crate::runtime::{Core, now_ms};
 use crate::terminals::{KEEP_RETRY_MS, Terminal};
 use std::io::{self, Write};
@@ -71,6 +72,23 @@ impl Core {
             }
         };
         let base_env = self.program_env().await;
+        let due = |st: &crate::runtime::State| -> Vec<u32> {
+            let due = |t: &&Terminal| {
+                t.is_live() && t.keep && t.holder.is_none() && (startup || t.restart_after_ms <= now_ms())
+            };
+            st.reg.terminals.values().filter(due).map(|t| t.id()).collect()
+        };
+        // Read and rebuilt without the lock: that can be a hundred megabytes.
+        let (mut ids, losing) = {
+            let st = self.lock();
+            let ids = due(&st);
+            let losing = if restore_screen { self.losing(&st, &ids) } else { Vec::new() };
+            (ids, losing)
+        };
+        let core = self.clone();
+        let lost = move || losing.iter().map(|losing| (losing.id, core.lost_screen(losing))).collect();
+        let mut lost: std::collections::HashMap<u32, Lost> =
+            tokio::task::spawn_blocking(lost).await.unwrap_or_default();
         let mut st = self.lock();
         if st.stopping
             || self.restart.load(Ordering::SeqCst)
@@ -79,13 +97,8 @@ impl Core {
         {
             return;
         }
-        let ids: Vec<u32> = st
-            .reg
-            .terminals
-            .values()
-            .filter(|t| t.is_live() && t.keep && t.holder.is_none() && (startup || t.restart_after_ms <= now_ms()))
-            .map(|t| t.id())
-            .collect();
+        let still = due(&st);
+        ids.retain(|id| still.contains(id));
         for id in ids {
             let Some(holder) = st.current() else { break };
             let instance = holder.instance.clone();
@@ -130,6 +143,7 @@ impl Core {
             t.full_screen = false;
             t.win32_input = false;
             t.printed = 0;
+            t.cleared_at = None;
             t.screen = "exact".into();
             t.submit = None;
             t.stop = None;
@@ -138,24 +152,28 @@ impl Core {
             let spawn = proto::Spawn { argv, env, cwd, cols, rows, xpixel, ypixel };
             let identity = t.identity.clone();
             let cell = t.cell;
-            if !restore_screen {
-                self.forget_saved_screen(id);
+            let history = self.history_bytes(&st, id);
+            let lost = lost.remove(&id).filter(|lost| st.reg.terminals.get(&id).is_some_and(|t| mark(t) == lost.mark));
+            // A retry after a failed spawn keeps the screen the first try built.
+            let tried = st.screens.remove(&id).filter(|_| restore_screen);
+            // The file a screen came from stays until the next save replaces it.
+            if tried.is_none() && !lost.as_ref().is_some_and(|lost| lost.live) {
                 self.forget_live_screen(&mut st, id);
             }
-            let history = self.history_bytes(&st, id);
-            // A retry after a failed spawn keeps the screen the first try built.
-            let mut screen = st.screens.remove(&id).filter(|_| restore_screen).unwrap_or_else(|| {
-                let mut screen = ghostty_vt::Terminal::new(spawn.cols, spawn.rows, history);
-                if restore_screen && let Some(old) = self.take_lost_screen(&mut st, id, history) {
-                    screen.write(&old.replay());
+            self.forget_saved_screen(id);
+            st.live_screens.remove(&id);
+            let mut screen = tried.unwrap_or_else(|| match lost.and_then(|lost| lost.screen) {
+                Some(mut screen) => {
+                    screen.resize(spawn.cols, spawn.rows);
                     screen.write(if resuming { RESUMING } else { RESTORED });
                     // ConPTY paints a new console from the top left: move what was there into history.
                     if cfg!(windows) {
                         screen.write(&b"\n".repeat(spawn.rows as usize));
                         screen.write(b"\x1b[H");
                     }
+                    screen
                 }
-                screen
+                None => ghostty_vt::Terminal::new(spawn.cols, spawn.rows, history),
             });
             screen.set_xtversion(&identity);
             if let Some(cell) = cell {

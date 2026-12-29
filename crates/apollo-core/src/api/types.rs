@@ -244,6 +244,13 @@ pub struct StatusResult {
     /// one of them has its rights. Left out when it doesn't.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unelevated_clients: bool,
+    /// How the saved documents came back when this core started. Not `ok`: tell the person, and
+    /// don't take a document that isn't there for one that was never written. Older cores don't say.
+    #[serde(default)]
+    pub documents: crate::documents::DocumentsState,
+    /// Why it isn't `ok`, with the files a broken one was put aside as.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub documents_why: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -726,20 +733,6 @@ pub struct ClearResult {
     pub cleared: bool,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
-pub struct WriteParams {
-    /// The terminal: `t7`, a name, or `machine/t7`.
-    pub terminal: String,
-    /// The bytes, base64; at most 1 MiB raw.
-    pub data: String,
-}
-
-#[derive(Serialize, JsonSchema)]
-pub struct WriteResult {
-    /// Bytes handed on.
-    pub written: usize,
-}
-
 #[derive(Serialize, JsonSchema)]
 pub struct ReadResult {
     pub text: String,
@@ -749,8 +742,9 @@ pub struct ReadResult {
     /// "stitched_text": stitched for `ansi`, but as plain text; scrolled pages keep no styles.
     pub how: String,
     /// Why it is incomplete. Only the screen: "working", "blocked" or "error"
-    /// (a full-screen app is not scrolled in these states), or "no_status" (it
-    /// reports none, and `scroll` is `idle`). Stitched: "gap" (it
+    /// (a full-screen app is not scrolled in these states), "no_status" (it
+    /// reports none, and `scroll` is `idle`) or "changed" (it was idle again
+    /// after a change). Stitched: "gap" (it
     /// scrolled past blank rows taller than the screen, like a picture; text on
     /// both sides is there, rows in between may be missing) or "unaligned" (it
     /// lost its place; what it read before that is there).
@@ -855,6 +849,10 @@ pub struct SubscribeParams {
     #[arg(long)]
     #[serde(default)]
     pub machines: bool,
+    /// Bells, notifications and clipboard writes of these terminals too, while they happen.
+    #[arg(long)]
+    #[serde(default)]
+    pub effects: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -949,6 +947,10 @@ pub struct WaitParams {
     /// Seconds before it checks in (default: config `wait_timeout`, else 180).
     #[arg(long, value_parser = cli_seconds)]
     pub timeout: Option<f64>,
+    /// End only once a later turn than this one ended: the `turn` that `terminal.write` answered.
+    /// Not with `children` or `output`.
+    #[arg(skip)]
+    pub after_turn: Option<u64>,
     /// See `terminal.send`.
     #[arg(skip)]
     pub caller: Option<String>,

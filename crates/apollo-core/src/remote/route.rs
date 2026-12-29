@@ -431,8 +431,8 @@ pub(crate) fn disconnected(name: &str) -> RpcError {
 }
 
 /// Waits for the line to the core that took over there: not `old`, which led to the one before it.
-/// Else why it didn't come.
-pub(crate) async fn redialed(core: &Arc<Core>, id: &str, old: Option<&Arc<Line>>) -> Result<(), String> {
+/// Then the version its core gave in that hello, else why it didn't come.
+pub(crate) async fn redialed(core: &Arc<Core>, id: &str, old: Option<&Arc<Line>>) -> Result<Option<String>, String> {
     let is_old = |line: &Arc<Line>| old.is_some_and(|old| Arc::ptr_eq(old, line));
     let dial = match core.lock().lines.get(id) {
         Some(LineState::Connected(line)) => {
@@ -453,7 +453,7 @@ pub(crate) async fn redialed(core: &Arc<Core>, id: &str, old: Option<&Arc<Line>>
         tokio::pin!(changed);
         changed.as_mut().enable();
         let why = match core.lock().lines.get(id) {
-            Some(LineState::Connected(line)) if !is_old(line) => return Ok(()),
+            Some(LineState::Connected(line)) if !is_old(line) => return Ok(line.version.get().cloned()),
             Some(LineState::NeedsLogin { .. }) => "it needs a login typed by a person".into(),
             Some(LineState::NeedsUpdate { .. }) => "the one that answers speaks another protocol generation".into(),
             Some(LineState::Unreachable { why, .. }) => why.clone(),
@@ -516,8 +516,10 @@ pub(super) fn deadline_for(core: &Core, method: &str, params: &Value) -> Duratio
     };
     // Only the remote core knows whether argv names one of its templates.
     let ready = if method == "terminal.run" { crate::templates::ready_timeout() } else { Duration::ZERO };
+    let pauses = if params["steps"].is_array() { crate::api::MAX_PAUSE } else { Duration::ZERO };
     config.machine_timeout()
         + ready
+        + pauses
         + if waits { Duration::from_secs_f64(wait.clamp(0.0, 86_400.0)) } else { Duration::ZERO }
 }
 
@@ -561,16 +563,18 @@ async fn forward_waiting(core: &Core, m: &Machine, method: &str, mut params: Val
             && let Some(mark) = &mark
         {
             let found = forward_once(core, m, "terminal.list", json!({"all": true, "labels": {"apc.run": mark}})).await;
-            target = found.ok().and_then(|r| r["terminals"][0]["address"].as_str().map(String::from));
+            // Seen from here it has the machine's name in front.
+            target = found.ok().and_then(|r| {
+                r["terminals"][0]["address"].as_str()?.split_once('/').map(|(_, there)| there.to_string())
+            });
             if target.is_none() {
                 return Err(first); // it never started there
             }
         }
-        let Some(terminal) = target.as_deref() else { return Err(first) };
-        let local =
-            if params["children"].is_null() { terminal.split_once('/').map_or(terminal, |(_, t)| t) } else { terminal };
+        let Some(local) = target.as_deref() else { return Err(first) };
         let left = deadline.saturating_duration_since(tokio::time::Instant::now()).as_secs_f64();
-        let wait = json!({"terminal": local, "timeout": left, "caller": caller, "children": params["children"]});
+        let wait = json!({"terminal": local, "timeout": left, "caller": caller, "children": params["children"],
+            "after_turn": params["after_turn"]});
         let r = match forward_once(core, m, "terminal.wait", wait).await {
             Err(e) if line_lost(&e) => continue,
             other => other?,

@@ -100,7 +100,10 @@ program that has the name of a template.
 question and ask your user; don't answer permission prompts yourself.
 `apc keys <t> ...` presses keys, `apc interrupt <t>` stops its current turn.
 `apc read <t> --ansi` keeps colors and links; `--rows` keeps wrapped lines as
-the rows on the screen. `apc clear <t>` empties its screen
+the rows on the screen.
+To read an agent's history, core scrolls it: `--scroll never` leaves it alone.
+`--scroll idle` scrolls it only while it reports idle or done.
+`apc clear <t>` empties its screen
 and history, except the line with the cursor.
 `apc get <t>` shows one terminal's state: with `suspended: true` a person stopped
 the agent with Ctrl+Z, so its status stands still and `apc send` is refused until that
@@ -153,7 +156,8 @@ it, and it is not kept. To talk to an agent, use `apc send`.
   `apc ls` shows everyone's work, not just yours.
 - Never stop or restart the user's core (`apc server ...`) unless asked; it
   affects every terminal. `apc server ls` only looks: it lists every session
-  and whether its core runs, and starts none.
+  and whether its core runs, and starts none. `apc server rm <session>` deletes
+  all a stopped session saved: only for sessions you made.
 - Tests that need their own core use their own `APC_SESSION` and scratch
   XDG folders.
 - Errors come as `{error: {kind, message, hint}}`; the hint says what to do.

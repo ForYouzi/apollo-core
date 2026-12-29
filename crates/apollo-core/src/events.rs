@@ -13,6 +13,10 @@ use tokio::sync::mpsc;
 /// Events queued for a plain-mode subscriber before it counts as behind.
 pub const PLAIN_QUEUE: usize = 1024;
 
+/// A subscriber with so many events queued counts as behind when another one this long comes.
+const BIG_LINE: usize = 64 * 1024;
+const BIG_QUEUE: usize = 16;
+
 #[derive(Default)]
 pub struct Events {
     pub seq: u64,
@@ -36,6 +40,8 @@ pub struct Filter {
     pub topics: Vec<String>,
     /// Changes of machines too. It adds to the rest and narrows nothing.
     pub machines: bool,
+    /// Effects of the terminals selected, or of all. It adds to the rest and narrows nothing.
+    pub effects: bool,
     /// A core that dialed in: only what is here. What it hears from us it
     /// passes on, so two machines that added each other would echo forever.
     pub here_only: bool,
@@ -88,7 +94,7 @@ impl Filter {
 }
 
 /// What a delivered event is about, which is what a subscriber's filter is read
-/// against: a terminal (with the record it had, when it changed), a document, a topic or a machine.
+/// against: a terminal (with the record it had, when it changed), a document, a topic, a machine or an effect.
 pub(crate) enum Target<'a> {
     Terminal {
         record: &'a Value,
@@ -103,6 +109,8 @@ pub(crate) enum Target<'a> {
     /// Something a client told the others that asked for it.
     Topic(&'a str),
     Machine,
+    /// What a program did, with its terminal's record.
+    Effect(&'a Value),
 }
 
 fn record(t: &Terminal) -> Value {
@@ -128,8 +136,15 @@ pub enum Sink {
 }
 
 pub(crate) struct Sub {
-    filter: Filter,
+    pub(crate) filter: Filter,
     sink: Sink,
+}
+
+impl Sub {
+    /// Whether it is on this connection, and on this channel if one is given.
+    pub(crate) fn is(&self, conn: &Arc<Conn>, on: Option<u32>) -> bool {
+        matches!(&self.sink, Sink::Framed { conn: c, channel } if Arc::ptr_eq(c, conn) && on.is_none_or(|on| on == *channel))
+    }
 }
 
 fn notification(method: &str, params: Value) -> String {
@@ -174,14 +189,22 @@ impl Core {
         if filter.machines {
             st.events.machines = known_machines(st);
         }
+        let effects = filter.effects;
         st.events.subs.push(Sub { filter, sink });
+        if effects {
+            self.ask_for_effects(st);
+        }
     }
 
     pub fn unsubscribe(&self, st: &mut State, conn: &Arc<Conn>, channel: Option<u32>) {
-        st.events.subs.retain(|s| match &s.sink {
-            Sink::Framed { conn: c, channel: ch } => !(Arc::ptr_eq(c, conn) && channel.is_none_or(|x| x == *ch)),
-            _ => true,
-        });
+        st.events.subs.retain(|s| !s.is(conn, channel));
+        self.ask_for_effects(st);
+    }
+
+    /// A plain connection ended, maybe a subscriber's.
+    pub fn unsubscribe_closed(&self, st: &mut State) {
+        st.events.subs.retain(|s| !matches!(&s.sink, Sink::Plain { tx, .. } if tx.is_closed()));
+        self.ask_for_effects(st);
     }
 
     /// A wait that is over, however it ended: nothing else would clear it from
@@ -191,10 +214,7 @@ impl Core {
     }
 
     pub fn subscribed(&self, st: &State, conn: &Arc<Conn>, channel: u32) -> bool {
-        st.events
-            .subs
-            .iter()
-            .any(|s| matches!(&s.sink, Sink::Framed { conn: c, channel: ch } if Arc::ptr_eq(c, conn) && *ch == channel))
+        st.events.subs.iter().any(|s| s.is(conn, Some(channel)))
     }
 
     /// Records one fact change about terminal `id` (call before removing it).
@@ -253,6 +273,12 @@ impl Core {
         }
     }
 
+    /// Something the program at `address` did: for who asked, and kept nowhere.
+    pub(crate) fn effect_event(&self, st: &mut State, address: &str, data: Value, record: &Value) {
+        let params = json!({"type": "effect", "terminal": address, "data": data});
+        self.deliver_event(st, params, Target::Effect(record));
+    }
+
     fn deliver_event(&self, st: &mut State, mut params: Value, target: Target<'_>) {
         st.events.seq += 1;
         params["seq"] = st.events.seq.into();
@@ -273,6 +299,7 @@ impl Core {
                 }
                 Target::Machine => (sub.filter.machines && !sub.filter.here_only, false, None),
                 Target::Topic(name) => (named(&sub.filter.topics, name) && !sub.filter.here_only, false, None),
+                Target::Effect(record) => (sub.filter.effects && sub.filter.matches(record), false, None),
             };
             if !now && !before {
                 return true;
@@ -306,6 +333,13 @@ impl Core {
                         }
                     });
                     true
+                }
+                // Big lines (a clipboard) would fill the memory long before the queue.
+                Sink::Plain { tx, behind }
+                    if line.len() > BIG_LINE && tx.max_capacity() - tx.capacity() >= BIG_QUEUE =>
+                {
+                    behind.store(true, Ordering::SeqCst);
+                    !tx.is_closed()
                 }
                 Sink::Plain { tx, behind } => match tx.try_send(line) {
                     Ok(()) => true,

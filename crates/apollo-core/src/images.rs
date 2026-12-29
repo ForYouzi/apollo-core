@@ -2,8 +2,8 @@
 //! later. All say `q=2`, so nothing answers them.
 
 use base64::Engine;
-use ghostty_vt::Terminal;
-use std::collections::HashMap;
+use ghostty_vt::{Placement, Terminal};
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::iter::successors;
 
@@ -56,7 +56,8 @@ pub fn over(screen: &Terminal) -> Vec<u8> {
     out
 }
 
-/// Sends each image once and places it, unless all of it is above row `from`.
+/// Sends each image once and places it, unless all of it is above row `from`. One without
+/// a place is only sent: the program can place it later.
 fn show(screen: &Terminal, alternate: bool, from: i64) -> Vec<u8> {
     let images = screen.kept_images(alternate);
     let mut all: Vec<_> = images.iter().flat_map(|(image, kept)| kept.iter().map(move |k| (image, k))).collect();
@@ -65,7 +66,19 @@ fn show(screen: &Terminal, alternate: bool, from: i64) -> Vec<u8> {
     let links = |key| successors(parents.get(key), |parent| parents.get(*parent)).take(LINKS + 1).count();
     all.sort_by_key(|(_, kept)| links(&kept.key));
 
+    let seen =
+        |p: &Placement| p.at.is_none_or(|(_, row)| i64::from(row) >= from || i64::from(row) + i64::from(p.rows) > 0);
+    // Above row `from` too, when a visible one hangs on it.
+    let visible = all.iter().filter(|(_, kept)| seen(&kept.placement));
+    let needed: HashSet<_> = visible
+        .flat_map(|(_, kept)| successors(parents.get(&kept.key), |parent| parents.get(*parent)).take(LINKS))
+        .copied()
+        .collect();
+
     let mut out = Vec::new();
+    for (image, _) in images.iter().filter(|(_, kept)| kept.is_empty()) {
+        transmit(&mut out, image.id, image.depth, (image.width, image.height), image.data);
+    }
     let mut anchor = None;
     // What the viewer has: how many placements of each image, and of each how many links up to its root.
     let (mut placed, mut linked) = (HashMap::<u32, usize>::new(), HashMap::new());
@@ -77,8 +90,8 @@ fn show(screen: &Terminal, alternate: bool, from: i64) -> Vec<u8> {
             let links = linked.get(&parent.key).filter(|links| **links < LINKS)?;
             (given != 0 || placed.get(&image) == Some(&1)).then_some((image, id * given, parent.away, links + 1))
         });
-        let seen = p.at.is_none_or(|(_, row)| i64::from(row) >= from || i64::from(row) + i64::from(p.rows) > 0);
-        if parent.is_none() && (!seen || p.at.is_none() && kept.parent.is_some()) {
+        let shown = seen(p) || needed.contains(&kept.key);
+        if parent.is_none() && (!shown || p.at.is_none() && kept.parent.is_some()) {
             continue;
         }
         if !placed.contains_key(&image.id) {
@@ -285,6 +298,24 @@ mod tests {
                     assert_eq!(places(&painted, alternate), places(&first, alternate), "escapes, {what}, {step:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn an_image_above_the_history_a_viewer_asked_for_comes_when_a_visible_one_hangs_on_it() {
+        let upload: String = (1..=3).map(|id| format!("\x1b_Ga=t,f=24,s=1,v=1,i={id},q=2;AAAA\x1b\\")).collect();
+        let mut first = Terminal::new(20, 5, 1 << 20);
+        first.write(upload.as_bytes());
+        // The third has no visible one on it, so nothing of it is needed.
+        first.write(b"\x1b_Ga=p,i=1,p=3,c=1,r=1,C=1,q=2\x1b\\\x1b_Ga=p,i=2,p=1,P=1,Q=3,V=9,c=1,r=1,q=2\x1b\\");
+        first.write(b"\x1b_Ga=p,i=3,p=1,c=1,r=1,C=1,q=2\x1b\\\x1b[5;1H\n\n\n\n\n\n\n");
+        for history in [0, 2] {
+            let mut viewer = Terminal::new(20, 5, 1 << 20);
+            viewer.write(&first.paint_over(history, true, [&below_text(&first, false, history), &[]]));
+            let ids = |t: &Terminal| places(t, false).iter().map(|(id, ..)| *id).collect::<Vec<_>>();
+            assert_eq!(ids(&viewer), [1, 2], "history: {history}");
+            viewer.write(b"\x1b[1;3H\x1b_Ga=p,i=1,p=3,c=1,r=1,C=1,q=2\x1b\\");
+            assert!(places(&viewer, false).contains(&(2, 1, Some((2, 9)))), "{:?}", places(&viewer, false));
         }
     }
 

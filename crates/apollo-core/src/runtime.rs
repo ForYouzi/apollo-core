@@ -4,7 +4,7 @@
 use crate::api::CoreInfo;
 use crate::holder_proto::{self as proto, Exit, Goodbye};
 use crate::paths::Paths;
-use crate::paths::{read_state, write_atomic};
+use crate::paths::{read_state, write_secret};
 use crate::platform::{self, Stream as UnixStream, signal};
 use crate::relay::Relay;
 use crate::terminals::Registry;
@@ -20,7 +20,7 @@ use tokio::sync::{Notify, oneshot};
 mod holder_log;
 mod holders;
 mod persistence;
-mod screens;
+pub(crate) mod screens;
 use persistence::RegistryWriter;
 
 pub struct Core {
@@ -45,11 +45,11 @@ pub struct Core {
     /// Sweeps of lost terminals in flight: stop and restart wait for them.
     pub(crate) sweeps: Arc<std::sync::atomic::AtomicUsize>,
     /// Holder startup and goodbye cannot cross, or a stop could leave a new holder behind.
-    holder_start: Mutex<()>,
+    pub(crate) holder_start: Mutex<()>,
     /// The registry changed in a way a crash may lose: `save_soon` writes it shortly.
     dirty: std::sync::atomic::AtomicBool,
     save_due: Notify,
-    /// A restored screen is on no disk: save it without waiting a minute.
+    /// A screen was restored or cleared: remove what counts no more and save it, without waiting a minute.
     pub(crate) screens_due: Notify,
     pub(crate) image_due: Notify,
     pub(crate) progress_due: Notify,
@@ -60,7 +60,8 @@ pub struct Core {
 #[derive(Default)]
 pub struct State {
     pub reg: Registry,
-    pub docs: std::collections::BTreeMap<String, crate::api::DocGetResult>,
+    pub docs: crate::documents::Docs,
+    pub documents: crate::documents::Documents,
     /// Documents that must never reach the disk or another machine: apart from
     /// `docs`, so nothing that saves those can take them along.
     pub ephemeral_docs: std::collections::BTreeMap<String, crate::api::DocGetResult>,
@@ -74,6 +75,7 @@ pub struct State {
     pub progress_told: HashMap<u32, crate::progress::Told>,
     pub viewers: HashMap<u32, Vec<Viewer>>,
     pub events: crate::events::Events,
+    pub effects_told: HashMap<u32, crate::effects::Told>,
     pub gates: HashMap<u32, crate::input::Gate>,
     pub queues: HashMap<u32, Arc<tokio::sync::Mutex<()>>>,
     pub sends: HashMap<u32, Arc<tokio::sync::Mutex<()>>>,
@@ -99,6 +101,8 @@ pub struct State {
     pub output_seq: HashMap<u32, u64>,
     /// The `output_seq` a live kept terminal's screen was last saved at.
     pub live_screens: HashMap<u32, Option<u64>>,
+    /// Terminals whose file from then counts no more and is still to be removed.
+    pub stale_screens: HashSet<u32>,
     /// Terminals a read is scrolling right now (viewers paused).
     pub stitching: HashSet<u32>,
     /// The last stitched read per terminal, good while it prints nothing:
@@ -136,6 +140,8 @@ pub struct State {
     pub relinked: HashMap<String, Instant>,
     /// Failed relinks still own programs; explicit stop must tell them to exit.
     pub disconnected: HashMap<String, PathBuf>,
+    /// One may run that didn't answer when the core started.
+    pub unknown_holder: bool,
     /// Each connected machine's terminals as seen from here, kept current by
     /// its events: machine id -> address (`rohan/t7`) -> record.
     pub mirrors: HashMap<String, std::collections::BTreeMap<String, serde_json::Value>>,
@@ -304,14 +310,10 @@ impl Core {
     pub fn start(paths: Paths, info: CoreInfo) -> io::Result<Arc<Core>> {
         let mut reg: Registry = read_state(&paths.state.join("terminals.json"))?;
         crate::resume::prepare_state(&paths.state, &mut reg);
-        let docs_path = paths.state.join("docs.json");
-        let docs = read_state(&docs_path).unwrap_or_else(|e| {
-            let _ = writeln!(io::stderr(), "core: cannot load documents, starting empty: {e}");
-            if let Err(e) = std::fs::rename(&docs_path, paths.state.join("docs.json.bad")) {
-                let _ = writeln!(io::stderr(), "core: cannot quarantine documents: {e}");
-            }
-            Default::default()
-        });
+        let (docs, documents) = crate::documents::load(&paths.state);
+        if let Some(why) = &documents.why {
+            let _ = writeln!(io::stderr(), "core: documents {:?}: {why}", documents.state);
+        }
         std::fs::create_dir_all(paths.state.join("screens"))?;
         let mut machines: Vec<crate::machines::Machine> = read_state(&paths.state.join("machines.json"))?;
         machines.retain(|machine| !machine.is_network());
@@ -333,6 +335,7 @@ impl Core {
             state: Mutex::new(State {
                 reg,
                 docs,
+                documents,
                 machines: Tracked { value: machines, touched: false },
                 peers,
                 ..Default::default()
@@ -392,9 +395,9 @@ impl Core {
         let Some(snapshot) = screen.snapshot() else { return };
         let images = screen.saved_images();
         if !images.is_empty() {
-            let _ = write_atomic(&self.saved_images_path(id), &images);
+            let _ = write_secret(&self.saved_images_path(id), &images);
         }
-        let _ = write_atomic(&self.snapshot_path(id), &snapshot);
+        let _ = write_secret(&self.snapshot_path(id), &snapshot);
     }
 
     /// A live terminal's saved screen, read once: a later loss must not bring back an older one.
@@ -529,12 +532,13 @@ impl Core {
             gate.forget_replies();
         }
         if let Some(snapshot) = st.screens.remove(&id).and_then(|s| s.snapshot())
-            && let Err(e) = write_atomic(&self.snapshot_path(id), &snapshot)
+            && let Err(e) = write_secret(&self.snapshot_path(id), &snapshot)
         {
             let _ = writeln!(io::stderr(), "core: cannot save screen of {}: {e}", crate::terminals::address(id));
         }
         if !pending {
             self.forget_live_screen(st, id);
+            self.screens_due.notify_one();
         }
         // `--rm`: gone now, unless a run or its parent is waiting for the result.
         let rm = st.reg.terminals.get(&id).is_some_and(|t| {
@@ -579,8 +583,8 @@ impl Core {
         let Some(was) = st.reg.terminals.remove(&id) else { return };
         self.emit_from(st, "removed", id, serde_json::json!({}), Some(&was));
         self.forget_saved_screen(id);
-        self.forget_live_screen(st, id);
         st.foreground.remove(&id);
+        st.effects_told.remove(&id);
         crate::api::forget_puts(st, |t| matches!(t.to, crate::put::Target::Here(terminal) if terminal == id));
         let _ = std::fs::remove_dir_all(crate::put::dir(&self.paths.state, id));
         self.save(st);
@@ -774,4 +778,4 @@ impl Core {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -63,12 +63,18 @@ pub struct Line {
     /// The events subscription that keeps this machine's mirror: its call id,
     /// then its channel, and a line of events not yet whole.
     mirror: Mutex<(u64, Option<u32>, Vec<u8>)>,
+    /// Whether that subscription asks for effects.
+    effects: AtomicBool,
     network_peer: Option<crate::network::Peer>,
     /// The core there knows `rows` and `scroll` of `terminal.read`; an older one would ignore them.
     read_modes: AtomicBool,
+    /// It knows `steps` and conditions of `terminal.write`, and `after_turn` of `terminal.wait`.
+    write_steps: AtomicBool,
     closed: AtomicBool,
     /// Closed for good: what still answers on it is too late.
     over: AtomicBool,
+    /// The version its core gave in this line's hello.
+    version: std::sync::OnceLock<String>,
     /// Puts in pieces take turns on it.
     bulk: put::Lane,
     /// Given up though it still hears from there (`remote/put.rs`): dialed again.
@@ -81,15 +87,28 @@ impl Line {
             network_peer,
             frames,
             read_modes: AtomicBool::new(false),
+            write_steps: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             over: AtomicBool::new(false),
+            version: Default::default(),
             pending: Mutex::default(),
             streams: Mutex::default(),
             next: AtomicU64::new(2),
             mirror: Mutex::default(),
+            effects: AtomicBool::new(false),
             bulk: Default::default(),
             retired: Default::default(),
         })
+    }
+
+    /// Asks the other core to send effects, or to stop. An older one ignores it. Until its
+    /// subscription is answered nothing goes out: whoever takes the answer asks again.
+    pub(crate) fn ask_for_effects(&self, on: bool) {
+        if let Some(channel) = lock(&self.mirror).1
+            && self.effects.swap(on, Ordering::Relaxed) != on
+        {
+            self.message(&json!({"jsonrpc": "2.0", "method": "$/effects", "params": {"channel": channel, "on": on}}));
+        }
     }
 
     fn close(&self) {
@@ -117,8 +136,9 @@ impl Line {
 
     /// What the core there can do, by its hello.
     fn learn(&self, hello: &Value) {
-        let known = hello["features"].as_array().is_some_and(|all| all.iter().any(|f| f == "read_modes"));
-        self.read_modes.store(known, Ordering::Relaxed);
+        let known = |name: &str| hello["features"].as_array().is_some_and(|all| all.iter().any(|f| f == name));
+        self.read_modes.store(known("read_modes"), Ordering::Relaxed);
+        self.write_steps.store(known("write_steps"), Ordering::Relaxed);
     }
 
     /// A call bounded by its deadline and the line's health.
@@ -135,6 +155,20 @@ impl Line {
                 "needs_update",
                 format!("{machine}'s apc is older: it can't read rows, nor leave a program unscrolled"),
                 "update apc there, or read without `rows` and `scroll`",
+            ));
+        }
+        let steps = match method {
+            "terminal.write" => {
+                params["steps"].is_array() || !params["if_front"].is_null() || params["if_not_blocked"] == true
+            }
+            "terminal.wait" => !params["after_turn"].is_null(),
+            _ => false,
+        };
+        if steps && !self.write_steps.load(Ordering::Relaxed) {
+            return Err(RpcError::new(
+                "needs_update",
+                format!("{machine}'s apc is older: it knows no steps or conditions of a write, nor the turn after it"),
+                "nothing was typed; update apc there",
             ));
         }
         self.call_into(machine, method, params, None, deadline).await
@@ -193,7 +227,14 @@ impl Line {
         };
         let reply = reply.map_err(|_| lost())?;
         match reply.get("error") {
-            Some(e) => Err(RpcError::from_json(e)),
+            Some(e) => {
+                let mut e = RpcError::from_json(e);
+                // A line it lost to a machine of its own is not ours: nothing to dial and ask again.
+                if line_lost(&e) {
+                    e.message = format!("{machine}: {}", e.message);
+                }
+                Err(e)
+            }
             None => Ok(reply["result"].clone()),
         }
     }
@@ -451,6 +492,9 @@ async fn refresh_status(core: &Arc<Core>, m: &Machine, line: &Arc<Line>, interva
 async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     let (frames, mut out) = mpsc::unbounded_channel::<Vec<u8>>();
     let line = Line::new(frames, d.network.clone());
+    if let Some(version) = d.hello["version"].as_str() {
+        let _ = line.version.set(version.into());
+    }
     line.learn(&d.hello);
     {
         let mut st = core.lock();
@@ -520,6 +564,7 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
                             // Docs are not in terminal snapshots: readers must refetch after a gap.
                             core.documents_missed(&mut core.lock());
                         }
+                        core.ask_for_effects(&core.lock());
                     }
                     None => line.take_reply(message),
                     Some("$/cancelRequest") => {
@@ -651,7 +696,8 @@ fn lost_notice(machine: &str, cols: u64) -> String {
 }
 
 const MAX_MIRROR_TERMINALS: usize = 1024;
-const MAX_MIRROR_LINE_BYTES: usize = 1024 * 1024;
+/// Room for a clipboard write, 1 MiB in base64.
+const MAX_MIRROR_LINE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_MIRROR_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CALLBACK_TASKS: usize = 16;
 const MAX_AFAR_NOTES_PER_PARENT: usize = 32;
@@ -714,15 +760,15 @@ fn mirror_replace(core: &Core, m: &Machine, terminals: Vec<Value>) {
         total_bytes += entry_bytes;
         fresh.insert(address, t);
     }
-    let old = st.mirrors.remove(&m.id).unwrap_or_default();
+    // In place before anyone hears of it: a subscriber that is behind gets a snapshot instead.
+    st.mirror_bytes.insert(m.id.clone(), total_bytes);
+    let old = st.mirrors.insert(m.id.clone(), fresh.clone()).unwrap_or_default();
     for (address, record) in old.iter().filter(|(a, _)| !fresh.contains_key(*a)) {
         core.deliver(&mut st, "removed", address, json!({}), record, Some(record));
     }
     for (address, record) in fresh.iter().filter(|(a, r)| old.get(*a) != Some(*r)) {
         core.deliver(&mut st, "created", address, record.clone(), record, None);
     }
-    st.mirror_bytes.insert(m.id.clone(), total_bytes);
-    st.mirrors.insert(m.id.clone(), fresh);
 }
 
 pub fn rename_mirror(core: &Core, st: &mut State, id: &str, old: &str, new: &str) {
@@ -796,6 +842,15 @@ fn mirror_event(core: &Core, m: &Machine, p: Value) {
         return;
     };
     let address = format!("{name}/{raw}");
+    if kind == "effect" {
+        // It changes nothing in the record, and who asked may be gone by now.
+        if core.effects_asked(&st)
+            && let Some(record) = st.mirrors.get(&m.id).and_then(|mirror| mirror.get(&address)).cloned()
+        {
+            core.effect_event(&mut st, &address, p["data"].clone(), &record);
+        }
+        return;
+    }
     let p = localize_in(core, &st, &name, &[], p);
     let mut data = p["data"].clone();
     let used_bytes = st.mirror_bytes.get(&m.id).copied().unwrap_or(0);

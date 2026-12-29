@@ -21,9 +21,10 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(super) struct Owed {
     queue: VecDeque<Place>,
-    /// Commands for viewers since the screen's replies were taken, and how many
-    /// reply bytes came before each.
-    began: Vec<(usize, Arc<Query>, Due)>,
+    /// Commands for viewers since the screen's replies were taken: how many reply bytes
+    /// came before each, and what the program gets if no viewer answers. None: it
+    /// waits for nothing, but an error may come.
+    began: Vec<(usize, Arc<Query>, Option<Vec<u8>>)>,
     /// The last command before what is queued next.
     reached: u64,
     /// The last command whose turn is over: something behind it has gone.
@@ -35,14 +36,6 @@ pub(super) struct Owed {
     wait_for: u64,
 }
 
-/// What a command brings the program.
-pub(super) enum Due {
-    /// This, if no viewer has another.
-    Answer(Vec<u8>),
-    Probe,
-    Error,
-}
-
 struct Place {
     /// The command it answers, or the last one before this reply.
     number: u64,
@@ -51,21 +44,13 @@ struct Place {
 
 enum What {
     Ready(Vec<u8>),
-    Answer {
-        query: Arc<Query>,
-        ours: Vec<u8>,
-    },
-    /// `behind`: an ordinary query is before it in the same read. When that one's
-    /// answer comes alone, nothing waits for this one.
-    Probe {
-        query: Arc<Query>,
-        behind: bool,
-    },
+    /// For a viewer's answer, or else these bytes.
+    Waits(Arc<Query>, Vec<u8>),
 }
 
 impl Owed {
-    pub(super) fn began(&mut self, at: usize, query: Arc<Query>, due: Due) {
-        self.began.push((at, query, due));
+    pub(super) fn began(&mut self, at: usize, query: Arc<Query>, ours: Option<Vec<u8>>) {
+        self.began.push((at, query, ours));
     }
 
     /// Replies that must not overtake an answer wait behind it; the rest goes `now`.
@@ -114,25 +99,18 @@ impl Relay {
         self.geometry_owed |= !attached && filter(&replies).len() != replies.len() && screen.dec_mode(2048);
         // An APC cut by this read has all replies before it taken.
         self.apc = self.apc.map(|_| 0);
-        let (mut now, mut from, mut behind) = (Vec::new(), 0, false);
+        let (mut now, mut from) = (Vec::new(), 0);
         let owed = &mut self.owed;
-        for (at, query, due) in std::mem::take(&mut owed.began) {
+        for (at, query, ours) in std::mem::take(&mut owed.began) {
             owed.queue(&filter(&replies[from..at]), &mut now);
             from = at;
             let number = query.number;
             owed.reached = number;
-            let what = match due {
-                Due::Answer(ours) => {
-                    behind = true;
-                    What::Answer { query, ours }
-                }
-                Due::Probe => What::Probe { query, behind },
-                Due::Error => continue,
-            };
+            let Some(ours) = ours else { continue };
             if owed.queue.is_empty() {
                 owed.begin_wait(self.query);
             }
-            owed.queue.push_back(Place { number, what });
+            owed.queue.push_back(Place { number, what: What::Waits(query, ours) });
         }
         owed.queue(&filter(&replies[from..]), &mut now);
         (now, self.take_wait())
@@ -157,33 +135,28 @@ impl Relay {
         }
     }
 
-    /// Fills the places of commands that no viewer is `expected` to answer any more.
+    /// Fills the places of commands that no viewer is `expected` to answer any more. Only the
+    /// first place counts: nothing goes to the program before it. Returns what `release` does.
     pub(crate) fn give_up(&mut self, expected: impl Fn(u64) -> bool) -> Vec<u8> {
-        for place in &mut self.owed.queue {
-            let ours = match &mut place.what {
-                What::Answer { query, ours } if !expected(place.number) && query.closed_by_core() => {
-                    std::mem::take(ours)
-                }
-                What::Probe { query, .. } if !expected(place.number) && query.closed_by_core() => Vec::new(),
-                _ => continue,
-            };
-            place.what = What::Ready(ours);
+        let mut now = self.release();
+        while let Some(place) = self.owed.queue.front_mut().filter(|place| !expected(place.number))
+            && let What::Waits(query, ours) = &mut place.what
+            && query.closed_by_core()
+        {
+            place.what = What::Ready(std::mem::take(ours));
+            now.extend(self.release());
         }
-        self.release()
+        now
     }
 
     /// What the program can have now.
     pub(crate) fn release(&mut self) -> Vec<u8> {
-        let (mut now, mut moved) = (Vec::new(), false);
-        while let Some(front) = self.owed.queue.front() {
-            match &front.what {
-                What::Ready(bytes) => now.extend(bytes),
-                What::Probe { query, behind: true } if moved && self.owed.queue.len() > 1 => _ = query.closed_by_core(),
-                _ => break,
-            }
-            moved = true;
-            self.owed.passed = front.number;
-            self.owed.queue.pop_front();
+        let mut now = Vec::new();
+        while let Some(Place { number, what: What::Ready(bytes) }) =
+            self.owed.queue.pop_front_if(|place| matches!(place.what, What::Ready(_)))
+        {
+            self.owed.passed = number;
+            now.extend(bytes);
         }
         now
     }

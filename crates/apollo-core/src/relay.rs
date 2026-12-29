@@ -51,6 +51,8 @@ pub struct Relay {
     pub win32_input: bool,
     /// Mode 2048 was enabled with no viewer to report the grid.
     pub(crate) geometry_owed: bool,
+    /// How far the output of this program had come, in bytes since it started.
+    pub(crate) received: u64,
     owed: owed::Owed,
     graphics: graphics::Parser,
     query: u64,
@@ -215,14 +217,13 @@ impl Relay {
         let optional = silent.is_some() || probe;
         self.query += 1;
         let query = graphics::Query::new(self.query, !self.viewer_answers);
-        if self.viewer_answers {
+        if self.viewer_answers || probe {
             screen.drop_responses_after(keep);
-            let due = match silent {
-                Some(_) => owed::Due::Error,
-                None if probe => owed::Due::Probe,
-                None => owed::Due::Answer(ours),
-            };
-            self.owed.began(keep, query.clone(), due);
+        }
+        if self.viewer_answers {
+            // Core can't say for a viewer that it knows a feature, only stay silent.
+            let ours = if probe { Vec::new() } else { ours };
+            self.owed.began(keep, query.clone(), silent.is_none().then_some(ours));
         }
         self.asked.push(Asked { at, key, query, optional });
     }
@@ -504,8 +505,8 @@ mod tests {
         relay.feed(&mut screen, probe);
         assert_eq!(
             relay.take_replies(&mut screen, false, false),
-            (b"\x1b[1;1R\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;EINVAL: dimensions required\x1b\\\x1b[?62;22c".to_vec(), None),
-            "no viewer"
+            (b"\x1b[1;1R\x1b_Gi=31;OK\x1b\\\x1b[?62;22c".to_vec(), None),
+            "no viewer: silence for what core can't know"
         );
         ask(&mut relay, []);
         relay.viewer_answers = true;
@@ -515,8 +516,8 @@ mod tests {
         assert_eq!(now, b"\x1b[1;1R");
         let mut answers = Answers::default();
         ask(&mut relay, [&mut answers]);
-        assert_eq!(relay.answered(&answers.feed(b"\x1b_Gi=31;OK\x1b\\")), b"\x1b[?62;22c");
-        assert!(relay.expire(wait.expect("a wait began")).is_empty(), "nothing left once answered");
+        assert_eq!(relay.answered(&answers.feed(b"\x1b_Gi=31;OK\x1b\\")), b"", "the feature query has its time");
+        assert_eq!(relay.expire(wait.expect("a wait began")), b"\x1b[?62;22c");
         // No answer in time: DA1 goes when the wait ends.
         relay.feed(&mut screen, probe);
         let (now, wait) = relay.take_replies(&mut screen, true, false);
@@ -666,7 +667,7 @@ mod tests {
     }
 
     #[test]
-    fn coalesced_queries_need_each_answer_but_skipped_feature_probes_do_not() {
+    fn coalesced_queries_need_each_answer_but_feature_probes_only_their_time() {
         let mut screen = Screen::new(80, 24, 1 << 20);
         let mut relay = Relay::default();
         let mut viewer = Answers::default();
@@ -675,8 +676,8 @@ mod tests {
         ask(&mut relay, [&mut viewer]);
         let (_, wait) = relay.take_replies(&mut screen, true, false);
         assert!(relay.answered(&viewer.feed(b"\x1b_Gi=31;OK\x1b\\")).is_empty());
-        assert_eq!(relay.answered(&viewer.feed(b"\x1b_Gi=32;ENOENT:no image\x1b\\")), b"\x1b[?62;22c");
-        assert!(relay.expire(wait.unwrap()).is_empty());
+        assert!(relay.answered(&viewer.feed(b"\x1b_Gi=32;ENOENT:no image\x1b\\")).is_empty());
+        assert_eq!(relay.expire(wait.unwrap()), b"\x1b[?62;22c");
     }
 
     #[test]
