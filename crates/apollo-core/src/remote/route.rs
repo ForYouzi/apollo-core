@@ -359,6 +359,8 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
             | "file.read"
             | "file.write"
             | "file.edit"
+            | "file.list"
+            | "file.stat"
             | "doc.get"
             | "doc.set"
             | "doc.list"

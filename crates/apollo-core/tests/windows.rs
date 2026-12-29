@@ -754,6 +754,8 @@ fn a_run_from_another_machine_starts_in_the_profile_folder() {
     let s = Session::new();
     let run = from_another_machine(&s, "terminal.run", json!({"argv": ["cmd.exe", "/c", "exit"]}));
     assert_eq!(run["result"]["cwd"], s.root.display().to_string(), "{run}");
+    let home = from_another_machine(&s, "file.list", json!({"path": "~"}));
+    assert_eq!(home["result"]["path"], s.root.display().to_string(), "{home}");
 }
 
 #[test]

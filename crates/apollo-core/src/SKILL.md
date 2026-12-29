@@ -115,6 +115,8 @@ apc run --on vps --cwd /srv/app cargo test
 apc ls --on vps                          # terminal addresses like vps/t7 (check `where` for app tabs)
 apc exec --on vps git status             # short command, exact output
 apc file edit --on vps /srv/app/x.rs --old 'a' --new 'b'
+apc file ls --on vps '~/app'             # folders first; quote ~ or it is your own home
+apc file stat --on vps /srv/app/x.rs     # exists: false is an answer, not an error
 ```
 
 ### Apollo Network streams

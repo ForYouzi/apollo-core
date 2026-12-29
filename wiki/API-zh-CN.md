@@ -157,6 +157,24 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 `terminal.read` 带上 `"format": "ansi"` 时，返回相同的行，并带有样式（SGR）和链接（OSC 8），不含其他序列。每一行都会结束自己的样式和链接，因此可以单独截取一行。行尾带颜色的空白会保留。全屏程序的历史是通过滚动读取的，无法保留样式：此时 `how` 为 `stitched_text`，文本为纯文本。
 
+## 目录与路径
+
+`file.list {path, on?, cwd?, limit?}` 给出目录中的内容，`file.stat {path, on?, cwd?}` 说明一个路径是什么。两者都只查看，不做更改。相对路径从 `cwd` 开始，与其他 `file` 调用相同。在这两个调用中，`~` 和 `~/...` 是被询问的那台机器的主目录。`~name` 不会被替换。
+
+```
+{"path":"/srv/app","entries":[{"name":"src","kind":"folder","size":4096,"modified_ms":1767000000000},{"name":"now","kind":"link","size":3,"modified_ms":1767000000000,"to":"src","to_kind":"folder"}],"truncated":false}
+{"path":"/srv/app/nope","exists":false}
+```
+
+- `kind` 为 `file`、`folder`、`link` 或 `other`。`size` 和 `modified_ms` 属于路径本身，链接也是如此。core 无法得知的内容会省略。
+- 链接带有 `to`（按链接中所写的原样）和 `to_kind`：`file`、`folder`、`other`、`missing`，或在 core 无权查看、链接成环时为 `unknown`。如果 `to` 不是有效文本，则会省略。
+- 目录在前，然后按名称的 Unicode 码位排序。指向目录的链接算作链接。
+- `limit` 为 1 到 10,000，默认 1000。列表也会在达到 8 MB 的 JSON 时结束。`truncated` 表示还有更多。你得到的始终是排在最前面的条目。
+- `unreadable: true` 标记不是有效文本的名称。无法显示的部分以 U+FFFD 代替，因此不要把该名称当作路径使用。
+- 不存在的路径返回 `exists: false`。对于 `file.list`，不存在时为 `not_found`，如果是文件则为 `invalid_params`。无权查看时为 `denied`。
+- 调用在 10 秒后以 `unavailable` 失败，例如网络驱动器已经断开时。这些调用同时最多运行四个。卡住的调用会一直占用位置，直到系统放开它；其他调用在自己的 10 秒内等待位置。
+- `on` 接受本 core 添加的机器，不接受其后面的机器（`box/vps`）。
+
 ## 分段发送文件
 
 `terminal.put` 接受最大 16 MiB 的文件，以 base64 编码。在帧模式下，一条消息最多 16 MiB，因此约能容纳 12 MiB 的文件。更长的消息会得到 `invalid_params` 回复（如果 id 位于参数之前，则回复到该 id），连接继续可用。这样的文件请在帧模式下分段发送：
