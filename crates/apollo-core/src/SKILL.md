@@ -12,7 +12,8 @@ is another program, type `apollo-core` instead.
   `t7`, a name you choose, or `vps/t7` on another machine. It keeps running
   when you stop watching. `$APC_TERMINAL_ID` is your own address. In `apc ls`,
   the `where` field shows the app space/tab name (e.g. `app / tab`) when a
-  terminal has no explicit `name`.
+  terminal has no explicit `name`, and `agent_name` what a person called the
+  agent (e.g. `Fix login`). Send to the address or `name`, not to that.
   In `apc get` JSON, `cwd` is the launch folder and `foreground.cwd` is the
   current folder when known. On Linux, a local OSC 7 shell report can supply
   the current folder when the OS denies the lookup.

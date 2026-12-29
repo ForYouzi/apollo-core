@@ -129,6 +129,25 @@ fn rows_say_where_a_terminal_lives_else_its_folder_and_no_other_labels() {
 }
 
 #[test]
+fn a_list_says_what_a_person_called_an_agent() {
+    let t = |name: &str| json!({"address": "t1", "argv": ["pi"], "cwd": "/a", "name": "rev", "labels": {"apollo.name": name}});
+    for name in ["Fix login", "修复 登录"] {
+        assert_eq!((&short(&t(name))["agent_name"], &short(&t(name))["name"]), (&json!(name), &json!("rev")));
+        let rows = items(&[t(name)], true);
+        assert!(picker::plain(&rows[0].rest).contains("CALLED") && picker::plain(&rows[1].rest).contains(name));
+        assert!(rows[1].short.contains(name));
+    }
+    assert!(short(&t(" ")).get("agent_name").is_none());
+    let odd = t("two\nlines\u{1b}[2J");
+    assert_eq!(short(&odd)["agent_name"], "two\nlines\u{1b}[2J", "exact as data");
+    assert!(
+        !items(&[odd], false)[0].rest.contains("\n") && !items(&[t("\u{1b}[2J")], false)[0].rest.contains("\u{1b}[2J")
+    );
+    let unnamed = json!({"address": "t1", "argv": ["pi"], "cwd": "/a"});
+    assert!(!picker::plain(&items(&[unnamed], true)[0].rest).contains("CALLED"));
+}
+
+#[test]
 fn human_folders_follow_the_foreground_but_json_keeps_the_launch_folder() {
     for foreground in [json!({"cwd": "/current/work"}), json!({"cwd": null}), Value::Null] {
         let t = json!({"address": "t1", "argv": ["bash"], "cwd": "/launch/start", "foreground": foreground});

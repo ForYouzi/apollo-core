@@ -83,25 +83,31 @@ pub(super) fn place(t: &Value) -> Option<String> {
     t["labels"]["where"].as_str().filter(|w| !w.is_empty()).map(Into::into)
 }
 
+/// What a person called the agent there, as their client keeps it.
+fn called(t: &Value) -> Option<&str> {
+    t["labels"]["apollo.name"].as_str().filter(|name| !name.trim().is_empty())
+}
+
 /// One row per terminal, children under their parent: a status dot, the
-/// address, then name, agent, template and where (else folder) lined up, and
+/// address, then name, what a person called it, agent, template and where (else folder) lined up, and
 /// the status. With `header`, a dim title row goes first (for `apc ls`; the
 /// picker's rows speak for themselves).
 pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
-    const TITLES: [&str; 4] = ["NAME", "AGENT", "TEMPLATE", "WHERE"];
-    let cells: Vec<[String; 4]> = terminals
+    const TITLES: [&str; 5] = ["NAME", "CALLED", "AGENT", "TEMPLATE", "WHERE"];
+    let cells: Vec<[String; 5]> = terminals
         .iter()
         .map(|t| {
             let place = place(t).unwrap_or_else(|| folder(t));
             [
                 t["name"].as_str().unwrap_or_default().into(),
+                called(t).unwrap_or_default().chars().filter(|c| !c.is_control()).collect(),
                 agent(t),
                 t["template"].as_str().unwrap_or_default().into(),
                 place,
             ]
         })
         .collect();
-    let widths: Vec<usize> = (0..4)
+    let widths: Vec<usize> = (0..5)
         .map(|c| match cells.iter().map(|row| row[c].chars().count()).max().unwrap_or(0) {
             0 => 0,
             w if header => w.max(TITLES[c].len()),
@@ -109,7 +115,7 @@ pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
         })
         .collect();
     // Template and folder are context: dimmed.
-    let line = |row: &[String], dim: [bool; 4], last: &str| {
+    let line = |row: &[String], dim: [bool; 5], last: &str| {
         let mut rest = String::new();
         for (c, cell) in row.iter().enumerate().filter(|(c, _)| widths[*c] > 0) {
             let pad = " ".repeat(widths[c] - cell.chars().count());
@@ -123,21 +129,24 @@ pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
         value: String::new(),
         mark: " ".into(),
         head: String::new(),
-        rest: line(&TITLES.map(String::from), [true; 4], "STATUS"),
+        rest: line(&TITLES.map(String::from), [true; 5], "STATUS"),
         short: String::new(),
         tail: "\x1b[2mSTATUS\x1b[22m".into(),
         parent: None,
     });
     let rows = terminals.iter().zip(cells).map(|(t, row)| {
         let (word, dot) = status(t);
-        let place = place(t).unwrap_or_else(|| format!("{} \u{b7} {}", row[1], row[3]));
-        let short =
-            [row[0].as_str(), &place].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+        let place = place(t).unwrap_or_else(|| format!("{} \u{b7} {}", row[2], row[4]));
+        let short = [row[0].as_str(), &row[1], &place]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" \u{b7} ");
         picker::Item {
             value: t["address"].as_str().unwrap_or_default().into(),
             mark: dot.into(),
             head: t["address"].as_str().unwrap_or("?").into(),
-            rest: line(&row, [false, false, true, false], &word),
+            rest: line(&row, [false, false, false, true, false], &word),
             short,
             tail: format!("\x1b[2m{word}\x1b[22m"),
             parent: t["parent"].as_str().map(Into::into),
@@ -159,6 +168,9 @@ pub(super) fn short(t: &Value) -> Value {
     }
     // What and where, as a person's ls shows them: agents find each other this way.
     out.insert("agent".into(), agent(t).into());
+    if let Some(name) = called(t) {
+        out.insert("agent_name".into(), name.into());
+    }
     if let Some(place) = place(t) {
         out.insert("where".into(), place.into());
     }

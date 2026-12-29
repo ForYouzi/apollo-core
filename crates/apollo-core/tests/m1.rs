@@ -5,7 +5,7 @@ mod common;
 use apollo_core::holder_proto as proto;
 use common::holder::*;
 use common::*;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::time::Duration;
 
 fn wait_finished(s: &Session, t: &str) -> Value {
@@ -79,6 +79,10 @@ fn piped_ls_says_what_runs_where_so_agents_find_each_other() {
         "{a}"
     );
     assert_eq!((b["agent"].as_str(), b.get("where")), (Some("sh"), None), "{b}");
+    let named = json!({"terminal": b["address"], "labels": {"apollo.name": "Fix 登录"}});
+    s.connect().call(1, "terminal.label", named);
+    let ls = s.json(&["ls"]);
+    assert_eq!((ls["terminals"][0].get("agent_name"), &ls["terminals"][1]["agent_name"]), (None, &json!("Fix 登录")));
 }
 
 #[test]
