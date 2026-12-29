@@ -45,9 +45,8 @@ pub mod viewers;
 pub mod wait;
 pub mod wire;
 
-/// The folder tests put their scratch data in: `APC_TEST_TMPDIR` if set, else
-/// /var/tmp, whose short path keeps socket paths under the macOS limit.
+/// The folder tests put their scratch data in: its short path keeps socket paths under the macOS limit.
 #[cfg(test)]
 pub(crate) fn test_tmp() -> std::path::PathBuf {
-    std::env::var_os("APC_TEST_TMPDIR").map_or_else(|| "/var/tmp".into(), Into::into)
+    "/var/tmp".into()
 }

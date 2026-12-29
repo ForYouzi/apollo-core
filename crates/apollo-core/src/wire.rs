@@ -274,9 +274,9 @@ impl Outbox {
         self.streams.insert(channel, Stream { credit: WINDOW, ..Stream::default() });
     }
 
-    pub fn set_relayed(&mut self, channel: u32, relayed: bool) {
+    pub fn set_relayed(&mut self, channel: u32) {
         if let Some(s) = self.streams.get_mut(&channel) {
-            s.relayed = relayed;
+            s.relayed = true;
         }
     }
 
@@ -529,7 +529,7 @@ mod tests {
     fn a_relayed_snapshot_can_be_cancelled_between_two() {
         let mut out = Outbox::default();
         out.open(1);
-        out.set_relayed(1, true);
+        out.set_relayed(1);
         out.paint(1, SNAPSHOT, b"half");
         out.paint(1, DATA, b""); // as it came
         out.paint(1, SNAPSHOT, b"whole");
