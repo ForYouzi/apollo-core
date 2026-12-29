@@ -580,38 +580,6 @@ pub fn private_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub fn tighten_private_dir(path: &Path) -> io::Result<()> {
-    use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW};
-    use windows_sys::Win32::Security::{
-        ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION,
-    };
-    if path.as_os_str().to_string_lossy().starts_with(r"\\.\pipe") {
-        return Ok(());
-    }
-    private_dir(path)?;
-    let sa = dir_security()?;
-    let name = wide(path.as_os_str());
-    unsafe {
-        let mut present: BOOL = 0;
-        let mut defaulted: BOOL = 0;
-        let mut dacl: *mut ACL = null_mut();
-        check(GetSecurityDescriptorDacl((*sa).lpSecurityDescriptor, &mut present, &mut dacl, &mut defaulted))?;
-        let status = SetNamedSecurityInfoW(
-            name.as_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            null_mut(),
-            null_mut(),
-            dacl,
-            null_mut(),
-        );
-        if status != ERROR_SUCCESS {
-            return Err(io::Error::from_raw_os_error(status as i32));
-        }
-    }
-    Ok(())
-}
-
 /// A new file with the user state directory's inherited permissions.
 pub fn private_file(path: &Path) -> io::Result<File> {
     std::fs::OpenOptions::new().write(true).create_new(true).open(path)
@@ -656,6 +624,7 @@ pub fn can_replace(_: &Path) -> bool {
     true
 }
 
+#[allow(dead_code)] // goes when its neighbours are merged (#36)
 pub fn make_executable(_: &Path) -> io::Result<()> {
     Ok(())
 }
