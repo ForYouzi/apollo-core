@@ -76,7 +76,7 @@ impl Drop for RunGrant<'_> {
 fn not_started(e: &RpcError) -> bool {
     match e.kind.as_str() {
         "invalid_params" | "invalid_template" | "config" | "name_taken" | "not_found" | "machine_unknown"
-        | "unknown_method" => true,
+        | "unknown_method" | "needs_update" => true,
         "spawn_failed" => e.message != "the holder did not answer",
         "unavailable" => {
             e.message == "the core is stopping"

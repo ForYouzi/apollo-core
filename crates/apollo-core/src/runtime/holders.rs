@@ -502,8 +502,11 @@ impl Core {
         // always comes before `finished`.
         let waiting = st.pending.get(&id).is_some_and(|tx| !tx.is_closed());
         let result = match (result, st.reg.terminals.get_mut(&id)) {
-            (Ok(pid), Some(t)) if t.is_live() => {
+            (Ok(pid), Some(t)) if t.is_live() && t.holder.as_deref() == Some(instance) => {
                 let restarted = t.reason.is_some();
+                if t.before.take().is_some() {
+                    self.forget_saved_screen(id); // the new screen has it, or was asked to leave it out
+                }
                 t.pid = Some(pid);
                 if let Some(resume) = &mut t.resume {
                     resume.set_root(pid);
@@ -526,7 +529,9 @@ impl Core {
                 }
                 Err("removed while starting".into())
             }
-            (Err(e), Some(t)) if t.is_live() && (t.reason.is_some() || !waiting) => {
+            (Err(e), Some(t))
+                if t.is_live() && t.holder.as_deref() == Some(instance) && (t.reason.is_some() || !waiting) =>
+            {
                 self.spawn_failed(st, id);
                 Err(e)
             }

@@ -67,6 +67,8 @@ enum Cmd {
     Label(LabelParams),
     /// Keep a live terminal after loss (--off disables).
     Keep(crate::api::KeepParams),
+    /// Start a terminal that waits for it: lost with --recovery manual, or parked by an app.
+    Recover(crate::api::RecoverParams),
     /// Paste text into a terminal and press Enter (waits for a person's unfinished draft).
     Send(SendParams),
     /// Wait for your children (--children any) or one terminal; a message to you also ends it.
@@ -278,7 +280,8 @@ fn fail(err: &RpcError, json: bool) -> i32 {
     if err.kind == "cancelled" && err.message.is_empty() {
         // Esc in the picker: nothing to report.
     } else if json {
-        let body = json!({"error": {"kind": err.kind, "message": err.message, "hint": err.hint}});
+        let mut body = json!({"error": err.to_json()["data"]});
+        body["error"]["message"] = err.message.clone().into();
         eprintln!("{body}");
     } else {
         eprintln!("error: {}", err.message);
@@ -538,8 +541,20 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             let human = format!("removed {}", r["removed"].as_str().unwrap_or("?"));
             Out { json: r, human }
         }
-        Cmd::Keep(p) => {
+        Cmd::Keep(mut p) => {
+            p.keep = Some(!p.off);
             let r = call("terminal.keep", to(&p))?;
+            let human = describe(&r);
+            Out { json: r, human }
+        }
+        Cmd::Recover(mut p) => {
+            if !p.terminal.contains('/') {
+                p.cwd = p.cwd.and_then(|cwd| from_here(Some(cwd)));
+            }
+            if let Some(line) = shell_line(&p.argv) {
+                (p.line, p.argv) = (Some(line), Vec::new());
+            }
+            let r = call("terminal.recover", to(&p))?;
             let human = describe(&r);
             Out { json: r, human }
         }
@@ -942,6 +957,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("rm", "terminal.rm"),
     ("label", "terminal.label"),
     ("keep", "terminal.keep"),
+    ("recover", "terminal.recover"),
     ("send", "terminal.send"),
     ("wait", "terminal.wait"),
     ("keys", "terminal.keys"),
@@ -985,8 +1001,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("machine block", "machine.block"),
 ];
 /// Methods without a command: handshake, exact input (a person has send and
-/// keys), opaque document storage, what a client has recovery start, and the
-/// pieces of a put between cores.
+/// keys), opaque document storage, what a client has recovery start and what it
+/// parks, and the pieces of a put between cores.
 pub const API_ONLY: &[&str] = &[
     "hello",
     "terminal.write",
@@ -994,6 +1010,7 @@ pub const API_ONLY: &[&str] = &[
     "doc.set",
     "doc.list",
     "terminal.resume",
+    "terminal.park",
     "ssh_agent.register",
     "terminal.put_begin",
     "terminal.put_chunk",

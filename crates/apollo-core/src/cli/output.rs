@@ -13,6 +13,9 @@ pub(super) fn status(t: &Value) -> (String, &'static str) {
         };
         return (word, HOLLOW);
     }
+    if t["waiting"] == true {
+        return ("waiting".into(), HOLLOW);
+    }
     let Some(word) = crate::status::event_state(t) else { return ("running".into(), HOLLOW) };
     let dot = match word {
         "working" => "\x1b[33m\u{25cf}\x1b[39m",
@@ -151,6 +154,9 @@ pub(super) fn short(t: &Value) -> Value {
     if let Some(word) = crate::status::event_state(t) {
         out.insert("status".into(), word.into());
     }
+    if t["waiting"] == true {
+        out.insert("waiting".into(), true.into());
+    }
     // What and where, as a person's ls shows them: agents find each other this way.
     out.insert("agent".into(), agent(t).into());
     if let Some(place) = place(t) {
@@ -189,6 +195,9 @@ pub(super) fn describe_wait(r: &Value) -> String {
 
 pub(super) fn summary(t: &Value) -> String {
     match t["state"].as_str() {
+        Some("live") if t["waiting"] == true => {
+            format!("without a program ({}): apc recover starts it", t["reason"].as_str().unwrap_or("lost"))
+        }
         Some("live") => match crate::status::event_state(t) {
             Some(word) => format!("live, {word} (turn {})", t["turn"]),
             None => "live".into(),

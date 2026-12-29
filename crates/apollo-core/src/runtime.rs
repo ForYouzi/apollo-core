@@ -317,7 +317,7 @@ impl Core {
     }
 
     /// Before a planned restart. A half-received upload is lost: Ghostty can't give it out.
-    fn save_screen(&self, id: u32, screen: &Screen) {
+    pub(crate) fn save_screen(&self, id: u32, screen: &Screen) {
         let Some(snapshot) = screen.snapshot() else { return };
         let images = screen.saved_images();
         if !images.is_empty() {
@@ -414,8 +414,14 @@ impl Core {
         if !st.reg.terminals.get(&id).is_some_and(|t| t.is_live()) {
             return;
         }
+        if self.unclaim(st, id, true) {
+            return; // no program ended
+        }
+        let parking = std::mem::take(&mut st.reg.terminals.get_mut(&id).expect("live").parking);
         let reason = if st.killing.remove(&id) {
             "killed"
+        } else if parking {
+            "parked"
         } else if reason == "exited" && st.reg.terminals[&id].keep && exit.code.is_none() && exit.signal.is_some() {
             "signaled"
         } else {
@@ -433,7 +439,9 @@ impl Core {
         let finished_ms = st.reg.terminals.get(&id).and_then(|t| t.finished_ms);
         let end = serde_json::json!({"reason": reason, "exit_code": exit.code, "signal": exit.signal, "finished_ms": finished_ms});
         let pending = st.reg.terminals[&id].is_live();
-        self.emit(st, if pending { "lost" } else { "finished" }, id, end.clone());
+        let mut told = end.clone();
+        told["waiting"] = st.reg.terminals[&id].waiting.into();
+        self.emit(st, if pending { "lost" } else { "finished" }, id, told);
         if pending {
             let t = st.reg.terminals.get_mut(&id).expect("lost");
             t.news += 1;
@@ -532,10 +540,8 @@ impl Core {
 
     /// Hang up, then escalate. Returns once the program ended or KILL timed out.
     pub async fn kill(&self, ids: &[u32]) {
-        let all_done = |st: &State| {
-            ids.iter().all(|id| !st.reg.terminals.get(id).is_some_and(|t| t.is_live() && t.holder.is_some()))
-        };
-        {
+        // By scope: a terminal whose program ended may have a new one before the last of these ends.
+        let programs: Vec<(u32, Option<String>)> = {
             let mut st = self.lock();
             for &id in ids {
                 if st.killing.contains(&id)
@@ -558,15 +564,19 @@ impl Core {
                 }
             }
             self.save(&st);
-        }
+            ids.iter().filter_map(|id| Some((*id, st.reg.terminals.get(id)?.scope.clone()))).collect()
+        };
+        let runs = |st: &State, (id, scope): &(u32, Option<String>)| {
+            st.reg.terminals.get(id).is_some_and(|t| t.is_live() && t.holder.is_some() && t.scope == *scope)
+        };
         for (signal, wait) in [(signal::HUP, 500), (signal::TERM, 500), (signal::KILL, 2000)] {
             {
                 let st = self.lock();
-                for &id in ids {
-                    self.signal(&st, id, signal);
+                for program in programs.iter().filter(|program| runs(&st, program)) {
+                    self.signal(&st, program.0, signal);
                 }
             }
-            if self.wait_for(Duration::from_millis(wait), all_done).await {
+            if self.wait_for(Duration::from_millis(wait), |st| !programs.iter().any(|p| runs(st, p))).await {
                 return;
             }
         }
@@ -616,7 +626,7 @@ impl Core {
 
     /// Crash-only cleanup after losing a holder, never a normal terminal end.
     /// Stop and restart wait for it. Tokens avoid signaling reused session IDs.
-    fn sweep_in_background(&self, scopes: Vec<String>) {
+    pub(crate) fn sweep_in_background(&self, scopes: Vec<String>) {
         if scopes.is_empty() {
             return;
         }
@@ -676,7 +686,8 @@ impl Core {
         let live: Vec<u32> = {
             let mut st = self.lock();
             st.stopping = true;
-            st.reg.terminals.values().filter(|t| t.is_live()).map(|t| t.id()).collect()
+            // One that waits has no program, and why it lost it stays.
+            st.reg.terminals.values().filter(|t| t.is_live() && !t.waiting).map(|t| t.id()).collect()
         };
         self.changed.notify_waiters(); // execs end
         self.kill(&live).await;
@@ -687,7 +698,9 @@ impl Core {
         {
             let mut st = self.lock();
             for id in live {
-                self.record_finish(&mut st, id, Exit { code: None, signal: None }, "server_stop");
+                if !st.reg.terminals.get(&id).is_some_and(|t| t.waiting) {
+                    self.record_finish(&mut st, id, Exit { code: None, signal: None }, "server_stop");
+                }
             }
             self.save(&st);
         }

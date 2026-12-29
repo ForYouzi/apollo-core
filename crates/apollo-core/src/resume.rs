@@ -23,13 +23,18 @@ pub(crate) fn prepare_state(state: &std::path::Path, registry: &mut crate::termi
     if let Some(error) = unavailable {
         let _ = writeln!(io::stderr(), "core: OSC 7577 resume disabled: {error}");
         for terminal in registry.terminals.values_mut() {
-            terminal.resume = None;
+            terminal.resumes().for_each(|resume| *resume = None);
         }
     } else {
         launch::remove_abandoned(state, |name| {
             registry.terminals.values().any(|t| t.resume.as_ref().and_then(|r| r.launch.as_deref()) == Some(name))
         });
     }
+}
+
+/// Whether this core can keep a command to start again.
+pub(crate) fn available(state: &std::path::Path) -> bool {
+    platform::resume_user().is_some() && platform::secure_state_dir(state).is_ok()
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -249,12 +254,14 @@ impl Resume {
             .map(|(_, record)| record)
     }
 
+    /// `given`: somebody chose `cwd`, whatever the command says.
     pub(crate) fn prepare(
         &self,
         state: &std::path::Path,
         id: u32,
         shell: &[String],
         cwd: &str,
+        given: bool,
     ) -> Option<(String, Vec<String>, String)> {
         if platform::resume_user().as_ref() != Some(&self.user) {
             return None;
@@ -273,6 +280,7 @@ impl Resume {
         }
         let is_dir = |dir: &&str| std::path::Path::new(dir).is_dir();
         let cwd = match said.as_deref() {
+            _ if given => cwd,
             Some(dir) => Some(dir).filter(is_dir)?,
             None => was.as_deref().filter(is_dir).unwrap_or(cwd),
         };
@@ -300,7 +308,9 @@ impl Resume {
 
 impl Core {
     pub(crate) fn resume_output(&self, st: &mut State, id: u32, bytes: &[u8], now: u64) {
-        let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.is_live() && !st.killing.contains(&id)) else {
+        // While it is parked, its program clears because it is asked to end: the command stays.
+        let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.is_live() && !t.parking && !st.killing.contains(&id))
+        else {
             return;
         };
         let Some(resume) = &mut t.resume else { return };
@@ -332,7 +342,7 @@ impl Core {
         };
         let (scope, owners) = {
             let st = self.lock();
-            let Some(t) = st.reg.terminals.get(&id).filter(|_| healthy(&st)) else { return };
+            let Some(t) = st.reg.terminals.get(&id).filter(|t| !t.parking && healthy(&st)) else { return };
             let Some(resume) = &t.resume else { return };
             (t.scope.clone(), resume.owners().collect::<Vec<_>>())
         };
@@ -354,7 +364,7 @@ impl Core {
         if !healthy(&st) {
             return;
         }
-        let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.scope == scope) else { return };
+        let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| !t.parking && t.scope == scope) else { return };
         let Some(resume) = &mut t.resume else { return };
         let now = crate::runtime::now_ms();
         let mut changed = false;

@@ -148,13 +148,7 @@ async fn start<'a>(
     template: Option<crate::templates::Template>,
 ) -> Result<(Terminal, Option<RemoveAfterRun<'a>>), RpcError> {
     not_stopping(&core.lock())?;
-    core.ensure_holder().await.map_err(|e| {
-        RpcError::new(
-            "unavailable",
-            format!("no holder: {e}"),
-            "run apc server restart on this machine, then retry; see holder.log and core.log in the state directory",
-        )
-    })?;
+    core.ensure_holder().await.map_err(no_holder)?;
     let settings = crate::config::load(&core.paths.config)?;
     let (cols, rows) = match p.size {
         Some(size) if size.cols > 0 && size.rows > 0 => (size.cols, size.rows),
@@ -199,6 +193,7 @@ async fn start<'a>(
             notify: !p.no_notify,
             rm: p.rm,
             keep: p.keep,
+            recovery: p.recovery.unwrap_or_default(),
             name: p.name,
             labels: labels(&p.labels),
             argv: p.argv.clone(),
@@ -240,8 +235,7 @@ async fn start<'a>(
         (id, rx)
     };
     let removal = if p.wait && p.rm { Some(RemoveAfterRun { core, id }) } else { None };
-    let spawn_ms = std::env::var("APC_SPAWN_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000);
-    let spawned = tokio::time::timeout(Duration::from_millis(spawn_ms), rx).await;
+    let spawned = tokio::time::timeout(spawn_timeout(), rx).await;
     let mut st = core.lock();
     match spawned {
         // As it was when it started: with --rm it may already be gone.
@@ -268,6 +262,19 @@ async fn start<'a>(
             Err(RpcError::new("spawn_failed", error, "check the program name and cwd"))
         }
     }
+}
+
+/// How long a call waits for the holder to say whether a program started.
+pub(super) fn spawn_timeout() -> Duration {
+    Duration::from_millis(std::env::var("APC_SPAWN_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000))
+}
+
+pub(super) fn no_holder(e: impl std::fmt::Display) -> RpcError {
+    RpcError::new(
+        "unavailable",
+        format!("no holder: {e}"),
+        "run apc server restart on this machine, then retry; see holder.log and core.log in the state directory",
+    )
 }
 
 /// Per-program runtime fields, shared by initial runs and replacement shells.

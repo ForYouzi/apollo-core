@@ -10,6 +10,17 @@ pub const RETAIN_MS: u64 = 24 * 60 * 60 * 1000;
 pub const MAX_FINISHED: usize = 500;
 pub const KEEP_RETRY_MS: u64 = 1500;
 
+/// Who starts a kept terminal again after it lost its program.
+#[derive(Clone, Copy, Default, PartialEq, Debug, clap::ValueEnum, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Recovery {
+    /// Core, by itself.
+    #[default]
+    Auto,
+    /// A client, with `terminal.recover`; until then it waits.
+    Manual,
+}
+
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct Terminal {
     /// `t7`: this terminal forever on this core.
@@ -21,6 +32,20 @@ pub struct Terminal {
     /// Recover a lost terminal in place using its resume command (OSC 7577 or `terminal.resume`) or a shell. Ordinary exits and kills are final.
     #[serde(default)]
     pub keep: bool,
+    /// Who starts it again after a loss, while it is kept. One recorded before there was a choice: auto.
+    #[serde(default)]
+    pub recovery: Recovery,
+    /// It is live without a program, and stays so until `terminal.recover`. A parked one with `auto`
+    /// also comes back when core starts.
+    #[serde(default)]
+    pub waiting: bool,
+    /// Its program is being ended by `terminal.park`: however it ends, the terminal waits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) parking: bool,
+    /// The record as it was before a `terminal.recover` whose program doesn't run yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) before: Option<Box<Terminal>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_cwd: Option<String>,
     /// Only caller overrides, never the inherited core environment.
@@ -48,7 +73,8 @@ pub struct Terminal {
     /// exited, killed, server_stop, host_shutdown (Windows
     /// is ending the session, including logout), signaled (a kept program
     /// died by signal without an exit code), holder_lost (its holder
-    /// died), stopped_by_restart (nothing ran it any more after a restart).
+    /// died), stopped_by_restart (nothing ran it any more after a restart),
+    /// parked (`terminal.park` ended it).
     pub reason: Option<String>,
     pub created_ms: u64,
     pub finished_ms: Option<u64>,
@@ -183,11 +209,50 @@ impl Terminal {
         crate::holder_proto::Size { cols, rows, xpixel, ypixel }
     }
 
+    /// Its command to start again, also in the record a claim would bring back.
+    pub(crate) fn resumes(&mut self) -> impl Iterator<Item = &mut Option<crate::resume::Resume>> {
+        std::iter::once(&mut self.resume).chain(self.before.as_mut().map(|before| &mut before.resume))
+    }
+
+    /// Kept and lost: core starts it again by itself, after a delay.
+    pub(crate) fn comes_back(&self) -> bool {
+        self.is_live() && self.keep && self.holder.is_none() && !self.waiting
+    }
+
+    /// Takes back a claim for `terminal.recover` whose program never ran. Whether there was one.
+    /// What anybody could change meanwhile stays, and `scope`: something of that program may still run.
+    pub(crate) fn unclaim(&mut self) -> bool {
+        let Some(was) = self.before.take() else { return false };
+        *self = Terminal {
+            name: self.name.take(),
+            labels: std::mem::take(&mut self.labels),
+            keep: self.keep,
+            recovery: self.recovery,
+            parent: self.parent.take(),
+            die_with_parent: self.die_with_parent,
+            news: self.news,
+            seen: self.seen,
+            noted: self.noted,
+            seen_ms: self.seen_ms,
+            told_parent: self.told_parent,
+            scope: self.scope.take(),
+            ..*was
+        };
+        true
+    }
+
     pub(crate) fn program_lost(&self) -> bool {
         self.is_live() && self.pid.is_none() && self.reason.as_deref().is_some_and(|r| r != "spawn_pending")
     }
 
     pub fn check_program(&self) -> Result<(), RpcError> {
+        if self.waiting {
+            return Err(RpcError::new(
+                "unavailable",
+                format!("{} has no program and waits for terminal.recover", self.address),
+                "start one with apc recover",
+            ));
+        }
         if self.is_live() && self.pid.is_none() && self.reason.is_some() {
             return Err(RpcError::new(
                 "unavailable",
@@ -262,6 +327,7 @@ pub struct NewTerminal {
     pub die_with_parent: bool,
     pub rm: bool,
     pub keep: bool,
+    pub recovery: Recovery,
     pub name: Option<String>,
     pub labels: BTreeMap<String, String>,
     pub argv: Vec<String>,
@@ -304,6 +370,10 @@ impl Registry {
                 argv: new.argv,
                 cwd: new.cwd,
                 keep: new.keep,
+                recovery: new.recovery,
+                waiting: false,
+                parking: false,
+                before: None,
                 last_cwd: None,
                 restart_env: BTreeMap::new(),
                 unset_env: Vec::new(),
@@ -385,14 +455,16 @@ impl Registry {
             let pending = t.keep
                 && matches!(
                     reason,
-                    "holder_lost" | "stopped_by_restart" | "server_stop" | "host_shutdown" | "signaled"
+                    "holder_lost" | "stopped_by_restart" | "server_stop" | "host_shutdown" | "signaled" | "parked"
                 );
             t.state = if pending { "live" } else { "finished" }.into();
+            t.waiting = pending && (t.recovery == Recovery::Manual || reason == "parked");
             if let Some(f) = &t.foreground {
                 t.last_cwd = Some(f.cwd.clone());
             }
             if pending {
-                if let Some(resume) = &mut t.resume {
+                // Forgetting one that ends at once stops core from trying forever: a waiting one nobody tries.
+                if let Some(resume) = t.resume.as_mut().filter(|_| !t.waiting) {
                     let drop_root = reason == "signaled"
                         && signal.is_some_and(|signal| !crate::platform::resume_shutdown_signal(signal));
                     resume.lost(t.program_started_ms, now_ms, drop_root);
@@ -462,6 +534,8 @@ impl Registry {
 
 /// The core's own bookkeeping in the record: saved with it, never shown.
 const PRIVATE: &[&str] = &[
+    "parking",
+    "before",
     "sized",
     "cell",
     "dark",
@@ -578,6 +652,40 @@ mod tests {
                 assert_eq!(r.terminals[&id].finished_ms.is_none(), pending);
             }
         }
+    }
+
+    #[test]
+    fn a_manual_or_parked_terminal_waits_after_a_loss_and_only_then() {
+        for reason in ["holder_lost", "stopped_by_restart", "host_shutdown", "server_stop", "signaled", "parked"] {
+            for (keep, recovery) in [(true, Recovery::Manual), (true, Recovery::Auto), (false, Recovery::Manual)] {
+                let mut r = Registry::default();
+                let id = r.create(NewTerminal { keep, recovery, ..new(None) }, 0).unwrap();
+                r.finish(id, None, None, reason, 5);
+                let t = &r.terminals[&id];
+                let waits = keep && (recovery == Recovery::Manual || reason == "parked");
+                assert_eq!((t.is_live(), t.waiting, t.comes_back()), (keep, waits, keep && !waits), "{reason}");
+            }
+        }
+        for reason in ["exited", "killed"] {
+            let mut r = Registry::default();
+            let id = r.create(NewTerminal { keep: true, recovery: Recovery::Manual, ..new(None) }, 0).unwrap();
+            r.finish(id, Some(0), None, reason, 5);
+            assert!(!r.terminals[&id].is_live() && !r.terminals[&id].waiting, "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_record_without_the_choice_is_auto_and_what_is_private_stays_so() {
+        let mut r = Registry::default();
+        let id = r.create(NewTerminal { keep: true, ..new(None) }, 0).unwrap();
+        let mut old = serde_json::to_value(&r.terminals[&id]).unwrap();
+        assert!(old.as_object_mut().unwrap().remove("recovery").is_some());
+        assert!(old.as_object_mut().unwrap().remove("waiting").is_some());
+        let mut t: Terminal = serde_json::from_value(old).unwrap();
+        assert_eq!((t.recovery, t.waiting), (Recovery::Auto, false));
+        (t.parking, t.before) = (true, Some(Box::new(t.clone())));
+        let shown = serde_json::to_value(Public(t)).unwrap();
+        assert!(shown.get("parking").is_none() && shown.get("before").is_none());
     }
 
     #[test]

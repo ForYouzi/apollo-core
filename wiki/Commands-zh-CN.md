@@ -28,6 +28,9 @@ Terminals
   label <t> k=v...            set labels
   keep <t> [--off]            recover lost terminals in place (also run --keep)
                               signal death recovers too; streams end on loss, reattach
+                              --recovery manual: it waits for recover instead
+  recover <t> [cmd]           start a waiting terminal: cmd, else its resume command,
+                              else a shell (--cwd, --env K=V, --screen true|false)
 
 Talk to programs
   send <t> <text>             paste text and press enter
@@ -311,12 +314,25 @@ Keep a live terminal after loss (--off disables)
 Usage: apc keep [OPTIONS] <TERMINAL>
 
 Arguments:
-  <TERMINAL>  The terminal: `t7`, a name, or `machine/t7`
+  <TERMINAL>
+          The terminal: `t7`, a name, or `machine/t7`
 
 Options:
-      --json  JSON output even in a terminal
-      --off   Keep this live terminal after loss. Existing streams end with the loss reason; reattach after `restarted`
-  -h, --help  Print help
+      --json
+          JSON output even in a terminal
+
+      --off
+          Don't keep it any more
+
+      --recovery <RECOVERY>
+          After a loss, core starts it again (auto), or it waits for terminal.recover (manual). Left out: as it was
+
+          Possible values:
+          - auto:   Core, by itself
+          - manual: A client, with `terminal.recover`; until then it waits
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## apc keys
@@ -545,6 +561,25 @@ Options:
   -h, --help           Print help
 ```
 
+## apc recover
+
+```text
+Start a terminal that waits for it: lost with --recovery manual, or parked by an app
+
+Usage: apc recover [OPTIONS] <TERMINAL> [ARGV]...
+
+Arguments:
+  <TERMINAL>  The terminal: `t7`, a name, or `machine/t7`
+  [ARGV]...   Program and arguments (default: its resume command if it has one, else that machine's shell)
+
+Options:
+      --cwd <CWD>            Folder to start in, absolute on that machine; never another one (default: its last folder, or where that is gone the one it started in, else home)
+      --json                 JSON output even in a terminal
+      --env <K=V>            Set on top of the environment it was run with, key=value (repeatable). Later recoveries have it too
+      --screen <true|false>  Show its old screen above (default: `restore_screen` in that machine's config) [possible values: true, false]
+  -h, --help                 Print help
+```
+
 ## apc report
 
 ```text
@@ -627,25 +662,64 @@ Start a program, or a template by name with its task: apc run reviewer "review s
 Usage: apc run [OPTIONS] [ARGV]...
 
 Arguments:
-  [ARGV]...  Program and arguments, or a template name and its task. With neither argv nor line: that machine's own shell
+  [ARGV]...
+          Program and arguments, or a template name and its task. With neither argv nor line: that machine's own shell
 
 Options:
-      --json               JSON output even in a terminal
-      --name <NAME>        Name, unique among live terminals: 1-32 of a-z 0-9 - _ 
-      --cwd <CWD>          Working directory (default: where apc runs; through the API, the core's; with --on, that machine's home)
-      --on <MACHINE>       Run it on another machine (see `apc machine ls`); its address is `machine/t7`
-      --unset <NAME>       Leave this variable of the core out (repeatable). One that `env` sets is set. Not APC_*, TERM or PWD: those are the program's own
-      --literal            The first word is a program, even when a template has that name
-      --label <K=V>        Labels, key=value (repeatable)
-      --parent <PARENT>    Parent terminal (default: the terminal it is started from)
-      --no-parent          No parent, even when started from a terminal
-      --no-notify          Don't type notes about it into its parent
-      --outlive-parent     Keep it running when its parent's program ends (by default it ends too)
-      --rm                 Remove it right after it exits (once a waiting parent has the exit code)
-      --keep               Recover a lost terminal in place using its resume command, if it has one, or a shell
-      --bg                 Start it and come back at once (a server, several workers)
-      --timeout <TIMEOUT>  Seconds before a wait checks in, leaving it running (default: config `wait_timeout`, else 180)
-  -h, --help               Print help
+      --json
+          JSON output even in a terminal
+
+      --name <NAME>
+          Name, unique among live terminals: 1-32 of a-z 0-9 - _ 
+
+      --cwd <CWD>
+          Working directory (default: where apc runs; through the API, the core's; with --on, that machine's home)
+
+      --on <MACHINE>
+          Run it on another machine (see `apc machine ls`); its address is `machine/t7`
+
+      --unset <NAME>
+          Leave this variable of the core out (repeatable). One that `env` sets is set. Not APC_*, TERM or PWD: those are the program's own
+
+      --literal
+          The first word is a program, even when a template has that name
+
+      --label <K=V>
+          Labels, key=value (repeatable)
+
+      --parent <PARENT>
+          Parent terminal (default: the terminal it is started from)
+
+      --no-parent
+          No parent, even when started from a terminal
+
+      --no-notify
+          Don't type notes about it into its parent
+
+      --outlive-parent
+          Keep it running when its parent's program ends (by default it ends too)
+
+      --rm
+          Remove it right after it exits (once a waiting parent has the exit code)
+
+      --keep
+          Recover a lost terminal in place using its resume command, if it has one, or a shell
+
+      --recovery <RECOVERY>
+          Who starts it again after a loss: core (auto, the default), or a client with terminal.recover (manual), and until then it waits. Counts while it is kept
+
+          Possible values:
+          - auto:   Core, by itself
+          - manual: A client, with `terminal.recover`; until then it waits
+
+      --bg
+          Start it and come back at once (a server, several workers)
+
+      --timeout <TIMEOUT>
+          Seconds before a wait checks in, leaving it running (default: config `wait_timeout`, else 180)
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## apc schema

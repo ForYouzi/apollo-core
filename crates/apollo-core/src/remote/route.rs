@@ -311,6 +311,7 @@ const ON_A_TERMINAL: &[&str] = &[
     "terminal.rm",
     "terminal.label",
     "terminal.keep",
+    "terminal.recover",
     "terminal.read",
     "terminal.processes",
     "terminal.clear",
@@ -330,6 +331,25 @@ pub enum To {
     Machine(Machine),
     /// A core that dialed in: only to the parents of its terminals here.
     Peer { id: String, name: String },
+}
+
+impl To {
+    fn id(to: &Option<To>) -> Option<&str> {
+        to.as_ref().map(|to| match to {
+            To::Machine(m) => m.id.as_str(),
+            To::Peer { id, .. } => id,
+        })
+    }
+}
+
+/// A core that dialed in takes only the calls that answer its parents.
+fn callable(to: &Option<To>, method: &str) -> Result<(), RpcError> {
+    match to {
+        Some(To::Peer { name, .. }) if !CALLS_BACK.contains(&method) => {
+            Err(RpcError::new("denied", format!("{name} only takes send, read, get and wait from here"), ""))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// What an address prefix names: this core (`None`), a machine, or a peer.
@@ -376,12 +396,27 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
             return Ok(None);
         };
         let to = named(core, &st, &prefix)?;
-        if let Some(To::Peer { name, .. }) = &to
-            && !CALLS_BACK.contains(&method)
-        {
-            return Err(RpcError::new("denied", format!("{name} only takes send, read, get and wait from here"), ""));
-        }
+        callable(&to, method)?;
         params["terminal"] = local.into();
+        to
+    } else if method == "terminal.park" {
+        // All or none: so on one machine.
+        let mut to = None;
+        for (i, t) in params["terminals"].as_array_mut().into_iter().flatten().enumerate() {
+            let (there, local) = match t.as_str().and_then(|t| t.split_once('/')) {
+                Some((prefix, local)) => (named(core, &st, prefix)?, Some(local.to_string())),
+                None => (None, None),
+            };
+            callable(&there, method)?;
+            if i > 0 && To::id(&there) != To::id(&to) {
+                return Err(RpcError::invalid_params("terminals of more than one machine")
+                    .with_hint("park each machine's in a call of its own"));
+            }
+            if let (Some(_), Some(local)) = (&there, local) {
+                *t = local.into();
+            }
+            to = there;
+        }
         to
     } else {
         None

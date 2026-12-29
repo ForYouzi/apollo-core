@@ -477,6 +477,10 @@
             },
             "type": "array"
           },
+          "resume_commands": {
+            "description": "See `server.status`.",
+            "type": "boolean"
+          },
           "stream_session": {
             "description": "Only on a verified network control line.",
             "type": [
@@ -495,7 +499,8 @@
           "framed",
           "methods",
           "features",
-          "codec"
+          "codec",
+          "resume_commands"
         ],
         "type": "object"
       },
@@ -1304,6 +1309,21 @@
           }
         ]
       },
+      "ParkResult": {
+        "properties": {
+          "terminals": {
+            "description": "Each as it is now: `waiting`, unless its program could not be ended.",
+            "items": {
+              "$ref": "#/components/schemas/Terminal"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "terminals"
+        ],
+        "type": "object"
+      },
       "PendingInviteSummary": {
         "properties": {
           "admin": {
@@ -1525,6 +1545,21 @@
           "how"
         ],
         "type": "object"
+      },
+      "Recovery": {
+        "description": "Who starts a kept terminal again after it lost its program.",
+        "oneOf": [
+          {
+            "const": "auto",
+            "description": "Core, by itself.",
+            "type": "string"
+          },
+          {
+            "const": "manual",
+            "description": "A client, with `terminal.recover`; until then it waits.",
+            "type": "string"
+          }
+        ]
       },
       "RelayEndpointView": {
         "properties": {
@@ -1763,7 +1798,7 @@
             ]
           },
           "reason": {
-            "description": "Why its program ended or is pending (`spawn_pending` means its initial\nspawn timed out, but the holder may still be starting it):\nexited, killed, server_stop, host_shutdown (Windows\nis ending the session, including logout), signaled (a kept program\ndied by signal without an exit code), holder_lost (its holder\ndied), stopped_by_restart (nothing ran it any more after a restart).",
+            "description": "Why its program ended or is pending (`spawn_pending` means its initial\nspawn timed out, but the holder may still be starting it):\nexited, killed, server_stop, host_shutdown (Windows\nis ending the session, including logout), signaled (a kept program\ndied by signal without an exit code), holder_lost (its holder\ndied), stopped_by_restart (nothing ran it any more after a restart),\nparked (`terminal.park` ended it).",
             "type": [
               "string",
               "null"
@@ -1775,6 +1810,11 @@
             },
             "description": "Other 7501 records by id (programs reporting on several things).",
             "type": "object"
+          },
+          "recovery": {
+            "$ref": "#/components/schemas/Recovery",
+            "default": "auto",
+            "description": "Who starts it again after a loss, while it is kept. One recorded before there was a choice: auto."
           },
           "reported": {
             "default": false,
@@ -1879,6 +1919,11 @@
               }
             ],
             "description": "With `wait`: how the wait ended (exit, a status, or timeout: still running)."
+          },
+          "waiting": {
+            "default": false,
+            "description": "It is live without a program, and stays so until `terminal.recover`. A parked one with `auto`\nalso comes back when core starts.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -2048,6 +2093,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "resume_commands": {
+            "description": "Whether it can keep a command to start again (`terminal.resume`, OSC 7577). False: it runs\nelevated or as root, or others can open its state folder. Kept terminals get a shell then.",
+            "type": "boolean"
+          },
           "unelevated_clients": {
             "description": "Windows: this elevated core lets programs of its account in that aren't elevated, so every\none of them has its rights. Left out when it doesn't.",
             "type": "boolean"
@@ -2068,7 +2117,8 @@
           "uptime_ms",
           "holders",
           "live",
-          "finished"
+          "finished",
+          "resume_commands"
         ],
         "type": "object"
       },
@@ -2298,7 +2348,7 @@
             ]
           },
           "reason": {
-            "description": "Why its program ended or is pending (`spawn_pending` means its initial\nspawn timed out, but the holder may still be starting it):\nexited, killed, server_stop, host_shutdown (Windows\nis ending the session, including logout), signaled (a kept program\ndied by signal without an exit code), holder_lost (its holder\ndied), stopped_by_restart (nothing ran it any more after a restart).",
+            "description": "Why its program ended or is pending (`spawn_pending` means its initial\nspawn timed out, but the holder may still be starting it):\nexited, killed, server_stop, host_shutdown (Windows\nis ending the session, including logout), signaled (a kept program\ndied by signal without an exit code), holder_lost (its holder\ndied), stopped_by_restart (nothing ran it any more after a restart),\nparked (`terminal.park` ended it).",
             "type": [
               "string",
               "null"
@@ -2310,6 +2360,11 @@
             },
             "description": "Other 7501 records by id (programs reporting on several things).",
             "type": "object"
+          },
+          "recovery": {
+            "$ref": "#/components/schemas/Recovery",
+            "default": "auto",
+            "description": "Who starts it again after a loss, while it is kept. One recorded before there was a choice: auto."
           },
           "reported": {
             "default": false,
@@ -2403,6 +2458,11 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "waiting": {
+            "default": false,
+            "description": "It is live without a program, and stays so until `terminal.recover`. A parked one with `auto`\nalso comes back when core starts.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -3171,6 +3231,13 @@
         {
           "code": -32000,
           "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        },
+        {
+          "code": -32000,
+          "data": {
             "kind": "config"
           },
           "message": "config"
@@ -3375,6 +3442,22 @@
               "string",
               "null"
             ]
+          }
+        },
+        {
+          "description": "Who starts it again after a loss: core (auto, the default), or a client with\nterminal.recover (manual), and until then it waits. Counts while it is kept.",
+          "name": "recovery",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Recovery"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who starts it again after a loss: core (auto, the default), or a client with\nterminal.recover (manual), and until then it waits. Counts while it is kept."
           }
         },
         {
@@ -3666,7 +3749,7 @@
       }
     },
     {
-      "description": "Remove a finished terminal.",
+      "description": "Remove a finished terminal, or one that waits for `terminal.recover`.",
       "errors": [
         {
           "code": -32000,
@@ -3737,7 +3820,7 @@
       }
     },
     {
-      "description": "Set whether a live terminal restarts as a shell after loss, including death by signal without an exit code. Exit with a code and explicit kill close it. Recovery runs on every OS after a grace delay, except while the core stops/restarts or Windows reports session shutdown. Streams end on loss; reattach after restarted.",
+      "description": "Set whether a live terminal restarts as a shell after loss, including death by signal without an exit code. Exit with a code and explicit kill close it. Recovery runs on every OS after a grace delay, except while the core stops/restarts or Windows reports session shutdown; with `recovery: manual` the terminal waits for `terminal.recover` instead. Streams end on loss; reattach after restarted. `outlive_parent` changes only whether it ends with its parent.",
       "errors": [
         {
           "code": -32000,
@@ -3745,6 +3828,20 @@
             "kind": "not_found"
           },
           "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
         },
         {
           "code": -32602,
@@ -3772,12 +3869,43 @@
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "Keep this live terminal after loss. Existing streams end with the loss reason; reattach after `restarted`.",
+          "description": "Keep this live terminal after loss. Existing streams end with the loss reason; reattach after `restarted`.\nLeft out: as it was.",
           "name": "keep",
-          "required": true,
+          "required": false,
           "schema": {
-            "description": "Keep this live terminal after loss. Existing streams end with the loss reason; reattach after `restarted`.",
-            "type": "boolean"
+            "description": "Keep this live terminal after loss. Existing streams end with the loss reason; reattach after `restarted`.\nLeft out: as it was.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Whether it goes on when its parent's program ends. Says nothing about recovery.\nLeft out: as it was.",
+          "name": "outlive_parent",
+          "required": false,
+          "schema": {
+            "description": "Whether it goes on when its parent's program ends. Says nothing about recovery.\nLeft out: as it was.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "After a loss, core starts it again (auto), or it waits for terminal.recover (manual).\nLeft out: as it was.",
+          "name": "recovery",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Recovery"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "After a loss, core starts it again (auto), or it waits for terminal.recover (manual).\nLeft out: as it was."
           }
         },
         {
@@ -3794,6 +3922,237 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/Terminal"
+        }
+      }
+    },
+    {
+      "description": "Start a waiting terminal (`waiting` in its record: lost with `recovery: manual`, or parked). What is left out is as core does it by itself. One at a time: refused when it has a program or is being started. After spawn_failed it waits on, unchanged.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "finished"
+          },
+          "message": "finished"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "refused"
+          },
+          "message": "refused"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "spawn_failed"
+          },
+          "message": "spawn_failed"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "config"
+          },
+          "message": "config"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "terminal.recover",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Program and arguments (default: its resume command if it has one, else that machine's shell).",
+          "name": "argv",
+          "required": false,
+          "schema": {
+            "description": "Program and arguments (default: its resume command if it has one, else that machine's shell).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        {
+          "description": "Folder to start in, absolute on that machine; never another one (default: its last folder, or\nwhere that is gone the one it started in, else home).",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Folder to start in, absolute on that machine; never another one (default: its last folder, or\nwhere that is gone the one it started in, else home).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Set on top of the environment it was run with, key=value (repeatable). Later recoveries have it too.",
+          "name": "env",
+          "required": false,
+          "schema": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Set on top of the environment it was run with, key=value (repeatable). Later recoveries have it too.",
+            "type": "object"
+          }
+        },
+        {
+          "description": "A shell line instead of argv, as in `terminal.run`.",
+          "name": "line",
+          "required": false,
+          "schema": {
+            "description": "A shell line instead of argv, as in `terminal.run`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Show its old screen above (default: `restore_screen` in that machine's config).",
+          "name": "screen",
+          "required": false,
+          "schema": {
+            "description": "Show its old screen above (default: `restore_screen` in that machine's config).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/Terminal"
+        }
+      }
+    },
+    {
+      "description": "End the programs of kept terminals, all of one machine, as server.stop does: asked first, then forced. The terminals wait for `terminal.recover`; with `recovery: auto` also for the next start of core. Refused before any is touched when one isn't kept or is being started.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "refused"
+          },
+          "message": "refused"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "terminal.park",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Kept terminals of one machine: `t7`, names, or all `machine/t7`.",
+          "name": "terminals",
+          "required": true,
+          "schema": {
+            "description": "Kept terminals of one machine: `t7`, names, or all `machine/t7`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ParkResult"
         }
       }
     },

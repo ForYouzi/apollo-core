@@ -64,6 +64,8 @@ pub struct Line {
     /// then its channel, and a line of events not yet whole.
     mirror: Mutex<(u64, Option<u32>, Vec<u8>)>,
     network_peer: Option<crate::network::Peer>,
+    /// The core there knows `recovery` and `outlive_parent` of `terminal.keep`; an older one would ignore them.
+    recovery: AtomicBool,
     closed: AtomicBool,
     /// Puts in pieces take turns on it.
     bulk: put::Lane,
@@ -76,6 +78,7 @@ impl Line {
         Arc::new(Line {
             network_peer,
             frames,
+            recovery: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             pending: Mutex::default(),
             streams: Mutex::default(),
@@ -84,6 +87,12 @@ impl Line {
             bulk: Default::default(),
             retired: Default::default(),
         })
+    }
+
+    /// What the core there can do, by its hello.
+    fn learn(&self, hello: &Value) {
+        let known = |name: &str| hello["features"].as_array().is_some_and(|all| all.iter().any(|f| f == name));
+        self.recovery.store(known("recovery"), Ordering::Relaxed);
     }
 
     fn close(&self) {
@@ -117,6 +126,20 @@ impl Line {
         params: Value,
         deadline: Duration,
     ) -> Result<Value, RpcError> {
+        let recovery = match method {
+            "terminal.run" => !params["recovery"].is_null(),
+            "terminal.keep" => !params["recovery"].is_null() || !params["outlive_parent"].is_null(),
+            _ => false,
+        };
+        if recovery && !self.recovery.load(Ordering::Relaxed) {
+            return Err(RpcError::new(
+                "needs_update",
+                format!(
+                    "{machine}'s apc is older: it knows neither recovery by hand nor outlive_parent of a running one"
+                ),
+                "update apc there; nothing was changed",
+            ));
+        }
         self.call_into(machine, method, params, None, deadline).await
     }
 
@@ -483,6 +506,7 @@ async fn refresh_status(core: &Arc<Core>, m: &Machine, line: &Arc<Line>, interva
 async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     let (frames, mut out) = mpsc::unbounded_channel::<Vec<u8>>();
     let line = Line::new(frames, d.network.clone());
+    line.learn(&d.hello);
     {
         let mut st = core.lock();
         st.lines.insert(m.id.clone(), LineState::Connected(line.clone()));
@@ -889,13 +913,19 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
                 record["pid"] = Value::Null;
             }
             set(record, &["reason", "exit_code", "signal", "finished_ms"]);
+            record["waiting"] = (data["waiting"] == true).into();
             record.as_object_mut().map(|r| r.remove("foreground"));
         }
         "status" => set(record, &["status", "records", "reported", "status_by", "status_ms"]),
         "turn" => set(record, &["turn"]),
         "title" => set(record, &["title"]),
         "labels" => set(record, &["labels"]),
-        "keep" => set(record, &["keep"]),
+        "waiting" => set(record, &["waiting"]),
+        // A core of v0.0.1 only tells `keep`.
+        "keep" => ["keep", "recovery", "waiting", "die_with_parent"]
+            .iter()
+            .filter(|k| data.get(**k).is_some())
+            .for_each(|k| record[*k] = data[*k].clone()),
         "size" => set(record, &["cols", "rows"]),
         "foreground" => record["foreground"] = data.clone(),
         _ => {}

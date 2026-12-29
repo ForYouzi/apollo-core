@@ -794,6 +794,9 @@ fn interrupt_is_ctrl_c_the_program_takes() {
 #[path = "windows/restart.rs"]
 mod restart;
 
+#[path = "windows/recover.rs"]
+mod recover;
+
 #[path = "windows/elevated.rs"]
 mod elevated;
 

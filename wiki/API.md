@@ -315,10 +315,11 @@ Each event's `data`, and how to apply it to a snapshot:
 | type | data | apply |
 |---|---|---|
 | `created` | the whole `Terminal` record | add it |
-| `lost` | `{reason, exit_code, signal, finished_ms: null}` | kept terminal remains `live`; set these, clear `pid` and drop `foreground` |
+| `lost` | `{reason, exit_code, signal, finished_ms: null, waiting}` | kept terminal remains `live`; set these, clear `pid` and drop `foreground` |
+| `waiting` | `{waiting}`: false when `terminal.recover` began, true when it failed or when the terminal waits from now on | set `waiting` |
 | `restarted` | the whole `Terminal` record | replace it; reattach to the new shell |
-| `keep` | `{keep}` | set `keep` |
-| `finished` | `{reason, exit_code, signal, finished_ms}` | set `state: "finished"` and these, and drop `foreground`; status is cleared just before (a `status` event) |
+| `keep` | `{keep, recovery, waiting, die_with_parent}` | set all four |
+| `finished` | `{reason, exit_code, signal, finished_ms, waiting: false}` | set `state: "finished"` and these, and drop `foreground`; status is cleared just before (a `status` event) |
 | `removed` | `{}` | drop it |
 | `status` | `{status, records, reported, status_ms, status_by}`: the root status (null when cleared), every record by key, whether it ever reported, when the effective state last changed (epoch ms, or null), and who reported the root status (`terminal`, a source, or null) | replace all five |
 | `turn` | `{turn, state}`: the turn counter after a turn ended, and the word it ended on | set `turn` |
@@ -338,7 +339,7 @@ seen from here (`rohan/t7`), in the same order and filters (`terminal`,
 changed meanwhile arrive as `created` again (replace the record) and those
 that went as `removed`; forgetting the machine removes its terminals.
 
-`run --keep` or `terminal.keep {terminal, keep}` keeps a lost terminal live
+`run --keep` or `terminal.keep {terminal, keep: true}` keeps a lost terminal live
 without a program until it can come back in its last observed folder (then its
 start folder, then home): with its resume command (reported by its program
 through OSC 7577, or set with `terminal.resume`), or else with this machine's shell. The original command is never
@@ -354,6 +355,7 @@ runs on every OS after a grace delay, but not while the core stops/restarts
 or Windows reports session shutdown. During recovery, send/keys/interrupt/attach
 return `unavailable`: "lost, waiting for its new shell"; retry after `restarted`.
 Server stop parks kept terminals; the next core start brings them back the same way.
+A client can decide about all of this instead: see [recovery by hand](#recovery-by-hand).
 Waits end on `lost` as on `finished`: they follow the program, not the kept record.
 
 `terminal.resume {terminal, argv, cwd?, how?, pid?}` sets the resume command from
@@ -375,9 +377,11 @@ the terminal's record, which does not show the command. Nothing starts now.
   control characters. Anything else is `invalid_params`.
 - It is used only when a kept terminal is recovered. A program that survived a
   core restart is not started again. A command that is lost within 10 seconds of
-  its recovery is forgotten. Kill and exit forget it too.
+  its recovery is forgotten, unless the terminal then waits for `terminal.recover`.
+  Kill and exit forget it too.
 - A core that runs as root, or whose state folder others can open, keeps no
-  command and answers `unavailable`.
+  command and answers `unavailable`. `resume_commands` in `hello` and
+  `server.status` says so before: false there, and for an elevated core on Windows.
 
 An initial spawn that times out remains claimed with `reason: "spawn_pending"`;
 input/attach are unavailable until the holder answers. It may already be running,
@@ -387,11 +391,67 @@ the claim and retries if kept, or finishes if keep was disabled.
 
 `reason` on a finished terminal: `exited`, `killed`, `server_stop`,
 `host_shutdown`, `holder_lost`, `stopped_by_restart`. Kept live records may
-also have `reason: "signaled"` while waiting for a new shell. `seq` rises by one per event, in order. A `heartbeat`
+also have `reason: "signaled"` while waiting for a new shell, or `"parked"`. `seq` rises by one per event, in order. A `heartbeat`
 arrives every 15 s with the current `seq` (when no events are queued for you). A subscriber that falls behind
 gets `missed` with a fresh snapshot: drop events whose `seq` is not above
 it. `seq` restarts with each core process; take a fresh snapshot after
 reconnecting.
+
+## Recovery by hand
+
+A client that restores terminals by its own rules takes over from core:
+
+- `terminal.run` with `keep: true, recovery: "manual"`, or for a running one
+  `terminal.keep {terminal, recovery: "manual"}`. The default is `"auto"`: core
+  starts the terminal again by itself, as [above](#events). A record without
+  `recovery` is of an older core: `auto`.
+- After any loss after which `auto` would start it again, a `manual` terminal
+  waits. Its record has `waiting: true`, no `pid`, and still its name, labels,
+  screen and resume command. No process belongs to it. It waits on after a restart
+  of core. Nothing but `terminal.recover` starts it.
+- While it waits, `terminal.read` shows its last screen. Send, keys, attach and
+  the like answer `unavailable`: "waits for terminal.recover". A wait ends at
+  once. Kill and `terminal.rm` end the waiting.
+- `recovery: "auto"` for one that waits lets core start it now, except after
+  `terminal.park`.
+
+`terminal.recover {terminal, argv?, line?, cwd?, env?, screen?}` starts a waiting
+terminal and returns its record once the program runs.
+
+| param | left out |
+|---|---|
+| `argv`, or `line` for that machine's shell | the resume command, else a shell |
+| `cwd`: absolute, used as given | the last folder, then the start folder, then home |
+| `env`: added to what its run set, also for later recoveries | what its run set |
+| `screen`: true puts the old screen above, false leaves it out | `restore_screen` in the config |
+
+- When `cwd` isn't there, it fails with `spawn_failed` and `data.cause: "no_folder"`.
+  After that and every other `spawn_failed` the terminal waits on, unchanged.
+- One at a time: a call for a terminal that has a program, is being started, or
+  is started by core is `refused`. Two calls never start two programs. If a crash
+  comes between, the terminal has that program or waits again.
+- When the holder doesn't answer in time, the error has `data.started: "unknown"`.
+  The terminal is then not waiting until the holder says what happened.
+- With `argv` or `line`, a command set by `terminal.resume` stays for the next time.
+  One the program had reported does not.
+
+`terminal.park {terminals: [...]}` ends the programs of these kept terminals as
+`server.stop` does for all: asked first, forced after a second. It returns their
+records. They wait, with `reason: "parked"`, whatever the program's exit code. A
+`manual` one waits for `terminal.recover`; an `auto` one also comes back when core
+starts the next time. When one isn't kept or is being started, the call is
+`refused` and none is touched. The terminals of one call are on one machine. If core
+crashes meanwhile, the next one finishes the job.
+
+`terminal.keep {terminal, outlive_parent: true}` lets a running terminal go on when
+the program of its parent ends, also when that parent is on another machine.
+`false` ties it to its parent again. This says nothing about `keep` and `recovery`,
+and those say nothing about it: what a call leaves out stays as it was.
+`die_with_parent` in the record shows it. A parent that has ended already ends
+nothing any more.
+
+All of this works for `box/t7`. If core on `box` is too old for it, the answer is
+`needs_update` and nothing happens there.
 
 ## Processes
 

@@ -1,7 +1,9 @@
 //! Lost kept terminals stay live without a holder until recovery starts.
 use crate::holder_proto as proto;
-use crate::runtime::{Core, now_ms};
-use crate::terminals::{KEEP_RETRY_MS, Terminal};
+use crate::runtime::{Core, State, now_ms};
+use crate::terminals::{KEEP_RETRY_MS, Recovery, Terminal};
+use serde_json::json;
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -29,9 +31,49 @@ impl Terminal {
 /// Under what the lost program left on screen, so it isn't taken for something still running.
 const RESTORED: &[u8] = b"\x1b[0m\r\n\x1b[2m-- the program above ended; this is a new shell --\x1b[0m\r\n";
 const RESUMING: &[u8] = b"\x1b[0m\r\n\x1b[2m-- the program above ended; starting it again --\x1b[0m\r\n";
+const ENDED: &[u8] = b"\x1b[0m\r\n\x1b[2m-- the program above ended --\x1b[0m\r\n";
+
+/// What `terminal.recover` said; the rest is as core does it by itself.
+pub(crate) struct ByHand {
+    pub argv: Option<Vec<String>>,
+    pub cwd: Option<String>,
+    pub env: BTreeMap<String, String>,
+}
 
 impl Core {
-    pub(crate) fn spawn_failed(&self, st: &mut crate::runtime::State, id: u32) {
+    /// A lost terminal core would have started waits instead.
+    pub(crate) fn rest(&self, st: &mut State, id: u32) {
+        st.reg.terminals.get_mut(&id).expect("lost").waiting = true;
+        // Without a program its screen is on disk; a start that failed left it here.
+        if let Some(screen) = st.screens.remove(&id) {
+            self.save_screen(id, &screen);
+        }
+    }
+
+    /// The program of a `terminal.recover` never ran: whether the terminal is as before, and stays.
+    /// `sweep`: some of it may be running, its holder can't say.
+    pub(crate) fn unclaim(&self, st: &mut State, id: u32, sweep: bool) -> bool {
+        let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.before.is_some()) else { return false };
+        let launch = t.resume.as_mut().and_then(|resume| resume.launch.take());
+        crate::resume::remove_launch(&self.paths.state, launch.as_deref());
+        t.unclaim();
+        if sweep {
+            self.sweep_in_background(t.scope.clone().into_iter().collect());
+        }
+        let (waiting, stays) = (t.waiting, t.keep && !st.killing.contains(&id));
+        st.screens.remove(&id); // what it showed before is still on disk
+        if stays && waiting {
+            self.emit(st, "waiting", id, json!({"waiting": true}));
+        }
+        stays
+    }
+
+    pub(crate) fn spawn_failed(&self, st: &mut State, id: u32) {
+        if self.unclaim(st, id, false) {
+            self.save(st);
+            self.changed.notify_waiters();
+            return;
+        }
         let t = st.reg.terminals.get_mut(&id).expect("failed spawn");
         // What a client set stays for the next try.
         if let Some(resume) = &mut t.resume {
@@ -42,6 +84,9 @@ impl Core {
         if st.killing.contains(&id) || !t.keep || t.reason.as_deref().is_none_or(|r| r == "spawn_pending") {
             let reason = t.reason.clone().filter(|r| r != "spawn_pending").unwrap_or_else(|| "holder_lost".into());
             self.record_finish(st, id, proto::Exit { code: None, signal: None }, &reason);
+        } else if t.recovery == Recovery::Manual {
+            self.rest(st, id);
+            self.emit(st, "waiting", id, json!({"waiting": true}));
         } else {
             t.schedule_restart(now_ms());
         }
@@ -49,8 +94,28 @@ impl Core {
         self.changed.notify_waiters();
     }
 
+    /// What only the start of core does: it ends what the last one was still parking, and what was
+    /// parked comes back, unless a client decides about it.
+    async fn unpark(&self) {
+        let parking: Vec<u32> = {
+            let st = self.lock();
+            st.reg.terminals.values().filter(|t| t.parking).map(Terminal::id).collect()
+        };
+        if !parking.is_empty() {
+            self.kill(&parking).await;
+        }
+        let mut st = self.lock();
+        for t in st.reg.terminals.values_mut().filter(|t| t.recovery == Recovery::Auto) {
+            t.waiting = false;
+        }
+        self.save(&st);
+    }
+
     pub(crate) async fn recover_kept(self: Arc<Self>, startup: bool) {
-        let pending = self.lock().reg.terminals.values().any(|t| t.is_live() && t.keep && t.holder.is_none());
+        if startup {
+            self.unpark().await;
+        }
+        let pending = self.lock().reg.terminals.values().any(Terminal::comes_back);
         if !pending || crate::platform::host_shutdown_in_progress() {
             return;
         }
@@ -83,94 +148,135 @@ impl Core {
             .reg
             .terminals
             .values()
-            .filter(|t| t.is_live() && t.keep && t.holder.is_none() && (startup || t.restart_after_ms <= now_ms()))
+            .filter(|t| t.comes_back() && (startup || t.restart_after_ms <= now_ms()))
             .map(|t| t.id())
             .collect();
         for id in ids {
-            let Some(holder) = st.current() else { break };
-            let instance = holder.instance.clone();
-            let t = st.reg.terminals.get_mut(&id).expect("pending");
-            let env = crate::api::child_env(base_env.clone(), &t.unset_env, t.restart_env.clone());
-            t.identity = crate::api::terminal_identity(&env);
-            let cwd = t
-                .last_cwd
-                .as_ref()
-                .filter(|p| std::path::Path::new(p).is_dir())
-                .or_else(|| std::path::Path::new(&t.cwd).is_dir().then_some(&t.cwd))
-                .cloned()
-                .unwrap_or_else(|| {
-                    env.get("HOME").or_else(|| env.get("USERPROFILE")).cloned().unwrap_or_else(|| "/".into())
-                });
-            let mut resume = crate::resume::Resume::new(&self.paths.state);
-            let old = t.resume.take().filter(|_| resume.is_some());
-            let attempt = old.as_ref().and_then(|old| old.prepare(&self.paths.state, id, &shell, &cwd));
-            let (launch, argv, cwd) = match attempt {
-                Some((file, argv, cwd)) => (Some(file), argv, cwd),
-                None => (None, shell.clone(), cwd),
-            };
-            let resuming = launch.is_some();
-            let (env, scope) = crate::api::terminal_env(&self, id, &cwd, env, resume.as_ref());
-            if let Some(resume) = &mut resume {
-                resume.rearmed = resuming;
-                resume.launch = launch;
-                // A program reports its own again; what a client set stays until that changes.
-                resume.asked = old.and_then(|old| old.asked);
-            }
-            t.resume = resume;
-            t.scope = Some(scope);
-            t.holder = Some(instance);
-            t.argv = shell.clone();
-            t.cwd = cwd.clone();
-            t.template = None;
-            t.reported = false;
-            if !resuming {
-                t.afar.clear();
-            }
-            t.title.clear();
-            t.full_screen = false;
-            t.win32_input = false;
-            t.printed = 0;
-            t.screen = "exact".into();
-            t.submit = None;
-            t.stop = None;
-            t.paste_gap_ms = None;
-            let proto::Size { cols, rows, xpixel, ypixel } = t.grid(t.cols, t.rows);
-            let spawn = proto::Spawn { argv, env, cwd, cols, rows, xpixel, ypixel };
-            let identity = t.identity.clone();
-            let cell = t.cell;
-            if !restore_screen {
-                self.forget_saved_screen(id);
-            }
-            let history = self.history_bytes(&st, id);
-            // A retry after a failed spawn keeps the screen the first try built.
-            let mut screen = st.screens.remove(&id).filter(|_| restore_screen).unwrap_or_else(|| {
-                let mut screen = ghostty_vt::Terminal::new(spawn.cols, spawn.rows, history);
-                if restore_screen && let Some(old) = self.take_saved_screen(id, history) {
-                    screen.write(&old.replay());
-                    screen.write(if resuming { RESUMING } else { RESTORED });
-                    // ConPTY paints a new console from the top left: move what was there into history.
-                    if cfg!(windows) {
-                        screen.write(&b"\n".repeat(spawn.rows as usize));
-                        screen.write(b"\x1b[H");
-                    }
-                }
-                screen
-            });
-            screen.set_xtversion(&identity);
-            if let Some(cell) = cell {
-                screen.set_cell_size(cell.into());
-            }
-            st.screens.insert(id, screen);
-            if !resuming {
-                st.afar_notes.remove(&id);
-            }
-            // Claim and queue the snapshot before sending: a slow holder never gets a second spawn.
-            // If a crash leaves the spawn unrecorded, the next start kills it.
-            self.save(&st);
-            if let Some(link) = st.link(id) {
-                link.send(&proto::json_frame(proto::SPAWN, id, &spawn));
+            if !self.claim(&mut st, id, &shell, &base_env, restore_screen, None) {
+                break;
             }
         }
+    }
+
+    /// Starts a lost terminal again. False: no holder takes it, and nothing changed.
+    pub(crate) fn claim(
+        &self,
+        st: &mut State,
+        id: u32,
+        shell: &[String],
+        base_env: &BTreeMap<String, String>,
+        restore_screen: bool,
+        by_hand: Option<ByHand>,
+    ) -> bool {
+        let Some(instance) = st.current().map(|holder| holder.instance.clone()) else { return false };
+        let t = st.reg.terminals.get_mut(&id).expect("lost");
+        // Until its program runs, all of this can be taken back.
+        t.before = by_hand.is_some().then(|| Box::new(t.clone()));
+        let hand = by_hand.is_some();
+        let (given, folder) = match by_hand {
+            Some(ByHand { argv, cwd, env }) => {
+                crate::platform::merge_env(&mut t.restart_env, env);
+                (argv, cwd)
+            }
+            None => (None, None),
+        };
+        let env = crate::api::child_env(base_env.clone(), &t.unset_env, t.restart_env.clone());
+        t.identity = crate::api::terminal_identity(&env);
+        let chosen = folder.is_some();
+        if chosen {
+            t.last_cwd = None;
+        }
+        let is_dir = |dir: &&String| std::path::Path::new(dir).is_dir();
+        let cwd = folder
+            .or_else(|| t.last_cwd.as_ref().filter(is_dir).or(Some(&t.cwd).filter(is_dir)).cloned())
+            .or_else(|| env.get("HOME").or_else(|| env.get("USERPROFILE")).cloned())
+            .unwrap_or_else(|| "/".into());
+        let mut resume = crate::resume::Resume::new(&self.paths.state);
+        let old = t.resume.take().filter(|_| resume.is_some());
+        let attempt = old
+            .as_ref()
+            .filter(|_| given.is_none())
+            .and_then(|old| old.prepare(&self.paths.state, id, shell, &cwd, chosen));
+        let divider = match (&attempt, &given) {
+            (Some(_), _) => RESUMING,
+            (None, Some(_)) => ENDED,
+            (None, None) => RESTORED,
+        };
+        let command = given.unwrap_or_else(|| shell.to_vec());
+        let (launch, argv, cwd) = match attempt {
+            Some((file, argv, cwd)) => (Some(file), argv, cwd),
+            None => (None, command.clone(), cwd),
+        };
+        let resuming = launch.is_some();
+        let (env, scope) = crate::api::terminal_env(self, id, &cwd, env, resume.as_ref());
+        if let Some(resume) = &mut resume {
+            resume.rearmed = resuming;
+            resume.launch = launch;
+            // A program reports its own again; what a client set stays until that changes.
+            resume.asked = old.and_then(|old| old.asked);
+        }
+        t.resume = resume;
+        t.scope = Some(scope);
+        t.holder = Some(instance);
+        t.waiting = false;
+        t.argv = command;
+        t.cwd = cwd.clone();
+        t.template = None;
+        t.reported = false;
+        if !resuming {
+            t.afar.clear();
+        }
+        t.title.clear();
+        t.full_screen = false;
+        t.win32_input = false;
+        t.printed = 0;
+        t.screen = "exact".into();
+        t.submit = None;
+        t.stop = None;
+        t.paste_gap_ms = None;
+        let proto::Size { cols, rows, xpixel, ypixel } = t.grid(t.cols, t.rows);
+        let spawn = proto::Spawn { argv, env, cwd, cols, rows, xpixel, ypixel };
+        let identity = t.identity.clone();
+        let cell = t.cell;
+        if !restore_screen && !hand {
+            self.forget_saved_screen(id);
+        }
+        let history = self.history_bytes(st, id);
+        // A retry after a failed spawn keeps the screen the first try built.
+        let mut screen = st.screens.remove(&id).filter(|_| restore_screen).unwrap_or_else(|| {
+            let mut screen = ghostty_vt::Terminal::new(spawn.cols, spawn.rows, history);
+            if restore_screen && let Some(old) = self.take_saved_screen(id, history) {
+                if hand {
+                    self.save_screen(id, &old); // until the program runs
+                }
+                screen.write(&old.replay());
+                screen.write(divider);
+                // ConPTY paints a new console from the top left: move what was there into history.
+                if cfg!(windows) {
+                    screen.write(&b"\n".repeat(spawn.rows as usize));
+                    screen.write(b"\x1b[H");
+                }
+            }
+            screen
+        });
+        screen.set_xtversion(&identity);
+        if let Some(cell) = cell {
+            screen.set_cell_size(cell.into());
+        }
+        st.screens.insert(id, screen);
+        if !resuming && !hand {
+            st.afar_notes.remove(&id); // by hand: dropped when typed, without a place in `afar`
+        }
+        // Claim and queue the snapshot before sending: a slow holder never gets a second spawn.
+        // If a crash leaves the spawn unrecorded, the next start kills it.
+        self.save(st);
+        if hand {
+            self.emit(st, "waiting", id, json!({"waiting": false}));
+        }
+        if let Some(link) = st.link(id) {
+            link.send(&proto::json_frame(proto::SPAWN, id, &spawn));
+        }
+        true
     }
 }
 

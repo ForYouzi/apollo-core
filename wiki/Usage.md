@@ -26,6 +26,16 @@ For a terminal you want to keep even if its program is lost, use `apc run --keep
 Recovery uses the resume command the program or its app gave, if there is one, and else starts a fresh shell. It never reruns the task.
 A normal exit or an explicit kill still ends it.
 
+To decide yourself when it comes back, add `--recovery manual`, or set it later:
+
+```sh
+apc keep web --recovery manual      # after a loss it waits, without a program
+apc recover web                     # its resume command, else a shell
+apc recover web --cwd /srv/app bun dev
+```
+
+`apc ls` shows it as `waiting`. It waits on after a restart. [The API docs](API#recovery-by-hand) have the details.
+
 To show a lost kept program's last saved screen above the new shell, set
 `restore_screen = true` in the config.toml described below. It defaults
 to false. Changes apply at the next recovery. A divider marks where the old
