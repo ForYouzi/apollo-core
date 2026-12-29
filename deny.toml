@@ -2,9 +2,6 @@
 # (RustSec), a license not listed here, or a source other than crates.io.
 # What apc includes is printed by `apc --licenses`.
 
-[graph]
-all-features = true
-
 [advisories]
 # Unmaintained crates warn; known vulnerabilities fail.
 unmaintained = "workspace"
@@ -22,7 +19,6 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.9
-unused-allowed-license = "allow"
 
 # CDLA-Permissive-2.0 covers the bundled Mozilla public CA data.
 [[licenses.exceptions]]
