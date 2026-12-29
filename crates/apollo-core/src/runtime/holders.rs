@@ -250,13 +250,10 @@ impl Core {
                 self.resume_output(st, id, &tail, now_ms());
             }
             let history = self.history_bytes(st, id);
-            let saved = if handover {
-                self.forget_live_screen(st, id); // older
-                self.take_saved_screen(id, history)
-            } else {
-                self.forget_saved_screen(id);
-                None
-            };
+            // One saved while it ran counts until it is replaced, which is asked for below.
+            let saved = if handover { self.take_saved_screen(id, history) } else { None };
+            let _ = self.forget_saved_screen(id);
+            st.reg.terminals.get_mut(&id).expect("adopted").screen_kept = false;
             let exact = saved.is_some();
             let mut screen = saved.unwrap_or_else(|| Screen::new(h.cols, h.rows, history));
             screen.set_xtversion(&st.reg.terminals[&id].identity);
@@ -335,6 +332,8 @@ impl Core {
                 self.status_changed(st, id, crate::status::Change { status, root_report, ..Default::default() });
             }
             match progress {
+                Some(progress) if exact => self.progress_sent(st, id, progress),
+                // Nobody knows when it was sent.
                 Some(progress) => self.set_progress(st, id, crate::progress::Progress::sent(progress)),
                 None if !exact => self.set_progress(st, id, None), // it may have changed unheard
                 None => {}
@@ -351,6 +350,7 @@ impl Core {
         for (id, exit) in exited {
             self.finish(st, id, exit);
         }
+        self.screens_due.notify_one();
         (adopted, nudge)
     }
 
@@ -406,6 +406,7 @@ impl Core {
                 return self.relink(stream, &instance, &socket, pid, &cause);
             }
             st = self.lock();
+            st.unknown_holder = true; // it may only have been too busy
         }
         // The holder is gone (drained, or died), and with it every program it ran.
         let theirs: Vec<u32> = st

@@ -2,6 +2,7 @@ use super::*;
 use serde_json::{Value, json};
 
 mod foreground;
+mod typing;
 
 #[tokio::test(start_paused = true)]
 async fn expiring_an_ended_terminals_image_wait_does_not_recreate_its_gate() {
@@ -1069,7 +1070,7 @@ async fn cancelled_stitch_restores_viewport_before_releasing_busy_gate() {
 
     // Start stitch, then drop its future as soon as upward scrolling has moved the viewport.
     {
-        let stitch = core.stitch(id, crate::stitch::Want { lines: 40, rows: false, idle: false });
+        let stitch = core.stitch(id, crate::stitch::Want { lines: 40, rows: false, idle: false, capped: false });
         tokio::pin!(stitch);
         let mut up = scrolled_up_rx;
         tokio::select! {

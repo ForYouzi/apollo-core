@@ -389,7 +389,7 @@ impl Core {
             let _ = self.jobs.send(crate::notes::Job::Look(id));
         }
         if let Some(progress) = progress {
-            self.set_progress(st, id, crate::progress::Progress::sent(progress));
+            self.progress_sent(st, id, progress);
         }
         let painted = |ground: crate::relay::Ground| {
             let mut form = 0..;

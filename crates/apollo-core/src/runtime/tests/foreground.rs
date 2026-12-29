@@ -26,7 +26,7 @@ async fn an_answer_about_the_foreground_goes_to_the_request_it_answers() {
 }
 
 /// A live terminal whose holder's frames the test reads.
-fn held_terminal(core: &Core, pid: u32) -> (u32, mpsc::Receiver<Vec<u8>>) {
+pub(super) fn held_terminal(core: &Core, pid: u32) -> (u32, mpsc::Receiver<Vec<u8>>) {
     let mut st = core.lock();
     let new = crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
     let id = st.reg.create(new, now_ms()).unwrap();
@@ -48,7 +48,9 @@ impl Stopped {
         let child = std::process::Command::new("sleep").arg("100").process_group(0).spawn().unwrap();
         let stopped = Stopped(child);
         unsafe { libc::kill(stopped.0.id() as i32, libc::SIGSTOP) };
+        let since = Instant::now();
         while !crate::platform::job_members(stopped.session(), stopped.0.id() as i32).iter().any(|m| m.stopped) {
+            assert!(since.elapsed() < Duration::from_secs(10), "it never stopped");
             std::thread::sleep(Duration::from_millis(5));
         }
         stopped

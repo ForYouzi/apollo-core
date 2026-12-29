@@ -192,3 +192,46 @@ fn an_agent_under_an_old_holder_is_refused_a_send_while_suspended() {
     wait_until("it runs again", || get(&s, &t)["suspended"] == false);
     assert_eq!(get(&s, &t)["status"]["state"], "idle");
 }
+
+/// Everything it showed is there after the update, a power loss included, and what is cleared then stays
+/// away, although its holder is of the old build and has all of its output.
+#[test]
+#[ignore = "needs another build: scripts/upgrade-test.sh"]
+fn an_update_keeps_a_kept_terminals_screen_and_a_later_clear() {
+    let mut s = Session::new();
+    install(&mut s, &old_build());
+    let config = s.root.join("config/apollo-core/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(config, "shell = ['/bin/sh']\nrestore_screen = true\n").unwrap();
+    let echo = "i=0; while [ $i -lt 90 ]; do echo old-$i-line; i=$((i+1)); done; while read l; do echo got-$l; done";
+    let terminals = [(); 2].map(|()| start(&s, &["--keep", "sh", "-c", echo]));
+    terminals.iter().for_each(|t| says(&s, t, "old-89-line"));
+    install(&mut s, std::path::Path::new(BIN));
+    s.apc(&["server", "restart"]);
+    let whole = |text: &str| (0..90).all(|n| text.matches(&format!("old-{n}-line")).count() == 1);
+    for t in &terminals {
+        assert_eq!(get(&s, t)["screen"], "exact");
+        assert!(whole(&text(&s, t)), "{}", text(&s, t));
+        let saved = s.root.join(format!("state/apollo-core/test/screens/{t}-live.snap"));
+        wait_until("saved at once", || saved.exists());
+    }
+    assert_eq!(s.json(&["clear", &terminals[0]])["cleared"], true);
+    s.json(&["send", &terminals[0], "new"]);
+    says(&s, &terminals[0], "got-new");
+    // The core alone dies, then everything.
+    let status = s.json(&["server", "status"]);
+    let kill = |pid: &Value| unsafe { libc::kill(pid.as_i64().unwrap() as i32, libc::SIGKILL) };
+    kill(&status["pid"]);
+    wait_until("core gone", || !s.connect_ok());
+    let shown = text(&s, &terminals[0]);
+    assert!(shown.contains("got-new") && !shown.contains("old-"), "{shown}");
+    assert!(whole(&text(&s, &terminals[1])));
+    let old = terminals.each_ref().map(|t| get(&s, t)["pid"].clone());
+    kill(&s.json(&["server", "status"])["pid"]);
+    kill(&status["holders"][0]["pid"]);
+    wait_until("core gone", || !s.connect_ok());
+    let news = || terminals.iter().zip(&old).all(|(t, old)| get(&s, t)["pid"].is_number() && get(&s, t)["pid"] != *old);
+    wait_until("new shells", news);
+    assert!(!text(&s, &terminals[0]).contains("old-"));
+    assert!(whole(&text(&s, &terminals[1])), "{}", text(&s, &terminals[1]));
+}

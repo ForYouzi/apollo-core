@@ -490,28 +490,45 @@ fn shows_what_was_left(setting: Option<bool>, lose: impl Fn(&Session, &serde_jso
 }
 
 #[test]
-fn a_saved_screen_comes_back_once_not_after_a_later_loss_that_saved_nothing() {
+fn a_planned_restart_leaves_no_minute_in_which_a_power_loss_takes_the_screen() {
     let s = Session::new();
-    let config = s.root.join("config/apollo-core/config.toml");
-    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
-    std::fs::write(&config, "shell = ['/bin/sh']\nrestore_screen = true\n").unwrap();
+    set_restore(&s, true);
     let t = run(&s, &["--keep", "sh", "-c", "printf 'before-the-update\\n'; exec sleep 100"]);
     wait_until("output", || text(&s, &t).contains("before-the-update"));
-    // An update hands the screen to the next core, which reads it.
+    // An update hands the screen to the next core, which uses the file up and saves its own at once.
     s.json(&["server", "restart"]);
     assert_eq!(get(&s, &t)["screen"], "exact");
-    let old = get(&s, &t)["pid"].as_i64().unwrap();
-    // A power cut: nothing gets saved.
-    let status = s.json(&["server", "status"]);
-    unsafe {
-        libc::kill(status["pid"].as_i64().unwrap() as i32, libc::SIGKILL);
-        libc::kill(status["holder"]["pid"].as_i64().unwrap() as i32, libc::SIGKILL);
+    wait_until("saved, long before the minute is over", || saved(&s, &t).contains("before-the-update"));
+    let shown = &after_power_loss(&s, &[&t])[0];
+    assert_eq!(shown.matches("before-the-update").count(), 1, "{shown:?}");
+    assert!(shown.contains("this is a new shell"), "{shown:?}");
+}
+
+#[test]
+fn restarts_in_a_row_lose_nothing_that_a_kept_terminal_showed() {
+    let s = restoring_session(true);
+    let t = run(&s, &["--keep"]);
+    let mut shown = Vec::new();
+    for round in 0..4 {
+        s.json(&["send", &t, &format!("echo round-{round}-$((1+1))")]);
+        shown.push(format!("round-{round}-2"));
+        wait_until("printed", || text(&s, &t).contains(shown.last().unwrap()));
+        s.json(&["server", "restart"]);
+        let now = text(&s, &t);
+        assert!(shown.iter().all(|line| now.matches(line).count() == 1), "{shown:?}: {now:?}");
+        assert_eq!(get(&s, &t)["screen"], "exact");
     }
-    wait_until("core gone", || !s.connect_ok());
-    wait_until("new shell", || get(&s, &t)["pid"].as_i64().is_some_and(|p| p != old));
-    s.json(&["send", &t, "echo after-$((1+1))"]);
-    wait_until("new shell answers", || text(&s, &t).contains("after-2"));
-    assert!(!text(&s, &t).contains("before-the-update"), "a screen from before the update came back");
+    let after = &after_power_loss(&s, &[&t])[0];
+    assert!(shown.iter().all(|line| after.matches(line).count() == 1), "{shown:?}: {after:?}");
+}
+
+#[test]
+fn a_clear_says_so_when_an_old_screen_cannot_be_deleted() {
+    let s = Session::new();
+    let t = run(&s, &["--keep"]);
+    // A folder in its place: nobody can delete that like a file.
+    std::fs::create_dir_all(s.root.join(format!("state/apollo-core/test/screens/{t}.snap/x"))).unwrap();
+    assert_eq!(s.err(&["clear", &t]).1["error"]["kind"], "unavailable");
 }
 
 /// Where a live kept terminal's screen is saved about once a minute.

@@ -272,16 +272,19 @@ fn a_core_that_does_not_know_a_way_to_read_is_not_asked_for_it() {
     let listener = std::os::unix::net::UnixListener::bind(s.socket()).unwrap();
     let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let heard = asked.clone();
+    let knows = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let known = knows.clone();
     std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
+        for (connection, stream) in listener.incoming().flatten().enumerate() {
             for line in BufReader::new(&stream).lines().map_while(Result::ok) {
                 let request: Value = serde_json::from_str(&line).unwrap();
                 let method = request["method"].as_str().unwrap().to_string();
                 let result = match method.as_str() {
+                    "hello" if known.load(std::sync::atomic::Ordering::SeqCst) => json!({"features": ["read_modes"]}),
                     "hello" => json!({"features": ["framed"]}),
                     _ => json!({"text": "read", "complete": true, "how": "history", "stopped": true}),
                 };
-                heard.lock().unwrap().push(method);
+                heard.lock().unwrap().push((connection, method));
                 writeln!(&stream, "{}", json!({"jsonrpc": "2.0", "id": request["id"], "result": result})).unwrap();
             }
         }
@@ -290,7 +293,13 @@ fn a_core_that_does_not_know_a_way_to_read_is_not_asked_for_it() {
         let (_, error) = s.err(&[&["--json", "read", "t1"], extra].concat());
         assert_eq!(error["error"]["kind"], "needs_update", "{error}");
     }
-    assert!(!asked.lock().unwrap().iter().any(|method| method == "terminal.read"));
+    assert!(!asked.lock().unwrap().iter().any(|(_, method)| method == "terminal.read"));
     assert_eq!(read(&s, "t1", &["--lines", "10"])["text"], "read");
+    // The core that says it knows is the one that reads, even if another takes over in between.
+    knows.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(read(&s, "t1", &["--rows"])["text"], "read");
+    let asked = asked.lock().unwrap();
+    let [.., (first, hello), (second, method)] = &asked[..] else { panic!("{asked:?}") };
+    assert_eq!((first, hello.as_str(), method.as_str()), (second, "hello", "terminal.read"));
     std::fs::remove_file(s.socket()).unwrap();
 }

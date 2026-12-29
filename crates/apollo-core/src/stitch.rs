@@ -234,6 +234,8 @@ pub struct Want {
     pub rows: bool,
     /// Scroll only while the program says it is idle or done.
     pub idle: bool,
+    /// More was asked for than one read may have: it is only complete with all there is.
+    pub capped: bool,
 }
 
 /// Where what `want` asks for begins, if all of it is there. The screen's first
@@ -275,7 +277,7 @@ impl Capture {
         } else if self.rows.len() - from > self.exact {
             (text, false, Some("gap"))
         } else {
-            (text, true, None)
+            (text, !want.capped || self.top && from == 0, None)
         }
     }
 }
@@ -1010,9 +1012,23 @@ mod tests {
     #[test]
     fn a_line_counts_only_when_all_of_it_is_known() {
         let rows = wrapping(&["maybe a rest", "line 1", ">more", "line 2", "screen"]);
-        let from = |lines, rows_only| start(&rows, 1, Want { lines, rows: rows_only, idle: false });
+        let from = |lines, rows_only| start(&rows, 1, Want { lines, rows: rows_only, idle: false, capped: false });
         assert_eq!([from(1, false), from(2, false), from(3, false)], [Some(3), Some(1), None]);
         assert_eq!([from(1, true), from(4, true), from(5, true)], [Some(3), Some(0), None]);
+    }
+
+    #[test]
+    fn a_read_over_the_limit_is_complete_only_when_nothing_is_above_it() {
+        let rows = page(&["line 1", "line 2", "line 3", "screen"]);
+        let read = |lines, capped, top| {
+            let rows = rows.clone();
+            let capture = Capture { grid: (1, 1), rows, screen: 1, top, exact: usize::MAX, stopped: None };
+            [false, true].map(|rows| capture.answer(Want { lines, rows, idle: false, capped }).1)
+        };
+        assert_eq!(read(2, false, true), [true; 2]);
+        assert_eq!(read(2, true, true), [false; 2], "line 1 is left out");
+        assert_eq!(read(3, true, true), [true; 2], "that is all there is");
+        assert_eq!(read(2, true, false), [false; 2]);
     }
 
     #[test]

@@ -69,6 +69,8 @@ pub struct State {
     pub relays: HashMap<u32, Relay>,
     /// One deadline per terminal; image streams replace it instead of spawning timers.
     pub image_deadlines: HashMap<u32, (u64, tokio::time::Instant)>,
+    /// How many times each terminal's program sent its progress: now, and at the last look at what is in front.
+    pub progress_sent: HashMap<u32, (u64, u64)>,
     /// Terminals whose last `progress` event is recent.
     pub progress_told: HashMap<u32, crate::progress::Told>,
     pub viewers: HashMap<u32, Vec<Viewer>>,
@@ -389,28 +391,36 @@ impl Core {
     }
 
     /// Before a planned restart. A half-received upload is lost: Ghostty can't give it out.
-    fn save_screen(&self, id: u32, screen: &Screen) {
-        let Some(snapshot) = screen.snapshot() else { return };
+    fn save_screen(&self, id: u32, st: &mut State) {
+        let Some((screen, snapshot)) = st.screens.get(&id).and_then(|s| Some((s, s.snapshot()?))) else { return };
         let images = screen.saved_images();
         if !images.is_empty() {
             let _ = write_secret(&self.saved_images_path(id), &images);
         }
-        let _ = write_secret(&self.snapshot_path(id), &snapshot);
+        let saved = write_secret(&self.snapshot_path(id), &snapshot).is_ok();
+        if let Some(t) = st.reg.terminals.get_mut(&id) {
+            t.screen_kept = saved;
+        }
     }
 
     /// A live terminal's saved screen, read once: a later loss must not bring back an older one.
     pub(crate) fn take_saved_screen(&self, id: u32, history: usize) -> Option<Screen> {
         let [bytes, images] = [self.snapshot_path(id), self.saved_images_path(id)].map(|p| std::fs::read(p).ok());
-        self.forget_saved_screen(id);
+        let _ = self.forget_saved_screen(id);
         let mut screen = Screen::restore(&bytes?, history)?;
         screen.restore_images(&images.unwrap_or_default());
         Some(screen)
     }
 
-    pub(crate) fn forget_saved_screen(&self, id: u32) {
-        for path in [self.snapshot_path(id), self.saved_images_path(id)] {
-            let _ = std::fs::remove_file(path);
-        }
+    /// Both are tried, whatever comes of the first.
+    pub(crate) fn forget_saved_screen(&self, id: u32) -> io::Result<()> {
+        let gone = |path| {
+            std::fs::remove_file(path).or_else(|e| match e.kind() {
+                io::ErrorKind::NotFound => Ok(()),
+                _ => Err(e),
+            })
+        };
+        [self.snapshot_path(id), self.saved_images_path(id)].map(gone).into_iter().collect()
     }
 
     pub fn save(&self, st: &State) {
@@ -502,6 +512,7 @@ impl Core {
             self.status_changed(st, id, change);
         }
         st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
+        st.progress_sent.remove(&id);
         st.progress_told.remove(&id); // nothing of it is due any more
         st.foreground.remove(&id); // the holder forgets it, and what it was asked
         let finished_ms = st.reg.terminals.get(&id).and_then(|t| t.finished_ms);
@@ -528,10 +539,12 @@ impl Core {
         if let Some(gate) = st.gates.get_mut(&id) {
             gate.forget_replies();
         }
-        if let Some(snapshot) = st.screens.remove(&id).and_then(|s| s.snapshot())
-            && let Err(e) = write_secret(&self.snapshot_path(id), &snapshot)
-        {
-            let _ = writeln!(io::stderr(), "core: cannot save screen of {}: {e}", crate::terminals::address(id));
+        if let Some(snapshot) = st.screens.remove(&id).and_then(|s| s.snapshot()) {
+            let saved = write_secret(&self.snapshot_path(id), &snapshot);
+            st.reg.terminals.get_mut(&id).expect("just finished").screen_kept = saved.is_ok();
+            if let Err(e) = saved {
+                let _ = writeln!(io::stderr(), "core: cannot save screen of {}: {e}", crate::terminals::address(id));
+            }
         }
         if !pending {
             self.forget_live_screen(st, id);
@@ -579,7 +592,7 @@ impl Core {
         // fell behind must not bring it back.
         let Some(was) = st.reg.terminals.remove(&id) else { return };
         self.emit_from(st, "removed", id, serde_json::json!({}), Some(&was));
-        self.forget_saved_screen(id);
+        let _ = self.forget_saved_screen(id);
         st.foreground.remove(&id);
         st.effects_told.remove(&id);
         crate::api::forget_puts(st, |t| matches!(t.to, crate::put::Target::Here(terminal) if terminal == id));
@@ -743,7 +756,9 @@ impl Core {
                 if let Some(relay) = relays.get_mut(id) {
                     relay.flush(screen);
                 }
-                self.save_screen(*id, screen);
+            }
+            for id in st.screens.keys().copied().collect::<Vec<_>>() {
+                self.save_screen(id, &mut st);
             }
             self.save(&st);
         }
