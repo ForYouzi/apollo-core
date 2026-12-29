@@ -199,7 +199,11 @@ fn ssh(paths: &crate::paths::Paths, target: &str, extra: &[&str]) -> std::proces
         let master = if extra.iter().any(|o| o.starts_with("ControlPersist")) { "auto" } else { "no" };
         ssh.arg("-S").arg(control_path(paths, target)).args(["-o", &format!("ControlMaster={master}")]);
         // From a terminal here: passed on, the agent could come back from there and ask itself forever.
-        if std::env::var_os("SSH_AUTH_SOCK").is_some_and(|agent| agent == paths.ssh_agent().as_os_str()) {
+        let from_terminal =
+            std::env::var_os("SSH_AUTH_SOCK").is_some_and(|agent| agent == paths.ssh_agent().as_os_str());
+        // The agent of the SSH login that started this core ends with it. The machine there would still find
+        // a socket that takes connections, and prefer it to an agent that works. A person's own `login` may.
+        if from_terminal || master == "no" && crate::platform::in_ssh_login() {
             ssh.args(["-o", "ForwardAgent=no"]);
         }
     }

@@ -14,7 +14,7 @@ fn inherited() -> Option<PathBuf> {
     std::env::var_os(VAR).filter(|path| !path.is_empty()).map(PathBuf::from)
 }
 
-fn in_ssh_login() -> bool {
+pub(crate) fn in_ssh_login() -> bool {
     super::SSH_LOGIN.iter().any(|name| std::env::var_os(name).is_some())
 }
 
