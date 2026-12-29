@@ -433,7 +433,8 @@ fn a_read_that_must_find_it_idle_is_not_complete_after_even_a_short_turn() {
     let t = app(&s, &["--lines", "60", "--busy-after", "6", "--blip"]);
     let r = s.json(&["read", &t, "--lines", "1000", "--scroll", "idle"]);
     assert_eq!((r["how"].as_str(), r["complete"].as_bool()), (Some("screen"), Some(false)), "{r}");
-    assert_eq!(r["why"], "changed", "{r}");
+    // Core may look while it works, or only after.
+    assert!(r["why"] == "changed" || r["why"] == "working", "{r}");
     assert!(screen(&s, &t).contains("line 060"), "put back");
     // The next read finds it idle all along.
     let r = s.json(&["read", &t, "--lines", "1000", "--scroll", "idle"]);

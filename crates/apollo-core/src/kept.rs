@@ -144,6 +144,7 @@ impl Core {
             t.win32_input = false;
             t.printed = 0;
             t.cleared_at = None;
+            t.screen_kept = false;
             t.screen = "exact".into();
             t.submit = None;
             t.stop = None;
@@ -160,7 +161,7 @@ impl Core {
             if tried.is_none() && !lost.as_ref().is_some_and(|lost| lost.live) {
                 self.forget_live_screen(&mut st, id);
             }
-            self.forget_saved_screen(id);
+            let _ = self.forget_saved_screen(id);
             st.live_screens.remove(&id);
             let mut screen = tried.unwrap_or_else(|| match lost.and_then(|lost| lost.screen) {
                 Some(mut screen) => {
