@@ -572,7 +572,7 @@ fn installs_and_updates_come_from_our_own_releases() {
     Command::new("chmod").arg("755").arg(stub.join("curl")).status().unwrap();
     let path = format!("{}:/usr/bin:/bin", stub.display());
     let home = "https://github.com/ForYouzi/apollo-core/releases";
-    let mut asked = |mut cmd: Command| {
+    let asked = |mut cmd: Command| {
         let _ = std::fs::remove_file(&log);
         let out = cmd.env("PATH", &path).env_remove("HERDR_RELEASES_URL").output().unwrap();
         assert!(!out.status.success());
