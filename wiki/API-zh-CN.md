@@ -29,6 +29,19 @@ API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API�
 {"code":-32000,"message":"no terminal t9","data":{"kind":"not_found","hint":"..."}}
 ```
 
+`spawn_failed` 还会在 `data.cause` 中说明原因。core 根据系统错误以及对目录的检查得出原因。无论是终端、`machine.exec` 还是 `stream.open`，在本机或另一台机器上都会给出：
+
+| `cause` | 何时出现 |
+|---|---|
+| `no_program` | 程序不存在，或它指定的解释器不存在 |
+| `no_folder` | 启动目录不存在，或者是一个文件 |
+| `denied` | 不允许运行该程序，或不允许进入该目录 |
+| `unknown` | 其他任何情况 |
+
+v0.0.1 的 core 不发送 `cause`：请视为 `unknown`。
+
+如果 holder 没有及时应答，或者已经结束，core 无法判断程序是否已启动：此时 `data.started` 为 `"unknown"`。程序确定没有启动时不会给出该字段。带 `keep` 的终端此时可能会保留，`data.terminal` 是你可以直接使用的地址（`box/t7`）：可以用 `terminal.get` 查看它，或终止它。没有 `keep` 时什么都不会保留：如果程序之后仍然启动，core 会结束它。
+
 `hello` 传入 `{"framed": true}` 会在其回复后将连接切换为**帧模式**。请对 `terminal.attach` 以及四个上传方法 `terminal.put_begin`、`terminal.put_chunk`、`terminal.put_finish` 和 `terminal.put_abort` 使用帧模式。`stream.check` 和 `stream.open` 需要一个只发送过 `hello` 的本地普通连接。其他方法在两种模式下均可使用。
 
 ## 帧模式
@@ -124,6 +137,8 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 ## 运行选项
 
+不给出 `cwd` 时，程序在 core 的目录中启动。使用 `on` 时，程序在那台机器的主目录中启动，相对的 `cwd` 也从那里开始。主目录是 `HOME`，在 Windows 上是 `USERPROFILE`，否则是该账户的主目录。如果没有主目录，调用会以 `unavailable` 失败。
+
 除程序外，`terminal.run` 还接受以下参数。它们与 `on` 一起使用时同样有效。
 
 | 参数 | 作用 |
@@ -141,6 +156,24 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 `terminal.clear {terminal}` 清除回滚历史和主屏幕，只保留光标所在的行。该行连同它折行占用的所有行一起移到顶部。程序不会收到通知。每个查看端都会收到一次重绘，同时清空它自己的回滚历史（`CSI 3J`）。在备用屏幕上或在原点模式（`CSI ?6h`）下不做任何更改，回复 `{"cleared": false}`。该行中已进入回滚历史的部分会随之清除。core 绝不会把程序的序列切成两半：如果某个序列一秒后仍未结束，调用会以 `unavailable` 失败。core 崩溃后，屏幕会根据程序最近的输出重建，因此已清除的文本可能重新出现。计划内的重启会保持清除后的状态。
 
 `terminal.read` 带上 `"format": "ansi"` 时，返回相同的行，并带有样式（SGR）和链接（OSC 8），不含其他序列。每一行都会结束自己的样式和链接，因此可以单独截取一行。行尾带颜色的空白会保留。全屏程序的历史是通过滚动读取的，无法保留样式：此时 `how` 为 `stitched_text`，文本为纯文本。
+
+## 目录与路径
+
+`file.list {path, on?, cwd?, limit?}` 给出目录中的内容，`file.stat {path, on?, cwd?}` 说明一个路径是什么。两者都只查看，不做更改。相对路径从 `cwd` 开始，与其他 `file` 调用相同。在这两个调用中，`~` 和 `~/...` 是被询问的那台机器的主目录。`~name` 不会被替换。
+
+```
+{"path":"/srv/app","entries":[{"name":"src","kind":"folder","size":4096,"modified_ms":1767000000000},{"name":"now","kind":"link","size":3,"modified_ms":1767000000000,"to":"src","to_kind":"folder"}],"truncated":false}
+{"path":"/srv/app/nope","exists":false}
+```
+
+- `kind` 为 `file`、`folder`、`link` 或 `other`。`size` 和 `modified_ms` 属于路径本身，链接也是如此。core 无法得知的内容会省略。
+- 链接带有 `to`（按链接中所写的原样）和 `to_kind`：`file`、`folder`、`other`、`missing`，或在 core 无权查看、链接成环时为 `unknown`。如果 `to` 不是有效文本，则会省略。
+- 目录在前，然后按名称的 Unicode 码位排序。指向目录的链接算作链接。
+- `limit` 为 1 到 10,000，默认 1000。列表也会在达到 8 MB 的 JSON 时结束。`truncated` 表示还有更多。你得到的始终是排在最前面的条目。
+- `unreadable: true` 标记不是有效文本的名称。无法显示的部分以 U+FFFD 代替，因此不要把该名称当作路径使用。
+- 不存在的路径返回 `exists: false`。对于 `file.list`，不存在时为 `not_found`，如果是文件则为 `invalid_params`。无权查看时为 `denied`。
+- 调用在 10 秒后以 `unavailable` 失败，例如网络驱动器已经断开时。这些调用同时最多运行四个。卡住的调用会一直占用位置，直到系统放开它；其他调用在自己的 10 秒内等待位置。
+- `on` 接受本 core 添加的机器，不接受其后面的机器（`box/vps`）。
 
 ## 分段发送文件
 

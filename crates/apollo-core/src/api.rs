@@ -33,6 +33,7 @@ pub const FINISHED_LINES: usize = 1000;
 pub const IDENTITY_VARS: &[&str] = &["TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM"];
 
 mod doc;
+mod file;
 mod io;
 mod processes;
 mod put;
@@ -43,6 +44,7 @@ mod types;
 use self::io::*;
 pub(crate) use doc::versions as doc_versions;
 use doc::*;
+pub use file::*;
 use processes::*;
 use put::*;
 pub use put::{begin_read, forget_puts};
@@ -213,6 +215,12 @@ methods! { Ctx<'_>;
     "file.edit" => file_edit, FileEditParams => FileResult,
         "Edit a text file here or on a machine (`on`): each `old` must be found exactly once in the file as it was, edits must not overlap; all are made or none. Written like file.write.",
         errors ["invalid_params", "edit_failed", "not_found", "not_text", "io", "machine_unknown", "unavailable", "needs_update", "denied"];
+    "file.list" => file_list, FileListParams => FileListResult,
+        "What is in a folder here or on a machine (`on`): each name with its kind, size and time, folders first. `~` is the home folder of the machine asked. Changes nothing.",
+        errors ["invalid_params", "not_found", "io", "machine_unknown", "unavailable", "needs_update", "denied"];
+    "file.stat" => file_stat, FileAt => FileStatResult,
+        "What a path is here or on a machine (`on`); one that isn't there is an answer, `exists: false`. `~` is the home folder of the machine asked. Changes nothing.",
+        errors ["invalid_params", "io", "machine_unknown", "unavailable", "needs_update", "denied"];
     "doc.get" => doc_get, DocGetParams => DocGetResult,
         "Read an opaque JSON document and its version (zero when never written). Optional on selects another machine.",
         errors ["invalid_params", "machine_unknown", "unavailable", "needs_update", "denied"];

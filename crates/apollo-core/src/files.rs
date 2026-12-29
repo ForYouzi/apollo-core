@@ -1,17 +1,23 @@
 //! `file.read`, `file.write`, `file.edit`: an agent's hands on files on the
-//! machine that has them, whatever harness it runs in.
+//! machine that has them, whatever harness it runs in. `file.list` and
+//! `file.stat`: what is there.
 
 use crate::api::{Edit, FileAt, FileEditParams, FileReadParams, FileReadResult, FileResult, FileWriteParams};
+use crate::api::{FileEntry, FileFacts, FileKind, FileListParams, FileListResult, FileStatResult, TargetKind};
 use crate::rpc::RpcError;
+use std::io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
 use std::path::{Path, PathBuf};
 
 /// Raw bytes one read gives or one write takes (inline in one message).
 pub const MAX_BYTES: usize = 8 << 20;
 /// Files read whole for read and edit.
 const MAX_FILE: u64 = 64 << 20;
+/// Entries one list gives, without `limit` and at most.
+const ENTRIES: usize = 1000;
+const MAX_ENTRIES: usize = 10_000;
 
 pub fn read(p: FileReadParams, from_afar: bool) -> Result<FileReadResult, RpcError> {
-    let path = resolve(&p.at, from_afar);
+    let path = resolve(&p.at, from_afar)?;
     let text = text_of(&path)?;
     lines(&text, p.offset.unwrap_or(1), p.limit.unwrap_or(usize::MAX), MAX_BYTES)
 }
@@ -21,19 +27,130 @@ pub fn write(p: FileWriteParams, from_afar: bool) -> Result<FileResult, RpcError
     if bytes.len() > MAX_BYTES {
         return Err(RpcError::invalid_params(format!("at most {} MB per write", MAX_BYTES >> 20)));
     }
-    let path = resolve(&p.at, from_afar);
+    let path = resolve(&p.at, from_afar)?;
     swap_in(&path, &bytes)
 }
 
 pub fn edit(p: FileEditParams, from_afar: bool) -> Result<FileResult, RpcError> {
-    let path = resolve(&p.at, from_afar);
+    let path = resolve(&p.at, from_afar)?;
     let edited = apply(&text_of(&path)?, &p.edits)?;
     swap_in(&path, edited.as_bytes())
 }
 
+pub fn list(p: FileListParams, from_afar: bool) -> Result<FileListResult, RpcError> {
+    let limit = p.limit.unwrap_or(ENTRIES);
+    if !(1..=MAX_ENTRIES).contains(&limit) {
+        return Err(RpcError::invalid_params(format!("limit must be 1 to {MAX_ENTRIES}, not {limit}")));
+    }
+    let path = resolve_home(&p.at, from_afar)?;
+    list_folder(&path, limit, MAX_BYTES)
+}
+
+/// At most `limit` entries of a folder and `max` bytes as JSON, so a reply always fits in a frame.
+fn list_folder(path: &Path, limit: usize, max: usize) -> Result<FileListResult, RpcError> {
+    if !std::fs::metadata(path).map_err(|e| not_seen(path, e))?.is_dir() {
+        return Err(RpcError::invalid_params(format!("{} is not a folder", path.display())));
+    }
+    // The first in order, whatever order the system gives them in; only those are looked at.
+    let mut first = std::collections::BinaryHeap::new();
+    let mut truncated = false;
+    for entry in std::fs::read_dir(path).map_err(|e| not_seen(path, e))? {
+        let entry = entry.map_err(|e| not_seen(path, e))?;
+        let kind = entry.file_type().ok().map(kind_of);
+        let name = entry.file_name();
+        first.push((kind != Some(FileKind::Folder), name.to_string_lossy().into_owned(), name, kind));
+        if first.len() > limit {
+            first.pop();
+            truncated = true;
+        }
+    }
+    let (mut entries, mut size) = (Vec::with_capacity(first.len()), 0);
+    for (_, _, name, kind) in first.into_sorted_vec() {
+        let mut facts = facts(&path.join(&name)).unwrap_or_default();
+        facts.kind = facts.kind.or(kind);
+        let entry = entry(&name, facts);
+        size += serde_json::to_vec(&entry).map_or(0, |json| json.len() + 1);
+        if size > max {
+            truncated = true;
+            break;
+        }
+        entries.push(entry);
+    }
+    Ok(FileListResult { path: path.display().to_string(), entries, truncated })
+}
+
+fn entry(name: &std::ffi::OsStr, facts: FileFacts) -> FileEntry {
+    FileEntry { name: name.to_string_lossy().into_owned(), unreadable: name.to_str().is_none(), facts }
+}
+
+pub fn stat(at: FileAt, from_afar: bool) -> Result<FileStatResult, RpcError> {
+    let path = resolve_home(&at, from_afar)?;
+    let facts = match facts(&path) {
+        Ok(facts) => Some(facts),
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => None,
+        Err(e) => return Err(not_seen(&path, e)),
+    };
+    let exists = facts.is_some();
+    Ok(FileStatResult { path: path.display().to_string(), exists, facts: facts.unwrap_or_default() })
+}
+
+/// A look at the path itself, and at where it leads when it is a link.
+fn facts(path: &Path) -> std::io::Result<FileFacts> {
+    let m = std::fs::symlink_metadata(path)?;
+    let kind = kind_of(m.file_type());
+    let modified = m.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+    let mut facts = FileFacts {
+        kind: Some(kind),
+        size: Some(m.len()),
+        modified_ms: modified.map(|since| since.as_millis() as u64),
+        ..Default::default()
+    };
+    if kind == FileKind::Link {
+        facts.to = std::fs::read_link(path).ok().and_then(|to| to.into_os_string().into_string().ok());
+        facts.to_kind = Some(match std::fs::metadata(path).map(|m| kind_of(m.file_type())) {
+            Ok(FileKind::File) => TargetKind::File,
+            Ok(FileKind::Folder) => TargetKind::Folder,
+            Ok(FileKind::Link | FileKind::Other) => TargetKind::Other,
+            Err(e) if matches!(e.kind(), NotFound | NotADirectory) => TargetKind::Missing,
+            Err(_) => TargetKind::Unknown,
+        });
+    }
+    Ok(facts)
+}
+
+fn kind_of(kind: std::fs::FileType) -> FileKind {
+    match (kind.is_symlink(), kind.is_dir(), kind.is_file()) {
+        (true, ..) => FileKind::Link,
+        (_, true, _) => FileKind::Folder,
+        (_, _, true) => FileKind::File,
+        _ => FileKind::Other,
+    }
+}
+
+fn not_seen(path: &Path, e: std::io::Error) -> RpcError {
+    match e.kind() {
+        PermissionDenied => RpcError::new("denied", format!("not allowed to look at {}", path.display()), ""),
+        NotFound | NotADirectory => {
+            RpcError::new("not_found", format!("no folder {}", path.display()), "check the path, or apc file ls")
+        }
+        _ => io(path, e),
+    }
+}
+
+/// Like `resolve`, but `~` and `~/...` are this machine's home folder, and no `.` is left in it.
+fn resolve_home(at: &FileAt, from_afar: bool) -> Result<PathBuf, RpcError> {
+    let from_home = |path: &str| match Path::new(path).strip_prefix("~") {
+        Ok(rest) => Ok(Path::new(&crate::platform::home()?).join(rest).display().to_string()),
+        Err(_) => Ok(path.to_string()),
+    };
+    let cwd = at.cwd.as_deref().map(from_home).transpose()?;
+    let at = FileAt { path: from_home(&at.path)?, on: None, cwd };
+    Ok(resolve(&at, from_afar)?.components().collect())
+}
+
 /// Relative paths start at `cwd`, as exec's programs do.
-fn resolve(at: &FileAt, from_afar: bool) -> PathBuf {
-    Path::new(&crate::exec::folder(at.cwd.as_deref(), from_afar)).join(&at.path)
+fn resolve(at: &FileAt, from_afar: bool) -> Result<PathBuf, RpcError> {
+    Ok(Path::new(&crate::exec::folder(at.cwd.as_deref(), from_afar)?).join(&at.path))
 }
 
 fn io(path: &Path, e: std::io::Error) -> RpcError {
@@ -215,5 +332,54 @@ mod tests {
         let r = lines("", 1, usize::MAX, 100).unwrap();
         assert_eq!((r.text.as_str(), r.first, r.last, r.lines), ("", 1, 0, 0));
         assert_eq!(lines("1\n", 3, 1, 100).err().map(|e| e.kind), Some("invalid_params".into()));
+    }
+
+    #[cfg(unix)] // macOS takes no such file, so its name is made up here
+    #[test]
+    fn a_name_that_is_no_text_is_marked_unreadable() {
+        use std::os::unix::ffi::OsStrExt;
+        let entry = |name: &[u8]| entry(std::ffi::OsStr::from_bytes(name), FileFacts::default());
+        assert_eq!((entry(b"a\xff").name.as_str(), entry(b"a\xff").unreadable), ("a\u{fffd}", true));
+        assert_eq!((entry(b"a").name.as_str(), entry(b"a").unreadable), ("a", false));
+    }
+
+    /// Also on Windows, where tests/files.rs doesn't run.
+    #[test]
+    fn a_list_gives_the_first_entries_in_order_and_what_they_are() {
+        let dir = crate::test_tmp().join(format!("apc-list-{}", crate::platform::random_hex()));
+        for folder in ["b", "Z", "a"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        for file in ["z.txt", "A.txt", "\u{e9}.txt"] {
+            std::fs::write(dir.join(file), "12345").unwrap();
+        }
+        let names = |limit: usize, max: usize| {
+            let list = list_folder(&dir, limit, max).unwrap();
+            (list.entries.into_iter().map(|e| e.name).collect::<Vec<_>>(), list.truncated)
+        };
+        let all = ["Z", "a", "b", "A.txt", "z.txt", "\u{e9}.txt"];
+        assert_eq!(names(6, MAX_BYTES), (all.map(String::from).to_vec(), false));
+        assert_eq!(names(4, MAX_BYTES), (all[..4].iter().map(|n| n.to_string()).collect(), true));
+        let one = serde_json::to_vec(&list_folder(&dir, 1, MAX_BYTES).unwrap().entries[0]).unwrap().len();
+        assert_eq!(names(6, one + 1), (vec!["Z".into()], true), "cut before it is too big to send");
+
+        let entry = &list_folder(&dir, 6, MAX_BYTES).unwrap().entries[3].facts;
+        assert_eq!((entry.kind, entry.size, entry.modified_ms.is_some()), (Some(FileKind::File), Some(5), true));
+        let kind = |path: &Path| list_folder(path, 1, MAX_BYTES).err().map(|e| e.kind);
+        assert_eq!(kind(&dir.join("A.txt")).as_deref(), Some("invalid_params"));
+        assert_eq!(kind(&dir.join("gone")).as_deref(), Some("not_found"));
+        assert_eq!(kind(&dir.join("A.txt/below")).as_deref(), Some("not_found"));
+
+        let at = |path: &str| FileAt { path: path.into(), on: None, cwd: Some(dir.display().to_string()) };
+        let there = |path: &str| stat(at(path), false).map(|s| s.exists).unwrap();
+        assert_eq!(
+            (there("A.txt"), there("gone"), there("gone/below"), there("A.txt/below")),
+            (true, false, false, false)
+        );
+        let home = crate::platform::home().unwrap();
+        assert_eq!(resolve_home(&at("~"), false).unwrap(), Path::new(&home));
+        assert_eq!(resolve_home(&at("~/x/./y"), false).unwrap(), Path::new(&home).join("x").join("y"));
+        assert_eq!(resolve_home(&at("~x"), false).unwrap(), dir.join("~x"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

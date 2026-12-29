@@ -278,7 +278,8 @@ fn fail(err: &RpcError, json: bool) -> i32 {
     if err.kind == "cancelled" && err.message.is_empty() {
         // Esc in the picker: nothing to report.
     } else if json {
-        let body = json!({"error": {"kind": err.kind, "message": err.message, "hint": err.hint}});
+        let mut body = json!({"error": err.to_json()["data"]});
+        body["error"]["message"] = err.message.clone().into();
         eprintln!("{body}");
     } else {
         eprintln!("error: {}", err.message);
@@ -962,6 +963,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("file read", "file.read"),
     ("file write", "file.write"),
     ("file edit", "file.edit"),
+    ("file ls", "file.list"),
+    ("file stat", "file.stat"),
     ("events", "events.subscribe"),
     ("emit", "events.emit"),
     ("templates", "templates.list"),

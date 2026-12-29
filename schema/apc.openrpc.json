@@ -309,6 +309,110 @@
         ],
         "type": "object"
       },
+      "FileEntry": {
+        "description": "What the system says about a path itself, not what a link leads to. What it\ndoesn't say, or doesn't let core see, is left out.",
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FileKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "modified_ms": {
+            "description": "When it last changed (ms since the epoch).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "size": {
+            "description": "In bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "to": {
+            "description": "Where a link says it leads, as it is written there; left out when that is no valid text.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TargetKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a link leads to in the end."
+          },
+          "unreadable": {
+            "description": "The name is no valid text: U+FFFD stands for what isn't, so it is no path.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "FileKind": {
+        "oneOf": [
+          {
+            "enum": [
+              "file",
+              "folder",
+              "link"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "other",
+            "description": "A pipe, a socket, a device.",
+            "type": "string"
+          }
+        ]
+      },
+      "FileListResult": {
+        "properties": {
+          "entries": {
+            "description": "Folders first, then by name (by Unicode code point, on every system).",
+            "items": {
+              "$ref": "#/components/schemas/FileEntry"
+            },
+            "type": "array"
+          },
+          "path": {
+            "description": "The folder, absolute.",
+            "type": "string"
+          },
+          "truncated": {
+            "description": "There are more than were given: past `limit`, or past 8 MB of JSON.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "entries",
+          "truncated"
+        ],
+        "type": "object"
+      },
       "FileReadResult": {
         "properties": {
           "first": {
@@ -356,6 +460,70 @@
         "required": [
           "path",
           "bytes"
+        ],
+        "type": "object"
+      },
+      "FileStatResult": {
+        "description": "What the system says about a path itself, not what a link leads to. What it\ndoesn't say, or doesn't let core see, is left out.",
+        "properties": {
+          "exists": {
+            "description": "Something is there, be it a link that leads nowhere.",
+            "type": "boolean"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FileKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "modified_ms": {
+            "description": "When it last changed (ms since the epoch).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "The path, absolute.",
+            "type": "string"
+          },
+          "size": {
+            "description": "In bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "to": {
+            "description": "Where a link says it leads, as it is written there; left out when that is no valid text.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TargetKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a link leads to in the end."
+          }
+        },
+        "required": [
+          "path",
+          "exists"
         ],
         "type": "object"
       },
@@ -2183,6 +2351,28 @@
         ],
         "type": "object"
       },
+      "TargetKind": {
+        "oneOf": [
+          {
+            "enum": [
+              "file",
+              "folder",
+              "other"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "missing",
+            "description": "Nothing is there.",
+            "type": "string"
+          },
+          {
+            "const": "unknown",
+            "description": "Core may not look, or the links go in a circle.",
+            "type": "string"
+          }
+        ]
+      },
       "TemplateInfo": {
         "properties": {
           "command": {
@@ -3197,7 +3387,10 @@
         {
           "code": -32000,
           "data": {
-            "kind": "spawn_failed"
+            "cause": "no_program, no_folder, denied or unknown",
+            "kind": "spawn_failed",
+            "started": "unknown, only when core can't tell whether it started",
+            "terminal": "its address, only when it stays although the run failed (keep)"
           },
           "message": "spawn_failed"
         },
@@ -5664,6 +5857,7 @@
         {
           "code": -32000,
           "data": {
+            "cause": "no_program, no_folder, denied or unknown",
             "kind": "spawn_failed"
           },
           "message": "spawn_failed"
@@ -5767,6 +5961,7 @@
         {
           "code": -32000,
           "data": {
+            "cause": "no_program, no_folder, denied or unknown",
             "kind": "spawn_failed"
           },
           "message": "spawn_failed"
@@ -6248,6 +6443,207 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/FileResult"
+        }
+      }
+    },
+    {
+      "description": "What is in a folder here or on a machine (`on`): each name with its kind, size and time, folders first. `~` is the home folder of the machine asked. Changes nothing.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "io"
+          },
+          "message": "io"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "file.list",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Where a relative path starts (default: where apc runs; through the API,\nthe core's; with --on, that machine's home).",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Where a relative path starts (default: where apc runs; through the API,\nthe core's; with --on, that machine's home).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "At most this many entries, the first in order (default 1000; 1 to 10,000).",
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "description": "At most this many entries, the first in order (default 1000; 1 to 10,000).",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "On another machine (see `apc machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "On another machine (see `apc machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The file: absolute, or from `cwd`.",
+          "name": "path",
+          "required": true,
+          "schema": {
+            "description": "The file: absolute, or from `cwd`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/FileListResult"
+        }
+      }
+    },
+    {
+      "description": "What a path is here or on a machine (`on`); one that isn't there is an answer, `exists: false`. `~` is the home folder of the machine asked. Changes nothing.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "io"
+          },
+          "message": "io"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "denied"
+          },
+          "message": "denied"
+        }
+      ],
+      "name": "file.stat",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Where a relative path starts (default: where apc runs; through the API,\nthe core's; with --on, that machine's home).",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Where a relative path starts (default: where apc runs; through the API,\nthe core's; with --on, that machine's home).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "On another machine (see `apc machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "On another machine (see `apc machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The file: absolute, or from `cwd`.",
+          "name": "path",
+          "required": true,
+          "schema": {
+            "description": "The file: absolute, or from `cwd`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/FileStatResult"
         }
       }
     },

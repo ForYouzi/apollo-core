@@ -165,6 +165,15 @@ apc file edit --on box /srv/app/config.txt --old 'port=3000' --new 'port=4000'
 apc file write --on box /srv/app/note.txt < note.txt
 ```
 
+Look at a folder or a path there. Without a path, `ls` lists the home folder:
+
+```sh
+apc file ls --on box '~/app'
+apc file stat --on box /srv/app/config.txt
+```
+
+Quote `~`, or your own shell replaces it with your home here.
+
 Write replaces the whole file and creates parent folders.
 Edit requires the old text exactly once. Add context if it is missing or repeated.
 Repeat old/new pairs for several edits; all succeed or none do.

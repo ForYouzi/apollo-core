@@ -39,7 +39,7 @@ pub use peers::Peer;
 pub(crate) use peers::forget_network_peers;
 use peers::save_peers;
 pub use route::*;
-use route::{deadline_for, line, line_lost, localize_in, map_addresses};
+use route::{deadline_for, line, line_lost, localize_error, localize_in, map_addresses};
 use run::forward_once;
 pub(crate) use run::grant_key;
 use viewers::reattach;

@@ -51,6 +51,8 @@ No terminal
   file read|write|edit [--on m] <path>
                               a file here or there: print it, write what is piped
                               in, or replace exact text (--old X --new Y)
+  file ls|stat [--on m] [path]
+                              what a folder has, what a path is ('~': home there)
 
 More
   templates                   list templates
@@ -194,6 +196,8 @@ Commands:
   read   Print a text file, or lines of it (--offset, --limit)
   write  Write what is piped in as the file, making missing folders
   edit   Replace exact text found once (--old X --new Y, repeatable); all or none
+  ls     List a folder, folders first (JSON: with kinds, sizes and times)
+  stat   Say what a path is, or that it isn't there
   help   Print this message or the help of the given subcommand(s)
 
 Options:
@@ -220,6 +224,24 @@ Options:
   -h, --help          Print help
 ```
 
+## apc file ls
+
+```text
+List a folder, folders first (JSON: with kinds, sizes and times)
+
+Usage: apc file ls [OPTIONS] [PATH]
+
+Arguments:
+  [PATH]  The folder (default: where apc runs; with --on, that machine's home; '~' in quotes: its home) [default: .]
+
+Options:
+      --json           JSON output even in a terminal
+      --on <MACHINE>   On another machine (see `apc machine ls`)
+      --cwd <CWD>      Where a relative path starts (default: where apc runs; through the API, the core's; with --on, that machine's home)
+      --limit <LIMIT>  At most this many entries, the first in order (default 1000; 1 to 10,000)
+  -h, --help           Print help
+```
+
 ## apc file read
 
 ```text
@@ -237,6 +259,23 @@ Options:
       --offset <OFFSET>  The first line to give, from 1
       --limit <LIMIT>    At most this many lines (default: all, up to 8 MB)
   -h, --help             Print help
+```
+
+## apc file stat
+
+```text
+Say what a path is, or that it isn't there
+
+Usage: apc file stat [OPTIONS] <PATH>
+
+Arguments:
+  <PATH>  The file: absolute, or from `cwd`
+
+Options:
+      --json          JSON output even in a terminal
+      --on <MACHINE>  On another machine (see `apc machine ls`)
+      --cwd <CWD>     Where a relative path starts (default: where apc runs; through the API, the core's; with --on, that machine's home)
+  -h, --help          Print help
 ```
 
 ## apc file write

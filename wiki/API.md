@@ -43,6 +43,25 @@ Errors are JSON-RPC errors with a stable kind and a hint:
 {"code":-32000,"message":"no terminal t9","data":{"kind":"not_found","hint":"..."}}
 ```
 
+`spawn_failed` also says why, in `data.cause`. Core finds it from the system's
+error and a look at the folder. It is there for a terminal, for `machine.exec`
+and for `stream.open`, here and on another machine:
+
+| `cause` | when |
+|---|---|
+| `no_program` | the program isn't there, or the interpreter it names isn't |
+| `no_folder` | the folder to start in isn't there, or is a file |
+| `denied` | the program can't be run, or the folder can't be entered |
+| `unknown` | anything else |
+
+A core of v0.0.1 sends no `cause`: take that as `unknown`.
+
+When a holder doesn't answer in time, or ends, core can't tell whether the
+program started: `data.started` is `"unknown"`. It is left out when the program
+surely did not start. A terminal with `keep` can stay then, and `data.terminal`
+is its address as you use it (`box/t7`): look at it with `terminal.get`, or kill
+it. Without `keep`, nothing stays: core ends the program if it still starts.
+
 `hello` with `{"framed": true}` switches the connection to **framed mode**
 after its reply. Use framed mode for `terminal.attach` and the four upload
 methods `terminal.put_begin`, `terminal.put_chunk`, `terminal.put_finish` and
@@ -247,6 +266,11 @@ terminal record: exited, killed, server_stop, ...).
 
 ## Run options
 
+Without `cwd`, a program starts in core's folder. With `on`, it starts in the
+home folder of that machine, and a relative `cwd` begins there. The home folder
+is `HOME`, on Windows `USERPROFILE`, else the one of the account. If there is
+none, the call fails with `unavailable`.
+
 `terminal.run` takes these besides the program. They also work with `on`.
 
 | param | effect |
@@ -281,6 +305,36 @@ program's last output, so cleared text can come back. A planned restart keeps it
 links (OSC 8), and no other sequences. Every line ends its own styles and links, so you
 can cut out one line. Colored space at the end of a line stays. A full-screen program's history
 is read by scrolling, which keeps no styles: then `how` is `stitched_text` and the text is plain.
+
+## Folders and paths
+
+`file.list {path, on?, cwd?, limit?}` says what is in a folder, and
+`file.stat {path, on?, cwd?}` what one path is. Both only look. A relative path
+starts at `cwd`, as in the other `file` calls. In these two, `~` and `~/...` are
+the home folder of the machine that is asked. In `~name` nothing is replaced.
+
+```
+{"path":"/srv/app","entries":[{"name":"src","kind":"folder","size":4096,"modified_ms":1767000000000},{"name":"now","kind":"link","size":3,"modified_ms":1767000000000,"to":"src","to_kind":"folder"}],"truncated":false}
+{"path":"/srv/app/nope","exists":false}
+```
+
+- `kind` is `file`, `folder`, `link` or `other`. `size` and `modified_ms` are
+  those of the path itself, also for a link. What core can't find out is left out.
+- A link has `to`, as it is written there, and `to_kind`: `file`, `folder`,
+  `other`, `missing`, or `unknown` when core may not look or links go in a circle.
+  `to` is left out when it is no valid text.
+- Folders come first, then the names in the order of their Unicode code points.
+  A link to a folder counts as a link.
+- `limit` is 1 to 10,000, by default 1000. A list also ends at 8 MB of JSON.
+  `truncated` says that there is more. You always get the first entries.
+- `unreadable: true` marks a name that is no valid text. U+FFFD stands for what
+  can't be shown, so don't use the name as a path.
+- A path that isn't there is `exists: false`. For `file.list` it is `not_found`,
+  and a file is `invalid_params`. Not being allowed to look is `denied`.
+- A call fails with `unavailable` after 10 seconds, as on a network drive that is
+  gone. Four of these calls run at once. A stuck one keeps its place until the
+  system lets go of it, and others wait for a place within their 10 seconds.
+- `on` takes a machine that this core added, not one behind it (`box/vps`).
 
 ## Files in pieces
 

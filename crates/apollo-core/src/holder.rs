@@ -381,9 +381,10 @@ impl Holder {
                 proto::json_frame(
                     proto::SPAWN_FAILED,
                     id,
-                    &proto::SpawnFailed {
-                        error: "holder is draining; start a terminal through the current core".into(),
-                    },
+                    &proto::SpawnFailed::new(
+                        "holder is draining; start a terminal through the current core",
+                        proto::Cause::Unknown,
+                    ),
                 ),
             );
         }
@@ -393,8 +394,9 @@ impl Holder {
         let frame = match started {
             Err(e) => {
                 let error = format!("cannot start {:?}: {e}", spec.argv.first().map_or("", |s| s.as_str()));
+                let cause = proto::Cause::of(&e, &spec.cwd);
                 let _ = writeln!(io::stderr(), "holder: {}: {error}", crate::terminals::address(id));
-                proto::json_frame(proto::SPAWN_FAILED, id, &proto::SpawnFailed { error })
+                proto::json_frame(proto::SPAWN_FAILED, id, &proto::SpawnFailed::new(error, cause))
             }
             Ok((reader, mut writer, pty, child)) => {
                 let pid = child.id();

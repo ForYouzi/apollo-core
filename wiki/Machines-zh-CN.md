@@ -164,6 +164,15 @@ apc file edit --on box /srv/app/config.txt --old 'port=3000' --new 'port=4000'
 apc file write --on box /srv/app/note.txt < note.txt
 ```
 
+查看那里的目录或路径。不给出路径时，`ls` 列出主目录：
+
+```sh
+apc file ls --on box '~/app'
+apc file stat --on box /srv/app/config.txt
+```
+
+请给 `~` 加引号，否则你自己的 shell 会把它替换成本机的主目录。
+
 write 会替换整个文件，并在需要时创建父目录。
 edit 要求旧文本在文件中恰好出现一次；如果找不到或出现多次，请补充上下文。
 一次进行多处编辑时可重复传入 old/new 参数对，所有编辑要么全部成功，要么全部不生效。
