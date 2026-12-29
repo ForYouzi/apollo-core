@@ -107,7 +107,7 @@ fn a_file_on_the_programs_machine_is_never_named_to_a_viewer() {
     }
     // Core says so itself, so a program that asks can send the data instead.
     wait_until("the answers", || input().contains(DA1));
-    assert_eq!(input().matches("EINVAL").count(), 4, "{:?}", input());
+    assert_eq!(input().matches("i=31;EINVAL").count(), 4, "{:?}", input());
 }
 
 #[test]

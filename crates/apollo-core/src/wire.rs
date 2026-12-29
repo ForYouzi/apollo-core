@@ -211,6 +211,8 @@ struct Stream {
     paints: VecDeque<Paint>,
     paused: bool,
     credit: usize,
+    /// How many bytes went out so far.
+    sent: u64,
     /// The program ended: CLOSE (with this reason) once `pending` is out.
     ending: Option<Vec<u8>>,
     /// This channel is relayed to another core.
@@ -358,6 +360,11 @@ impl Outbox {
         self.streams.get(&channel).map_or(0, |s| s.pending.len())
     }
 
+    /// How many bytes of a stream are out, and how many with those queued.
+    pub fn position(&self, channel: u32) -> (u64, u64) {
+        self.streams.get(&channel).map_or((0, 0), |s| (s.sent, s.sent + s.pending.len() as u64))
+    }
+
     pub fn credit(&mut self, channel: u32, bytes: usize) {
         if let Some(s) = self.streams.get_mut(&channel) {
             s.credit = s.credit.saturating_add(bytes);
@@ -411,6 +418,7 @@ impl Outbox {
             *at = at.saturating_sub(n);
         }
         s.credit -= n;
+        s.sent += n as u64;
         let chunk: Vec<u8> = s.pending.drain(..n).collect();
         Some(encode(channel, kind, &chunk))
     }

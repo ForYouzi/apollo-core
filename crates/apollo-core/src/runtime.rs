@@ -153,6 +153,14 @@ impl State {
 }
 
 impl Link {
+    /// A holder whose frames a test reads.
+    #[cfg(test)]
+    pub(crate) fn fake(instance: &str) -> (Link, mpsc::Receiver<Vec<u8>>) {
+        let (writer, frames) = mpsc::channel();
+        let (bye, _) = mpsc::channel();
+        (Link { writer, pid: 0, instance: instance.into(), current: true, bye, bye_rx: None }, frames)
+    }
+
     pub fn send(&self, frame: &[u8]) {
         let _ = self.writer.send(frame.to_vec());
     }

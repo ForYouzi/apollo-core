@@ -503,6 +503,10 @@ impl Terminal {
         }
     }
 
+    pub fn responses_after(&self, keep: usize) -> &[u8] {
+        &self.hooks.responses[keep..]
+    }
+
     /// Drops replies made after the first `keep` bytes (ones someone else gives).
     pub fn drop_responses_after(&mut self, keep: usize) {
         self.hooks.responses.truncate(keep);

@@ -1,12 +1,17 @@
 //! Kitty reply framing and per-viewer correlation, independent of input scheduling.
 #[cfg(test)]
 mod tests {
+    use super::super::Asked;
     use super::*;
+
+    fn asked(command: &[u8], number: u64) -> Asked {
+        Asked { at: 0, key: key(command).unwrap(), query: Query::new(number, false), optional: false }
+    }
 
     #[test]
     fn non_kitty_apcs_do_not_affect_answer_correlation() {
         let mut answers = Answers::default();
-        answers.expect(key(b"\x1b_Gi=31;OK\x1b\\").unwrap(), Query::new(1, false));
+        answers.expect(&asked(b"\x1b_Gi=31;OK\x1b\\", 1), true, 0);
         assert!(answers.feed(b"\x1b_;OK\x1b\\").is_empty());
         assert!(answers.feed(b"\x1b_;ERROR:bad\x1b\\").is_empty());
         assert_eq!(answers.feed(b"\x1b_Gi=31;OK\x1b\\"), [(12, 1)]);
@@ -14,20 +19,26 @@ mod tests {
 
     #[test]
     fn number_answers_can_include_an_allocated_id_and_silent_viewers_use_bounded_memory() {
-        assert!(expects_answer(b"\x1b_Ga=T,i=31,U=1;AAAA\x1b\\"));
-        assert!(!expects_answer(b"\x1b_Ga=q,i=31,U=1\x1b\\"));
-        assert!(!expects_answer(b"\x1b_Gi=31,q=2\x1b\\"));
-        assert!(!expects_answer(b"\x1b_Gi=31,U=1,a=q\x1b\\"));
-        let mut answers = Answers::default();
-        answers.expect(key(b"\x1b_GI=3,a=q;AAAA\x1b\\").unwrap(), Query::new(1, false));
-        assert_eq!(answers.feed(b"\x1b_Gi=42,I=3;OK\x1b\\"), [(16, 1)]);
-        let key = key(b"\x1b_Gi=31;OK\x1b\\").unwrap();
-        for query in 1..10_000 {
-            answers.expect(key.clone(), Query::new(query, false));
+        assert!(!is_feature_probe(b"\x1b_Ga=T,i=31,U=1;AAAA\x1b\\"));
+        assert!(is_feature_probe(b"\x1b_Ga=q,i=31,U=1\x1b\\"));
+        assert!(is_feature_probe(b"\x1b_Gi=31,U=1,a=q\x1b\\"));
+        for (command, before, after) in [
+            ("a=T,i=1,m=1;AA", false, true),
+            ("m=1;AA", true, true),
+            ("a=p,i=2", true, true),
+            ("m=0;AA", true, false),
+            ("a=t,i=1;AA", true, false),
+            ("a=d", true, false),
+        ] {
+            assert_eq!(uploading(format!("\x1b_G{command}\x1b\\").as_bytes(), before), after, "{command}");
         }
-        assert!(answers.saturated);
-        assert!(answers.pending.is_empty());
-        assert!(answers.feed(b"\x1b_Gi=31;OK\x1b\\").is_empty(), "uncertain history cannot release a newer wait");
+        let mut answers = Answers::default();
+        answers.expect(&asked(b"\x1b_Gi=1,I=3;OK\x1b\\", 1), true, 0);
+        assert_eq!(answers.feed(b"\x1b_Gi=42,I=3;OK\x1b\\"), [(16, 1)]);
+        for query in 1..10_000 {
+            answers.expect(&asked(b"\x1b_Gi=31;OK\x1b\\", query), true, 0);
+        }
+        assert_eq!(answers.pending.len(), 4096);
     }
 }
 
@@ -45,6 +56,12 @@ pub(super) struct Parser {
 }
 
 impl Parser {
+    /// The start of the APC it is in, for whoever saw its end; then as new.
+    pub(super) fn cut(&mut self) -> Option<Vec<u8>> {
+        let inside = self.state == 2;
+        Some(std::mem::take(self).bytes).filter(|_| inside)
+    }
+
     fn partial_kitty_len(&self) -> usize {
         let opener = b"\x1b_G";
         match self.state {
@@ -131,20 +148,39 @@ pub(super) fn key(sequence: &[u8]) -> Option<Key> {
             ids.push((field[0], number));
         }
     }
+    // Each viewer picks an id of its own for a number.
+    if ids.iter().any(|(name, _)| *name == b'I') {
+        ids.retain(|(name, _)| *name != b'i');
+    }
     ids.sort_unstable();
     (!ids.is_empty()).then_some(Key(ids))
 }
 
-pub(super) fn expects_answer(sequence: &[u8]) -> bool {
-    let Some(header) = header(sequence) else {
-        return false;
-    };
-    let fields: Vec<_> = header.split(|b| *b == b',').collect();
-    // Extended feature queries may deliberately receive no answer. U=1 on
-    // an upload, however, is an ordinary Unicode-placeholder image.
-    let feature =
-        fields.contains(&b"a=q".as_slice()) && fields.iter().any(|f| f.starts_with(b"e=") || f.starts_with(b"U="));
-    !fields.contains(&b"q=2".as_slice()) && !feature
+fn fields(sequence: &[u8]) -> Vec<&[u8]> {
+    header(sequence).map_or(Vec::new(), |header| header.split(|b| *b == b',').collect())
+}
+
+/// Extended feature queries may deliberately receive no answer. U=1 on an
+/// upload, however, is an ordinary Unicode-placeholder image.
+pub(super) fn is_feature_probe(sequence: &[u8]) -> bool {
+    let fields = fields(sequence);
+    fields.contains(&b"a=q".as_slice()) && fields.iter().any(|f| f.starts_with(b"e=") || f.starts_with(b"U="))
+}
+
+/// `q=1`: only an error is answered.
+pub(super) fn only_errors(sequence: &[u8]) -> bool {
+    fields(sequence).contains(&b"q=1".as_slice())
+}
+
+/// Whether an upload is unfinished after this command, given whether one was before.
+pub(super) fn uploading(sequence: &[u8], before: bool) -> bool {
+    let fields = fields(sequence);
+    match fields.iter().rev().find_map(|f| f.strip_prefix(b"a=")) {
+        _ if fields.is_empty() => before,
+        None | Some(b"t" | b"T" | b"f") => fields.contains(&b"m=1".as_slice()),
+        Some(b"d" | b"D") => false,
+        Some(_) => before,
+    }
 }
 
 /// Whether an upload's data is a path or a shared memory object. Yes too when
@@ -156,10 +192,23 @@ pub(super) fn names_a_file(sequence: &[u8]) -> bool {
     })
 }
 
-pub(super) struct Query {
-    number: u64,
-    // A slow viewer keeps this decision until it consumes its own expectation.
-    replied: AtomicBool,
+/// An image command the program gets one answer to.
+pub(crate) struct Query {
+    pub(super) number: u64,
+    /// It has it. A slow viewer keeps this decision until it consumes its own expectation.
+    pub(super) replied: AtomicBool,
+}
+
+/// An answer that is to come from one viewer.
+struct Expected {
+    key: Key,
+    query: Arc<Query>,
+    /// False: this viewer doesn't show images, so its answer is dropped.
+    counts: bool,
+    /// It may never come, and then must not be taken for a later one.
+    optional: bool,
+    /// Where the command ends in the viewer's stream.
+    end: u64,
 }
 
 impl Query {
@@ -171,24 +220,28 @@ impl Query {
 #[derive(Default)]
 pub(crate) struct Answers {
     parser: Parser,
-    pending: VecDeque<(Key, Arc<Query>)>,
+    pending: VecDeque<Expected>,
     held: Vec<u8>,
-    saturated: bool,
 }
 
 impl Answers {
-    pub(super) fn expect(&mut self, key: Key, query: Arc<Query>) {
-        if self.saturated {
-            return;
-        }
-        // A silent viewer must not retain unbounded history. Once correlation
-        // is ambiguous, this viewer uses the bounded timeout until reattached.
+    pub(crate) fn expect(&mut self, asked: &super::Asked, counts: bool, end: u64) {
+        self.pending.retain(|p| !(p.optional && p.key.0.iter().all(|id| asked.key.0.contains(id))));
+        // A silent viewer must not retain unbounded history.
         if self.pending.len() == 4096 {
-            self.pending.clear();
-            self.saturated = true;
-        } else {
-            self.pending.push_back((key, query));
+            self.pending.pop_front();
         }
+        let (key, query, optional) = (asked.key.clone(), asked.query.clone(), asked.optional);
+        self.pending.push_back(Expected { key, query, counts, optional, end });
+    }
+
+    /// The rest of its stream was dropped, with the commands in it.
+    pub(crate) fn forget_after(&mut self, sent: u64) {
+        self.pending.retain(|p| p.end <= sent);
+    }
+
+    pub(crate) fn expects(&self, number: u64) -> bool {
+        self.pending.iter().any(|p| p.counts && p.query.number == number)
     }
 
     pub(crate) fn input(&mut self, bytes: &[u8], automatic: bool) -> (Vec<u8>, Vec<(usize, u64)>) {
@@ -203,11 +256,11 @@ impl Answers {
         let mut output = Vec::with_capacity(input.len());
         let mut answered = Vec::new();
         let mut from = 0;
-        for (end, len, query) in self.matches(bytes) {
+        for (end, len, expected) in self.matches(bytes) {
             let end = prefix + end;
-            if !query.replied.swap(true, Ordering::Relaxed) {
+            if expected.counts && !expected.query.replied.swap(true, Ordering::Relaxed) {
                 output.extend_from_slice(&input[from..end]);
-                answered.push((output.len(), query.number));
+                answered.push((output.len(), expected.query.number));
             } else {
                 // Legacy DATA can be typing. Its incomplete escapes have already gone through.
                 let start = end.checked_sub(len).unwrap_or(end);
@@ -218,7 +271,7 @@ impl Answers {
         let mut end = input.len();
         // Hold only a possible duplicate. A partial reply must be discarded in full.
         if automatic
-            && self.pending.iter().any(|(_, q)| Arc::strong_count(q) > 1 || q.replied.load(Ordering::Relaxed))
+            && !self.pending.is_empty()
             && let Some(start) = end.checked_sub(self.parser.partial_kitty_len()).filter(|&at| at >= from)
         {
             self.held.extend_from_slice(&input[start..]);
@@ -233,7 +286,7 @@ impl Answers {
         self.input(input, false).1
     }
 
-    fn matches(&mut self, input: &[u8]) -> Vec<(usize, usize, Arc<Query>)> {
+    fn matches(&mut self, input: &[u8]) -> Vec<(usize, usize, Expected)> {
         let mut answered = Vec::new();
         for (at, &byte) in input.iter().enumerate() {
             let Some(sequence) = self.parser.push(byte) else { continue };
@@ -261,9 +314,9 @@ impl Answers {
             }
             let Some(key) = key(&sequence) else { continue };
             if let Some(pending) =
-                self.pending.iter().position(|(expected, _)| expected.0.iter().all(|id| key.0.contains(id)))
+                self.pending.iter().position(|expected| expected.key.0.iter().all(|id| key.0.contains(id)))
             {
-                answered.push((at + 1, sequence.len(), self.pending.remove(pending).unwrap().1));
+                answered.push((at + 1, sequence.len(), self.pending.remove(pending).unwrap()));
             }
         }
         answered

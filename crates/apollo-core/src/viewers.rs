@@ -108,6 +108,9 @@ pub struct Viewer {
     display: Display,
     /// An unfinished sequence exceeded continuation tracking; skip its tail.
     pub(crate) recovering: bool,
+    /// It shows images and was painted in the middle of an upload: the end of
+    /// that upload brings it a new paint.
+    missed_upload: bool,
     answers: crate::relay::Answers,
     /// The start of what may be a resize report in its automatic replies.
     unfinished_report: Vec<u8>,
@@ -127,7 +130,16 @@ impl Viewer {
             (_, true) => REFLOW,
             _ => ANSI,
         };
-        if self.display.graphics == Some(true) { form + IMAGES } else { form }
+        if self.shows_images() { form + IMAGES } else { form }
+    }
+
+    fn shows_images(&self) -> bool {
+        self.display.graphics == Some(true)
+    }
+
+    /// It can see the images that come now, and its answers reach the program.
+    fn answers_images(&self) -> bool {
+        self.shows_images() && !self.observe && !self.recovering && !self.missed_upload
     }
 
     fn size_notice(&self, cols: u16, rows: u16) -> [u8; 5] {
@@ -136,14 +148,43 @@ impl Viewer {
         [c0, c1, r0, r1, u8::from(self.leads)]
     }
 
-    /// A paint in place of what is queued.
-    fn recover(&self, out: &mut wire::Outbox, (cols, rows): (u16, u16), paint: Option<&Paint>) {
+    /// The screen as it is now, after what is queued or in place of it.
+    fn repaint(&mut self, out: &mut wire::Outbox, now: &Now) {
+        // A snapshot has the history too: nothing queued is still needed. Bytes
+        // follow what is queued, and count: many reads must not pile them up.
+        let follows = |out: &mut wire::Outbox, paint: &Paint| out.data(self.channel, &paint.bytes);
+        if self.snapshot || !now.paints[self.form()].as_ref().is_some_and(|paint| follows(out, paint)) {
+            self.recover(out, now);
+        }
+        self.painted(now);
+    }
+
+    fn painted(&mut self, now: &Now) {
+        self.recovering = now.recovering;
+        self.missed_upload = now.uploading && self.shows_images();
+    }
+
+    /// A paint in place of what is queued, and of the images in it.
+    fn recover(&mut self, out: &mut wire::Outbox, now: &Now) {
+        let (cols, rows) = now.grid;
         let size = self.size_control.then(|| self.size_notice(cols, rows).to_vec());
         out.drop_backlog(self.channel, size);
+        self.answers.forget_after(out.position(self.channel).0);
+        let paint = now.paints[self.form()].as_ref();
         if let Some(paint) = paint {
             paint.queue(out, self.channel);
         }
+        self.painted(now);
     }
+}
+
+/// What viewers are painted with.
+struct Now {
+    paints: Paints,
+    grid: (u16, u16),
+    /// They must skip the rest of a sequence too long to replay.
+    recovering: bool,
+    uploading: bool,
 }
 
 impl Display {
@@ -245,6 +286,7 @@ impl Core {
             size: req.size,
             display: req.display,
             recovering,
+            missed_upload: false,
             answers: Default::default(),
             unfinished_report: Vec::new(),
         });
@@ -255,8 +297,10 @@ impl Core {
         let paint = paint(&st, id, req.history, form);
         let t = &st.reg.terminals[&id];
         let (cols, rows) = (t.cols, t.rows);
+        let uploading = st.relays.get(&id).is_some_and(|r| r.uploading);
         let v = st.viewers.get_mut(&id).unwrap().last_mut().unwrap();
         v.recovering |= paint.is_none();
+        v.missed_upload = uploading && v.shows_images();
         conn.with(|out| {
             out.open_paused(channel);
             if v.size_control {
@@ -283,9 +327,13 @@ impl Core {
                     .collect();
                 for (id, wait) in due {
                     st.image_deadlines.remove(&id);
-                    let late = st.relays.get_mut(&id).map(|r| r.expire(wait)).unwrap_or_default();
+                    let Some(relay) = st.relays.get_mut(&id) else { continue };
+                    let late = relay.expire(wait);
+                    if let Some(wait) = relay.take_wait() {
+                        st.image_deadlines.insert(id, (wait, now + image_answer_wait()));
+                    }
                     let Some(gate) = st.gates.get_mut(&id) else { continue };
-                    let late = gate.viewer(&late, false);
+                    let late = gate.image_answer(&late, false, None);
                     if let Some(link) = st.link(id) {
                         link.input(id, &late);
                     }
@@ -304,19 +352,27 @@ impl Core {
 
     /// Gives every viewer the screen as it is now, then `after`.
     pub(crate) fn repaint(&self, st: &mut State, id: u32, after: &[u8]) {
-        let (mut paints, recovering) = paints(st, id, st.viewers.get(&id).into_iter().flatten());
-        paints.iter_mut().flatten().for_each(|paint| paint.bytes.extend(after));
-        let t = &st.reg.terminals[&id];
+        let mut now = paints(st, id, st.viewers.get(&id).into_iter().flatten());
+        now.paints.iter_mut().flatten().for_each(|paint| paint.bytes.extend(after));
         for v in st.viewers.get_mut(&id).into_iter().flatten() {
-            v.recovering = recovering;
-            let paint = paints[v.form()].as_ref();
-            v.conn.with(|out| {
-                // A snapshot has the history too: nothing queued is still needed. Bytes
-                // follow what is queued, and count: many reads must not pile them up.
-                if v.snapshot || !paint.is_some_and(|p| out.data(v.channel, &p.bytes)) {
-                    v.recover(out, (t.cols, t.rows), paint);
-                }
-            });
+            v.conn.clone().with(|out| v.repaint(out, &now));
+        }
+        self.settle_images(st, id);
+    }
+
+    /// Core answers the images that no viewer will.
+    fn settle_images(&self, st: &mut State, id: u32) {
+        let State { relays, viewers, gates, .. } = st;
+        let Some(relay) = relays.get_mut(&id) else { return };
+        let viewers = viewers.get(&id);
+        let answers = relay.give_up(|number| {
+            viewers.into_iter().flatten().any(|v| v.shows_images() && !v.observe && v.answers.expects(number))
+        });
+        if !answers.is_empty() {
+            let answers = gates.entry(id).or_default().image_answer(&answers, false, None);
+            if let Some(link) = st.link(id) {
+                link.input(id, &answers);
+            }
         }
     }
 
@@ -338,21 +394,22 @@ impl Core {
         let Some(screen) = screens.get_mut(&id) else { return };
         let relay = relays.entry(id).or_default();
         relay.win32_input = terminal.as_ref().is_some_and(|t| t.win32_input);
-        relay.viewer_answers = shows_images(viewers.get(&id));
-        let mut recovery_forms = [false; FORMS];
-        for viewer in viewers.get(&id).into_iter().flatten().filter(|v| v.recovering) {
+        let viewers_here = viewers.get(&id);
+        relay.viewer_answers = !scrolling && viewers_here.into_iter().flatten().any(Viewer::answers_images);
+        let (mut recovery_forms, mut then_answers) = ([false; FORMS], false);
+        for viewer in viewers_here.into_iter().flatten().filter(|v| v.recovering) {
             recovery_forms[viewer.form()] = true;
+            then_answers |= !scrolling && viewer.shows_images() && !viewer.observe;
         }
         let (out, recovered) = if recovery_forms.contains(&true) {
-            relay.feed_to_ground(screen, bytes, recovery_forms)
+            relay.feed_to_ground(screen, bytes, recovery_forms, then_answers)
         } else {
             (relay.feed(screen, bytes), None)
         };
         if let Some(watchers) = output_watch.get_mut(&id).filter(|_| !scrolling) {
             watchers.retain(|w| w.send(out.clone()).is_ok());
         }
-        relay.expect_answers(viewers.get_mut(&id).into_iter().flatten().filter(|v| !v.observe).map(|v| &mut v.answers));
-        let viewers_here = viewers.get(&id);
+        let (asked, uploading) = (relay.take_asked(), relay.uploading);
         let (replies, wait) = relay.take_replies(screen, attached(viewers_here), attached(viewers_here));
         let replies = ordered_replies(gates.entry(id).or_default(), &replies);
         if let Some(link) = holder {
@@ -370,44 +427,61 @@ impl Core {
             t.win32_input = relay.win32_input;
             self.save(st);
         }
-        let (at, recovered) = recovered.map_or((0, Paints::default()), |(at, screens)| {
-            let mut form = 0..;
-            (at, screens.map(|screen| form.next().zip(screen).map(|(form, screen)| with_state(st, id, form, screen))))
-        });
-        let mut behind = Vec::new();
-        for (index, v) in st.viewers.get_mut(&id).into_iter().flatten().enumerate().filter(|_| !scrolling) {
-            let (paint, bytes) = if v.recovering {
-                let Some(paint) = &recovered[v.form()] else { continue };
-                v.recovering = false;
-                (Some(paint), &out[at..])
-            } else {
-                (None, &out[..])
-            };
-            v.conn.with(|ob| {
-                if let Some(paint) = paint {
-                    paint.queue(ob, v.channel);
-                }
-                if !ob.data(v.channel, bytes) {
-                    behind.push(index);
-                }
-            });
-        }
-        if !behind.is_empty() {
-            let (paints, recovering) = paints(st, id, behind.iter().map(|&index| &st.viewers[&id][index]));
-            let t = &st.reg.terminals[&id];
-            let viewers = st.viewers.get_mut(&id).expect("viewers with queued output");
-            for index in behind {
-                let v = &mut viewers[index];
-                v.recovering = recovering;
-                v.conn.with(|ob| v.recover(ob, (t.cols, t.rows), paints[v.form()].as_ref()));
-            }
-        }
         if full_screen && let Some(t) = st.reg.terminals.get_mut(&id) {
             t.full_screen = true;
         }
         if !reports.is_empty() {
             self.report_status(st, id, &reports, None);
         }
+        let (at, missed, recovered) = recovered.map_or((0, false, Paints::default()), |ground| {
+            let mut form = 0..;
+            let paint = |screen| form.next().zip(screen).map(|(form, screen)| with_state(st, id, form, screen));
+            (ground.at, ground.uploading, ground.screens.map(paint))
+        });
+        let (mut behind, mut late) = (Vec::new(), Vec::new());
+        for (index, v) in st.viewers.get_mut(&id).into_iter().flatten().enumerate().filter(|_| !scrolling) {
+            let mut from = 0;
+            let mut paint = None;
+            if v.recovering {
+                paint = recovered[v.form()].as_ref();
+                if paint.is_none() {
+                    continue;
+                }
+                from = at;
+                v.recovering = false;
+                v.missed_upload = missed && v.shows_images();
+            }
+            if v.missed_upload && !uploading {
+                late.push(index); // the image is whole, but not in these bytes
+                continue;
+            }
+            v.conn.clone().with(|ob| {
+                if let Some(paint) = paint {
+                    paint.queue(ob, v.channel);
+                }
+                if !ob.data(v.channel, &out[from..]) {
+                    behind.push(index);
+                } else if !v.observe {
+                    let (_, end) = ob.position(v.channel);
+                    for asked in asked.iter().filter(|asked| asked.at > from || from == 0) {
+                        v.answers.expect(asked, v.answers_images(), end - (out.len() - asked.at) as u64);
+                    }
+                }
+            });
+        }
+        if !behind.is_empty() || !late.is_empty() {
+            let now = paints(st, id, behind.iter().chain(&late).map(|&index| &st.viewers[&id][index]));
+            let viewers = st.viewers.get_mut(&id).expect("viewers with queued output");
+            for index in behind {
+                let v = &mut viewers[index];
+                v.conn.clone().with(|ob| v.recover(ob, &now));
+            }
+            for index in late {
+                let v = &mut viewers[index];
+                v.conn.clone().with(|ob| v.repaint(ob, &now));
+            }
+        }
+        self.settle_images(st, id);
         if let Some(title) = title {
             st.reg.terminals.get_mut(&id).expect("live terminal").title = title.clone();
             self.save_soon();
@@ -526,7 +600,7 @@ impl Core {
         for (end, query) in answered {
             now.extend(st.gates.entry(id).or_default().image_answer(&bytes[from..end], !automatic, viewer));
             let waited = st.relays.get_mut(&id).map(|r| r.answered(&[(end, query)])).unwrap_or_default();
-            now.extend(st.gates.entry(id).or_default().viewer(&waited, false));
+            now.extend(st.gates.entry(id).or_default().image_answer(&waited, false, None));
             from = end;
         }
         now.extend(st.gates.entry(id).or_default().viewer_from(&bytes[from..], !automatic, viewer));
@@ -551,9 +625,9 @@ impl Core {
         v.display.cell = display.cell.or(v.display.cell);
         v.display.palette = display.palette.or(v.display.palette.take());
         v.display.appearance = display.appearance.or(v.display.appearance);
-        let showed_images = v.display.graphics == Some(true);
+        let showed_images = v.shows_images();
         v.display.graphics = display.graphics.or(v.display.graphics);
-        let shows_images_now = !showed_images && v.display.graphics == Some(true);
+        let shows_images_now = !showed_images && v.shows_images();
         if let Some(size) = size.filter(|s| s.cols > 0 && s.rows > 0) {
             v.size = (size.cols, size.rows);
         }
@@ -566,11 +640,10 @@ impl Core {
         // It has seen none of the images so far.
         if shows_images_now {
             let v = &st.viewers[&id][index];
-            let (paints, recovering) = paints(&st, id, std::iter::once(v));
-            let size = (st.reg.terminals[&id].cols, st.reg.terminals[&id].rows);
+            let now = paints(&st, id, std::iter::once(v));
             let v = &mut st.viewers.get_mut(&id).expect("this viewer")[index];
-            v.recovering = recovering;
-            v.conn.with(|out| v.recover(out, size, paints[v.form()].as_ref()));
+            v.conn.clone().with(|out| v.recover(out, &now));
+            self.settle_images(&mut st, id);
         }
     }
 
@@ -670,32 +743,27 @@ impl Core {
         self.answer_display_change(st, id, report_geometry);
     }
 
-    /// The program ended: nothing later brings a snapshot that still waits for
-    /// the end of an unfinished sequence.
+    /// The program ended: nothing later brings the paint that a viewer still waits
+    /// for, at the end of an unfinished sequence or of a read that scrolls.
     pub(crate) fn queue_last_paints(&self, st: &mut State, id: u32) {
         if let Some(screen) = st.screens.get_mut(&id).filter(|s| s.continuation().is_none()) {
             screen.write(b"\x18");
         }
-        let waits = |v: &Viewer| v.snapshot && v.recovering;
-        let (paints, _) = paints(st, id, st.viewers.get(&id).into_iter().flatten().filter(|v| waits(v)));
-        for v in st.viewers.get_mut(&id).into_iter().flatten().filter(|v| waits(v)) {
-            v.recovering = false;
-            if let Some(paint) = &paints[v.form()] {
-                v.conn.with(|out| paint.queue(out, v.channel));
-            }
+        let held_back = st.stitching.contains(&id);
+        let waits = |v: &&Viewer| held_back || v.recovering;
+        let now = paints(st, id, st.viewers.get(&id).into_iter().flatten().filter(waits));
+        for v in st.viewers.get_mut(&id).into_iter().flatten().filter(|v| waits(&&**v)) {
+            v.conn.clone().with(|out| v.repaint(out, &now));
         }
     }
 
     fn answer_display_change(&self, st: &mut State, id: u32, report_geometry: bool) {
         let attached = attached(st.viewers.get(&id));
-        let viewer_answers = shows_images(st.viewers.get(&id));
+        self.settle_images(st, id);
         let State { screens, relays, gates, .. } = st;
         let Some(screen) = screens.get_mut(&id) else { return };
         let relay = relays.entry(id).or_default();
         let gate = gates.entry(id).or_default();
-        relay.viewer_answers = viewer_answers;
-        // When the last viewer that shows images leaves, release the replies that were already waiting together.
-        let mut now = if viewer_answers { Vec::new() } else { gate.viewer(&relay.end_wait(), false) };
         // Display changes can notify an idle program, even without a resize or output.
         // In order behind a viewer's image answer; only output begins a wait.
         let (mut replies, _) = relay.take_replies(screen, attached, false);
@@ -707,16 +775,17 @@ impl Core {
             let height = height.saturating_mul(rows.into());
             replies.extend(format!("\x1b[48;{rows};{cols};{height};{width}t").as_bytes());
         }
-        now.extend(ordered_replies(gate, &replies));
+        let replies = ordered_replies(gate, &replies);
         if let Some(link) = st.link(id) {
-            link.input(id, &now);
+            link.input(id, &replies);
         }
     }
 }
 
 /// Keep DA1 and image-related status replies behind queued viewer answers.
 fn ordered_replies(gate: &mut crate::input::Gate, replies: &[u8]) -> Vec<u8> {
-    let marker_len = if gate.has_queued_image_answer() { crate::relay::end_marker_len } else { crate::relay::da1_len };
+    let marker_len =
+        if gate.has_queued_image_answer() { crate::relay::waiting_reply_len } else { crate::relay::da1_len };
     let mut now = Vec::with_capacity(replies.len());
     let mut i = 0;
     while i < replies.len() {
@@ -736,20 +805,20 @@ fn attached(viewers: Option<&Vec<Viewer>>) -> bool {
     viewers.is_some_and(|vs| vs.iter().any(|v| !v.observe))
 }
 
-fn shows_images(viewers: Option<&Vec<Viewer>>) -> bool {
-    viewers.is_some_and(|vs| vs.iter().any(|v| !v.observe && v.display.graphics == Some(true)))
-}
-
-/// The paints these viewers need, without history except in a snapshot; and
-/// whether they must skip the rest of a sequence too long to replay.
-fn paints<'a>(st: &State, id: u32, viewers: impl Iterator<Item = &'a Viewer>) -> (Paints, bool) {
+/// The paints these viewers need, without history except in a snapshot.
+fn paints<'a>(st: &State, id: u32, viewers: impl Iterator<Item = &'a Viewer>) -> Now {
     let mut paints = Paints::default();
     for form in viewers.map(Viewer::form) {
         if paints[form].is_none() {
             paints[form] = paint(st, id, 0, form);
         }
     }
-    (paints, st.screens.get(&id).is_some_and(|s| s.continuation().is_none()))
+    Now {
+        paints,
+        grid: st.reg.terminals.get(&id).map_or((0, 0), |t| (t.cols, t.rows)),
+        recovering: st.screens.get(&id).is_some_and(|s| s.continuation().is_none()),
+        uploading: st.relays.get(&id).is_some_and(|r| r.uploading),
+    }
 }
 
 /// The screen with its state, then the start of a sequence that live bytes finish.
