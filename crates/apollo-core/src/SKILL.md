@@ -1,9 +1,10 @@
 # apc: agents and programs that stay alive
 
-apc (apollo-core) runs programs in terminals that keep running on their own:
-an agent, a build, a dev server. You can start them, talk to them, wait for
-them, read them, and do the same on other machines. People can attach to any
-of them and take over. Exact flags: `apc <command> --help`.
+apc, short for `apollo-core`, runs programs in terminals that keep running on
+their own: an agent, a build, a dev server. You can start them, talk to them,
+wait for them, read them, and do the same on other machines. People can attach
+to any of them and take over. Exact flags: `apc <command> --help`. Where `apc`
+is another program, type `apollo-core` instead.
 
 ## Ideas
 

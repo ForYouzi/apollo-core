@@ -132,7 +132,7 @@ mod tests {
         assert_eq!(plan(NAME, false, Taken, Free), None);
         assert_eq!(plan(SHORT, false, Taken, Ours), Some((short.clone(), None, None)));
         // Back to a version from before the name.
-        assert_eq!(plan(NAME, true, Ours, Free), Some((short.clone(), None, Some(name.clone()))));
+        assert_eq!(plan(NAME, true, Ours, Free), Some((short.clone(), None, Some(name))));
         assert_eq!(plan(SHORT, true, Taken, Ours), Some((short, None, None)));
         assert_eq!(plan(NAME, true, Ours, Taken), None);
         assert_eq!(plan("other", false, Taken, Taken), Some((at("other"), None, None)));

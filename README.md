@@ -14,7 +14,7 @@
 
 </div>
 
-`apc` runs programs and coding agents in terminals that stay alive after you leave. Agents can start other agents, send them work, and hear back. You can attach to any terminal and take over. It is the server for the [Apollo app](https://github.com/ForYouzi/apollo-app) and [Apollo TUI](https://github.com/ForYouzi/apollo-tui).
+The command is `apollo-core`; `apc` is short for it. It runs programs and coding agents in terminals that stay alive after you leave. Agents can start other agents, send them work, and hear back. You can attach to any terminal and take over. It is the server for the [Apollo app](https://github.com/ForYouzi/apollo-app) and [Apollo TUI](https://github.com/ForYouzi/apollo-tui).
 
 ```sh
 curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh

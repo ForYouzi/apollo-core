@@ -161,12 +161,12 @@ The manifest is not verified with a separate signing key.
 
 Windows builds are not signed. Windows may warn about them or block them.
 
-`apc update --from /path/to/apc` installs a local build instead of downloading one.
+`apc update --from /path/to/apollo-core` installs a local build instead of downloading one.
 Only use a build you trust. The updater's compatibility checks are not a review of its code.
 
 On macOS, a release installs as `Apollo Core.app` when it goes under your home folder and you are not root. The app is signed ad hoc: `codesign` checks that it is whole and has the identifier `io.github.foryouzi.apollo-core`, but the signature does not say who made it. The checksum does the rest, so you trust GitHub and this repository.
 Once core runs from the app, an update will not replace it with a bare executable.
-As root or outside your home folder, the plain `apc` executable is installed, checked by its SHA-256.
+As root or outside your home folder, the plain `apollo-core` executable is installed, checked by its SHA-256.
 
 `APC_RELEASES_URL` names another server. That server is trusted as it is.
 

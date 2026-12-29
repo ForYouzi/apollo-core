@@ -2,7 +2,7 @@
 
 [English](Home)
 
-`apc` 在终端中运行程序和编程智能体，你离开后终端仍保持运行。智能体可以启动其他智能体、分派任务并接收回复。你可以附加到任意终端并接管控制。
+命令是 `apollo-core`，`apc` 是它的简称。它在终端中运行程序和编程智能体，你离开后终端仍保持运行。智能体可以启动其他智能体、分派任务并接收回复。你可以附加到任意终端并接管控制。
 
 核心不绘制任何界面。你可以从 shell、智能体或应用中使用它：它是 [Apollo 应用](https://github.com/ForYouzi/apollo-app)和 [Apollo TUI](https://github.com/ForYouzi/apollo-tui) 的服务端。
 

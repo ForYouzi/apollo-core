@@ -23,6 +23,7 @@ use windows_sys::core::BOOL;
 
 pub(super) use super::windows_pty::resolve;
 use super::windows_pty::{env_block, quote};
+use crate::names::{NAME, SHORT, file_name};
 
 pub(super) fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
@@ -649,8 +650,8 @@ pub fn make_executable(_: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The files of a release, as they sit beside apc.exe.
-const RELEASE: [&str; 3] = ["apc.exe", r"conpty\conpty.dll", r"conpty\x64\OpenConsole.exe"];
+/// The files of a release beside its program.
+const CONPTY: [&str; 2] = [r"conpty\conpty.dll", r"conpty\x64\OpenConsole.exe"];
 
 /// The executable path of a running process, when the OS can report it.
 pub fn process_exe(pid: u32) -> Option<PathBuf> {
@@ -679,19 +680,39 @@ pub fn process_exe(pid: u32) -> Option<PathBuf> {
 pub fn default_install_candidates() -> Vec<PathBuf> {
     let Some(local) = std::env::var_os("LOCALAPPDATA") else { return Vec::new() };
     let dir = PathBuf::from(local).join(r"Programs\apollo-core");
-    vec![dir.join("apc.exe")]
+    [NAME, SHORT].map(|name| dir.join(file_name(name))).into()
 }
 
-/// Puts the release whose apc.exe is `from` where `dest`'s folder
-/// is. Windows won't overwrite a running file but will rename one: every
+/// Whether both are one build: two names of a file, or a copy of it, which keeps size and time.
+pub(crate) fn same_program(a: &Path, b: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    let build = |path: &Path| std::fs::metadata(path).map(|m| (m.file_size(), m.last_write_time())).ok();
+    build(a).is_some_and(|a| Some(a) == build(b))
+}
+
+/// Makes `at` another name of the program at `to`, unless something is there. A symbolic link needs
+/// rights people don't have; where the disk has no hard links either, it is a copy.
+pub(crate) fn link_program(to: &Path, at: &Path) -> io::Result<()> {
+    if std::fs::hard_link(to, at).is_ok() {
+        return Ok(());
+    }
+    let copy = PathBuf::from(format!("{}.new-{}-{}", at.display(), std::process::id(), super::random_hex()));
+    std::fs::copy(to, &copy).and_then(|_| rename_noreplace(&copy, at)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&copy);
+    })
+}
+
+/// Puts the release whose program is `from` where `dest`'s folder is, and says where it is now.
+/// Windows won't overwrite a running file but will rename one: every
 /// file is staged and checked first, then each old one is moved aside and
 /// the new one moved in; any failure moves everything back. Moved-aside
 /// files go on the next update.
-pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::Result<()> {
+pub fn swap_in(from: &Path, dest: &Path, short_only: bool, works: impl Fn(&Path) -> bool) -> io::Result<PathBuf> {
     let dir = dest.parent().ok_or_else(|| io::Error::other("no folder"))?;
     let src = from.parent().ok_or_else(|| io::Error::other("no folder"))?;
-    if !from.file_name().is_some_and(|name| name.eq_ignore_ascii_case(RELEASE[0])) {
-        return Err(io::Error::other(format!("name it {}, with its conpty folder beside it", RELEASE[0])));
+    if !from.file_name().is_some_and(|file| [NAME, SHORT].iter().any(|name| file.eq_ignore_ascii_case(file_name(name))))
+    {
+        return Err(io::Error::other(format!("name it {}, with its conpty folder beside it", file_name(NAME))));
     }
     let _lock = retry(|| {
         std::os::windows::fs::OpenOptionsExt::share_mode(
@@ -716,7 +737,7 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
                     && hex.bytes().all(|b| b.is_ascii_hexdigit())
             })
         };
-        let ours = ["apc.exe", "conpty.dll", "openconsole.exe"]
+        let ours = ["apollo-core.exe", "apc.exe", "conpty.dll", "openconsole.exe"]
             .iter()
             .flat_map(|f| ["old", "new", "failed"].map(|w| format!("{f}.{w}-")))
             .any(|prefix| name.strip_prefix(&prefix).is_some_and(tagged));
@@ -727,29 +748,35 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
     let tag = format!("{}-{}", std::process::id(), crate::platform::random_hex());
     let aside = |p: &Path, what: &str| PathBuf::from(format!("{}.{what}-{tag}", p.display()));
 
-    // (staged, final) pairs, all staged before anything moves.
-    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let stage = || -> io::Result<Vec<(PathBuf, PathBuf)>> {
-        let mut done = Vec::new();
-        for rel in RELEASE {
+    let plan = crate::names::plan(dest, short_only, crate::names::look)?;
+    // (staged, final) pairs, all staged before anything moves. Nothing staged: the old one only goes.
+    let mut staged: Vec<(Option<PathBuf>, PathBuf)> = Vec::new();
+    let result = (|| {
+        let program = aside(&plan.file, "new");
+        staged.push((Some(program.clone()), plan.file.clone()));
+        std::fs::copy(from, &program)?;
+        if !works(&program) {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
+        }
+        if let Some(link) = &plan.link {
+            staged.push((Some(aside(link, "new")), link.clone()));
+            link_program(&program, &aside(link, "new"))?;
+        }
+        staged.extend(plan.remove.iter().map(|name| (None, name.clone())));
+        for rel in CONPTY {
             let (from, to) = (src.join(rel), dir.join(rel));
             if !from.is_file() {
                 continue; // a bare exe (an app's own build): its ConPTY stays
             }
             std::fs::create_dir_all(to.parent().unwrap())?;
+            staged.push((Some(aside(&to, "new")), to.clone()));
             std::fs::copy(&from, aside(&to, "new"))?;
-            done.push((aside(&to, "new"), to));
-        }
-        Ok(done)
-    };
-    let result = (|| {
-        staged = stage()?;
-        if !staged.first().is_some_and(|(s, _)| works(s)) {
-            return Err(io::Error::from(io::ErrorKind::InvalidData));
         }
         Ok(())
     })();
-    let cleanup = |staged: &[(PathBuf, PathBuf)]| staged.iter().for_each(|(s, _)| drop(std::fs::remove_file(s)));
+    let cleanup = |staged: &[(Option<PathBuf>, PathBuf)]| {
+        staged.iter().filter_map(|(new, _)| new.as_ref()).for_each(|new| drop(std::fs::remove_file(new)));
+    };
     if let Err(e) = result {
         cleanup(&staged);
         return Err(e);
@@ -760,7 +787,7 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
     for (new, to) in &staged {
         let old = to.exists().then(|| aside(to, "old"));
         let step = old.as_ref().map_or(Ok(()), |old| retry(|| std::fs::rename(to, old))).and_then(|_| {
-            retry(|| std::fs::rename(new, to)).inspect_err(|_| {
+            new.as_ref().map_or(Ok(()), |new| retry(|| std::fs::rename(new, to))).inspect_err(|_| {
                 if let Some(old) = &old {
                     let _ = retry(|| std::fs::rename(old, to));
                 }
@@ -772,9 +799,9 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
             // go back is said, and its old copy kept out of cleanup's reach.
             let mut stuck = Vec::new();
             for (to, old) in swapped.iter().rev() {
-                let moved = retry(|| std::fs::rename(to, aside(to, "failed")));
+                let moved = !to.exists() || retry(|| std::fs::rename(to, aside(to, "failed"))).is_ok();
                 if let Some(old) = old
-                    && (moved.is_err() || retry(|| std::fs::rename(old, to)).is_err())
+                    && (!moved || retry(|| std::fs::rename(old, to)).is_err())
                 {
                     let keep = aside(to, "keep");
                     let _ = std::fs::rename(old, &keep);
@@ -789,7 +816,7 @@ pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::R
         }
         swapped.push((to.clone(), old));
     }
-    Ok(())
+    Ok(plan.file)
 }
 
 /// A file someone briefly holds (a scanner, an indexer): tried for 5 s.

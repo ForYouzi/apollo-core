@@ -10,17 +10,22 @@ mkdir -p "$bin"
 if [ "$(uname -s)" = Darwin ]; then
   app="target/release/Apollo Core.app"
   rm -rf "$app"
-  sh scripts/mac-bundle target/release/apc "$app"
+  sh scripts/mac-bundle target/release/apollo-core "$app"
   bash scripts/mac-sign "$app"
-  "$app/Contents/MacOS/apc" --apc-install-bundle "$app/Contents/MacOS/apc" "$bin/apc"
+  "$app/Contents/MacOS/apollo-core" --apc-install-bundle "$app/Contents/MacOS/apollo-core" "$bin/apollo-core"
 else
-  if [ -e "$bin/apc" ] || [ -L "$bin/apc" ]; then
-    case "$("$bin/apc" --version 2>/dev/null)" in
-      "apollo-core "*) ;;
-      *) echo "$bin/apc is another program; move it, or set APC_INSTALL_DIR" >&2; exit 1 ;;
-    esac
+  other() { { [ -e "$1" ] || [ -L "$1" ]; } && case "$("$1" --version 2>/dev/null)" in "apollo-core "*) false ;; esac; }
+  if other "$bin/apollo-core"; then
+    echo "$bin/apollo-core is another program; move it, or set APC_INSTALL_DIR" >&2
+    exit 1
   fi
-  install -m 755 target/release/apc "$bin/apc.new"
-  mv -f "$bin/apc.new" "$bin/apc"
+  install -m 755 target/release/apollo-core "$bin/apollo-core.new"
+  mv -f "$bin/apollo-core.new" "$bin/apollo-core"
+  if other "$bin/apc"; then
+    echo "$bin/apc is another program and stays: here the command is only apollo-core."
+  else
+    ln -s apollo-core "$bin/apollo-core.new"
+    mv -f "$bin/apollo-core.new" "$bin/apc"
+  fi
 fi
-sh scripts/restart-core.sh "$bin/apc"
+sh scripts/restart-core.sh "$bin/apollo-core"

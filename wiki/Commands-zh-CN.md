@@ -8,7 +8,8 @@
 ## apc
 
 ```text
-apc - run programs and coding agents in terminals that stay alive
+apollo-core - run programs and coding agents in terminals that stay alive
+The command is apollo-core; apc is short for it.
 
 Usage: apc <command> [options]
        apc               pick a terminal and attach (new… on top)

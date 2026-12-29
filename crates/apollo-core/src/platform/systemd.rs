@@ -116,7 +116,8 @@ pub fn spawn(cmd: &Command, log: &Path, clean: bool) -> Option<io::Result<()>> {
         unset.extend(super::SESSION_PATHS.iter().copied().filter(|key| !env.contains_key(*key)));
     }
     let args: Vec<&OsStr> = cmd.get_args().collect();
-    let name = format!("apc-{}-{}", args.first().and_then(|a| a.to_str()).unwrap_or("run"), &super::random_hex()[..8]);
+    let name =
+        format!("apollo-core-{}-{}", args.first().and_then(|a| a.to_str()).unwrap_or("run"), &super::random_hex()[..8]);
     let here = std::env::current_dir().ok().filter(|d| d.is_dir()).unwrap_or_else(|| PathBuf::from("/"));
     let version = version();
     let dir = match write_environment(&run, &name, &env) {
@@ -150,7 +151,7 @@ pub fn spawn(cmd: &Command, log: &Path, clean: bool) -> Option<io::Result<()>> {
     Some(started)
 }
 
-// The guard stays active across core upgrades. On shutdown, reversing the
+// The guard stays active across core upgrades, and keeps its name: holders of v0.0.1 are ordered by it. On shutdown, reversing the
 // holder -> guard -> core start order saves the core before shells can exit.
 fn shutdown_guard(log: &Path) -> String {
     let hash = log
@@ -663,7 +664,7 @@ mod tests {
             ("SSH_CONNECTION", "100.1.1.1 1 100.2.2.2 22"),
             ("SSH_AUTH_SOCK", "/tmp/ssh-x/agent.1"),
             ("INVOCATION_ID", "abc"),
-            ("RUNTIME_DIRECTORY", "/run/user/1/apc-serve-12345678"),
+            ("RUNTIME_DIRECTORY", "/run/user/1/apollo-core-serve-12345678"),
             ("BASH_FUNC_f%%", "() { :; }"),
         ]));
         assert_eq!(ssh.keys().collect::<Vec<_>>(), ["APC_SESSION", "PATH"]);
@@ -675,8 +676,8 @@ mod tests {
     fn a_service_command_line_holds_no_values_and_no_expansions() {
         let socket = OsStr::new("/run/${USER}.sock");
         let args = super::unit_args(
-            "apc-hold-1",
-            Path::new("/run/user/1/apc-hold-1/environment"),
+            "apollo-core-hold-1",
+            Path::new("/run/user/1/apollo-core-hold-1/environment"),
             &["APC_SCOPE"],
             Path::new("/s/x.log"),
             Path::new("/"),
@@ -685,8 +686,8 @@ mod tests {
         let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(!args.iter().any(|a| a.contains("secret-canary")), "{args:?}");
         for want in [
-            "EnvironmentFile=/run/user/1/apc-hold-1/environment",
-            "RuntimeDirectory=apc-hold-1",
+            "EnvironmentFile=/run/user/1/apollo-core-hold-1/environment",
+            "RuntimeDirectory=apollo-core-hold-1",
             "RuntimeDirectoryMode=0700",
             "RuntimeDirectoryPreserve=restart",
             "UnsetEnvironment=APC_SCOPE",
@@ -704,8 +705,8 @@ mod tests {
     #[test]
     fn el8_services_keep_the_callers_directory_without_newer_options() {
         let args = super::unit_args(
-            "apc-serve-1",
-            Path::new("/run/user/1/apc-serve-1/environment"),
+            "apollo-core-serve-1",
+            Path::new("/run/user/1/apollo-core-serve-1/environment"),
             &[],
             Path::new("/s/x.log"),
             Path::new("/home/user/my project/a%hb"),
@@ -727,8 +728,8 @@ mod tests {
     fn restart_unsets_each_environment_name_only_once() {
         for systemd_version in [239, 252] {
             let unit_arguments = super::unit_args(
-                "apc-serve-1",
-                Path::new("/run/user/1/apc-serve-1/environment"),
+                "apollo-core-serve-1",
+                Path::new("/run/user/1/apollo-core-serve-1/environment"),
                 &["SSH_CONNECTION", "APC_SCOPE", "SSH_CONNECTION", "APC_SCOPE"],
                 Path::new("/s/x.log"),
                 Path::new("/"),
@@ -740,12 +741,12 @@ mod tests {
 
     #[test]
     fn newer_systemd_keeps_direct_exec_and_append_logging() {
-        let mut core_command = Command::new("/bin/apc");
+        let mut core_command = Command::new("/bin/apollo-core");
         core_command.args(["serve", "--socket", "/run/${USER}.sock"]);
         for systemd_version in [240, 243, 259] {
             let unit_arguments = super::unit_args(
-                "apc-serve-1",
-                Path::new("/run/user/1/apc-serve-1/environment"),
+                "apollo-core-serve-1",
+                Path::new("/run/user/1/apollo-core-serve-1/environment"),
                 &[],
                 Path::new("/s/x.log"),
                 Path::new("/"),
@@ -756,7 +757,7 @@ mod tests {
             assert_eq!(unit_arguments.contains(&"OOMPolicy=continue".into()), systemd_version >= 243);
             assert_eq!(
                 super::service_command_args(&core_command, Path::new("/s/x.log"), systemd_version),
-                ["/bin/apc", "serve", "--socket", "/run/${USER}.sock"].map(std::ffi::OsString::from),
+                ["/bin/apollo-core", "serve", "--socket", "/run/${USER}.sock"].map(std::ffi::OsString::from),
             );
         }
     }
@@ -789,8 +790,9 @@ mod tests {
 
     #[test]
     fn shutdown_stops_every_core_before_its_holders_even_after_a_restart() {
-        let order =
-            |command: &str, log: &str| super::shutdown_order(Command::new("/bin/apc").arg(command), Path::new(log));
+        let order = |command: &str, log: &str| {
+            super::shutdown_order(Command::new("/bin/apollo-core").arg(command), Path::new(log))
+        };
         let first = order("serve", "/state/session/core.log");
         let next = order("serve", "/state/session/core.log");
         let holder = order("hold", "/state/session/holder.log");
