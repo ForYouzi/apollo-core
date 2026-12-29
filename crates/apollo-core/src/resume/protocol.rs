@@ -106,7 +106,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 const OPEN: &[u8] = b"\x1b]7577;";
-const LIMIT: usize = 8192;
+pub(super) const LIMIT: usize = 8192;
 
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Stream {
@@ -233,8 +233,16 @@ fn decode(text: &str) -> Option<String> {
     if text != canonical && text != canonical.trim_end_matches('=') {
         return None;
     }
-    let text = String::from_utf8(bytes).ok()?;
-    (!text.chars().any(char::is_control)).then_some(text)
+    String::from_utf8(bytes).ok()
+}
+
+/// What recovery may start, whoever says it: a program by name or absolute path, never two lines.
+pub(super) fn runnable(argv: &[String], cwd: Option<&str>) -> bool {
+    let clean = |text: &str| !text.chars().any(char::is_control);
+    (1..=64).contains(&argv.len())
+        && command(&argv[0])
+        && argv.iter().all(|arg| clean(arg))
+        && cwd.is_none_or(|dir| clean(dir) && Path::new(dir).is_absolute())
 }
 
 fn command(text: &str) -> bool {
@@ -260,19 +268,9 @@ fn parse(body: &str) -> Option<Action> {
         }
         match key {
             "argv" => {
-                let args = value.split(',').take(65).map(decode).collect::<Option<Vec<_>>>()?;
-                if args.len() > 64 || !command(&args[0]) {
-                    return None;
-                }
-                argv = Some(args);
+                argv = Some(value.split(',').take(65).map(decode).collect::<Option<Vec<_>>>()?);
             }
-            "cwd" => {
-                let dir = decode(value)?;
-                if !Path::new(&dir).is_absolute() {
-                    return None;
-                }
-                cwd = Some(dir);
-            }
+            "cwd" => cwd = Some(decode(value)?),
             "clear" if value == "1" => clear = true,
             "clear" => return None,
             "need" if !value.split(',').all(|key| KEYS.contains(&key)) => return None,
@@ -281,7 +279,7 @@ fn parse(body: &str) -> Option<Action> {
     }
     match (clear, argv) {
         (true, None) => Some(Action::Clear),
-        (false, Some(argv)) => Some(Action::Set { argv, cwd }),
+        (false, Some(argv)) if runnable(&argv, cwd.as_deref()) => Some(Action::Set { argv, cwd }),
         _ => None,
     }
 }

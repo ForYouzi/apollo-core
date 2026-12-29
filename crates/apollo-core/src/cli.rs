@@ -1,8 +1,8 @@
 //! `apc`: one API call per command. Tables for people, JSON when piped or `--json`.
 
 use crate::api::{
-    AttachParams, ExecParams, InterruptParams, KeysParams, LabelParams, ListParams, PutParams, ReadParams, RunParams,
-    SendParams, SubscribeParams, TerminalParams, WaitParams,
+    AttachParams, ExecParams, InterruptParams, KeysParams, LabelParams, ListParams, PutParams, ReadParams,
+    ReportParams, RunParams, SendParams, SubscribeParams, TerminalParams, WaitParams,
 };
 use crate::client;
 use crate::paths::Paths;
@@ -70,6 +70,8 @@ enum Cmd {
     Keys(KeysParams),
     /// Press the stop key and report what happened.
     Interrupt(InterruptParams),
+    /// Say what an agent does, from its hook: like the OSC 7501 report a program prints.
+    Report(ReportParams),
     /// Put this terminal on a core terminal (detach: ctrl+\).
     Attach(AttachParams),
     /// Print a terminal's screen and history.
@@ -522,6 +524,19 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             let human = describe(&r);
             Out { json: r, human }
         }
+        Cmd::Report(mut p) => {
+            if p.terminal.is_empty() {
+                p.terminal = client::terminal_id().ok_or_else(|| {
+                    RpcError::new("needs_target", "not in an apc terminal: say which", "pass --terminal t7")
+                })?;
+            }
+            let r = call("terminal.report", to(&p))?;
+            let mut human = describe(&r["terminal"]);
+            if r["applied"] == false {
+                human.insert_str(0, "not applied: a later or surer report stands, or there was nothing to clear\n");
+            }
+            Out { json: r, human }
+        }
         Cmd::Label(p) => {
             let r = call("terminal.label", to(&p))?;
             let human = describe(&r);
@@ -882,6 +897,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("wait", "terminal.wait"),
     ("keys", "terminal.keys"),
     ("interrupt", "terminal.interrupt"),
+    ("report", "terminal.report"),
     ("attach", "terminal.attach"),
     ("read", "terminal.read"),
     ("put", "terminal.put"),
@@ -916,12 +932,13 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("machine access", "machine.access"),
     ("machine block", "machine.block"),
 ];
-/// Methods without a command: handshake, opaque document storage, and the
-/// pieces of a put between cores.
+/// Methods without a command: handshake, opaque document storage, what a
+/// client has recovery start, and the pieces of a put between cores.
 pub const API_ONLY: &[&str] = &[
     "hello",
     "doc.get",
     "doc.set",
+    "terminal.resume",
     "terminal.put_begin",
     "terminal.put_chunk",
     "terminal.put_finish",

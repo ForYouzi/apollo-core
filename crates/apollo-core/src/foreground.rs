@@ -212,6 +212,9 @@ impl Core {
                 };
                 let at_shell = crate::platform::foreground_tracks_jobs()
                     && now.as_ref().is_some_and(|n| Some(n.pid as u32) == t.pid && shell_root(n));
+                if at_shell {
+                    t.report_seqs.clear(); // the next program's hook counts from its own start
+                }
                 let change = (at_shell && (t.status.is_some() || !t.records.is_empty())).then(|| {
                     t.first_task_turn = None;
                     crate::status::reset(t)

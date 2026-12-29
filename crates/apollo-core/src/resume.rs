@@ -44,6 +44,9 @@ pub(crate) struct Resume {
     user: String,
     root: Option<Identity>,
     words: BTreeMap<u32, Word>,
+    /// What a client set (`terminal.resume`): then nothing in `words` counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<Asked>,
     #[serde(skip)]
     stream: Stream,
     pub launch: Option<String>,
@@ -73,6 +76,29 @@ struct Record {
     gone_since: Option<u64>,
 }
 
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+pub(crate) struct Asked {
+    argv: Vec<String>,
+    cwd: Option<String>,
+    /// The program itself, not a shell that runs it.
+    direct: bool,
+    /// The process it is for, if the client said: once that is gone, so is this.
+    owner: Option<Identity>,
+    owner_cwd: Option<String>,
+    gone_since: Option<u64>,
+}
+
+/// Its owner is `gone` or not: whether the grace after that is over, `None` if nothing changed.
+fn grace_over(gone_since: &mut Option<u64>, gone: bool, now: u64) -> Option<bool> {
+    match *gone_since {
+        Some(ms) if gone && now.saturating_sub(ms) >= EXIT_GRACE_MS => return Some(true),
+        Some(_) if !gone => *gone_since = None,
+        None if gone => *gone_since = Some(now),
+        _ => return None,
+    }
+    Some(false)
+}
+
 impl Resume {
     pub(crate) fn new(state: &std::path::Path) -> Option<Self> {
         let user = platform::resume_user()?;
@@ -82,10 +108,44 @@ impl Resume {
             user,
             root: None,
             words: BTreeMap::new(),
+            asked: None,
             stream: Stream::default(),
             launch: None,
             rearmed: false,
         })
+    }
+
+    /// A client's command, by the rules for a reported one, or what is wrong with it.
+    pub(crate) fn command(
+        &self,
+        argv: Vec<String>,
+        cwd: Option<String>,
+        direct: bool,
+        pid: Option<u32>,
+    ) -> Result<Asked, String> {
+        if !protocol::runnable(&argv, cwd.as_deref()) {
+            return Err("argv: 1 to 64 arguments, first a program's name or absolute path; cwd: an absolute path; \
+                        no control characters"
+                .into());
+        }
+        if argv.iter().map(String::len).sum::<usize>() > protocol::LIMIT {
+            return Err(format!("argv exceeds {} bytes", protocol::LIMIT));
+        }
+        let (owner, owner_cwd) = match pid {
+            None => (None, None),
+            Some(pid) => {
+                let (owner, _, cwd) =
+                    self.owner(pid).ok_or_else(|| format!("no process {pid} of yours runs in this terminal"))?;
+                (Some(owner), cwd)
+            }
+        };
+        Ok(Asked { argv, cwd, direct, owner, owner_cwd, gone_since: None })
+    }
+
+    /// The last word on what to start again (`None`: nothing), until a program reports a newer one.
+    pub(crate) fn ask(&mut self, asked: Option<Asked>) {
+        self.words.values_mut().for_each(|word| word.record = None);
+        self.asked = asked;
     }
 
     pub(crate) fn token(&self) -> &str {
@@ -161,6 +221,11 @@ impl Resume {
         };
         // Rejecting is a removal, but only accepted reports advance the time gate.
         let accepted = record.is_some() || clear;
+        // A program that clears speaks for itself: not for the process a client named.
+        let speaks = |asked: &Asked| record.is_some() || asked.owner.is_none_or(|owner| owner.pid == report.pid);
+        if accepted && self.asked.as_ref().is_some_and(speaks) {
+            self.asked = None;
+        }
         let time = if accepted { report.time } else { previous.map_or(0, |word| word.time) };
         self.words.insert(report.pid, Word { time, offset, record });
         true
@@ -169,8 +234,10 @@ impl Resume {
     pub(crate) fn lost(&mut self, started: Option<u64>, now: u64, drop_root: bool) {
         if self.rearmed && started.is_some_and(|ms| now.saturating_sub(ms) < RAPID_LOSS_MS) {
             self.words.clear();
+            self.asked = None;
         } else if drop_root && let Some(root) = self.root {
             self.words.remove(&root.pid);
+            self.asked.take_if(|asked| asked.owner == Some(root));
         }
     }
 
@@ -192,27 +259,42 @@ impl Resume {
         if platform::resume_user().as_ref() != Some(&self.user) {
             return None;
         }
-        let record = self.choice()?;
-        if matches!(platform::resume_process(record.owner.pid), ProcessState::Alive(p) if p.identity == record.owner) {
+        let (argv, said, was, owner, first) = match &self.asked {
+            Some(a) => (&a.argv, &a.cwd, &a.owner_cwd, a.owner, a.direct),
+            None => {
+                let r = self.choice()?;
+                (&r.argv, &r.reported_cwd, &r.owner_cwd, Some(r.owner), r.ancestors.is_empty())
+            }
+        };
+        if owner.is_some_and(
+            |owner| matches!(platform::resume_process(owner.pid), ProcessState::Alive(p) if p.identity == owner),
+        ) {
             return None;
         }
-        launch::prepare(state, id, shell, cwd, record).ok()
+        let is_dir = |dir: &&str| std::path::Path::new(dir).is_dir();
+        let cwd = match said.as_deref() {
+            Some(dir) => Some(dir).filter(is_dir)?,
+            None => was.as_deref().filter(is_dir).unwrap_or(cwd),
+        };
+        launch::prepare(state, id, shell, cwd, argv, first).ok()
     }
 
     fn owners(&self) -> impl Iterator<Item = Identity> + '_ {
-        self.words.values().filter_map(|w| w.record.as_ref().map(|r| r.owner))
+        let reported = self.words.values().filter_map(|w| w.record.as_ref().map(|r| r.owner));
+        reported.chain(self.asked.as_ref().and_then(|asked| asked.owner))
     }
 
     fn check_exit(&mut self, owner: Identity, gone: bool, now: u64) -> bool {
+        if let Some(asked) = self.asked.as_mut().filter(|a| a.owner == Some(owner)) {
+            let over = grace_over(&mut asked.gone_since, gone, now);
+            self.asked.take_if(|_| over == Some(true));
+            return over.is_some();
+        }
         let Some(word) = self.words.get_mut(&owner.pid) else { return false };
         let Some(record) = word.record.as_mut().filter(|r| r.owner == owner) else { return false };
-        match record.gone_since {
-            Some(ms) if gone && now.saturating_sub(ms) >= EXIT_GRACE_MS => word.record = None,
-            Some(_) if !gone => record.gone_since = None,
-            None if gone => record.gone_since = Some(now),
-            _ => return false,
-        }
-        true
+        let over = grace_over(&mut record.gone_since, gone, now);
+        word.record.take_if(|_| over == Some(true));
+        over.is_some()
     }
 }
 
@@ -296,10 +378,37 @@ mod tests {
             user: "user".into(),
             root: None,
             words: BTreeMap::new(),
+            asked: None,
             stream: Stream::default(),
             launch: None,
             rearmed: false,
         }
+    }
+
+    fn asked(owner: Option<Identity>) -> Option<Asked> {
+        let argv = vec!["asked-command".into()];
+        Some(Asked { argv, cwd: None, direct: false, owner, owner_cwd: None, gone_since: None })
+    }
+
+    #[test]
+    fn the_last_word_wins_between_a_client_and_the_program() {
+        let mut s = state();
+        let (agent, editor) = (owner(1, 1), owner(2, 2));
+        let clear = |pid| Report { pid, time: 60, action: Some(Action::Clear) };
+        assert!(set(&mut s, 10, 60, agent, &[]));
+        s.ask(asked(Some(agent)));
+        assert!(s.choice().is_none() && s.asked.is_some());
+        assert!(!set(&mut s, 10, 60, agent, &[]), "a repeated older report is no newer word");
+        assert!(s.apply(20, clear(2), 60, |_, _| None));
+        assert!(s.asked.is_some(), "another program's clear is not about the client's process");
+        assert!(set(&mut s, 30, 60, editor, &[agent]));
+        assert!(s.asked.is_none() && s.choice().unwrap().owner == editor);
+        s.ask(asked(None));
+        assert!(s.apply(40, clear(1), 60, |_, _| None));
+        assert!(s.asked.is_none() && s.choice().is_none());
+        assert!(set(&mut s, 50, 60, agent, &[]));
+        s.ask(None);
+        assert!(s.choice().is_none(), "the client forgets a reported one too");
     }
 
     fn owner(pid: u32, start: u64) -> Identity {

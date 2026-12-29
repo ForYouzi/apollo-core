@@ -291,7 +291,9 @@ impl Core {
                 // A crash tail repeats reports we already counted: take its final word,
                 // but count at most the one turn that may have ended while we were down.
                 let (turn, was, since) = (rec.turn, rec.status.as_ref().map(|s| s.state.clone()), rec.status_ms);
-                let facts = |t: &crate::terminals::Terminal| (t.status.clone(), t.records.clone(), t.reported);
+                let facts = |t: &crate::terminals::Terminal| {
+                    (t.status.clone(), t.records.clone(), t.reported, t.status_by.clone())
+                };
                 let heard = facts(rec);
                 for r in &reports {
                     crate::status::apply(rec, r);

@@ -181,7 +181,7 @@ Each event's `data`, and how to apply it to a snapshot:
 | `keep` | `{keep}` | set `keep` |
 | `finished` | `{reason, exit_code, signal, finished_ms}` | set `state: "finished"` and these, and drop `foreground`; status is cleared just before (a `status` event) |
 | `removed` | `{}` | drop it |
-| `status` | `{status, records, reported, status_ms}`: the root status (null when cleared), every record by key, whether it ever reported, and when the effective state last changed (epoch ms, or null) | replace all fields present, keeping the last known timestamp for older peers that omit it |
+| `status` | `{status, records, reported, status_ms, status_by}`: the root status (null when cleared), every record by key, whether it ever reported, when the effective state last changed (epoch ms, or null), and who reported the root status (`terminal`, a source, or null) | replace all fields present, keeping the last known timestamp for older peers that omit it |
 | `turn` | `{turn, state}`: the turn counter after a turn ended, and the word it ended on | set `turn` |
 | `title` | `{title}` | set `title` |
 | `labels` | `{labels}`: all labels now; plus `record` (the whole `Terminal`) when it newly matches your filter | replace `labels`; with `record`, add it; with a label filter, a terminal that no longer matches leaves your view (you still get this event) |
@@ -201,8 +201,8 @@ that went as `removed`; forgetting the machine removes its terminals.
 
 `run --keep` or `terminal.keep {terminal, keep}` keeps a lost terminal live
 without a program until it can come back in its last observed folder (then its
-start folder, then home): with the resume command its program reported
-(OSC 7577), or else with this machine's shell. The original command is never
+start folder, then home): with its resume command (reported by its program
+through OSC 7577, or set with `terminal.resume`), or else with this machine's shell. The original command is never
 re-run. Loss closes existing attach streams with its reason; wait for
 `restarted` and attach again. An exit with a code and explicit kill stay final.
 Death by signal without an exit code is loss (`signaled`) for kept terminals;
@@ -216,6 +216,29 @@ or Windows reports session shutdown. During recovery, send/keys/interrupt/attach
 return `unavailable`: "lost, waiting for its new shell"; retry after `restarted`.
 Server stop parks kept terminals; the next core start brings them back the same way.
 Waits end on `lost` as on `finished`: they follow the program, not the kept record.
+
+`terminal.resume {terminal, argv, cwd?, how?, pid?}` sets the resume command from
+outside, for an agent whose hook or client knows what to start again. It returns
+the terminal's record, which does not show the command. Nothing starts now.
+
+- `argv` is the program and its arguments, run as given. `null` forgets the
+  command, also one the program reported.
+- `how: "shell"` (the default) starts a shell that runs it, so the shell is there
+  when it ends. `"direct"` starts the program itself: the terminal finishes with it.
+- With `pid`, a process in that terminal, the command is forgotten 2 seconds after
+  that process ends. So an agent that was closed is not started again.
+- Without `cwd`, it starts where `pid` ran, or else in the terminal's last folder.
+  If `cwd` is gone at recovery, a plain shell starts.
+- The last word wins: a later OSC 7577 report replaces it, and it replaces an
+  earlier one. A report that clears does not remove a command set for another `pid`.
+- `argv` and `cwd` follow the rules of OSC 7577: 1 to 64 arguments of at most
+  8192 bytes together, a program by name or absolute path, an absolute folder, no
+  control characters. Anything else is `invalid_params`.
+- It is used only when a kept terminal is recovered. A program that survived a
+  core restart is not started again. A command that is lost within 10 seconds of
+  its recovery is forgotten. Kill and exit forget it too.
+- A core that runs as root, or whose state folder others can open, keeps no
+  command and answers `unavailable`.
 
 An initial spawn that times out remains claimed with `reason: "spawn_pending"`;
 input/attach are unavailable until the holder answers. It may already be running,
@@ -309,5 +332,36 @@ watched machines after it.
 
 A terminal's status is whatever its program reported through OSC 7501, the
 Program Status Protocol (`idle`, `working`,
-`done`, `blocked`, `error`, ...), stored as reported. apc never infers status
-from the screen. Programs that don't speak 7501 have no status.
+`done`, `blocked`, `error`, ...), or its hook through `terminal.report`, stored as reported. apc never infers status
+from the screen. Programs that do neither have no status.
+
+`terminal.report {terminal, state, id?, app?, title?, message?, kind?, progress?, source?, seq?, weak?}`
+is the same as printing that report in the terminal: turns, waits, notes to the
+parent and events follow from it. It returns `{applied, terminal}`: whether it
+changed anything, and the terminal's record.
+
+- `state` is `working`, `idle`, `done`, `blocked`, `error` or `clear`.
+- Without `id` it is about the program itself. With `id` (`build/test`) it is about
+  one of several things. `clear` removes that record and those below it; without
+  `id`, all of them.
+- `kind` (`permission`, `question`, `auth`) counts only when blocked. `progress`
+  (0 to 100) counts only when working or blocked.
+- The limits are those of OSC 7501: `app` 32 bytes, `title` 192, `message` 2048, on
+  one line. A report that breaks one is refused with `invalid_params`.
+- A report replaces the whole record, so a field left out is gone.
+- Attached viewers don't get it as bytes. They see it in events and in the next paint.
+
+Several reporters can share a terminal. These fields are optional. Without them, a
+report acts exactly like one the program printed.
+
+- `source` says who reports: 1 to 64 of `a-z 0-9 - _ .`. The terminal's `status_by`
+  is the source of its root status, or `terminal` for the program itself and for a
+  report without a source. It is null without a status.
+- `seq` orders the reports of one source. A report whose `seq` is not above the last
+  one of that source changes nothing. A refused weak report counts for this too.
+- `weak: true` is for a guess, like one read off the screen. It changes nothing
+  while the record it would replace came from the program or from a report that was not weak.
+- `clear` with a `source` removes only the records that source reported last.
+
+When nothing changed, the answer is `applied: false`. The end of the program, or the
+shell back in front, forgets sources and `seq` together with the status.

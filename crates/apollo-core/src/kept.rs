@@ -33,8 +33,9 @@ const RESUMING: &[u8] = b"\x1b[0m\r\n\x1b[2m-- the program above ended; starting
 impl Core {
     pub(crate) fn spawn_failed(&self, st: &mut crate::runtime::State, id: u32) {
         let t = st.reg.terminals.get_mut(&id).expect("failed spawn");
-        if let Some(resume) = t.resume.take() {
-            crate::resume::remove_launch(&self.paths.state, resume.launch.as_deref());
+        // What a client set stays for the next try.
+        if let Some(resume) = &mut t.resume {
+            crate::resume::remove_launch(&self.paths.state, resume.launch.take().as_deref());
         }
         t.holder = None;
         t.pid = None;
@@ -101,11 +102,8 @@ impl Core {
                     env.get("HOME").or_else(|| env.get("USERPROFILE")).cloned().unwrap_or_else(|| "/".into())
                 });
             let mut resume = crate::resume::Resume::new(&self.paths.state);
-            let attempt = t
-                .resume
-                .take()
-                .filter(|_| resume.is_some())
-                .and_then(|old| old.prepare(&self.paths.state, id, &shell, &cwd));
+            let old = t.resume.take().filter(|_| resume.is_some());
+            let attempt = old.as_ref().and_then(|old| old.prepare(&self.paths.state, id, &shell, &cwd));
             let (launch, argv, cwd) = match attempt {
                 Some((file, argv, cwd)) => (Some(file), argv, cwd),
                 None => (None, shell.clone(), cwd),
@@ -115,6 +113,8 @@ impl Core {
             if let Some(resume) = &mut resume {
                 resume.rearmed = resuming;
                 resume.launch = launch;
+                // A program reports its own again; what a client set stays until that changes.
+                resume.asked = old.and_then(|old| old.asked);
             }
             t.resume = resume;
             t.scope = Some(scope);

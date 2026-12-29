@@ -311,7 +311,7 @@ impl Core {
             t.full_screen = true;
         }
         if !reports.is_empty() {
-            self.report_status(st, id, &reports);
+            self.report_status(st, id, &reports, None);
         }
         if let Some(title) = title {
             st.reg.terminals.get_mut(&id).expect("live terminal").title = title.clone();
@@ -320,20 +320,39 @@ impl Core {
         }
     }
 
-    /// Applies 7501 reports and tells subscribers what changed.
-    pub fn report_status(&self, st: &mut State, id: u32, reports: &[ghostty_vt::StatusReport]) {
+    /// Applies 7501 reports, or those of a `source` outside the terminal, and tells
+    /// subscribers what changed. False: nothing was allowed to.
+    pub fn report_status(
+        &self,
+        st: &mut State,
+        id: u32,
+        reports: &[ghostty_vt::StatusReport],
+        source: Option<&crate::status::Source>,
+    ) -> bool {
         let word = |st: &State| crate::status::state(&st.reg.terminals[&id]).map(String::from);
-        let mut word_changed = false;
+        let (mut applied, mut word_changed) = (false, false);
         for r in reports {
             let was = word(st);
             let t = st.reg.terminals.get_mut(&id).expect("live terminal");
-            let change = crate::status::apply(t, r);
+            let change = match source {
+                None => crate::status::apply(t, r),
+                Some(source) => match crate::status::apply_from(t, r, source) {
+                    Some(change) => change,
+                    None => continue,
+                },
+            };
+            applied = true;
             self.status_changed(st, id, change);
             word_changed |= word(st) != was;
         }
         // Losing the holder too (a reboot) leaves no tail to replay: queue a new word,
         // and with it a turn or news, for immediate persistence. Messages and progress can wait.
-        if word_changed { self.save(st) } else { self.save_soon() }
+        if word_changed {
+            self.save(st)
+        } else {
+            self.save_soon()
+        }
+        applied
     }
 
     pub fn status_changed(&self, st: &mut State, id: u32, change: crate::status::Change) {
@@ -347,14 +366,14 @@ impl Core {
         if first_task_finished {
             t.first_task_turn = None;
         }
-        let (status, records, turn, reported, status_ms) =
-            (t.status.clone(), t.records.clone(), t.turn, t.reported, t.status_ms);
+        let (status, records, turn, reported, status_ms, status_by) =
+            (t.status.clone(), t.records.clone(), t.turn, t.reported, t.status_ms, t.status_by.clone());
         if change.status {
             self.emit(
                 st,
                 "status",
                 id,
-                serde_json::json!({"status": status, "records": records, "reported": reported, "status_ms": status_ms}),
+                serde_json::json!({"status": status, "records": records, "reported": reported, "status_ms": status_ms, "status_by": status_by}),
             );
         }
         if change.turn_ended {

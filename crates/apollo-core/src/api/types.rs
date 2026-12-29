@@ -360,7 +360,7 @@ pub struct RunParams {
     #[arg(long)]
     #[serde(default)]
     pub rm: bool,
-    /// Recover a lost terminal in place using its OSC 7577 resume command, if available, or a shell.
+    /// Recover a lost terminal in place using its resume command, if it has one, or a shell.
     #[arg(long)]
     #[serde(default)]
     pub keep: bool,
@@ -441,6 +441,108 @@ pub struct KeepParams {
     /// Keep this live terminal after loss. Existing streams end with the loss reason; reattach after `restarted`.
     #[arg(long = "off", action = clap::ArgAction::SetFalse, default_value_t = true)]
     pub keep: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, clap::ValueEnum, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ReportState {
+    Working,
+    Idle,
+    Done,
+    Blocked,
+    Error,
+    /// Removes the record and those below it.
+    Clear,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, clap::ValueEnum, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ReportKind {
+    Permission,
+    Question,
+    Auth,
+}
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+pub struct ReportParams {
+    /// What the program does now; clear removes the record and those below it.
+    pub state: ReportState,
+    /// The terminal: `t7`, a name, or `machine/t7` (CLI: the one it runs in).
+    #[arg(long, default_value = "", hide_default_value = true)]
+    pub terminal: String,
+    /// The record it is about (`build/test`), when a program reports on several things.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The program's name for machines, like `claude`: 1-32 of A-Z a-z 0-9 _ . + -
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// A short label for people, at most 192 bytes on one line.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// One line for people, at most 2048 bytes.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// What a blocked program needs. Ignored in other states.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ReportKind>,
+    /// 0 to 100, while working or blocked. Ignored in other states.
+    #[arg(long, value_name = "PERCENT")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 100))]
+    pub progress: Option<u8>,
+    /// Who reports, when several do: 1-64 of a-z 0-9 - _ . With it, clear removes only what this source reported.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Order among this source's reports: one not above the last changes nothing.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    /// A guess, like one read off the screen: changes nothing while the program, or a report that isn't weak, has said something.
+    #[arg(long)]
+    #[serde(default)]
+    pub weak: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ReportResult {
+    /// False: late, weak against a surer word, or clearing what its source didn't report. Nothing changed.
+    pub applied: bool,
+    /// The terminal as it is now.
+    pub terminal: Public,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ResumeHow {
+    /// A shell runs it, and is there when it ends.
+    #[default]
+    Shell,
+    /// The program itself: the terminal finishes with it.
+    Direct,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(extend("required" = ["terminal", "argv"]))] // a null argv must be said
+pub struct ResumeParams {
+    /// The terminal: `t7`, a name, or `machine/t7`.
+    pub terminal: String,
+    /// Program and arguments, run as given; null forgets what was set or reported.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub argv: Option<Vec<String>>,
+    /// Folder to start it in, absolute (default: where `pid` ran, else the terminal's last folder).
+    /// If it is gone at recovery, a plain shell starts.
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub how: ResumeHow,
+    /// The process it is for, running in this terminal: once that has ended, the command is
+    /// forgotten, so a program that was closed isn't started again.
+    pub pid: Option<u32>,
 }
 
 #[derive(Serialize, JsonSchema)]

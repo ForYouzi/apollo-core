@@ -1,4 +1,3 @@
-use super::Record;
 use crate::platform;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
@@ -17,25 +16,16 @@ pub(super) fn prepare(
     state: &Path,
     id: u32,
     shell: &[String],
-    fallback_cwd: &str,
-    record: &Record,
+    cwd: &str,
+    command: &[String],
+    first: bool,
 ) -> io::Result<(String, Vec<String>, String)> {
     platform::secure_state_dir(state)?;
-    let is_dir = |path: &str| Path::new(path).is_dir();
-    let cwd = if let Some(dir) = &record.reported_cwd {
-        if !is_dir(dir) {
-            return Err(io::ErrorKind::NotFound.into());
-        }
-        dir
-    } else {
-        record.owner_cwd.as_deref().filter(|dir| is_dir(dir)).unwrap_or(fallback_cwd)
-    };
     let name = format!("resume-{id}-{}.json", platform::random_hex());
     let path = std::path::absolute(state)?.join(&name);
     let helper = platform::resume_executable()?;
-    let argv =
-        platform::resume_shell(shell, &helper, &path, record.ancestors.is_empty()).ok_or(io::ErrorKind::Unsupported)?;
-    let launch = Launch { argv: record.argv.clone(), cwd: cwd.into(), shell: shell.to_vec() };
+    let argv = platform::resume_shell(shell, &helper, &path, first).ok_or(io::ErrorKind::Unsupported)?;
+    let launch = Launch { argv: command.to_vec(), cwd: cwd.into(), shell: shell.to_vec() };
     let contents = serde_json::to_vec(&launch)?;
     let mut file = platform::private_file(&path)?;
     if let Err(error) = file.write_all(&contents) {

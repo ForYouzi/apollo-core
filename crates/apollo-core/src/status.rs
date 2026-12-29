@@ -58,6 +58,26 @@ impl Status {
     }
 }
 
+/// The program itself, in `status_by`: its OSC 7501, or a report that names no source.
+const PROGRAM: &str = "terminal";
+
+/// Who reported a record from outside the terminal.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct Reporter {
+    by: String,
+    weak: bool,
+}
+
+/// How a report from outside the terminal came (`terminal.report`).
+#[derive(Default)]
+pub struct Source {
+    pub name: Option<String>,
+    /// Its order among this source's reports.
+    pub seq: Option<u64>,
+    /// Never over what the program, or anyone sure of it, said.
+    pub weak: bool,
+}
+
 /// What a report changed, for events and waiters.
 #[derive(Default, Debug, PartialEq)]
 pub struct Change {
@@ -114,10 +134,73 @@ fn stamp(t: &mut Terminal, was: Option<String>) {
     }
 }
 
-pub fn apply(t: &mut Terminal, r: &StatusReport) -> Change {
+/// `change` made to the records, and what that means.
+fn changed(t: &mut Terminal, root_report: bool, change: impl FnOnce(&mut Terminal)) -> Change {
     let (was_working, was_word) = (working(t), word(t));
     let was = stuck(t).map(String::from);
     t.reported = true;
+    change(t);
+    let Terminal { status, records, reporters, .. } = t;
+    reporters.retain(|id, _| if id.is_empty() { status.is_some() } else { records.contains_key(id) });
+    t.status_by = t.status.is_some().then(|| by(t, "").into());
+    stamp(t, was_word);
+    Change {
+        status: true,
+        root_report,
+        turn_ended: end_turn(t, was_working),
+        stuck: stuck(t).is_some() && stuck(t) != was.as_deref(),
+    }
+}
+
+/// Who reported record `id` (empty: the root record).
+fn by<'a>(t: &'a Terminal, id: &str) -> &'a str {
+    t.reporters.get(id).map_or(PROGRAM, |r| r.by.as_str())
+}
+
+pub fn apply(t: &mut Terminal, r: &StatusReport) -> Change {
+    changed(t, r.id.is_empty(), |t| replace(t, r))
+}
+
+/// A report from outside the terminal. `None`: it is late, less sure than what is there, or takes
+/// back what its source didn't say, so nothing changed.
+pub fn apply_from(t: &mut Terminal, r: &StatusReport, source: &Source) -> Option<Change> {
+    let name = source.name.as_deref().unwrap_or(PROGRAM);
+    if let Some(seq) = source.seq {
+        if t.report_seqs.get(name).is_some_and(|last| seq <= *last) {
+            return None;
+        }
+        if !t.report_seqs.contains_key(name) && t.report_seqs.len() >= MAX_RECORDS {
+            t.report_seqs.pop_first();
+        }
+        t.report_seqs.insert(name.into(), seq);
+    }
+    let (clear, below) = (r.state == "clear", format!("{}/", r.id));
+    let root = t.status.iter().map(|_| String::new());
+    let mut touched: Vec<String> = root.chain(t.records.keys().cloned()).collect();
+    touched.retain(|id| *id == r.id || (clear && (r.id.is_empty() || id.starts_with(&below))));
+    let only_own = clear && source.name.is_some();
+    if only_own {
+        touched.retain(|id| by(t, id) == name);
+    }
+    let sure = |id: &String| !t.reporters.get(id).is_some_and(|r| r.weak);
+    if (only_own && touched.is_empty()) || (source.weak && touched.iter().any(sure)) {
+        return None;
+    }
+    if only_own {
+        let root = touched.iter().any(String::is_empty);
+        return Some(changed(t, root, |t| {
+            t.status.take_if(|_| root);
+            t.records.retain(|id, _| !touched.contains(id));
+        }));
+    }
+    Some(changed(t, r.id.is_empty(), |t| {
+        replace(t, r);
+        t.reporters.insert(r.id.clone(), Reporter { by: name.into(), weak: source.weak });
+    }))
+}
+
+fn replace(t: &mut Terminal, r: &StatusReport) {
+    t.reporters.remove(&r.id);
     if r.state == "clear" {
         if r.id.is_empty() {
             t.status = None;
@@ -136,13 +219,6 @@ pub fn apply(t: &mut Terminal, r: &StatusReport) -> Change {
         }
         t.records.insert(r.id.clone(), Status::from(r));
     }
-    stamp(t, was_word);
-    Change {
-        status: true,
-        root_report: r.id.is_empty(),
-        turn_ended: end_turn(t, was_working),
-        stuck: stuck(t).is_some() && stuck(t) != was.as_deref(),
-    }
 }
 
 /// The program ended: its status facts reset.
@@ -151,6 +227,9 @@ pub fn reset(t: &mut Terminal) -> Change {
     let had = t.status.is_some() || !t.records.is_empty();
     t.status = None;
     t.records.clear();
+    t.status_by = None;
+    t.reporters.clear();
+    t.report_seqs.clear();
     stamp(t, was_word);
     Change { status: had, turn_ended: end_turn(t, was_working), ..Default::default() }
 }

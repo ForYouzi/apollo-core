@@ -18,7 +18,7 @@ pub struct Terminal {
     pub labels: BTreeMap<String, String>,
     pub argv: Vec<String>,
     pub cwd: String,
-    /// Recover a lost terminal in place using its OSC 7577 resume command or a shell. Ordinary exits and kills are final.
+    /// Recover a lost terminal in place using its resume command (OSC 7577 or `terminal.resume`) or a shell. Ordinary exits and kills are final.
     #[serde(default)]
     pub keep: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -64,6 +64,16 @@ pub struct Terminal {
     /// When that word last changed, ms since the epoch; null if it never said.
     #[serde(default)]
     pub status_ms: Option<u64>,
+    /// Who reported `status`: `terminal` for the program itself, else the `source` given to
+    /// `terminal.report`; null without a status.
+    #[serde(default)]
+    pub status_by: Option<String>,
+    /// Which records came from outside the terminal, by record id (private).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reporters: BTreeMap<String, crate::status::Reporter>,
+    /// The last `seq` of each source since the program started (private).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub report_seqs: BTreeMap<String, u64>,
     /// Other 7501 records by id (programs reporting on several things).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub records: BTreeMap<String, crate::status::Status>,
@@ -296,6 +306,9 @@ impl Registry {
                 identity: new.identity,
                 status: None,
                 status_ms: None,
+                status_by: None,
+                reporters: BTreeMap::new(),
+                report_seqs: BTreeMap::new(),
                 records: BTreeMap::new(),
                 turn: 0,
                 first_task_turn: None,
@@ -430,6 +443,8 @@ impl Registry {
 const PRIVATE: &[&str] = &[
     "sized",
     "first_task_turn",
+    "reporters",
+    "report_seqs",
     "news",
     "seen",
     "noted",

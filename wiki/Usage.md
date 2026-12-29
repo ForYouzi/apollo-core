@@ -17,7 +17,7 @@ A waiting run checks in after 180 seconds by default, leaving the program runnin
 It prints the terminal's address so you can read it or wait again.
 
 For a terminal you want to keep even if its program is lost, use `apc run --keep`.
-Recovery uses the resume command the program gave, if it gave one, and else starts a fresh shell. It never reruns the task.
+Recovery uses the resume command the program or its app gave, if there is one, and else starts a fresh shell. It never reruns the task.
 A normal exit or an explicit kill still ends it.
 
 To show a lost kept program's last saved screen above the new shell, set
@@ -149,6 +149,17 @@ Programs and files stay on that machine. Your local core brings its terminals in
 An agent can say it is working, done, blocked, or in error through OSC 7501, the Program Status Protocol.
 Core stores what it reports. It does not guess from screen text or recognize agent brands.
 A program that does not report status has none.
+
+The hook of an agent often runs without a terminal. It reports with a command, about the terminal the agent runs in:
+
+```sh
+apc report working --app claude
+apc report blocked --kind permission --message "Run the tests?"
+apc report done
+```
+
+`--terminal t7` names another terminal. `apc report clear` removes the status.
+A hook or app can also say what to start after a loss: [`terminal.resume`](API#events).
 
 Use `apc get review` for a snapshot or `apc events` to follow changes.
 

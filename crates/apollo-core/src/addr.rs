@@ -2,11 +2,16 @@
 
 use crate::rpc::RpcError;
 
+/// 1 to `max` of what needs no quoting anywhere.
+pub(crate) fn plain(text: &str, max: usize) -> bool {
+    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.');
+    (1..=max).contains(&text.len()) && text.chars().all(allowed)
+}
+
 /// Terminal, machine and session names: typed anywhere without quoting.
 pub fn check_name(name: &str) -> Result<(), RpcError> {
-    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.');
-    let starts = name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit());
-    if !starts || name.len() > 32 || !name.chars().all(allowed) || crate::terminals::id_shaped(name) {
+    let starts = name.starts_with(|c: char| c.is_ascii_alphanumeric());
+    if !starts || !plain(name, 32) || crate::terminals::id_shaped(name) {
         return Err(RpcError::invalid_params(format!(
             "bad name {name:?}: use 1-32 of a-z 0-9 - _ . starting with a letter or digit, not shaped like an id (t7)"
         )));

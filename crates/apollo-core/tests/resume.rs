@@ -2,7 +2,7 @@
 mod common;
 
 use common::*;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -131,6 +131,28 @@ impl Fixture {
 
     fn state(&self) -> PathBuf {
         self.session.root.join("state/apollo-core/test")
+    }
+
+    /// A kept shell whose own program reports nothing to resume.
+    fn plain(&self) -> String {
+        let s = &self.session;
+        s.json(&["server", "start"]);
+        let sleeper = "sleep 300 & echo $! > $HOME/sleeper; echo STARTED; wait; exec /bin/sh -i";
+        let t = run(s, &["--keep", "--cwd", s.root.to_str().unwrap(), "--", "/bin/sh", "-c", sleeper]);
+        wait_until("its program runs", || text(s, &t).contains("STARTED"));
+        t
+    }
+
+    fn sleeper(&self) -> i32 {
+        fs::read_to_string(self.session.root.join("sleeper")).unwrap().trim().parse().unwrap()
+    }
+
+    /// `terminal.resume` with the arguments `verify_resume` looks for.
+    fn set(&self, t: &str, extra: Value) -> Value {
+        let argv = ["fixture-resume", "resumed", "two words", "a'\"b", "$(echo unexpected)", ""];
+        let mut params = json!({"terminal": t, "argv": argv, "cwd": self.cwd});
+        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        self.session.connect().call(1, "terminal.resume", params)
     }
 
     fn has_word(&self, t: &str) -> bool {
@@ -397,4 +419,155 @@ fn long_gone_owner_missing_cwd_missing_executable_and_kill() {
             });
         }
     });
+}
+
+#[test]
+fn a_command_set_by_api_is_what_recovery_starts() {
+    if !can_resume() {
+        return;
+    }
+    std::thread::scope(|scope| {
+        for how in ["shell", "direct", "forgotten"] {
+            scope.spawn(move || {
+                let f = Fixture::new(bash());
+                let s = &f.session;
+                let t = f.plain();
+                // What the program had before is only for telling the tokens apart.
+                fs::write(s.root.join("initial"), "").unwrap();
+                let extra = if how == "direct" { json!({"how": "direct"}) } else { json!({}) };
+                let set = f.set(&t, extra);
+                assert_eq!(set["result"]["address"], t.as_str(), "{set}");
+                assert!(!set.to_string().contains("two words"), "the command is not part of the record");
+                // A program that core adopts still runs: nothing is started again.
+                let pid = get(s, &t)["pid"].clone();
+                s.json(&["server", "restart"]);
+                assert_eq!(get(s, &t)["pid"], pid);
+                assert!(!s.root.join("resumed").exists());
+                if how == "forgotten" {
+                    let forgot = f.set(&t, json!({"argv": null, "cwd": null}));
+                    assert_eq!(forgot["result"]["address"], t.as_str(), "{forgot}");
+                }
+                f.holder_loss(&t);
+                if how == "forgotten" {
+                    f.verify_shell(&t);
+                    assert!(!s.root.join("resumed").exists());
+                    return;
+                }
+                f.verify_resume(&t);
+                s.json(&["keys", &t, "enter"]);
+                if how == "direct" {
+                    wait_until("the program was the terminal's own", || get(s, &t)["state"] == "finished");
+                } else {
+                    f.verify_shell(&t);
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn a_command_set_for_a_process_is_forgotten_once_that_process_ended() {
+    if !can_resume() {
+        return;
+    }
+    std::thread::scope(|scope| {
+        for ended in [false, true] {
+            scope.spawn(move || {
+                let f = Fixture::new(bash());
+                let s = &f.session;
+                let t = f.plain();
+                fs::write(s.root.join("initial"), "").unwrap();
+                let set = f.set(&t, json!({"pid": f.sleeper()}));
+                assert_eq!(set["result"]["address"], t.as_str(), "{set}");
+                let stored = || !f.reg_record(&t)["resume"]["asked"].is_null();
+                assert!(stored());
+                if ended {
+                    assert_eq!(unsafe { libc::kill(f.sleeper(), libc::SIGTERM) }, 0);
+                    wait_until("the command is forgotten", || !stored());
+                }
+                f.holder_loss(&t);
+                if ended {
+                    f.verify_shell(&t);
+                    assert!(!s.root.join("resumed").exists());
+                } else {
+                    f.verify_resume(&t);
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn a_command_that_osc_7577_would_not_take_is_refused() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let s = &f.session;
+    let t = f.plain();
+    for bad in [
+        json!({"argv": []}),
+        json!({"argv": ["claude", "a\nrm -rf x"]}),
+        json!({"argv": ["claude", "\x1b[A"]}),
+        json!({"argv": ["-c", "x"]}),
+        json!({"argv": ["./claude"]}),
+        json!({"argv": vec!["a"; 65]}),
+        json!({"argv": ["a", "x".repeat(8192)]}),
+        json!({"cwd": "relative"}),
+        json!({"cwd": "/tmp/\n"}),
+        json!({"how": "twice"}),
+        json!({"pid": 0}),
+        json!({"pid": std::process::id()}),
+    ] {
+        assert_eq!(f.set(&t, bad.clone())["error"]["data"]["kind"], "invalid_params", "{bad}");
+    }
+    let unsaid = s.connect().call(1, "terminal.resume", json!({"terminal": t}));
+    assert_eq!(unsaid["error"]["data"]["kind"], "invalid_params", "forgetting is said, not left out: {unsaid}");
+    assert!(f.reg_record(&t)["resume"]["asked"].is_null());
+    s.json(&["kill", &t]);
+    assert_eq!(f.set(&t, json!({}))["error"]["data"]["kind"], "finished");
+}
+
+#[test]
+fn a_command_can_be_set_for_a_terminal_on_another_machine() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("rohan", &f.session)]));
+    let t = f.plain();
+    fs::write(f.session.root.join("initial"), "").unwrap();
+    s.json(&["machine", "add", "rohan"]);
+    let argv = ["fixture-resume", "resumed", "two words", "a'\"b", "$(echo unexpected)", ""];
+    let address = format!("rohan/{t}");
+    let set = s.connect().call(1, "terminal.resume", json!({"terminal": address, "argv": argv, "cwd": f.cwd}));
+    assert_eq!(set["result"]["address"], address.as_str(), "{set}");
+    f.holder_loss(&t);
+    f.verify_resume(&t);
+}
+
+#[test]
+fn a_command_set_by_api_waits_out_a_shell_that_cannot_start() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let s = &f.session;
+    let t = f.plain();
+    fs::write(s.root.join("initial"), "").unwrap();
+    f.set(&t, json!({}));
+    let config = s.root.join("config/apollo-core/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    // Named like a shell core can resume in, but not there.
+    fs::write(&config, "shell = ['/nonexistent/bash']\n").unwrap();
+    let holder = s.json(&["server", "status"])["holder"]["pid"].as_i64().unwrap();
+    assert_eq!(unsafe { libc::kill(holder as i32, libc::SIGKILL) }, 0);
+    let log = f.state().join("holder.log");
+    wait_until("a failed try", || {
+        f.reg_record(&t)["restart_delay_ms"] == 3000
+            || fs::read_to_string(&log).is_ok_and(|l| l.contains("nonexistent"))
+    });
+    fs::write(&config, "shell = ['/bin/bash']\n").unwrap();
+    f.verify_resume(&t);
 }

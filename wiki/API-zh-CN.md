@@ -92,7 +92,7 @@ API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API�
 | `keep` | `{keep}` | 设置 `keep` |
 | `finished` | `{reason, exit_code, signal, finished_ms}` | 设置 `state: "finished"` 和这些字段，并移除 `foreground`；状态会在此前刚被清除（一条 `status` 事件） |
 | `removed` | `{}` | 移除该记录 |
-| `status` | `{status, records, reported, status_ms}`：根状态（清除时为 null）、按键索引的全部记录、是否曾报告过状态，以及有效状态最后一次变更的时间（epoch 毫秒，或为 null） | 替换所有出现的字段；对于省略时间戳的旧版对端，保留上次已知的时间戳 |
+| `status` | `{status, records, reported, status_ms, status_by}`：根状态（清除时为 null）、按键索引的全部记录、是否曾报告过状态、有效状态最后一次变更的时间（epoch 毫秒，或为 null），以及根状态由谁报告（`terminal`、某个来源，或为 null） | 替换所有出现的字段；对于省略时间戳的旧版对端，保留上次已知的时间戳 |
 | `turn` | `{turn, state}`：回合结束后的回合计数，以及结束时的状态词 | 设置 `turn` |
 | `title` | `{title}` | 设置 `title` |
 | `labels` | `{labels}`：当前的全部标签；当终端新匹配你的过滤条件时，还会附带 `record`（完整的 `Terminal`） | 替换 `labels`；带有 `record` 时添加该记录；使用标签过滤器时，不再匹配的终端会离开你的视图（你仍会收到此事件） |
@@ -103,7 +103,18 @@ API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API�
 
 本 core 添加的其他机器上的终端也在同一事件流中，按本地视角寻址（`rohan/t7`），并沿用相同的顺序和过滤条件（`terminal`、`children_of`、标签）。当某台机器的连接恢复时，期间发生变化的终端会再次以 `created` 到达（替换原记录），消失的终端则以 `removed` 到达；忘记该机器会移除其终端。
 
-`run --keep` 或 `terminal.keep {terminal, keep}` 会让丢失的终端在没有程序的情况下保持存活，直到它能在最后观测到的目录中恢复（随后依次回退到启动目录、主目录）：优先使用其程序报告的继续命令（OSC 7577），否则使用本机的 shell。原始命令绝不会被重新运行。丢失会以对应的原因关闭现有的附着流；等待 `restarted` 后再重新附着。带退出码的退出与显式终止仍为终态。对于保留终端，无退出码的信号终止属于丢失（`signaled`）；非保留终端的行为不变。Windows 不报告信号，因此 `signaled` 在该平台从不触发：原生终止通常会报告退出码。若替代程序被关机信号终止，它会再次进入丢失状态，而不会关闭其记录。连续失败会按 1.5、3、6、12、30 秒退避，之后永久保持 60 秒；存活至少 10 秒的程序会重置该延迟。恢复会在每个操作系统上经过一段宽限延迟后执行，但在 core 停止/重启期间，或 Windows 报告会话关机时不会执行。恢复期间，send/keys/interrupt/attach 会返回 `unavailable`："lost, waiting for its new shell"；请在 `restarted` 后重试。服务器停止会暂存保留终端；下次 core 启动时会以同样的方式恢复它们。等待操作在 `lost` 时会像在 `finished` 时一样结束：它们跟踪的是程序，而不是保留记录。
+`run --keep` 或 `terminal.keep {terminal, keep}` 会让丢失的终端在没有程序的情况下保持存活，直到它能在最后观测到的目录中恢复（随后依次回退到启动目录、主目录）：优先使用其继续命令（由程序通过 OSC 7577 报告，或通过 `terminal.resume` 设置），否则使用本机的 shell。原始命令绝不会被重新运行。丢失会以对应的原因关闭现有的附着流；等待 `restarted` 后再重新附着。带退出码的退出与显式终止仍为终态。对于保留终端，无退出码的信号终止属于丢失（`signaled`）；非保留终端的行为不变。Windows 不报告信号，因此 `signaled` 在该平台从不触发：原生终止通常会报告退出码。若替代程序被关机信号终止，它会再次进入丢失状态，而不会关闭其记录。连续失败会按 1.5、3、6、12、30 秒退避，之后永久保持 60 秒；存活至少 10 秒的程序会重置该延迟。恢复会在每个操作系统上经过一段宽限延迟后执行，但在 core 停止/重启期间，或 Windows 报告会话关机时不会执行。恢复期间，send/keys/interrupt/attach 会返回 `unavailable`："lost, waiting for its new shell"；请在 `restarted` 后重试。服务器停止会暂存保留终端；下次 core 启动时会以同样的方式恢复它们。等待操作在 `lost` 时会像在 `finished` 时一样结束：它们跟踪的是程序，而不是保留记录。
+
+`terminal.resume {terminal, argv, cwd?, how?, pid?}` 从外部设置继续命令，适用于由钩子或客户端得知应重新启动什么的智能体。它返回终端记录，其中不显示该命令。此时不会启动任何程序。
+
+- `argv` 是程序及其参数，按原样运行。`null` 会忘记该命令，包括程序自己报告的命令。
+- `how: "shell"`（默认）启动一个 shell 并在其中运行该命令，命令结束后 shell 仍在。`"direct"` 直接启动程序本身：程序结束，终端也随之结束。
+- 指定 `pid`（该终端中的一个进程）时，该进程结束 2 秒后命令即被忘记。因此已关闭的智能体不会再次启动。
+- 未指定 `cwd` 时，在 `pid` 所在的目录启动，否则在终端最后所在的目录启动。如果恢复时 `cwd` 已不存在，则启动普通 shell。
+- 以最后一次为准：之后的 OSC 7577 报告会替换它，它也会替换之前的报告。清除报告不会移除为另一个 `pid` 设置的命令。
+- `argv` 和 `cwd` 遵循 OSC 7577 的规则：1 到 64 个参数，合计不超过 8192 字节；程序用名称或绝对路径表示；目录为绝对路径；不含控制字符。其他情况返回 `invalid_params`。
+- 仅在恢复保留终端时使用。在 core 重启后仍存活的程序不会再次启动。恢复后 10 秒内又丢失的命令会被忘记。终止和退出也会忘记它。
+- 以 root 运行的 core，或状态目录可被他人访问的 core，不保存命令，并返回 `unavailable`。
 
 初始启动超时时，该终端仍保持被占位状态，原因为 `reason: "spawn_pending"`；在 holder 应答之前，输入与附着均不可用。它可能已经在运行，因此 core 不会凭猜测清除占位或启动另一个程序。显式终止会取消该占位；重启 core 会与 holder 重新对账。延迟到达的启动失败会清除占位：若启用了保留则重试，若已关闭保留则结束终端。
 
@@ -146,4 +157,22 @@ doc 事件上没有 `terminal` 字段。来自已添加机器的变更会在同�
 
 ## 状态
 
-终端的状态就是其程序通过 OSC 7501，即程序状态协议（`idle`、`working`、`done`、`blocked`、`error` 等）所报告的内容，原样存储。apc 从不根据屏幕推断状态。不支持 7501 的程序没有状态。
+终端的状态就是其程序通过 OSC 7501，即程序状态协议（`idle`、`working`、`done`、`blocked`、`error` 等），或其钩子通过 `terminal.report` 所报告的内容，原样存储。apc 从不根据屏幕推断状态。两者都不使用的程序没有状态。
+
+`terminal.report {terminal, state, id?, app?, title?, message?, kind?, progress?, source?, seq?, weak?}` 等同于在终端中输出该报告：回合、等待、给父终端的通知和事件都由此产生。它返回 `{applied, terminal}`：是否有变更，以及终端记录。
+
+- `state` 为 `working`、`idle`、`done`、`blocked`、`error` 或 `clear`。
+- 不带 `id` 时，报告针对程序本身。带 `id`（`build/test`）时，针对多项工作中的一项。`clear` 移除该记录及其下级记录；不带 `id` 时移除全部记录。
+- `kind`（`permission`、`question`、`auth`）仅在 blocked 时有效。`progress`（0 到 100）仅在 working 或 blocked 时有效。
+- 限制与 OSC 7501 相同：`app` 32 字节，`title` 192 字节，`message` 2048 字节，均为单行。超出限制的报告会以 `invalid_params` 拒绝。
+- 每次报告都会替换整条记录，未给出的字段会消失。
+- 已附着的查看端不会收到其字节，而是在事件和下一次重绘中看到它。
+
+多个报告方可以共用一个终端。以下字段均为可选。不使用它们时，报告的效果与程序自己输出的完全相同。
+
+- `source` 说明由谁报告：1 到 64 个 `a-z 0-9 - _ .` 字符。终端的 `status_by` 是其根状态的来源；程序自己的报告以及不带来源的报告为 `terminal`。没有状态时为 null。
+- `seq` 为同一来源的报告排序。`seq` 不大于该来源上一次报告的，不会改变任何内容。被拒绝的弱报告也计入其中。
+- `weak: true` 用于猜测，例如从屏幕读出的状态。只要它要替换的记录来自程序或非弱报告，它就不会改变任何内容。
+- 带 `source` 的 `clear` 只移除最后由该来源报告的记录。
+
+没有变更时，返回 `applied: false`。程序结束或 shell 回到前台时，来源和 `seq` 会随状态一起被忘记。

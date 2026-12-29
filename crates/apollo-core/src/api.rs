@@ -36,6 +36,7 @@ pub const IDENTITY_VARS: &[&str] = &["TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSI
 mod doc;
 mod processes;
 mod put;
+mod report;
 mod run;
 mod types;
 use doc::*;
@@ -43,6 +44,7 @@ use processes::*;
 use put::*;
 pub use put::{begin_read, forget_puts};
 mod waiting;
+use report::*;
 use run::*;
 pub(crate) use run::{child_env, inherit_identity, not_stopping, tail, terminal_env, terminal_identity};
 pub use types::*;
@@ -152,6 +154,12 @@ methods! { Ctx<'_>;
     "terminal.send" => terminal_send, SendParams => SendResult,
         "Paste text and press Enter after a person sends or clears their draft (at most 60 s since their last key), otherwise after ~3 s of quiet. Keys pressed during delivery are held, then delivered. Refuses a blocked program unless `force`.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "blocked", "status_mismatch", "invalid_params", "config", "cancelled", "denied"];
+    "terminal.report" => terminal_report, ReportParams => ReportResult,
+        "Set a live terminal's status, as if its program had printed this OSC 7501 report: for a hook that has no terminal to print to. `source`, `seq` and `weak` let several reporters share a terminal.",
+        errors ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params", "denied"];
+    "terminal.resume" => terminal_resume, ResumeParams => Public,
+        "Set what recovery starts when this terminal is lost while kept, or forget it (`argv: null`). The last word wins, between this and the program's own OSC 7577 reports. Nothing is started now.",
+        errors ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params", "denied"];
     "terminal.wait" => terminal_wait, WaitParams => crate::wait::WaitResult,
         "Wait until the program is not working (any word but working, or it exited/was lost); already not working returns at once. A program that never reported status is working until it exits. After a send from the same caller, waits for the turn that send started. A message to the caller also ends it: ended false, reason message, from = sender. A timeout is a check-in: ended false, current status.",
         errors ["not_found", "machine_unknown", "invalid_params", "needs_target", "config", "unavailable", "denied"];

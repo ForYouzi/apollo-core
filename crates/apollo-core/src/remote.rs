@@ -912,7 +912,7 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
             record.as_object_mut().map(|r| r.remove("foreground"));
         }
         "status" => {
-            set(record, &["status", "records", "reported"]);
+            set(record, &["status", "records", "reported", "status_by"]);
             // Older cores omit the timestamp. Keep the last one they supplied in a full record.
             if let Some(status_ms) = data.get("status_ms") {
                 record["status_ms"] = status_ms.clone();

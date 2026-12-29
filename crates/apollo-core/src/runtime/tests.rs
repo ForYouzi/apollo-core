@@ -797,6 +797,7 @@ fn status_events_on_crash_adoption(tail: &[u8]) -> Vec<Value> {
             title: String::new(),
             msg: String::new(),
         });
+        t.status_by = Some("terminal".into());
         core.subscribe(&mut st, Filter::default(), Sink::Plain { tx, behind: Arc::new(AtomicBool::new(false)) });
         id
     };

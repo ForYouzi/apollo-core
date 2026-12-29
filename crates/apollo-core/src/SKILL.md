@@ -23,7 +23,10 @@ of them and take over. Exact flags: `apc <command> --help`.
   finishes, gets stuck on a question, errors or exits.
 - **Status.** Agents report `working`, `idle`, `done`, `blocked` (needs a
   person) or `error`. Plain programs report nothing; they are just running or
-  finished. Never guess status from screen text.
+  finished. Never guess status from screen text. An agent that can't print a
+  status itself can report from its hook: `apc report working`, then
+  `apc report done --message "tests pass"`. It means the terminal it runs in
+  (`$APC_TERMINAL_ID`); `--terminal t7` names another.
 - **Waiting.** `apc wait` returns when something happens: a child's news, a
   message to you, a program exiting, or a line you're waiting for. Never use
   sleep or polling loops.
