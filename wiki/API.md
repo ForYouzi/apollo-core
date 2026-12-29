@@ -62,9 +62,6 @@ surely did not start. A terminal with `keep` can stay then, and `data.terminal`
 is its address as you use it (`box/t7`): look at it with `terminal.get`, or kill
 it. Without `keep`, nothing stays: core ends the program if it still starts.
 
-`started` is `"no"` when `terminal.run` fails with another kind before anything
-was started, as with `unavailable` for a core that is stopping.
-
 `hello` with `{"framed": true}` switches the connection to **framed mode**
 after its reply. Use framed mode for `terminal.attach` and the four upload
 methods `terminal.put_begin`, `terminal.put_chunk`, `terminal.put_finish` and
@@ -645,14 +642,15 @@ itself when it runs in an SSH login with `SSH_AUTH_SOCK`, so a client that uses
 - Only a local client can call it. A core that dialed in and a network device
   get `denied`.
 - It answers `{path, used}`. `path` is what programs get as `SSH_AUTH_SOCK`.
-  `used` is false when the agent didn't answer: core tries it again when it
+  `used` is false when the agent took no connection: core tries it again when it
   chooses the next time.
-- The newest agent that answers is used. When its connection ends, the next
+- The newest agent that is there is used. When its connection ends, the next
   newest is, then the agent core was started with. When none is left, `path`
   is gone.
 - Core chooses when an agent is registered, when the one in use ends, and when
-  a program starts and the socket in use is gone. It doesn't check in between:
-  each check opens a channel to the person's machine.
+  a program starts. No program and no answer waits for the rest: just after that,
+  and every 30 seconds, core looks whether the agent hangs up within a second, as
+  a forwarded one does when nothing is behind it any more. Then it uses the next.
 - On Windows, and when others can enter the folder of core's socket, it answers
   `unavailable`.
 
@@ -759,8 +757,13 @@ resume command, and the terminal's record has `suspended: true`. That ends:
 A suspended program's status is a memory: the shell reads what is typed now. So, until the program runs again:
 
 - `terminal.send` and `terminal.interrupt` answer `refused` and type nothing. Core looks again
-  right before it types. `force` sends anyway, to the shell.
-- Notes about its children wait. They come when it runs again.
+  right before it types.
+- When it is suspended, or ends, between a text and its Enter, Enter is not pressed: `refused` says so.
+  The text can stand unsent in its input or at the shell's prompt.
+- What a person does in the very instant that core types can't be excluded.
+- `force` sends anyway, to the shell: without a tag, with `status: null` and `started: false`, and it counts
+  as no message to the agent.
+- Notes about its children wait. They come when it runs again, also after a planned restart of core.
 - A wait for its turn goes on.
 - `terminal.keys`, `terminal.write` and what a person types in a viewer go to the shell.
 
@@ -808,8 +811,7 @@ in the taskbar. The terminal's `progress` is what it sent last: `{state, percent
 - `percent` is there for `normal`, `error` and `paused` when the program sent a number from 0 to 100.
 - `raw` is what it sent after `9;`, like `4;1;40` or `4;1;-1`: at most 32 plain characters.
 - `progress` is null when the program sent nothing or reset the terminal, when it ended, and when
-  the shell is in front again, also with the program suspended. Windows doesn't tell when the shell
-  is in front, so there it stays until one of the others.
+  the shell or another program is in front, also with the program suspended.
 - It is not the status, and core draws no conclusion from it. The `progress` in a status
   report is separate.
 - The record is always current. Events come at most five times a second for each terminal, and

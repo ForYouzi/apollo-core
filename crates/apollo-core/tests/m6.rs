@@ -509,3 +509,19 @@ fn rm_children_go_once_a_waiting_parent_has_the_exit_code() {
     assert_eq!(waiting.join().unwrap()["exit_code"], 5);
     wait_until("removed after the wait", || s.apc(&["get", &kid]).status.code() == Some(3));
 }
+
+#[test]
+fn a_note_that_waits_for_its_parent_outlasts_a_planned_restart() {
+    let s = session();
+    let p = run(&s, &[], "r state=blocked; w go; r state=idle; while read -r line; do echo \"parent-got:$line\"; done");
+    wait_until("blocked", || s.json(&["get", &p])["status"]["state"] == "blocked");
+    let kid = apc_in(&s, &p, &["--json", "run", "--bg", "true"])["address"].as_str().unwrap().to_string();
+    wait_until("the child's end", || s.json(&["get", &kid])["state"] == "finished");
+    s.json(&["server", "restart"]);
+    touch(&s, "go");
+    let got = || text(&s, &p).matches(&format!("parent-got:<apc>{kid} exited")).count();
+    wait_until("the note", || got() > 0);
+    s.json(&["server", "restart"]);
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(got(), 1, "told once");
+}

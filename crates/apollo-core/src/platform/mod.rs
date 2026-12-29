@@ -27,9 +27,9 @@ pub use unix_processes::*;
 #[cfg(windows)]
 mod windows_processes;
 #[cfg(windows)]
-pub(crate) use windows_processes::{environ, processes, startup};
+pub use windows_processes::terminal_processes;
 #[cfg(windows)]
-pub use windows_processes::{stopped_in_job, terminal_processes};
+pub(crate) use windows_processes::{environ, job_members, processes, startup};
 
 #[cfg(unix)]
 mod unix_resume;
@@ -252,6 +252,15 @@ pub fn logout_linger() -> (Option<bool>, Option<String>) {
 pub fn start_logout_linger() {
     #[cfg(target_os = "linux")]
     systemd::start_logout_linger();
+}
+
+/// A process of a shell's job.
+pub(crate) struct JobMember {
+    pub pid: u32,
+    /// Told apart from another one with its number by this; the unit is the system's own.
+    pub started: Option<u64>,
+    /// By Ctrl+Z.
+    pub stopped: bool,
 }
 
 /// Whether foreground observations can distinguish a shell from its jobs.

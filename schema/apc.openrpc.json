@@ -2214,14 +2214,14 @@
       "SendResult": {
         "properties": {
           "started": {
-            "description": "Whether it went `working` within a few seconds; null when it doesn't\nreport status, so nobody can tell.",
+            "description": "Whether it went `working` within a few seconds; null when it doesn't\nreport status, so nobody can tell. False for a suspended program.",
             "type": [
               "boolean",
               "null"
             ]
           },
           "status": {
-            "description": "The program's status word when the text went in (null: it never said).",
+            "description": "The program's status word when the text went in (null: it never said, or it is\nsuspended and its shell got the text).",
             "type": [
               "string",
               "null"
@@ -2257,7 +2257,7 @@
             "type": "string"
           },
           "used": {
-            "description": "Whether it leads to this agent now; false when that didn't answer.",
+            "description": "Whether it leads to this agent now; false when that took no connection.",
             "type": "boolean"
           }
         },
@@ -7413,7 +7413,7 @@
       }
     },
     {
-      "description": "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, doc, topic if named, and machine with `machines`) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Naming only documents or topics gives empty terminal snapshots.",
+      "description": "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, suspended, progress, turn, title, labels, size, foreground, doc, topic if named, and machine with `machines`) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Naming only documents or topics gives empty terminal snapshots.",
       "errors": [
         {
           "code": -32000,

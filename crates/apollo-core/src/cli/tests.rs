@@ -145,7 +145,20 @@ fn human_folders_follow_the_foreground_but_json_keeps_the_launch_folder() {
 #[test]
 fn get_keeps_an_unsent_first_message_visible_to_people() {
     let mut t = json!({"address": "t1", "argv": ["pi"], "state": "live"});
-    assert!(!describe(&t).contains("first message"));
+    assert!(!describe(&t).contains("first message") && !describe(&t).contains("progress"));
+    let mut busy =
+        json!({"address": "t1", "state": "live", "turn": 2, "status": {"state": "working"}, "suspended": true});
+    assert!(describe(&busy).starts_with("t1 live, working, suspended (turn 2)\n"), "{}", describe(&busy));
+    for (progress, shown) in [
+        (json!({"state": "normal", "percent": 40, "raw": "4;1;40"}), "40%"),
+        (json!({"state": "error", "percent": 7, "raw": "4;2;7"}), "7% (error)"),
+        (json!({"state": "indeterminate", "raw": "4;3"}), "indeterminate"),
+    ] {
+        busy["progress"] = progress;
+        assert!(describe(&busy).ends_with(&format!("\n  progress: {shown}")), "{}", describe(&busy));
+    }
+    busy["progress"] = json!({"state": "none", "raw": "4;0"});
+    assert!(!describe(&busy).contains("progress"));
     t["first_message"] = json!({"sent": false, "reason": "output did not settle"});
     assert!(describe(&t).contains("first message NOT sent: output did not settle"));
 }

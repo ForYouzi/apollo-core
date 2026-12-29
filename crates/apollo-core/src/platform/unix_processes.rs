@@ -1,5 +1,6 @@
 //! The processes of a terminal and what they are, read when asked.
 
+use super::JobMember;
 use crate::api::ProcessInfo;
 
 /// The terminal's processes: the session its program `root` leads, and what
@@ -14,12 +15,15 @@ pub fn terminal_processes(
     (pids.into_iter().map(|pid| pid as u32).collect(), reader())
 }
 
-/// What is stopped (Ctrl+Z) of the job with process group `group` of the shell `root`, by pid and
-/// start: as the shell sees it, of the processes it started itself. A helper of theirs may run on.
-pub fn stopped_in_job(root: u32, group: i32) -> Vec<(u32, Option<u64>)> {
-    let in_group = crate::sweep::pids().into_iter().filter(|&pid| unsafe { libc::getpgid(pid) } == group);
-    let known = in_group.filter_map(|pid| Some((pid as u32, known(pid as u32)?)));
-    known.filter(|(_, p)| p.parent == root && p.stopped).map(|(pid, p)| (pid, p.started)).collect()
+/// The processes in the group `group` of the session that `root` leads.
+pub(crate) fn job_members(root: u32, group: i32) -> Vec<JobMember> {
+    let mut pids = crate::sweep::pids();
+    pids.retain(|&pid| unsafe { libc::getpgid(pid) == group && libc::getsid(pid) == root as i32 });
+    let member = |pid: i32| {
+        let Known { stopped, started, .. } = known(pid as u32)?;
+        Some(JobMember { pid: pid as u32, started, stopped })
+    };
+    pids.into_iter().filter_map(member).collect()
 }
 
 /// What the OS tells about any process that has not ended.

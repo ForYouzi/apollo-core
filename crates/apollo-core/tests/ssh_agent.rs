@@ -11,6 +11,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::time::Duration;
 
 /// A fake agent: says its name to each connection, then serves nobody else until that one is
 /// closed. So a connection core keeps open would block it.
@@ -132,6 +134,78 @@ fn an_agent_that_stopped_answering_is_passed_over() {
     reaches(&s, "one");
     assert_eq!(register(&mut third, &dead)["result"]["used"], false);
     reaches(&s, "one");
+}
+
+/// Like sshd's socket for an agent: while the far end is `gone`, it hangs up on whoever connects.
+fn forwarded(s: &Session, name: &'static str, gone: &'static AtomicBool) -> PathBuf {
+    let path = s.root.join(name);
+    let listener = UnixListener::bind(&path).unwrap();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            if !gone.load(SeqCst) {
+                let _ = writeln!(stream, "{name}");
+                let _ = stream.read_to_end(&mut Vec::new());
+            }
+        }
+    });
+    path
+}
+
+fn leads_to(s: &Session, agent: &Path) -> bool {
+    stable(s).read_link().ok() == agent.canonicalize().ok()
+}
+
+#[test]
+fn an_agent_that_hangs_up_is_passed_over_until_it_is_back() {
+    static GONE: AtomicBool = AtomicBool::new(false);
+    let s = Session::new();
+    s.json(&["server", "start"]);
+    let (mut first, mut second) = (s.connect(), s.connect());
+    let (one, two) = (agent(&s, "one"), forwarded(&s, "two", &GONE));
+    register(&mut first, &one);
+    register(&mut second, &two);
+    asks(&s);
+    reaches(&s, "two");
+
+    GONE.store(true, SeqCst); // its line is still up
+    given(&s);
+    reaches(&s, "one");
+    given(&s);
+    assert!(leads_to(&s, &one), "a program that starts doesn't bring it back");
+    assert_eq!(register(&mut second, &two)["result"]["path"], json!(stable(&s)));
+    wait_until("the one that is there, also after a new registration", || leads_to(&s, &one));
+
+    GONE.store(false, SeqCst);
+    given(&s);
+    reaches(&s, "two");
+}
+
+#[test]
+fn an_agent_that_is_slow_or_busy_is_kept() {
+    let s = Session::new();
+    s.json(&["server", "start"]);
+    let (mut first, mut second, mut third) = (s.connect(), s.connect(), s.connect());
+    register(&mut first, &agent(&s, "one"));
+    let (slow, busy) = (s.root.join("slow"), s.root.join("busy"));
+    let listener = UnixListener::bind(&slow).unwrap();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(2));
+                let _ = writeln!(stream, "slow");
+            });
+        }
+    });
+    let _takes_nobody = UnixListener::bind(&busy).unwrap();
+    for (conn, agent) in [(&mut second, &slow), (&mut third, &busy)] {
+        assert_eq!(register(conn, agent)["result"]["used"], true);
+        given(&s);
+        std::thread::sleep(Duration::from_millis(1500)); // longer than core waits for an end
+        assert!(leads_to(&s, agent), "{agent:?}");
+    }
+    drop(third);
+    asks(&s);
+    reaches(&s, "slow");
 }
 
 #[test]

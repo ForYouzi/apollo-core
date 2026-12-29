@@ -16,6 +16,8 @@ pub enum Job {
     Orphaned(u32),
     /// News for a parent on a core that dialed in (`desktop/t3`).
     NotesAfar(String),
+    /// See what is in front there.
+    Look(u32),
 }
 
 fn parent_id(t: &Terminal) -> Option<u32> {
@@ -202,7 +204,7 @@ impl Core {
         }
         let st = self.lock();
         let sender = from.and_then(parse_id).filter(|f| *f != to).and_then(|f| st.reg.terminals.get(&f));
-        let target = st.reg.terminals.get(&to);
+        let target = st.reg.terminals.get(&to).filter(|t| !t.suspended); // else its shell gets it
         // A child on another machine calling back (`rohan/t7`), not a shell there (`rohan/ppid:12`).
         if let Some(afar) = from.filter(|f| f.rsplit_once('/').is_some_and(|(_, local)| parse_id(local).is_some()))
             && target.is_some_and(|t| t.status.is_some())
@@ -235,6 +237,17 @@ impl Core {
 
     /// Runs jobs for as long as the core runs.
     pub async fn run_jobs(self: Arc<Self>, mut jobs: tokio::sync::mpsc::UnboundedReceiver<Job>) {
+        // What a parent here was not told before core restarted.
+        {
+            let st = self.lock();
+            let parents: std::collections::BTreeSet<u32> =
+                st.reg.terminals.values().filter(|t| t.news > t.seen.max(t.noted)).filter_map(parent_id).collect();
+            for parent in parents {
+                if !self.unseen(&st, &crate::terminals::address(parent)).is_empty() {
+                    let _ = self.jobs.send(Job::Notes(parent));
+                }
+            }
+        }
         while let Some(job) = jobs.recv().await {
             match job {
                 Job::Notes(parent) => {
@@ -242,6 +255,13 @@ impl Core {
                     if start {
                         tokio::spawn(self.clone().deliver_notes(parent));
                     }
+                }
+                Job::Look(id) => {
+                    let core = self.clone();
+                    tokio::spawn(async move {
+                        core.lock().looks.remove(&id);
+                        core.look_in_front(id).await;
+                    });
                 }
                 Job::NotesAfar(parent) => {
                     let mut st = self.lock();
@@ -326,7 +346,7 @@ impl Core {
     async fn type_note(&self, parent: u32) -> Result<bool, RpcError> {
         let quiet = crate::config::delivery(&self.paths.config).notes_quiet.unwrap_or_else(crate::input::quiet);
         let typed = self
-            .type_in(parent, quiet, true, |st, t| {
+            .type_in(parent, quiet, true, true, |st, t| {
                 if !can_take_note(t) {
                     return Err(RpcError::new("busy", "the parent got busy", ""));
                 }
@@ -355,7 +375,7 @@ impl Core {
                 let steps = vec![
                     Step::Write(paste(bracketed, &text.join("\n"))),
                     Step::Pause(crate::input::PASTE_GAP),
-                    Step::Write(b"\r".to_vec()),
+                    Step::Submit(b"\r".to_vec()),
                 ];
                 Ok(((told, delivered_seqs, stale_seqs), steps))
             })

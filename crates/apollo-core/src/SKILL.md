@@ -60,8 +60,9 @@ dialog may be open), fix that, then send the task. Don't blindly resend.
 
 If a launch fails with `spawn_failed`, fix its `cause` (`no_program`,
 `no_folder`, `denied`), then start it again. With `started: "unknown"` and a
-`terminal`, it may run: `apc get` or `apc kill` that first. Without a
-`terminal` nothing stays, so starting it again is safe.
+`terminal`, it may run: `apc get` or `apc kill` that first. Even without a
+`terminal` it may already have done something: look at what it was to change,
+and start it again only when a second run does no harm.
 
 ## Wait well
 

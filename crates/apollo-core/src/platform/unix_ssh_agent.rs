@@ -7,22 +7,29 @@ use std::io;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 const VAR: &str = "SSH_AUTH_SOCK";
+/// An agent can die while the line that brought it stays up, and nobody tells core.
+const LOOK_AGAIN: Duration = Duration::from_secs(30);
 
 fn inherited() -> Option<PathBuf> {
     std::env::var_os(VAR).filter(|path| !path.is_empty()).map(PathBuf::from)
 }
 
-pub(crate) fn in_ssh_login() -> bool {
+fn in_ssh_login() -> bool {
     super::SSH_LOGIN.iter().any(|name| std::env::var_os(name).is_some())
 }
 
 /// The agent of the SSH login this process runs in. Not when that login came from this very machine:
-/// its agent can be the one core gives here, and then each would ask the other forever.
+/// its agent can be the one core gives here, and then each would ask the other forever. A core that
+/// this process starts doesn't get that one either.
 pub(crate) fn forwarded_ssh_agent() -> Option<String> {
-    let from_here = std::env::var("SSH_CONNECTION").is_ok_and(|connection| came_from_here(&connection));
-    inherited().filter(|_| in_ssh_login() && !from_here)?.into_os_string().into_string().ok()
+    if std::env::var("SSH_CONNECTION").is_ok_and(|connection| came_from_here(&connection)) {
+        // SAFETY: `apc connect` asks before it starts any thread.
+        unsafe { std::env::remove_var(VAR) };
+    }
+    inherited().filter(|_| in_ssh_login())?.into_os_string().into_string().ok()
 }
 
 /// `SSH_CONNECTION`: the client's address and port, then the server's.
@@ -37,11 +44,21 @@ pub(crate) struct SshAgents {
     own: Option<PathBuf>,
     /// The connection that registered each one, the newest last.
     registered: Mutex<Vec<(usize, PathBuf)>>,
+    /// Those that `keep_looking` found with nothing behind them. Locked after `registered`.
+    hung_up: Mutex<Vec<PathBuf>>,
+    chosen: tokio::sync::Notify,
 }
 
 impl SshAgents {
     pub(crate) fn new(link: PathBuf) -> Self {
-        let agents = SshAgents { link, own: inherited().filter(|_| !in_ssh_login()), registered: Mutex::default() };
+        let own = inherited().filter(|_| !in_ssh_login());
+        let agents = SshAgents {
+            link,
+            own,
+            registered: Mutex::default(),
+            hung_up: Mutex::default(),
+            chosen: tokio::sync::Notify::new(),
+        };
         // Left for programs that run on; the connections of the core before this one are gone.
         if agents.private() && agents.linked() {
             agents.select(&[]);
@@ -67,7 +84,35 @@ impl SshAgents {
         let mut registered = self.lock();
         registered.retain(|one| *one != (conn, agent.clone()));
         registered.push((conn, agent.clone()));
+        self.hung_up().retain(|one| *one != agent);
+        self.chosen.notify_one();
         Ok(self.select(&registered) == Some(agent))
+    }
+
+    /// Runs as long as core. After each choice, and now and then, it looks whether the agent in use is
+    /// really there, and chooses again. Apart from the choice, so that no program waits for it.
+    pub(crate) async fn keep_looking(&self) {
+        loop {
+            let _ = tokio::time::timeout(LOOK_AGAIN, self.chosen.notified()).await;
+            if !self.linked() {
+                continue;
+            }
+            let newest_first: Vec<_> =
+                self.lock().iter().rev().map(|(_, agent)| agent).chain(&self.own).cloned().collect();
+            let mut hung_up = Vec::new();
+            for agent in newest_first {
+                match hangs_up(&agent).await {
+                    Ok(true) => hung_up.push(agent),
+                    Ok(false) => break,
+                    Err(_) => {} // `select` sees that by itself
+                }
+            }
+            let registered = self.lock();
+            *self.hung_up() = hung_up;
+            if self.private() {
+                self.select(&registered);
+            }
+        }
     }
 
     /// The connection ended, and its agents with it.
@@ -77,6 +122,7 @@ impl SshAgents {
         let used_ended = registered.iter().any(|(of, agent)| *of == conn && Some(agent) == used.as_ref());
         registered.retain(|(of, _)| *of != conn);
         if used_ended && self.private() {
+            self.chosen.notify_one();
             self.select(&registered);
         }
     }
@@ -90,6 +136,7 @@ impl SshAgents {
         }
         // Any of them may have ended without a word, and left its socket.
         self.select(&registered);
+        self.chosen.notify_one();
         if self.linked()
             && let Some(link) = self.link.to_str()
         {
@@ -99,6 +146,10 @@ impl SshAgents {
 
     fn lock(&self) -> MutexGuard<'_, Vec<(usize, PathBuf)>> {
         self.registered.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn hung_up(&self) -> MutexGuard<'_, Vec<PathBuf>> {
+        self.hung_up.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Whether only this user can put something where the link is.
@@ -114,7 +165,8 @@ impl SshAgents {
     fn select(&self, registered: &[(usize, PathBuf)]) -> Option<PathBuf> {
         let uid = unsafe { libc::geteuid() };
         let newest_first = registered.iter().rev().map(|(_, agent)| agent).filter(|agent| accept(agent, uid).is_ok());
-        let used = newest_first.chain(&self.own).find(|agent| self.lead_to(agent)).cloned();
+        let hung_up = self.hung_up();
+        let used = newest_first.chain(&self.own).find(|agent| !hung_up.contains(agent) && self.lead_to(agent)).cloned();
         if used.is_none() {
             let _ = std::fs::remove_file(&self.link);
         }
@@ -165,6 +217,15 @@ pub(super) fn connect_now(path: &Path) -> io::Result<socket2::Socket> {
     socket.set_nonblocking(true)?;
     socket.connect(&socket2::SockAddr::unix(path)?)?;
     Ok(socket)
+}
+
+/// Whether the other end closes a connection on which nothing was said, as sshd does when the agent
+/// it stands for is gone: it hears so after a round trip. An agent waits to be asked.
+async fn hangs_up(agent: &Path) -> io::Result<bool> {
+    use tokio::io::AsyncReadExt;
+    let mut stream = tokio::net::UnixStream::from_std(connect_now(agent)?.into())?;
+    let end = tokio::time::timeout(Duration::from_secs(1), stream.read_u8()).await;
+    Ok(matches!(end, Ok(Err(_))))
 }
 
 /// The real path of `uid`'s socket at `path`, if no other user's folder is on the way.
@@ -245,6 +306,47 @@ mod tests {
     fn a_login_from_this_very_machine_brings_no_agent() {
         assert!(came_from_here("127.0.0.1 50000 127.0.0.1 22") && came_from_here("10.0.0.2 1 10.0.0.2 22"));
         assert!(!came_from_here("10.0.0.1 50000 10.0.0.2 22") && !came_from_here("") && !came_from_here("10.0.0.1"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_that_dies_is_replaced_though_no_program_starts() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering::SeqCst};
+        let root = crate::test_tmp().join(format!("apc-agent-{}", crate::platform::random_hex()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let gone = Arc::new(AtomicBool::new(false));
+        let [one, two] = [("one", Arc::default()), ("two", gone.clone())].map(|(name, gone)| {
+            let path = root.join(name);
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            tokio::spawn(async move {
+                let mut open = Vec::new();
+                while let Ok((stream, _)) = listener.accept().await {
+                    if !gone.load(SeqCst) {
+                        open.push(stream);
+                    }
+                }
+            });
+            path.canonicalize().unwrap()
+        });
+        let agents = Arc::new(SshAgents {
+            link: root.join("link"),
+            own: None,
+            registered: Mutex::default(),
+            hung_up: Mutex::default(),
+            chosen: tokio::sync::Notify::new(),
+        });
+        for (conn, agent) in [&one, &two].into_iter().enumerate() {
+            assert!(agents.register(conn, agent.to_str().unwrap()).unwrap());
+        }
+        let looking = agents.clone();
+        tokio::spawn(async move { looking.keep_looking().await });
+        tokio::time::sleep(LOOK_AGAIN * 2).await;
+        assert_eq!(agents.link.read_link().unwrap(), two);
+        gone.store(true, SeqCst);
+        tokio::time::sleep(LOOK_AGAIN * 2).await;
+        assert_eq!(agents.link.read_link().unwrap(), one);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

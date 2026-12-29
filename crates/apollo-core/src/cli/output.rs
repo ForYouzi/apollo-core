@@ -199,7 +199,11 @@ pub(super) fn summary(t: &Value) -> String {
             format!("without a program ({}): apc recover starts it", t["reason"].as_str().unwrap_or("lost"))
         }
         Some("live") => match crate::status::event_state(t) {
-            Some(word) => format!("live, {word} (turn {})", t["turn"]),
+            Some(word) => {
+                let suspended = if t["suspended"] == true { ", suspended" } else { "" };
+                format!("live, {word}{suspended} (turn {})", t["turn"])
+            }
+            None if t["suspended"] == true => "live, suspended".into(),
             None => "live".into(),
         },
         _ => {
@@ -325,6 +329,14 @@ pub(super) fn describe(t: &Value) -> String {
         t["pid"],
         if labels.is_empty() { "-".into() } else { labels.join(" ") },
     );
+    if let Some(state) = t["progress"]["state"].as_str().filter(|state| *state != "none") {
+        let shown = match (t["progress"]["percent"].as_u64(), state) {
+            (Some(percent), "normal") => format!("{percent}%"),
+            (Some(percent), _) => format!("{percent}% ({state})"),
+            (None, _) => state.into(),
+        };
+        description.push_str(&format!("\n  progress: {shown}"));
+    }
     if let Some(first) = t.get("first_message").filter(|f| f["sent"] == false) {
         description.push_str(&format!("\n  first message NOT sent: {}", first["reason"].as_str().unwrap_or("?")));
     }

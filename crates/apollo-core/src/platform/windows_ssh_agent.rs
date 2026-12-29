@@ -19,6 +19,8 @@ impl SshAgents {
         Err(RpcError::new("unavailable", "a forwarded SSH agent can't be used on Windows", ""))
     }
 
+    pub(crate) async fn keep_looking(&self) {}
+
     pub(crate) fn ended(&self, _conn: usize) {}
 
     pub(crate) fn give(&self, _env: &mut BTreeMap<String, String>) {}

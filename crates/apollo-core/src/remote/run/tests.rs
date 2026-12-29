@@ -17,7 +17,7 @@ async fn provisional_grants_survive_only_successful_or_ambiguous_launches() {
     .unwrap();
     // v0.0.1 starts a run at home only for a caller from another machine: an app's gets one too.
     core.lock().machines.push(machine.clone());
-    for (caller, sent) in [(Value::Null, "here/app"), (json!("t1"), "here/t1")] {
+    for (caller, sent) in [(Value::Null, json!("here/app")), (json!("t1"), json!("here/t1")), (json!(7), json!(7))] {
         let params = json!({"on": "away", "argv": ["true"], "caller": caller});
         assert_eq!(route(&core, "terminal.run", &params).unwrap().unwrap().1["caller"], sent);
     }
@@ -28,8 +28,10 @@ async fn provisional_grants_survive_only_successful_or_ambiguous_launches() {
     // A core of v0.0.1 sends no more than this.
     let old = |message| {
         let data = json!({"kind": "spawn_failed", "hint": ""});
-        Some(Err(RpcError::from_json(&json!({"code": -32000, "message": message, "data": data}))))
+        Some(Err::<Value, _>(RpcError::from_json(&json!({"code": -32000, "message": message, "data": data}))))
     };
+    let exited = old("the holder exited").unwrap().unwrap_err();
+    assert!(not_started(&exited, false) && !not_started(&exited, true), "a kept one stays, to be recovered");
     for (first, second, retained) in [
         (Some(failed()), Some(failed()), false),
         (Some(failed()), Some(Ok(json!({}))), true),

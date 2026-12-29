@@ -383,7 +383,9 @@ mod tests {
     /// Also on Windows, where tests/files.rs doesn't run.
     #[test]
     fn a_list_gives_the_first_entries_in_order_and_what_they_are() {
+        // With its drive on Windows: a path without one is not absolute there.
         let dir = crate::test_tmp().join(format!("apc-list-{}", crate::platform::random_hex()));
+        let dir = std::path::absolute(dir).unwrap();
         for folder in ["b", "Z", "a"] {
             std::fs::create_dir_all(dir.join(folder)).unwrap();
         }

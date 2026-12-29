@@ -11,6 +11,8 @@ struct RunGrant<'a> {
     core: &'a Core,
     key: (u32, String),
     keep: bool,
+    /// The run asked for a terminal that is kept.
+    kept: bool,
 }
 
 /// Callback grant key stored in `t.afar`. Network grants are bound to the
@@ -43,12 +45,12 @@ impl<'a> RunGrant<'a> {
         st.afar_runs.entry(key.clone()).or_default().0 += 1;
         st.reg.terminals.get_mut(&parent)?.afar.insert(grant);
         core.save(&st);
-        Some(Self { core, key, keep: true })
+        Some(Self { core, key, keep: true, kept: params["keep"] == true })
     }
 
     fn answered(mut self, result: &Result<Value, RpcError>) {
         if let Err(e) = result {
-            self.keep = !not_started(e);
+            self.keep = !not_started(e, self.kept);
         }
     }
 }
@@ -73,21 +75,22 @@ impl Drop for RunGrant<'_> {
 
 /// Only errors that prove no child stays there take a new grant back.
 /// In particular, a lost line and persistence errors can follow a real start.
-fn not_started(e: &RpcError) -> bool {
+fn not_started(e: &RpcError, kept: bool) -> bool {
     match e.more.get("started").and_then(Value::as_str) {
         Some("no") => true,
         // The start failed, or can't be told: what isn't kept is ended there should it still start.
         _ if e.more.contains_key("cause") => !e.more.contains_key("terminal"),
-        _ => not_started_v0_0_1(e),
+        _ => not_started_v0_0_1(e, kept),
     }
 }
 
 /// The same for an error that says neither: v0.0.1 sends only words. Also for kinds that say enough.
-fn not_started_v0_0_1(e: &RpcError) -> bool {
+fn not_started_v0_0_1(e: &RpcError, kept: bool) -> bool {
     match e.kind.as_str() {
         "invalid_params" | "invalid_template" | "config" | "name_taken" | "not_found" | "machine_unknown"
         | "unknown_method" | "needs_update" => true,
-        "spawn_failed" => e.message != "the holder did not answer",
+        // A kept one stays when its holder exits, and gets a shell later.
+        "spawn_failed" => e.message != "the holder did not answer" && !(kept && e.message == "the holder exited"),
         "unavailable" => {
             e.message == "the core is stopping"
                 || e.message.starts_with("no holder:")

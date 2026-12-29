@@ -623,7 +623,7 @@ pub struct SshAgentParams {
 pub struct SshAgentResult {
     /// What programs started from now on get as `SSH_AUTH_SOCK`.
     pub path: String,
-    /// Whether it leads to this agent now; false when that didn't answer.
+    /// Whether it leads to this agent now; false when that took no connection.
     pub used: bool,
 }
 
@@ -912,12 +912,13 @@ pub struct SendParams {
 
 #[derive(Serialize, JsonSchema)]
 pub struct SendResult {
-    /// The program's status word when the text went in (null: it never said).
+    /// The program's status word when the text went in (null: it never said, or it is
+    /// suspended and its shell got the text).
     pub status: Option<String>,
     /// The turn when the text went in.
     pub turn: u64,
     /// Whether it went `working` within a few seconds; null when it doesn't
-    /// report status, so nobody can tell.
+    /// report status, so nobody can tell. False for a suspended program.
     pub started: Option<bool>,
     /// With `wait`: how that turn ended.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -99,9 +99,10 @@ It ends with your connection. Root on that machine can always use it.
 Core accepts only a socket of its own account, with no other user's folder on the way.
 Programs reach it through a link beside core's socket, `<session>.sock.ssh-agent`.
 Core uses no agent when others can enter that folder.
-A login from the same machine brings no agent, since the two could then lead to each other.
-A core that an SSH login started doesn't forward that login's agent to other machines by itself: it ends with that login.
-It asks an agent only whether it answers, and closes that connection at once. It never sends it a request.
+A login from the same machine brings no agent, since the two could then lead to each other. A core started by `apc connect` in such a login doesn't get it either.
+Core connects to an agent to see whether it is there, waits up to a second whether it hangs up, and closes the connection. It never sends it a request.
+It does so when it chooses an agent, when a program starts, and every 30 seconds, since an agent can die while its connection stays up.
+A `--via` command is yours, and core doesn't change it: two machines that forward core's link to each other that way lead to each other, and requests to that agent never end.
 See [machines](Machines#use-your-ssh-keys-there).
 
 ## State and endpoints

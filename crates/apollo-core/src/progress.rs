@@ -36,8 +36,9 @@ pub(crate) fn told(data: &serde_json::Value) -> serde_json::Value {
 
 /// A terminal's last event, kept until the next one may go out.
 pub struct Told {
-    progress: Option<Progress>,
     next: Instant,
+    /// The record changed since, maybe back to what the event said: who read it in between must hear.
+    changed: bool,
 }
 
 impl Core {
@@ -45,7 +46,9 @@ impl Core {
     pub(crate) fn set_progress(&self, st: &mut State, id: u32, progress: Option<Progress>) {
         let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.progress != progress) else { return };
         t.progress = progress;
-        if !st.progress_told.contains_key(&id) {
+        if let Some(told) = st.progress_told.get_mut(&id) {
+            told.changed = true;
+        } else {
             self.tell_progress(st, id);
             self.progress_due.notify_one();
         }
@@ -54,8 +57,8 @@ impl Core {
     fn tell_progress(&self, st: &mut State, id: u32) {
         let progress = st.reg.terminals[&id].progress.clone();
         let none = || Progress { state: "none".into(), percent: None, raw: String::new() };
-        let data = serde_json::json!(progress.clone().unwrap_or_else(none));
-        st.progress_told.insert(id, Told { progress, next: Instant::now() + GAP });
+        let data = serde_json::json!(progress.unwrap_or_else(none));
+        st.progress_told.insert(id, Told { next: Instant::now() + GAP, changed: false });
         self.emit(st, "progress", id, data);
     }
 
@@ -69,8 +72,7 @@ impl Core {
                     st.progress_told.iter().filter(|(_, told)| told.next <= now).map(|(id, _)| *id).collect();
                 for id in due {
                     let told = st.progress_told.remove(&id).expect("due");
-                    let news = |t: &crate::terminals::Terminal| t.progress != told.progress;
-                    if st.reg.terminals.get(&id).is_some_and(news) {
+                    if told.changed && st.reg.terminals.contains_key(&id) {
                         self.tell_progress(&mut st, id);
                     }
                 }

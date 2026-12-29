@@ -122,7 +122,10 @@ pub struct Terminal {
     /// memory: the shell gets what is typed now.
     #[serde(default)]
     pub suspended: bool,
-    /// What was in front last, or is suspended (private).
+    /// The process group last seen in front, unless it was a shell's own prompt (private).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) front: Option<i32>,
+    /// What is suspended (private).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub(crate) job: Option<crate::foreground::Job>,
@@ -417,6 +420,7 @@ impl Registry {
                 report_seqs: BTreeMap::new(),
                 records: BTreeMap::new(),
                 suspended: false,
+                front: None,
                 job: None,
                 progress: None,
                 turn: 0,
@@ -498,6 +502,7 @@ impl Registry {
             t.reason = Some(reason.into());
             t.finished_ms = (!pending).then_some(now_ms);
             t.foreground = None;
+            t.front = None;
             t.progress = None;
         }
     }
@@ -562,6 +567,7 @@ const PRIVATE: &[&str] = &[
     "first_task_turn",
     "reporters",
     "report_seqs",
+    "front",
     "job",
     "news",
     "seen",
