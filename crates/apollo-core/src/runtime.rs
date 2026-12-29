@@ -68,6 +68,8 @@ pub struct State {
     pub relays: HashMap<u32, Relay>,
     /// One deadline per terminal; image streams replace it instead of spawning timers.
     pub image_deadlines: HashMap<u32, (u64, tokio::time::Instant)>,
+    /// How many times each terminal's program sent its progress: now, and at the last look at what is in front.
+    pub progress_sent: HashMap<u32, (u64, u64)>,
     /// Terminals whose last `progress` event is recent.
     pub progress_told: HashMap<u32, crate::progress::Told>,
     pub viewers: HashMap<u32, Vec<Viewer>>,
@@ -499,6 +501,7 @@ impl Core {
             self.status_changed(st, id, change);
         }
         st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
+        st.progress_sent.remove(&id);
         st.progress_told.remove(&id); // nothing of it is due any more
         st.foreground.remove(&id); // the holder forgets it, and what it was asked
         let finished_ms = st.reg.terminals.get(&id).and_then(|t| t.finished_ms);

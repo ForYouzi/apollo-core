@@ -331,6 +331,8 @@ impl Core {
                 self.status_changed(st, id, crate::status::Change { status, root_report, ..Default::default() });
             }
             match progress {
+                Some(progress) if exact => self.progress_sent(st, id, progress),
+                // Nobody knows when it was sent.
                 Some(progress) => self.set_progress(st, id, crate::progress::Progress::sent(progress)),
                 None if !exact => self.set_progress(st, id, None), // it may have changed unheard
                 None => {}

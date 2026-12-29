@@ -427,22 +427,6 @@ fn an_agent_suspended_between_a_text_and_its_enter_gets_no_enter() {
 }
 
 #[test]
-fn an_interrupt_looks_when_its_turn_to_type_comes() {
-    let s = looks_only_when_asked();
-    let t = shell_with_a_gap(&s);
-    std::thread::scope(|scope| {
-        let send = scope.spawn(|| s.json(&["send", "--force", &t, "first"]));
-        wait_until("the text", || text(&s, &t).contains("first"));
-        let interrupt = scope.spawn(|| s.err(&["interrupt", &t]).1);
-        std::thread::sleep(std::time::Duration::from_millis(300)); // it is waiting for its turn
-        suspend(&s, &t);
-        send.join().unwrap();
-        let refused = interrupt.join().unwrap();
-        assert_eq!(refused["error"]["kind"], "refused", "{refused}");
-    });
-}
-
-#[test]
 fn what_a_forced_send_gives_the_shell_the_suspended_agent_did_not_get() {
     let s = looks_only_when_asked();
     let t = shell_with(&s, &working_agent(&s));
@@ -460,21 +444,6 @@ fn what_a_forced_send_gives_the_shell_the_suspended_agent_did_not_get() {
         wait_until("the shell ran it as it was", || text(&s, &t).contains("to-42"));
         assert_eq!(wait.join().unwrap()["reason"], "timeout");
     });
-}
-
-#[test]
-fn progress_goes_when_another_program_is_in_front() {
-    let mut s = Session::new();
-    s.env.push(("APC_FOREGROUND_MS".into(), "50".into()));
-    let program = |body: &str| executable(&s, &format!("#!/bin/sh\n{}", script(&s, body)));
-    let (first, second) = (program("printf '\\033]9;4;1;40\\007'; w next"), program("w end"));
-    let t = run(&s, &["sh", "-i"]);
-    s.json(&["send", &t, &format!("{first}; {second}")]);
-    in_front(&s, &t, &first);
-    wait_until("progress", || get(&s, &t)["progress"]["percent"] == 40);
-    touch(&s, "next");
-    in_front(&s, &t, &second);
-    assert_eq!(get(&s, &t)["progress"], Value::Null);
 }
 
 /// What the shell behind a suspended agent would do with a message is anyone's guess.

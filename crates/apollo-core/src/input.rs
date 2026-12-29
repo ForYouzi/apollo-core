@@ -347,7 +347,7 @@ impl Gate {
 pub enum Step {
     FirstTask(Vec<u8>),
     Write(Vec<u8>),
-    /// The Enter after a text for an agent: only while that agent is in front.
+    /// The Enter after a text: only where that went.
     Submit(Vec<u8>),
     Pause(Duration),
     EndDraft(Vec<u8>),
@@ -392,16 +392,42 @@ fn check_running(t: &Terminal) -> Result<(), RpcError> {
     Ok(())
 }
 
-/// A text is in, but the agent it was for is suspended or gone since: its Enter would go to the shell.
-fn check_submit(t: &mut Terminal) -> Result<(), RpcError> {
-    if t.front.is_some() && !t.suspended {
+/// Whether the program a text is meant for (its process group) still has the terminal. The program
+/// of the terminal itself is no shell when it is in front: then it is the one that ran the other.
+fn has_terminal(t: &Terminal, group: i32) -> bool {
+    !t.suspended && (t.front == Some(group) || (t.front.is_some() && t.front == t.pid.map(|pid| pid as i32)))
+}
+
+/// Whether the Enter may follow a text that went to the program `pid`, meant for `group` in it.
+/// One that ended since is no error: it had the text.
+fn check_submit(st: &State, id: u32, pid: Option<u32>, group: Option<i32>) -> Result<(), RpcError> {
+    let Some(t) = st.reg.terminals.get(&id) else { return Ok(()) };
+    let lost = match t.is_live() {
+        true => st.link(id).is_none() || (pid.is_some() && t.pid != pid),
+        false => t.reason.as_deref() == Some("holder_lost"),
+    };
+    let (kind, what) = if lost {
+        ("unavailable", "lost its holder")
+    } else if group.is_none_or(|group| !t.is_live() || has_terminal(t, group)) {
         return Ok(());
-    }
-    t.first_task_turn = None;
-    let what = if t.suspended { "was suspended" } else { "ended" };
+    } else if t.suspended {
+        ("refused", "was suspended")
+    } else {
+        ("refused", "ended or lost the terminal to another program")
+    };
     let message = format!("{} {what} as the text went in: Enter was not pressed", t.address);
     let hint = format!("the text can stand unsent in its input or at its shell's prompt: apc read {}", t.address);
-    Err(RpcError::new("refused", message, hint))
+    Err(RpcError::new(kind, message, hint))
+}
+
+/// Whose a text is.
+#[derive(Clone, Copy)]
+pub enum To {
+    /// Whatever is in front.
+    Anyone,
+    /// An agent, never the shell that holds it suspended; its process group when the call came in,
+    /// if it had a status then.
+    Agent(Option<i32>),
 }
 
 /// Whether these keys leave the input line empty (Enter, ctrl+c).
@@ -454,13 +480,14 @@ impl Core {
     /// Types `steps` (built by `prepare` from the live state) into terminal `id`.
     /// `quiet`: how long a person must have stopped typing first.
     /// `submits`: also wait for their unfinished draft, releasing immediately on send/clear.
-    /// `for_agent`: what an agent is to get must not go to the shell that is in front since, so look right before.
+    /// `to`: what an agent is to get must not go to another program or the shell that is in front since,
+    /// so look right before.
     pub async fn type_in<T>(
         &self,
         id: u32,
         quiet: Duration,
         submits: bool,
-        for_agent: bool,
+        to: To,
         prepare: impl FnOnce(&State, &Terminal) -> Result<(T, Vec<Step>), RpcError>,
     ) -> Result<T, RpcError> {
         let draft = draft_timeout(&self.paths.config);
@@ -468,7 +495,8 @@ impl Core {
         let sends = self.lock().sends.entry(id).or_default().clone();
         let _send_turn = if submits { Some(sends.lock().await) } else { None };
         let mut prepare = Some(prepare);
-        let (out, steps, agent, _turn, _busy) = 'waiting: loop {
+        let meant = if let To::Agent(group) = to { group } else { None };
+        let (out, steps, pid, _turn, _busy) = 'waiting: loop {
             if submits {
                 loop {
                     crate::server::check_cancelled()?;
@@ -481,11 +509,12 @@ impl Core {
             }
             let turn = queue.lock().await;
             loop {
+                let stands = || self.lock().reg.terminals.get(&id).is_some_and(crate::status::stands);
+                if meant.is_some() || (matches!(to, To::Agent(_)) && stands()) {
+                    self.look_in_front(id).await;
+                }
                 if submits {
                     crate::server::check_cancelled()?;
-                }
-                if for_agent && self.lock().reg.terminals.get(&id).is_some_and(crate::status::stands) {
-                    self.look_in_front(id).await;
                 }
                 let ready = {
                     let mut st = self.lock();
@@ -499,7 +528,15 @@ impl Core {
                     t.check_program()?;
                     let left = st.gates.get(&id).map_or(Duration::ZERO, |g| g.wait(quiet, submits, draft));
                     if left.is_zero() {
-                        let agent = crate::status::stands(t) && t.front.is_some();
+                        if let Some(group) = meant
+                            && !has_terminal(t, group)
+                        {
+                            check_running(t)?;
+                            let message = format!("what this is for is not in front in {} any more", t.address);
+                            let hint = format!("nothing was typed; see what is there: apc get {}", t.address);
+                            return Err(RpcError::new("refused", message, hint));
+                        }
+                        let pid = t.pid;
                         let (out, steps) = prepare.take().expect("prepare runs once")(&st, t)?;
                         let gate = st.gates.entry(id).or_default();
                         gate.busy = true;
@@ -511,13 +548,13 @@ impl Core {
                         if ends_draft {
                             gate.draft_ended = true;
                         }
-                        Ok((out, steps, agent, BusyGuard { core: self, id }))
+                        Ok((out, steps, pid, BusyGuard { core: self, id }))
                     } else {
                         Err(left)
                     }
                 };
                 match ready {
-                    Ok((out, steps, agent, busy)) => break 'waiting (out, steps, agent, turn, busy),
+                    Ok((out, steps, pid, busy)) => break 'waiting (out, steps, pid, turn, busy),
                     Err(left) => {
                         if submits {
                             drop(turn);
@@ -528,9 +565,11 @@ impl Core {
                 }
             }
         };
+        let mut first_task = false;
         for step in steps {
             match step {
                 Step::FirstTask(bytes) => {
+                    first_task = true;
                     let mut st = self.lock();
                     if st.link(id).is_some() {
                         if let Some(t) = st.reg.terminals.get_mut(&id) {
@@ -547,12 +586,15 @@ impl Core {
                     }
                 }
                 Step::Submit(bytes) => {
-                    if agent {
+                    if meant.is_some() {
                         self.look_in_front(id).await;
                     }
                     let mut st = self.lock();
-                    if agent && let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.pid.is_some()) {
-                        check_submit(t)?;
+                    if let Err(e) = check_submit(&st, id, pid, meant) {
+                        if first_task && let Some(t) = st.reg.terminals.get_mut(&id) {
+                            t.first_task_turn = None;
+                        }
+                        return Err(e);
                     }
                     if let Some(link) = st.link(id) {
                         link.input(id, &bytes);
@@ -563,6 +605,19 @@ impl Core {
         }
         drop(_busy);
         Ok(out)
+    }
+
+    /// The process group of the agent in terminal `id`, if one with a status is there.
+    pub(crate) async fn meant(&self, id: u32) -> To {
+        let agent = |st: &State| {
+            let t = st.reg.terminals.get(&id).filter(|t| crate::status::stands(t))?;
+            Some(t.job.as_ref().map(|job| job.group).or(t.front))
+        };
+        if agent(&self.lock()).is_none() {
+            return To::Agent(None);
+        }
+        self.look_in_front(id).await;
+        To::Agent(agent(&self.lock()).flatten())
     }
 
     /// Paste + Enter, after a person has paused typing. Refuses a suspended
@@ -586,9 +641,11 @@ impl Core {
         if let Some(t) = self.lock().reg.terminals.get(&id) {
             t.check_program()?;
         }
+        // What is forced is for whatever is there.
+        let to = if force { To::Agent(None) } else { self.meant(id).await };
         self.settle(id).await?;
         let (status, turn, reported, to_shell) = self
-            .type_in(id, quiet(), true, true, |st, t| {
+            .type_in(id, quiet(), true, to, |st, t| {
                 let to_shell = check_running(t);
                 if !force {
                     to_shell.clone()?;
@@ -627,8 +684,7 @@ impl Core {
                 let gap = t.paste_gap_ms.map_or(PASTE_GAP, Duration::from_millis);
                 let bytes = paste(screen.dec_mode(2004), text);
                 let paste = if first_task { Step::FirstTask(bytes) } else { Step::Write(bytes) };
-                let submit = if force { Step::Write(submit) } else { Step::Submit(submit) };
-                let steps = vec![paste, Step::Pause(gap), submit];
+                let steps = vec![paste, Step::Pause(gap), Step::Submit(submit)];
                 Ok(((word, t.turn, t.reported, to_shell.is_err()), steps))
             })
             .await?;
@@ -681,7 +737,7 @@ impl Core {
 
     /// Named keys, after a person has paused typing.
     pub async fn keys(&self, id: u32, names: &[String]) -> Result<(Option<String>, u64), RpcError> {
-        self.type_in(id, quiet(), false, false, |st, t| {
+        self.type_in(id, quiet(), false, To::Anyone, |st, t| {
             let screen = st.screens.get(&id).expect("live terminal has a screen");
             let mut steps = Vec::new();
             for name in names {
@@ -704,7 +760,7 @@ impl Core {
         };
         let before = if reported { -1 } else { self.foreground(id).await };
         let key = self
-            .type_in(id, Duration::ZERO, false, true, |st, t| {
+            .type_in(id, Duration::ZERO, false, To::Agent(None), |st, t| {
                 check_running(t)?;
                 let default = if reported { "esc" } else { "ctrl+c" };
                 let key = t.stop.clone().unwrap_or_else(|| default.into());
