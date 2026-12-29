@@ -55,8 +55,8 @@ enum What {
         query: Arc<Query>,
         ours: Vec<u8>,
     },
-    /// `behind`: an ordinary query is before it in the same read. A viewer that
-    /// answered that one alone has skipped this one.
+    /// `behind`: an ordinary query is before it in the same read. When that one's
+    /// answer comes alone, nothing waits for this one.
     Probe {
         query: Arc<Query>,
         behind: bool,
@@ -174,13 +174,14 @@ impl Relay {
 
     /// What the program can have now.
     pub(crate) fn release(&mut self) -> Vec<u8> {
-        let mut now = Vec::new();
+        let (mut now, mut moved) = (Vec::new(), false);
         while let Some(front) = self.owed.queue.front() {
             match &front.what {
                 What::Ready(bytes) => now.extend(bytes),
-                What::Probe { query, behind: true } if self.owed.queue.len() > 1 => drop(query.closed_by_core()),
+                What::Probe { query, behind: true } if moved && self.owed.queue.len() > 1 => _ = query.closed_by_core(),
                 _ => break,
             }
+            moved = true;
             self.owed.passed = front.number;
             self.owed.queue.pop_front();
         }

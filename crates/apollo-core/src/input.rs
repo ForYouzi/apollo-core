@@ -319,7 +319,10 @@ impl Gate {
     }
 
     pub(crate) fn image_answer(&mut self, bytes: &[u8]) -> Vec<u8> {
-        self.held_image_answer |= self.busy && !bytes.is_empty();
+        if bytes.is_empty() {
+            return Vec::new();
+        }
+        self.held_image_answer |= self.busy;
         self.viewer(bytes, false)
     }
 

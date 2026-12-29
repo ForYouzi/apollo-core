@@ -344,6 +344,22 @@ async fn a_feature_probe_is_answered_in_its_place_or_not_at_all() {
     rig.prints(format!("{PROBE}{QUERY}\x1b[c"));
     rig.answers(&viewer, OK);
     assert_eq!(rig.input(), format!("{OK}{DA1}"));
+    // One behind a query in the same read isn't waited for when only the query is answered.
+    let second = |text: &str| text.replace("31", "32");
+    rig.prints(format!("{QUERY}{}\x1b[c", second(PROBE)));
+    rig.answers(&viewer, OK);
+    assert_eq!(rig.input(), format!("{OK}{DA1}"));
+    rig.answers(&viewer, &second(NO));
+    assert_eq!(rig.input(), "");
+    // With nothing behind it yet it still has its time, whatever else happens.
+    rig.prints(format!("{QUERY}{}", second(PROBE)));
+    rig.answers(&viewer, OK);
+    assert_eq!(rig.input(), OK);
+    rig.prints("\x1b[c\x1b[6n");
+    rig.types(&viewer, "x");
+    assert_eq!(rig.input(), "\x1b[1;1Rx");
+    rig.answers(&viewer, &second(NO));
+    assert_eq!(rig.input(), format!("{}{DA1}", second(NO)));
     // An error that an upload with q=1 has to tell doesn't hold anything up.
     let upload = "\x1b_Ga=T,i=31,q=1,f=24,s=1,v=1;AAAA\x1b\\";
     rig.prints(format!("{upload}\x1b[c"));
@@ -446,9 +462,9 @@ fn an_answer_waits_for_the_ones_before_it_and_shows_which_will_not_come() {
     let second = |answer: &str| answer.replace("31", "32");
     let (query, mine) = (second(QUERY), second(NO));
     // A viewer answers in order: this one has nothing to say to the first query.
-    rig.prints(format!("{QUERY}\x1b[c{query}\x1b[c"));
+    rig.prints(format!("{QUERY}\x1b[c{query}\x1b[5n"));
     rig.answers(&first, &mine);
-    assert_eq!(rig.input(), format!("{OK}{DA1}{mine}{DA1}"));
+    assert_eq!(rig.input(), format!("{OK}{DA1}{mine}\x1b[0n"));
     rig.answers(&first, OK);
     assert_eq!(rig.input(), "", "it had one");
     // Another viewer can still answer it.
@@ -526,8 +542,11 @@ fn the_end_of_a_missed_upload_brings_its_image_and_every_line_behind_it() {
             assert_eq!(rig.input(), OK, "{what}: it saw the query behind the image");
             rig.prints("\x1b_Gm=0;AAAA\x1b\\end");
             viewer.reads();
-            assert_eq!(ids(&viewer.vt), [7, 8], "{what}");
             let core = rig.core.lock();
+            let at = |vt: &ghostty_vt::Terminal| {
+                vt.images(false).iter().map(|i| (i.id, i.placements.clone())).collect::<Vec<_>>()
+            };
+            assert_eq!((ids(&viewer.vt), at(&viewer.vt)), (vec![7, 8], at(&core.screens[&rig.id])), "{what}");
             let ours = core.screens[&rig.id].plain_text();
             let theirs = viewer.vt.plain_text();
             // Without history in the first paint, it has what came since.

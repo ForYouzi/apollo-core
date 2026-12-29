@@ -617,7 +617,7 @@ fn an_image_placed_relative_to_another_one_still_is_when_it_comes_back() {
         assert!(again.restore_images(&back.saved_images()));
         let steps = [
             ("nothing", String::new(), 5),
-            ("the first one moves", format!("\x1b[5;6H\x1b_Ga=p,i=1,p=3,q=2\x1b\\"), 5),
+            ("the first one moves", "\x1b[5;6H\x1b_Ga=p,i=1,p=3,q=2\x1b\\".into(), 5),
             ("something on the one at the placeholder", "\x1b_Ga=p,i=7,p=2,P=6,Q=1\x1b\\".into(), 5),
             ("the first one goes", "\x1b_Ga=d,d=i,i=1,q=2\x1b\\".into(), 2),
         ];

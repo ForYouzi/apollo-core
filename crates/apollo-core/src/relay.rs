@@ -3,7 +3,7 @@
 //! the screen answered itself: a viewer seeing them would answer a second time.
 //! Images (APC: kitty graphics) are the other way round while a viewer shows
 //! them: the screen takes them (they move the cursor) but the viewer answers.
-//! The program gets one answer to each, in order (`relay/owed.rs`).
+//! The program gets at most one answer to each, in order (`relay/owed.rs`).
 //! An image given as a file or shared memory is on the program's machine, which
 //! may not be the viewer's: it is left out, and the screen says it can't take it.
 

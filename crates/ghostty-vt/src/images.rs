@@ -51,29 +51,35 @@ unsafe extern "C" {
         id: *mut u32,
     ) -> i32;
     fn apc_kitty_graphics_placement_parent(it: Placements, out: *mut Parent) -> i32;
-    fn apc_kitty_graphics_restore_parent(t: ffi::Terminal, alternate: bool, child: *const Key, parent: *const Parent);
+    fn apc_kitty_graphics_restore_parent(
+        t: ffi::Terminal,
+        alternate: bool,
+        child: *const PlacementKey,
+        parent: *const Parent,
+    );
 }
 
 /// The C structs an image and a placement are put back with: 32-bit fields only.
 const IMAGE_WORDS: usize = 5;
 const PLACEMENT_WORDS: usize = 14;
 
-/// A placement by its image, its id, and 1 if the program gave it that id.
-type Key = [u32; 3];
+/// A placement by its image, its id, and 1 if the program gave it that id. Any
+/// other id only means something in this terminal.
+pub type PlacementKey = [u32; 3];
 
 /// What a placement hangs on, and how many columns and rows away.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Parent {
-    key: Key,
-    away: [u32; 2],
+pub struct Parent {
+    pub key: PlacementKey,
+    pub away: [i32; 2],
 }
 
-/// A placement and what only this terminal knows of it.
-struct Kept {
-    placement: Placement,
-    key: Key,
-    parent: Option<Parent>,
+pub struct Kept {
+    /// Without a place too (`at`) if it hangs on placeholder text.
+    pub placement: Placement,
+    pub key: PlacementKey,
+    pub parent: Option<Parent>,
 }
 
 /// An image with at least one placement. An animation is its current frame.
@@ -119,8 +125,8 @@ impl Terminal {
         images.filter(|image| !image.placements.is_empty()).collect()
     }
 
-    /// The same with all placements, which are beside their image.
-    fn kept_images(&self, alternate: bool) -> Vec<(Image<'_>, Vec<Kept>)> {
+    /// The same with all placements and what each hangs on, beside their image.
+    pub fn kept_images(&self, alternate: bool) -> Vec<(Image<'_>, Vec<Kept>)> {
         const PLACEMENT_ITERATOR: i32 = 1;
         let (mut storage, mut it) = (ptr::null_mut(), ptr::null_mut());
         let mut images: Vec<(u64, Image<'_>, Vec<Kept>)> = Vec::new();
@@ -226,10 +232,10 @@ impl Terminal {
         for alternate in [false, true] {
             let images = self.kept_images(alternate);
             let kept: Vec<_> = images.iter().flat_map(|(_, kept)| kept).collect();
-            let places: HashMap<Key, u32> = kept.iter().zip(from..).map(|(k, at)| (k.key, at)).collect();
+            let places: HashMap<PlacementKey, u32> = kept.iter().zip(from..).map(|(k, at)| (k.key, at)).collect();
             for (child, parent) in kept.iter().zip(from..).filter_map(|(k, at)| Some((at, k.parent?))) {
                 let place = places.get(&parent.key).copied().unwrap_or(u32::MAX);
-                words(&mut hangs, &[child, place, parent.away[0], parent.away[1]]);
+                words(&mut hangs, &[child, place, parent.away[0] as u32, parent.away[1] as u32]);
             }
             from += kept.len() as u32;
             for (image, kept) in &images {
@@ -288,12 +294,12 @@ impl Terminal {
         true
     }
 
-    fn restore_parents(&mut self, restored: &[(bool, Key)], mut hangs: &[u8]) {
+    fn restore_parents(&mut self, restored: &[(bool, PlacementKey)], mut hangs: &[u8]) {
         while let Some([child, parent, col, row]) = take_words(&mut hangs) {
             let Some((alternate, child)) = restored.get(child as usize) else { continue };
             // A parent that wasn't kept is one that isn't there: its child goes as well.
             let key = restored.get(parent as usize).filter(|(on, _)| on == alternate).map_or([0; 3], |(_, key)| *key);
-            let parent = Parent { key, away: [col, row] };
+            let parent = Parent { key, away: [col as i32, row as i32] };
             unsafe { apc_kitty_graphics_restore_parent(self.raw, *alternate, child, &parent) };
         }
     }

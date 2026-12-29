@@ -6,7 +6,7 @@ use std::ptr;
 mod clear;
 mod images;
 mod styled;
-pub use images::{Image, Placement};
+pub use images::{Image, Kept, Parent, Placement, PlacementKey};
 
 /// The version from the vendored Ghostty manifest.
 pub const VERSION: &str = env!("GHOSTTY_VERSION");
