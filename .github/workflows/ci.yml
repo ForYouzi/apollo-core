@@ -66,7 +66,9 @@ jobs:
       - run: git submodule update --init --depth 1 vendor/ghostty
       - run: |
           echo "$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin" >> "$GITHUB_PATH"
-      - run: cargo clippy --locked --target x86_64-pc-windows-msvc --all-targets -- -D warnings
+      - run: |
+          cargo clippy --locked --target x86_64-pc-windows-msvc --all-targets -- -D warnings
+          python3 scripts/dead-code.py --target x86_64-pc-windows-msvc
         env:
           ZIG: ${{ github.workspace }}/scripts/zig-stub.sh
           CC_x86_64_pc_windows_msvc: ${{ github.workspace }}/scripts/zig-cc-cross.sh
@@ -109,6 +111,7 @@ jobs:
           cache-bin: false
           save-if: ${{ env.SAVE_CACHES }}
       - run: cargo clippy --locked --target ${{ matrix.target }} --all-targets -- -D warnings
+      - run: ${{ matrix.os == 'windows' && 'python' || 'python3' }} scripts/dead-code.py --target ${{ matrix.target }}
       # Windows' own ConPTY swallows answers to programs: apc ships Microsoft's.
       - if: matrix.os == 'windows'
         shell: pwsh

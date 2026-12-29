@@ -25,6 +25,7 @@ pub const MAX_CHAIN_ENTRIES: usize = 10_000;
 pub const MAX_CHAIN_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_MEMBERS: usize = 256;
 pub const MAX_RELAYS: usize = 8;
+#[allow(dead_code)] // tests look through it
 pub const BOOTSTRAP_MAX_TTL_SECS: u64 = 600;
 /// 100 years; keeps `clock() + secs` well within JS `Number.MAX_SAFE_INTEGER` (2^53 - 1).
 pub const MAX_DURATION_SECS: u64 = 3_155_760_000;
@@ -546,6 +547,7 @@ impl AdminBootstrapTicket {
         serde_json::from_slice(&bytes).map_err(|e| invalid_data(format!("invalid bootstrap ticket json: {e}")))
     }
 
+    #[allow(dead_code)] // tests look through it
     pub fn verify(&self, state: &NetworkState, now: u64) -> io::Result<()> {
         if self.network_id != state.network_id {
             return Err(invalid_data("bootstrap ticket network_id mismatch"));
@@ -819,6 +821,7 @@ pub fn hex_decode_32(s: &str) -> io::Result<[u8; 32]> {
     hex_decode::<32>(s)
 }
 
+#[allow(dead_code)] // tests look through it
 pub fn hex_decode_64(s: &str) -> io::Result<[u8; 64]> {
     hex_decode::<64>(s)
 }

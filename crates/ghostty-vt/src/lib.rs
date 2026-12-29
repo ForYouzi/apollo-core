@@ -681,6 +681,7 @@ impl Terminal {
     }
 
     /// The visible screen as rows, each padded to the screen width.
+    #[allow(dead_code)] // tests look through it
     pub fn screen_rows(&self) -> Vec<String> {
         self.rows().into_iter().map(|row| row.text).collect()
     }
@@ -961,11 +962,13 @@ impl Terminal {
     /// Bytes that repaint this terminal on a fresh viewer: up to `history`
     /// scrollback lines (main screen only), then the screen with its modes,
     /// cursor and title.
+    #[allow(dead_code)] // tests look through it
     pub fn paint(&self, history: usize) -> Vec<u8> {
         self.paint_with_reflow(history, false)
     }
 
     /// Preserve soft wraps for a viewer that paints at the source grid.
+    #[allow(dead_code)] // tests look through it
     pub fn paint_with_reflow(&self, history: usize, reflow: bool) -> Vec<u8> {
         self.paint_over(history, reflow, [&[], &[]])
     }

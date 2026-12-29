@@ -175,11 +175,14 @@ pub struct HelloParams {
     pub framed: bool,
     /// Another core dialing in: who it is. Its terminals may then be parents
     /// of terminals here, and hear from them.
+    #[allow(dead_code)] // read before it is parsed
     pub core: Option<CoreInfo>,
     /// What that core calls this one (`rohan`), so news about `t7` reaches it as `rohan/t7`.
+    #[allow(dead_code)] // read before it is parsed
     pub calls_you: Option<String>,
     /// Features supported by a core dialing in.
     #[serde(default)]
+    #[allow(dead_code)] // read before it is parsed
     pub features: Vec<String>,
 }
 
@@ -261,6 +264,7 @@ pub struct DocGetParams {
     /// Document name: 1-128 of a-z 0-9 - _ . starting with a letter or digit.
     pub name: String,
     /// Another machine; omitted for this core.
+    #[allow(dead_code)] // read before it is parsed
     pub on: Option<String>,
 }
 
@@ -271,6 +275,7 @@ pub struct DocSetParams {
     pub value: serde_json::Value,
     /// Current version from doc.get; zero for a name never written.
     pub version: u64,
+    #[allow(dead_code)] // read before it is parsed
     pub on: Option<String>,
     /// Keep it only in this core's memory, for its own clients: never on disk, gone when the core
     /// stops or restarts. A name is either saved or ephemeral.
@@ -286,6 +291,7 @@ pub struct DocListParams {
     /// Only names that start with this.
     pub prefix: Option<String>,
     /// Another machine; omitted for this core.
+    #[allow(dead_code)] // read before it is parsed
     pub on: Option<String>,
 }
 

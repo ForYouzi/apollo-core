@@ -27,7 +27,7 @@ just check
 just docs-check
 ```
 
-- `just check` runs formatting, cargo-deny, clippy, and all tests. On Windows, `just test` fetches the pinned ConPTY first.
+- `just check` runs formatting, cargo-deny, clippy, a check for code that nothing uses, and all tests. On Windows, `just test` fetches the pinned ConPTY first.
 - `just docs-check` compares the [command reference](Commands) and every command in the wiki with the built program, and checks the wiki's pages, languages and links. `just docs` writes the reference and the navigation.
 - After a change to a method, its params or results: `APC_UPDATE_SCHEMA=1 cargo test -p apollo-core --test m0`.
 - After a dependency change: `just notices` (Unix; needs `jq`). `apc --licenses` and every archive carry these texts.
