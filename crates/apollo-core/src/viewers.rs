@@ -68,8 +68,6 @@ pub struct Viewer {
     /// that upload brings it a new paint.
     missed_upload: bool,
     answers: crate::relay::Answers,
-    /// The start of what may be a resize report in its automatic replies.
-    unfinished_report: Vec<u8>,
 }
 
 #[derive(Deserialize)]
@@ -235,7 +233,6 @@ impl Core {
             recovering,
             missed_upload: false,
             answers: crate::relay::Answers::of_returning_viewer(req.resumed),
-            unfinished_report: Vec::new(),
         });
         if claim {
             self.apply_size(&mut st, id, index);
@@ -280,7 +277,7 @@ impl Core {
                         st.image_deadlines.insert(id, (wait, now + image_answer_wait()));
                     }
                     let Some(gate) = st.gates.get_mut(&id) else { continue };
-                    let late = gate.image_answer(&late);
+                    let late = gate.reply(&late);
                     if let Some(link) = st.link(id) {
                         link.input(id, &late);
                     }
@@ -311,12 +308,9 @@ impl Core {
     fn settle_images(&self, st: &mut State, id: u32) {
         let State { relays, viewers, gates, .. } = st;
         let Some(relay) = relays.get_mut(&id) else { return };
-        let viewers = viewers.get(&id);
-        let answers = relay.give_up(|number| {
-            viewers.into_iter().flatten().any(|v| v.shows_images() && !v.observe && v.answers.expects(number))
-        });
+        let answers = settled(relay, viewers.get(&id));
         if !answers.is_empty() {
-            let answers = gates.entry(id).or_default().image_answer(&answers);
+            let answers = gates.entry(id).or_default().reply(&answers);
             if let Some(link) = st.link(id) {
                 link.input(id, &answers);
             }
@@ -561,44 +555,33 @@ impl Core {
         if viewer.observe || bytes.is_empty() {
             return;
         }
-        let (bytes, answered) = if automatic {
-            // The core reports the grid: a follower's local one can differ from it.
-            let bytes = crate::relay::without_split_resize_reports(&mut viewer.unfinished_report, bytes);
-            viewer.answers.input(&bytes, true)
-        } else {
-            let input = viewer.answers.input(bytes, false);
+        let (bytes, answered) = viewer.answers.input(bytes, automatic);
+        if !automatic {
             self.apply_size(&mut st, id, index);
-            input
-        };
-        let State { relays, gates, .. } = &mut *st;
+        }
+        let State { relays, viewers, gates, .. } = &mut *st;
         let relay = relays.entry(id).or_default();
         let gate = gates.entry(id).or_default();
-        let (mut other, mut from, mut before) = (Vec::new(), 0, None);
-        for &(end, query) in &answered {
+        // Through the gate, so that nothing overtakes what waits there.
+        let (mut now, mut from) = (Vec::new(), 0);
+        let pass = |gate: &mut crate::input::Gate, bytes: &[u8]| match bytes {
+            [] => Vec::new(),
+            _ => gate.viewer_from(bytes, !automatic, Some((conn, channel))),
+        };
+        for (end, query) in answered {
             let part = &bytes[from..end];
             // Without its start, it went to the program as it came.
             let start = part.windows(3).rposition(|w| w == b"\x1b_G").unwrap_or(part.len());
-            other.extend_from_slice(&part[..start]);
-            before.get_or_insert(other.len());
+            now.extend(pass(gate, &part[..start]));
             relay.answer(query, part[start..].to_vec());
+            now.extend(gate.reply(&settled(relay, viewers.get(&id))));
             from = end;
         }
-        other.extend_from_slice(&bytes[from..]);
-        // Through the gate, so that nothing overtakes what waits there.
-        let mut now = Vec::new();
-        let (before, after) = other.split_at(before.unwrap_or(0));
-        for (part, answers) in [(before, relay.release()), (after, Vec::new())] {
-            if !part.is_empty() {
-                now.extend(gate.viewer_from(part, !automatic, Some((conn, channel))));
-            }
-            now.extend(gate.image_answer(&answers));
-        }
+        now.extend(pass(gate, &bytes[from..]));
+        // One that didn't count can still show that the viewer won't answer those before it.
+        now.extend(gate.reply(&settled(relay, viewers.get(&id))));
         if let Some(link) = st.link(id) {
             link.input(id, &now);
-        }
-        // It may have shown that it won't answer what came before.
-        if !answered.is_empty() {
-            self.settle_images(&mut st, id);
         }
     }
 
@@ -775,15 +758,20 @@ impl Core {
     }
 }
 
-/// Keep DA1 and image-related status replies behind queued viewer answers.
+/// What the program can have, with core's answers to the images that no viewer will answer.
+fn settled(relay: &mut crate::relay::Relay, viewers: Option<&Vec<Viewer>>) -> Vec<u8> {
+    let answers = |v: &Viewer, number| v.shows_images() && !v.observe && v.answers.expects(number);
+    relay.give_up(|number| viewers.into_iter().flatten().any(|v| answers(v, number)))
+}
+
+/// Keeps replies that programs read in order behind those that the gate holds.
 fn ordered_replies(gate: &mut crate::input::Gate, replies: &[u8]) -> Vec<u8> {
-    let marker_len =
-        if gate.has_queued_image_answer() { crate::relay::waiting_reply_len } else { crate::relay::da1_len };
     let mut now = Vec::with_capacity(replies.len());
     let mut i = 0;
     while i < replies.len() {
-        if let Some(n) = marker_len(&replies[i..]) {
-            now.extend(gate.viewer(&replies[i..i + n], false));
+        let waits = if gate.has_queued_reply() { crate::relay::waiting_reply_len } else { crate::relay::da1_len };
+        if let Some(n) = waits(&replies[i..]) {
+            now.extend(gate.reply(&replies[i..i + n]));
             i += n;
         } else {
             now.push(replies[i]);

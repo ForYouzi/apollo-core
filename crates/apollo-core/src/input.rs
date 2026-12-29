@@ -44,7 +44,7 @@ pub struct Gate {
     held_human: bool,
     /// Which of the held bytes answer the program.
     held_replies: Vec<std::ops::Range<usize>>,
-    held_image_answer: bool,
+    held_reply: bool,
     draft: usize,
     pasting: bool,
     sequence: Vec<u8>,
@@ -295,7 +295,7 @@ impl Gate {
         } else {
             self.held_human = false;
             self.held_replies.clear();
-            self.held_image_answer = false;
+            self.held_reply = false;
             std::mem::take(&mut self.held)
         }
     }
@@ -306,23 +306,24 @@ impl Gate {
         self.viewer_from(bytes, human, None)
     }
 
-    pub(crate) fn has_queued_image_answer(&self) -> bool {
-        self.held_image_answer
+    pub(crate) fn has_queued_reply(&self) -> bool {
+        self.held_reply
     }
 
     /// The program is gone: replies held for it must not reach the next one. Typing may.
     pub(crate) fn forget_replies(&mut self) {
-        self.held_image_answer = false;
+        self.held_reply = false;
         for replies in std::mem::take(&mut self.held_replies).into_iter().rev() {
             self.held.drain(replies);
         }
     }
 
-    pub(crate) fn image_answer(&mut self, bytes: &[u8]) -> Vec<u8> {
+    /// An answer about an image, DA1 or `0n`: what programs read in order.
+    pub(crate) fn reply(&mut self, bytes: &[u8]) -> Vec<u8> {
         if bytes.is_empty() {
             return Vec::new();
         }
-        self.held_image_answer |= self.busy;
+        self.held_reply |= self.busy;
         self.viewer(bytes, false)
     }
 
