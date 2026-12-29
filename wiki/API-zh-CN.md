@@ -160,6 +160,8 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 `APC_*`、`TERM`、`PWD` 和 `OSC7577_TOKEN` 不能去掉：返回 `invalid_params`。去掉的 `COLORTERM` 或 `TERM_PROGRAM` 不会再出现：既不取自 core 的默认值，也不取自启动它的终端。core 会把 `unset_env` 和 `history_mb` 随终端一同保存。恢复的程序、重启后的 core 以及保存的屏幕都使用相同的值。
 
+标签属于客户端自己：core 只保存并转发它们。core 会读取 `apollo.name`、`apollo.pane-name` 和 `apollo.space-name`，即智能体、窗格和空间的名称，用来[在日志中指明终端](Usage-zh-CN#日志)。请用 `terminal.run` 或 `terminal.label` 设置它们，并在名称改变时重新设置。
+
 ## 原样输入、清屏与带样式读取
 
 `terminal.write {terminal, data}` 把这些字节原样交给程序：base64 编码，最多 1 MiB。不作为粘贴，不加回车，也不做转换。它与 `terminal.send`、`terminal.keys` 以及查看端的输入保持先后顺序。它会等待另一次投递结束，但不等待人的草稿，也不等待静默。它不是查看端：尺寸、颜色和主控权都不变。core 把字节转交出去后，回复 `{written, turn}`。

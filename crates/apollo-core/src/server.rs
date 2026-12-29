@@ -188,13 +188,20 @@ fn starts_next(core: &Core) -> bool {
     platform::unelevated_clients() && core.restart.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+fn not_saved(core: &Core, why: &str) {
+    match core.unsaved() {
+        names if names.is_empty() => error!("the last changes are not saved, to no terminal: {why}"),
+        names => error!("the last changes to terminals are not saved: {names}; {why}"),
+    }
+}
+
 /// Finish queued registry work before the runtime cancels its tasks (which still own Core).
 pub(crate) async fn finish(core: &Core) -> io::Result<()> {
     if core.restart.load(std::sync::atomic::Ordering::SeqCst) {
-        core.handover().await?;
+        core.handover().await.inspect_err(|e| not_saved(core, &e.to_string()))?;
     }
     if let Err(e) = core.flush_saved().await {
-        error!("the last changes to terminals are not saved: {}", e.message);
+        not_saved(core, &e.message);
     }
     Ok(())
 }

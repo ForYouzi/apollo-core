@@ -81,6 +81,12 @@ pub(super) async fn forward(core: &Core, m: &Machine, params: Value) -> Result<V
             }
         }
     }
+    let address = format!("{}/{}", m.name, p.terminal);
+    let named = {
+        let st = core.lock();
+        let record = st.mirrors.get(&m.id).and_then(|mirror| mirror.get(&address));
+        record.map_or(address, crate::logs::terminal_record)
+    };
     // Each put starts small: the link may be slower than when the last one ran.
     let (mut offset, mut size) = (0, put::FIRST_PIECE);
     while offset < bytes.len() {
@@ -103,7 +109,7 @@ pub(super) async fn forward(core: &Core, m: &Machine, params: Value) -> Result<V
             }
         };
         let (tx, rx) = oneshot::channel();
-        let (to, name) = (line.clone(), m.name.clone());
+        let (to, name, named) = (line.clone(), m.name.clone(), named.clone());
         tokio::spawn(async move {
             let sent = Instant::now();
             let call = to.call(&name, "terminal.put_chunk", piece, Duration::MAX);
@@ -120,7 +126,7 @@ pub(super) async fn forward(core: &Core, m: &Machine, params: Value) -> Result<V
                         Ok(r) => r,
                         Err(_) => {
                             crate::logs::debug!(
-                                "machine {name} never answered a piece of a file: its line is given up"
+                                "machine {name} never answered a piece of a file for {named}: its line is given up"
                             );
                             to.retired.notify_one();
                             call.await

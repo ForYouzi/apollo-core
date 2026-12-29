@@ -320,6 +320,11 @@ none, the call fails with `unavailable`.
 Core saves `unset_env` and `history_mb` with the terminal. A recovered program,
 a restarted core and a saved screen use the same values.
 
+Labels are the clients' own: core keeps them and passes them on. It reads `apollo.name`,
+`apollo.pane-name` and `apollo.space-name`, the names of the agent, the pane and the space, to
+[name the terminal in its log](Usage#logs). Set them with `terminal.run` or `terminal.label`, and again
+when one changes.
+
 ## Exact input, clear, and styled reads
 
 `terminal.write {terminal, data}` gives the program exactly these bytes: base64,

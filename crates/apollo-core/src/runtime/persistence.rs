@@ -27,6 +27,7 @@ struct Pending {
 #[derive(Default)]
 struct Completion {
     saved: u64,
+    bytes: Vec<u8>,
     failed: Option<(u64, String)>,
 }
 
@@ -55,7 +56,7 @@ impl RegistryWriter {
                     pending = mutex.lock().unwrap();
                     match result {
                         Ok(()) => {
-                            done.send_replace(Completion { saved: version, failed: None });
+                            done.send_replace(Completion { saved: version, bytes, failed: None });
                             retry = FIRST_RETRY;
                         }
                         Err(e) => {
@@ -85,6 +86,11 @@ impl RegistryWriter {
         pending.submitted += 1;
         pending.latest = Some((pending.submitted, bytes));
         changed.notify_one();
+    }
+
+    /// What was saved last by this core.
+    pub fn saved(&self) -> Vec<u8> {
+        self.completed.borrow().bytes.clone()
     }
 
     /// Wait for the current snapshot, not for unrelated future saves. Never hold the core lock.

@@ -175,8 +175,7 @@ impl Core {
             };
             if publish { std::fs::rename(&tmp, &path) } else { std::fs::remove_file(&tmp) }.map(|()| publish)
         });
-        let address = crate::terminals::address(id);
-        let failure = format!("screen of {address}");
+        let failure = format!("screen of {}", crate::terminals::address(id));
         if published.is_ok() {
             crate::logs::ended(&failure);
         }
@@ -192,7 +191,8 @@ impl Core {
             Ok(false) => {}
             Err(e) => {
                 let _ = std::fs::remove_file(&tmp);
-                let text = format_args!("cannot save the screen of {address}, a power loss would lose it: {e}");
+                let named = crate::logs::terminals(&self.lock().reg, &[id]);
+                let text = format_args!("cannot save the screen of {named}, a power loss would lose it: {e}");
                 crate::logs::failing(&failure, crate::logs::Level::Error, text);
             }
         }

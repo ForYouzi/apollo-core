@@ -1,13 +1,14 @@
 use super::*;
-use crate::logs::{Level, debug, error, failing, info};
+use crate::logs::{Level, debug, error, failing, info, terminals};
 use std::io::{BufRead, BufReader};
 
 fn nobody_listens(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound)
 }
 
-fn live(terminals: usize) -> String {
-    format!("{terminals} live terminal{}", if terminals == 1 { "" } else { "s" })
+/// `2 live terminals`
+fn live(ids: &[u32]) -> String {
+    format!("{} live terminal{}", ids.len(), if ids.len() == 1 { "" } else { "s" })
 }
 
 fn start_of(id: u32) -> String {
@@ -88,11 +89,12 @@ impl Core {
         let mut lost_by = std::collections::BTreeMap::new();
         for id in &lost {
             let pid = st.reg.terminals[id].holder.as_ref().and_then(|instance| st.reg.holder_pids.get(instance));
-            *lost_by.entry(pid.copied()).or_insert(0) += 1;
+            lost_by.entry(pid.copied()).or_insert_with(Vec::new).push(*id);
         }
         for (pid, lost) in lost_by {
             let pid = pid.map_or("of an unknown pid".into(), |pid| pid.to_string());
-            error!("holder {pid} was lost with {} while no core ran", live(lost));
+            let names = terminals(&st.reg, &lost);
+            error!("holder {pid} was lost with {} while no core ran: {names}", live(&lost));
         }
         let State { reg, holders, disconnected, .. } = &mut *st;
         reg.holder_pids
@@ -194,18 +196,20 @@ impl Core {
             // Another build/login or already draining: retain its programs, take no new work.
             link.send(&proto::frame(proto::DRAIN, 0, &[]));
         }
-        let (adopted, nudge) = {
+        let (adopted, nudge, names) = {
             let mut st = self.lock();
             st.disconnected.remove(&welcome.instance);
             st.reg.holder_pids.insert(welcome.instance.clone(), welcome.pid);
             st.holders.push(link);
-            let adopted = self.adopt(&mut st, &welcome, tails);
+            let (adopted, nudge) = self.adopt(&mut st, &welcome, tails);
             self.save(&st);
-            adopted
+            let names = terminals(&st.reg, &adopted);
+            (adopted, nudge, names)
         };
         match welcome.pid {
             pid if require_current => info!("holder {pid} started"),
-            pid if !again => info!("holder {pid} runs on with {}", live(adopted.len())),
+            pid if !again && adopted.is_empty() => info!("holder {pid} runs on without a terminal"),
+            pid if !again => info!("holder {pid} runs on with {}: {names}", live(&adopted)),
             _ => {}
         }
         for &id in &adopted {
@@ -437,7 +441,10 @@ impl Core {
         match theirs.len() {
             0 if !current && matches!(ended, Ok(Ok(_))) => info!("holder {pid} ended: its last terminal is gone"),
             0 => info!("holder {pid} lost, no terminal was live in it: {cause}"),
-            lost => error!("holder {pid} lost with {}: {cause}", live(lost)),
+            _ => {
+                let why = if matches!(ended, Ok(Ok(_))) { String::new() } else { format!("; {cause}") };
+                error!("holder {pid} lost with {}: {}{why}", live(&theirs), terminals(&st.reg, &theirs));
+            }
         }
         st.reg.holder_pids.remove(&instance);
         // Its programs may have outlived it (closing the PTY is only a hangup).
@@ -485,7 +492,12 @@ impl Core {
             info!("holder {pid} was lost for a moment and is back: {cause}");
             return;
         }
-        error!("holder {pid} doesn't answer, its terminals wait for the next core: {cause}");
+        let names = {
+            let st = self.lock();
+            let theirs = |t: &&crate::terminals::Terminal| t.is_live() && t.holder.as_deref() == Some(instance);
+            crate::logs::several(st.reg.terminals.values().filter(theirs).map(crate::logs::terminal))
+        };
+        error!("holder {pid} doesn't answer, what it runs waits for the next core: {names}; {cause}");
         // Closed, so the holder sees us leave instead of waiting on a link nobody reads.
         if let Ok(ours) = ours {
             let _ = ours.shutdown(std::net::Shutdown::Both);
@@ -567,11 +579,15 @@ impl Core {
                 }
                 let public = serde_json::to_value(crate::terminals::Public(created.clone())).unwrap_or_default();
                 self.emit(st, if restarted { "restarted" } else { "created" }, id, public);
-                let address = crate::terminals::address(id);
+                let named = crate::logs::terminal(&created);
                 if restarted && created.restart_delay_ms <= crate::terminals::KEEP_RETRY_MS {
-                    info!("{address} is back: its program was started again");
+                    info!("{named} is back: its program was started again");
                 } else if restarted {
-                    debug!("{address} is back once more: its programs don't last");
+                    debug!("{named} is back once more: its programs don't last");
+                } else {
+                    // Its name alone: the arguments can be secret.
+                    let program = created.argv.first().map(std::path::Path::new).and_then(|p| p.file_name());
+                    debug!("{named} started: {}", program.unwrap_or_default().to_string_lossy());
                 }
                 crate::logs::ended(&start_of(id));
                 self.save(st);
@@ -589,7 +605,7 @@ impl Core {
                 if t.is_live() && t.holder.as_deref() == Some(instance) && (t.reason.is_some() || !waiting) =>
             {
                 if t.reason.as_deref().is_some_and(|reason| reason != "spawn_pending") {
-                    let text = format_args!("cannot bring {} back: {}", crate::terminals::address(id), e.error);
+                    let text = format_args!("cannot bring {} back: {}", crate::logs::terminal(t), e.error);
                     failing(&start_of(id), Level::Error, text);
                 }
                 self.spawn_failed(st, id);

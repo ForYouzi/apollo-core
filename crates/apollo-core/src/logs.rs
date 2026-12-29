@@ -1,6 +1,6 @@
 //! What core and holder log: `error!`, `info!` and `debug!`, each one line written with one call.
 //! Never what a program prints or a person types, a program's arguments or variables, documents,
-//! labels, keys or codes. In another process, such as `apc run`, they tell the person who runs it.
+//! labels (but those that name a terminal), keys or codes. In another process, such as `apc run`, they tell the person who runs it.
 //!
 //! `core.log` and `holder.log` are the stderr of their processes, and have a
 //! limit: a full one is renamed to `<name>.1`, in place of an older one.
@@ -10,8 +10,11 @@
 //! again. That file is only replaced long after, when everybody has left it.
 //! Several holders can share a log, so the core alone renames.
 
+mod names;
+
 use crate::platform;
 use crate::runtime::Core;
+pub(crate) use names::{several, terminal, terminal_record, terminals};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, Write};
@@ -149,11 +152,9 @@ fn line(at: time::OffsetDateTime, level: Level, who: &str, text: &str) -> String
 fn one_line(text: &str) -> String {
     let mut line = String::with_capacity(text.len());
     for c in text.chars() {
-        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
-            line.extend(c.escape_default())
-        } else {
-            line.push(c)
-        }
+        // Line breaks, and what turns the rest of a line around.
+        let odd = matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if c.is_control() || odd { line.extend(c.escape_default()) } else { line.push(c) }
     }
     line
 }

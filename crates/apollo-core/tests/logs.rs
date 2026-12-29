@@ -211,6 +211,7 @@ fn a_days_work_is_a_few_lines_of_one_format_and_errors_only_for_what_was_lost() 
     s.json(&["server", "start"]);
     let kept = run(&s, &["sleep", "100"]);
     s.json(&["keep", &kept]);
+    s.json(&["label", &kept, "apollo.name=修复 \"登录\""]);
     let t = run(&s, &["sleep", "100"]);
     s.json(&["machine", "add", "rohan"]);
     wait_until("connected", || machine_state(&s) == "connected");
@@ -234,7 +235,10 @@ fn a_days_work_is_a_few_lines_of_one_format_and_errors_only_for_what_was_lost() 
     wait_until("the kept one", || get(&s, &kept)["reason"].is_null() && get(&s, &kept)["pid"].is_u64());
     s.json(&["server", "stop"]);
     let (core, errors) = (said(&s, "core.log", "info"), said(&s, "core.log", "error"));
-    assert_eq!(errors, [format!("holder {holder} lost with 2 live terminals: its connection ended")]);
+    assert_eq!(
+        errors,
+        [format!("holder {holder} lost with 2 live terminals: {kept} (agent \"修复 \\\"登录\\\"\"), {t}")]
+    );
     let mut from = 0;
     for next in [
         concat!("started, apollo-core ", env!("CARGO_PKG_VERSION"), ", session test"),
@@ -245,7 +249,7 @@ fn a_days_work_is_a_few_lines_of_one_format_and_errors_only_for_what_was_lost() 
         "machine rohan paused",
         "restarting",
         "started",
-        &format!("{kept} is back"),
+        &format!("{kept} (agent \"修复 \\\"登录\\\"\") is back"),
         "stopping",
     ] {
         let at = core[from..].iter().position(|text| text.starts_with(next));
@@ -256,6 +260,42 @@ fn a_days_work_is_a_few_lines_of_one_format_and_errors_only_for_what_was_lost() 
     assert!(holders.len() <= 3 && holders[0].starts_with("started, apollo-core "), "{holders:#?}");
     assert_eq!(said(&s, "holder.log", "error"), [""; 0]);
     assert_eq!(said(&s, "core.log", "debug").len() + said(&s, "holder.log", "debug").len(), 0);
+}
+
+#[test]
+fn a_terminal_can_be_followed_in_cores_log_by_the_names_people_know() {
+    let s = Session::new();
+    config(&s, "log = \"debug\"\n");
+    let names = ["--name", "web", "--label", "apollo.name=Fix login", "--label", "apollo.space-name=店面\nerror"];
+    let web = run(&s, &[&names[..], &["sh", "-c", "exit 3", "not-this"]].concat());
+    s.json(&["wait", &web, "--timeout", "10"]);
+    let (plain, kept) = (run(&s, &["sleep", "100"]), run(&s, &["--label", "apollo.pane-name=old", "sleep", "100"]));
+    s.json(&["keep", &kept]);
+    s.json(&["label", &kept, "apollo.pane-name=new"]);
+    s.json(&["kill", &plain]);
+    let holder = s.json(&["server", "status"])["holder"]["pid"].as_i64().unwrap();
+    // It waits for a shell, so what it says then has a name too.
+    config(&s, "log = \"debug\"\nshell = []\n");
+    unsafe { libc::kill(holder as i32, libc::SIGKILL) };
+    let waits = |text: &String| text.starts_with(&format!("kept terminals wait: {kept} (pane \"new\"); "));
+    wait_until("it waits", || said(&s, "core.log", "error").iter().any(waits));
+    config(&s, "log = \"debug\"\n");
+    wait_until("it is back", || {
+        said(&s, "core.log", "info").contains(&format!("{kept} (pane \"new\") is back: its program was started again"))
+    });
+    let debug = said(&s, "core.log", "debug");
+    let web = format!("{web} (web, agent \"Fix login\", space \"店面\\nerror\")");
+    for line in [
+        format!("{web} started: sh"),
+        format!("{web} ended: exit code 3"),
+        format!("{plain} started: sleep"),
+        format!("{plain} ended: signal 1"),
+        format!("{kept} (pane \"old\") started: sleep"),
+        format!("{kept} (pane \"new\") is lost: its holder is gone"),
+    ] {
+        assert_eq!(debug.iter().filter(|text| **text == line).count(), 1, "{line}: {debug:#?}");
+    }
+    assert!(said(&s, "holder.log", "debug").iter().all(|text| !text.contains("Fix") && !text.contains("pane")));
 }
 
 #[test]
@@ -285,10 +325,11 @@ fn a_machine_that_stays_out_of_reach_is_one_line_and_each_try_is_debug() {
 fn terminals_that_cannot_be_saved_are_one_error_and_one_line_when_they_can_again() {
     let s = Session::new();
     config(&s, "log = \"debug\"\n");
+    s.json(&["wait", &run(&s, &["true"]), "--timeout", "10"]);
     run(&s, &["sleep", "100"]);
     let in_the_way = state(&s).join("terminals.tmp");
     std::fs::create_dir(&in_the_way).unwrap();
-    assert_eq!(s.err(&["run", "--bg", "sleep", "100"]).1["error"]["kind"], "unavailable");
+    assert_eq!(s.err(&["run", "--bg", "--name", "web", "sleep", "100"]).1["error"]["kind"], "unavailable");
     let failed = |level: &str| {
         let said = said(&s, "core.log", level);
         said.iter().filter(|text| text.starts_with("cannot save terminals: ")).count()
@@ -297,6 +338,14 @@ fn terminals_that_cannot_be_saved_are_one_error_and_one_line_when_they_can_again
     assert_eq!(failed("error"), 1);
     std::fs::remove_dir(&in_the_way).unwrap();
     wait_until("saved", || said(&s, "core.log", "info").iter().any(|text| text == "terminals can be saved again"));
+    std::fs::create_dir(&in_the_way).unwrap();
+    // The first one ended and is as it was saved. What is live changes when core lets go of it.
+    s.err(&["label", "web", "apollo.name=Fix login"]);
+    let core = s.json(&["server", "status"])["pid"].as_i64().unwrap();
+    unsafe { libc::kill(core as i32, libc::SIGTERM) };
+    let lost = "the last changes to terminals are not saved: t2, t3 (web, agent \"Fix login\"); ";
+    wait_until("the end", || said(&s, "core.log", "error").iter().any(|text| text.starts_with(lost)));
+    std::fs::remove_dir(&in_the_way).unwrap();
 }
 
 #[test]

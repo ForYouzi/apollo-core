@@ -310,6 +310,21 @@ fn finish_reason(killed: bool, stopping: bool, host_shutdown: bool) -> &'static 
     }
 }
 
+/// For whoever follows one terminal in the log.
+fn log_end(t: &crate::terminals::Terminal, exit: Exit, reason: &str) {
+    let lost = t.is_live() || crate::terminals::leaves_programs(reason);
+    let how = match (exit.code, exit.signal, reason) {
+        (Some(code), ..) => format!("exit code {code}"),
+        (_, Some(signal), _) => format!("signal {signal}"),
+        (.., "holder_lost") => "its holder is gone".into(),
+        (.., "stopped_by_restart") => "its holder went while no core ran".into(),
+        (.., "server_stop") => "core stopped".into(),
+        (.., "host_shutdown") => "this machine shuts down".into(),
+        (.., other) => other.into(),
+    };
+    crate::logs::debug!("{} {}: {how}", crate::logs::terminal(t), if lost { "is lost" } else { "ended" });
+}
+
 impl Core {
     pub fn start(paths: Paths, info: CoreInfo) -> io::Result<Arc<Core>> {
         let mut reg: Registry = read_state(&paths.state.join("terminals.json"))?;
@@ -446,6 +461,19 @@ impl Core {
         })
     }
 
+    /// The terminals that aren't as they were saved last, for the log.
+    pub(crate) fn unsaved(&self) -> String {
+        let now = serde_json::to_value(&self.lock().reg).unwrap_or_default();
+        let saved: serde_json::Value = serde_json::from_slice(&self.registry_writer.saved()).unwrap_or_default();
+        let none = serde_json::Map::new();
+        let [now, saved] = [&now, &saved].map(|reg| reg["terminals"].as_object().unwrap_or(&none));
+        let gone = saved.iter().filter(|(id, _)| !now.contains_key(*id));
+        let changed = now.iter().filter(|(id, t)| saved.get(*id) != Some(*t)).chain(gone);
+        let changed: std::collections::BTreeMap<u32, _> =
+            changed.map(|(id, t)| (id.parse().unwrap_or(0), crate::logs::terminal_record(t))).collect();
+        crate::logs::several(changed.into_values())
+    }
+
     /// Return the action's observed result even when a registry write failed.
     pub async fn flush_observed(&self) -> Result<(), crate::rpc::RpcError> {
         self.wait_for_save().await.map(drop)
@@ -539,6 +567,7 @@ impl Core {
         let mut told = end.clone();
         told["waiting"] = st.reg.terminals[&id].waiting.into();
         self.emit(st, if pending { "lost" } else { "finished" }, id, told);
+        log_end(&st.reg.terminals[&id], exit, reason);
         if pending {
             let t = st.reg.terminals.get_mut(&id).expect("lost");
             t.news += 1;
@@ -563,7 +592,7 @@ impl Core {
             let saved = write_secret(&self.snapshot_path(id), &snapshot);
             st.reg.terminals.get_mut(&id).expect("just finished").screen_kept = saved.is_ok();
             if let Err(e) = saved {
-                crate::logs::error!("cannot save the last screen of {}: {e}", crate::terminals::address(id));
+                crate::logs::error!("cannot save the last screen of {}: {e}", crate::logs::terminals(&st.reg, &[id]));
             }
         }
         if !pending {

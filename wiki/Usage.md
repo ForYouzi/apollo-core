@@ -121,7 +121,11 @@ Core writes `core.log` and its holders write `holder.log`, both in [the state fo
 2026-12-29T17:30:12.123Z info  core[4242]: started, apollo-core 0.0.2, session default
 2026-12-29T17:31:40.007Z error core[4242]: cannot save terminals: No space left on device
 2026-12-29T17:31:41.950Z debug holder[4250]: core connected
+2026-12-29T17:32:08.310Z error core[4242]: holder 4250 lost with 2 live terminals: t7 (web, agent "Fix login", pane "server", space "storefront"), t9
 ```
+
+`core.log` names a terminal by its address and, in parentheses, by what you call it: its own name (`--name`), then the agent, the pane and the space, as far as they have [names](#names). Names are as they were when the line was written. One longer than 60 characters is cut and ends with `…`. A line about more than ten terminals names ten and counts the rest.
+`holder.log` knows only addresses.
 
 Choose how much is logged in the same config.toml:
 
@@ -133,7 +137,7 @@ log = "info" # error, info or debug
 | --- | --- |
 | `error` | Something did not work, and you lost something or may have to act |
 | `info` | The life of core: starts, stops, restarts, holders, kept terminals that came back, machines, the network. This is the default |
-| `debug` | What helps to find a fault, such as each new try to reach a machine |
+| `debug` | What helps to find a fault, such as each new try to reach a machine, and when each terminal starts, ends or is lost |
 
 A change counts from the next line on, without a restart. Any other word is one `error` line and counts as `info`.
 `APC_LOG=debug apc server start` sets the level of the one core it starts, whatever the config says. Its holders and the next core follow the config again.
@@ -141,8 +145,8 @@ A change counts from the next line on, without a restart. Any other word is one 
 What fails again and again is one line when it begins. Each further try is `debug`. When a machine or the network is back, or terminals can be saved again, one more line says so.
 Line breaks and control characters in an entry are escaped.
 
-The logs never hold what a program prints or what you type, the arguments and variables of programs, documents, labels, clipboard text, notes, keys, or invite and login codes.
-They do hold terminal addresses, machine names, paths, and the names of programs.
+The logs never hold what a program prints or what you type, the arguments and variables of programs, documents, clipboard text, notes, keys, or invite and login codes. Of the labels they hold only the three that name a terminal.
+They do hold terminal addresses and names, machine names, paths, and the names of programs.
 A holder of v0.0.1 writes its lines without a time and a level.
 
 ## Agents run agents
@@ -175,12 +179,14 @@ recreated.
 
 `--name` gives a terminal an address: `apc run --bg --name review ...`, then `apc send review ...`. It is 1 to 32 of `a-z 0-9 - _ .`, starts with a letter or digit, does not look like an address (`t7`), is unique among live terminals, and never changes.
 
-What a person calls an agent is something else, and an app keeps it as two labels on the terminal:
+What a person calls an agent, a pane or a space is something else, and an app keeps it as labels on the terminal:
 
 | Label | Meaning |
 | --- | --- |
 | `apollo.name` | The name exactly as typed, in any language |
 | `apollo.name-kind` | The kind of agent it was given to, such as `claude` |
+| `apollo.pane-name` | The name of the pane that shows the terminal |
+| `apollo.space-name` | The name of the space it is in |
 
 Core keeps labels with the terminal. They are still there after a restart, an update, a reboot, or the recovery of a kept terminal, and every client can read them:
 
@@ -189,7 +195,8 @@ apc label t7 "apollo.name=Fix Login" apollo.name-kind=claude
 apc get t7
 ```
 
-Show the name only while that kind of agent runs there. Write both labels in one call, and both empty to remove the name.
+Show the agent's name only while that kind of agent runs there. Write `apollo.name` and `apollo.name-kind` in one call, and both empty to remove the name.
+Core reads the three names only to write them into [its log](#logs). When a pane or a space gets another name, write the label again.
 
 ## The terminal type programs see
 

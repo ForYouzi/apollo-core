@@ -1,6 +1,6 @@
 //! Lost kept terminals stay live without a holder until recovery starts.
 use crate::holder_proto as proto;
-use crate::logs::{Level, failing};
+use crate::logs::{self, Level, failing};
 use crate::runtime::screens::{Lost, mark};
 use crate::runtime::{Core, State, now_ms};
 use crate::terminals::{KEEP_RETRY_MS, Recovery, Terminal};
@@ -110,22 +110,28 @@ impl Core {
         if self.sweeps.load(Ordering::SeqCst) != 0 || self.lock().stopping || self.restart.load(Ordering::SeqCst) {
             return;
         }
+        let waiting = || {
+            let st = self.lock();
+            logs::several(st.reg.terminals.values().filter(|t| t.comes_back()).map(logs::terminal))
+        };
         if let Err(e) = self.ensure_holder().await {
-            failing("kept: holder", Level::Error, format_args!("kept terminals wait, no holder can be started: {e}"));
+            let text = format_args!("kept terminals wait: {}; no holder can be started: {e}", waiting());
+            failing("kept: holder", Level::Error, text);
             return;
         }
-        crate::logs::ended("kept: holder");
+        logs::ended("kept: holder");
         let (shell, restore_screen) = match crate::config::load(&self.paths.config)
             .and_then(|settings| settings.shell().map(|shell| (shell, settings.restore_screen.unwrap_or(false))))
         {
             Ok(settings) => settings,
             Err(e) => {
                 let why = crate::config::in_short(&e);
-                failing("kept: shell", Level::Error, format_args!("kept terminals wait, the config is wrong: {why}"));
+                let text = format_args!("kept terminals wait: {}; the config is wrong: {why}", waiting());
+                failing("kept: shell", Level::Error, text);
                 return;
             }
         };
-        crate::logs::ended("kept: shell");
+        logs::ended("kept: shell");
         let base_env = self.program_env().await;
         let due = |st: &crate::runtime::State| -> Vec<u32> {
             let due = |t: &&Terminal| t.comes_back() && (startup || t.restart_after_ms <= now_ms());
