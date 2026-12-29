@@ -45,7 +45,7 @@ pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendRe
     let wait = if p.wait && sent.started == Some(false) {
         Ok(Some(core.wait_result(id, false, "not_started", None)))
     } else if p.wait {
-        let spec = WaitSpec { output: None, timeout, after_turn: Some(sent.turn) };
+        let spec = WaitSpec::after(timeout, Some(sent.turn));
         tokio::select! {
             biased;
             () = crate::server::request_cancelled() => Err(crate::server::cancelled()),

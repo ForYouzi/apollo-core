@@ -4,14 +4,17 @@
 
 use crate::runtime::{Core, State};
 use crate::wire::Conn;
-use ghostty_vt::{Effect, PlacedEffect, StatusReport};
+use ghostty_vt::{CLIPBOARD_MAX_BYTES, Effect, PlacedEffect, StatusReport};
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Told of one terminal in a second. What comes on top is dropped.
 const PER_SECOND: usize = ghostty_vt::MAX_EFFECTS;
+
+/// A notification's text in bytes: Ghostty reads at most 2048, and each can become a U+FFFD.
+const NOTIFY_MAX: usize = 3 * 2048;
 
 /// When the last effects of a terminal were told.
 #[derive(Default)]
@@ -28,6 +31,10 @@ impl Told {
         }
         room
     }
+
+    fn lately(&self, now: Instant) -> bool {
+        self.0.back().is_some_and(|at| now.duration_since(*at) < Duration::from_secs(1))
+    }
 }
 
 fn data(effect: Effect) -> Value {
@@ -40,49 +47,90 @@ fn data(effect: Effect) -> Value {
     }
 }
 
+/// What another core says a program did, if it is one of ours and no bigger than ours get.
+pub(crate) fn from_afar(said: &Value) -> Option<Value> {
+    let title = said["title"].as_str().unwrap_or_default();
+    let effect = match said["kind"].as_str()? {
+        "bell" => Effect::Bell,
+        "notify" => Effect::Notify { title: title.into(), body: said["body"].as_str()?.into() },
+        "clipboard" if said["too_big"] == true => Effect::Clipboard(None),
+        "clipboard" => {
+            let data = said["data"].as_str().filter(|data| data.len() / 4 * 3 <= CLIPBOARD_MAX_BYTES + 3)?;
+            Effect::Clipboard(Some(crate::put::decode(data)?))
+        }
+        _ => return None,
+    };
+    let fits = match &effect {
+        Effect::Notify { title, body } => title.len() + body.len() <= NOTIFY_MAX,
+        Effect::Clipboard(Some(bytes)) => bytes.len() <= CLIPBOARD_MAX_BYTES,
+        _ => true,
+    };
+    fits.then(|| data(effect))
+}
+
 impl Core {
-    /// What a program said in one read, in its order: status reports, its title, effects.
+    /// What a program said in one read: its status reports, and each effect in its place among them.
+    /// Those left are for after its title and progress, which come after all reports.
     pub(crate) fn tell_said(
         &self,
         st: &mut State,
         id: u32,
         reports: &[StatusReport],
-        effects: Vec<PlacedEffect>,
-        title: &mut Option<String>,
-    ) {
+        mut effects: Vec<PlacedEffect>,
+    ) -> Vec<PlacedEffect> {
+        let last = effects.split_off(effects.iter().position(|effect| effect.last).unwrap_or(effects.len()));
         let mut told = 0;
-        for PlacedEffect { what, after_reports, after_title } in effects {
-            if after_reports > told {
-                self.report_status(st, id, &reports[told..after_reports], None);
-                told = after_reports;
+        for effect in effects {
+            if effect.after_reports > told {
+                self.report_status(st, id, &reports[told..effect.after_reports], None);
+                told = effect.after_reports;
             }
-            if after_title && let Some(title) = title.take() {
-                self.tell_title(st, id, title);
-            }
-            let asked = st.events.subs.iter().any(|sub| sub.filter.effects);
-            if asked && st.effects_told.entry(id).or_default().another(Instant::now()) {
-                let record = json!(crate::terminals::Public(st.reg.terminals[&id].clone()));
-                self.effect_event(st, &crate::terminals::address(id), data(what), &record);
-            }
+            self.tell_effects(st, id, vec![effect]);
         }
         if told < reports.len() {
             self.report_status(st, id, &reports[told..], None);
         }
+        last
     }
 
-    /// Whether a client of this core asks for effects, also those of machines. Another core that
-    /// asks gets our own only.
-    pub(crate) fn effects_asked(&self, st: &State) -> bool {
-        st.events.subs.iter().any(|sub| sub.filter.effects && !sub.filter.here_only)
+    pub(crate) fn tell_effects(&self, st: &mut State, id: u32, effects: Vec<PlacedEffect>) {
+        for effect in effects {
+            let record = json!(crate::terminals::Public(st.reg.terminals[&id].clone()));
+            self.tell_effect(st, &crate::terminals::address(id), data(effect.what), &record);
+        }
     }
 
-    /// Machines send effects only while somebody here asks.
+    /// Tells who asked, within the limit: of a terminal here or on a machine.
+    pub(crate) fn tell_effect(&self, st: &mut State, address: &str, data: Value, record: &Value) {
+        if !st.events.subs.iter().any(|sub| sub.filter.wants_effects(record)) {
+            return;
+        }
+        let now = Instant::now();
+        st.effects_told.retain(|_, told| told.lately(now));
+        if st.effects_told.entry(address.into()).or_default().another(now) {
+            self.effect_event(st, address, data, record);
+        }
+    }
+
+    /// Asks each machine for the effects clients of this core want from it, and for no others.
+    /// Another core that asks gets only our own.
     pub(crate) fn ask_for_effects(&self, st: &State) {
-        let asked = self.effects_asked(st);
-        for state in st.lines.values() {
-            if let crate::remote::LineState::Connected(line) = state {
-                line.ask_for_effects(asked);
-            }
+        for m in st.machines.iter() {
+            let Some(crate::remote::LineState::Connected(line)) = st.lines.get(&m.id) else { continue };
+            let filters = st.events.subs.iter().map(|sub| &sub.filter).filter(|f| f.effects && !f.here_only);
+            // None: not only of terminals that were named.
+            let named: Option<BTreeSet<&str>> = filters.clone().try_fold(BTreeSet::new(), |mut named, filter| {
+                let (machine, terminal) = filter.terminal.as_ref()?.split_once('/').unwrap_or_default();
+                if machine == m.name {
+                    named.insert(terminal);
+                }
+                Some(named)
+            });
+            line.ask_for_effects(match named {
+                None => json!({"on": true}),
+                Some(named) if named.is_empty() => json!({"on": false}),
+                Some(named) => json!({"on": true, "terminals": named}),
+            });
         }
     }
 
@@ -92,14 +140,46 @@ impl Core {
         let mut subs = st.events.subs.iter_mut();
         if let Some(sub) = subs.find(|sub| params["channel"].as_u64().is_some_and(|ch| sub.is(conn, Some(ch as u32)))) {
             sub.filter.effects = params["on"] == true;
+            let names = |all: &Vec<Value>| all.iter().filter_map(|t| t.as_str().map(String::from)).collect();
+            sub.filter.effects_of = params["terminals"].as_array().map(names);
         }
-        self.ask_for_effects(&st);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_another_core_calls_an_effect_is_checked() {
+        let good = [
+            json!({"kind": "bell"}),
+            json!({"kind": "notify", "body": "b"}),
+            json!({"kind": "notify", "title": "t", "body": "b"}),
+            json!({"kind": "clipboard", "data": "aGk="}),
+            json!({"kind": "clipboard", "too_big": true}),
+        ];
+        for effect in good {
+            assert_eq!(from_afar(&effect), Some(effect.clone()));
+            let mut more = effect.clone();
+            more["terminal"] = json!("t1");
+            assert_eq!(from_afar(&more), Some(effect), "and nothing else");
+        }
+        let long = |n: usize| "A".repeat(n);
+        for bad in [
+            json!(null),
+            json!({"kind": "run"}),
+            json!({"kind": "notify"}),
+            json!({"kind": "notify", "body": 1}),
+            json!({"kind": "notify", "body": long(NOTIFY_MAX + 1)}),
+            json!({"kind": "notify", "title": long(NOTIFY_MAX), "body": "b"}),
+            json!({"kind": "clipboard"}),
+            json!({"kind": "clipboard", "data": "no base64!"}),
+            json!({"kind": "clipboard", "data": long(2 << 20)}),
+        ] {
+            assert_eq!(from_afar(&bad), None, "{}", &bad.to_string()[..20.min(bad.to_string().len())]);
+        }
+    }
 
     #[test]
     fn ten_a_second_are_told_whatever_second_that_is() {

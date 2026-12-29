@@ -48,6 +48,11 @@ pub(super) fn is_tcp_endpoint(path: &Path) -> io::Result<bool> {
     }
 }
 
+/// Whether a listener of core wrote this file.
+pub(super) fn is_record(path: &Path) -> bool {
+    read_endpoint(path).is_ok()
+}
+
 fn fill_random(buf: &mut [u8]) -> io::Result<()> {
     aws_lc_rs::rand::fill(buf).map_err(|_| io::Error::other("system CSPRNG unavailable"))
 }

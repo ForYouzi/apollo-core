@@ -353,7 +353,18 @@ fn a_paused_network_device_stays_a_member_and_keeps_its_own_line_here() {
     assert_eq!(error["error"]["kind"], "internal", "{error}");
     assert_eq!(machine_state(&a, "worker").as_deref(), Some("connected"));
 
-    let paused = a.json(&["machine", "disconnect", "worker"]);
+    // A write that has begun there goes on to its last step, though who sent it is cut off.
+    let cat = common::run(&a, &["--on", "worker", "cat"]);
+    let step = |text: &str| json!({"data": apollo_core::put::encode(text.as_bytes())});
+    let steps = json!({"terminal": cat, "steps": [step("one\n"), {"pause_ms": 1500}, step("two\n")]});
+    let paused = std::thread::scope(|scope| {
+        let write = scope.spawn(|| a.connect().call(1, "terminal.write", steps));
+        wait_until("the first step", || common::text(&a, &cat).contains("one"));
+        let paused = a.json(&["machine", "disconnect", "worker"]);
+        assert_eq!(write.join().unwrap()["error"]["data"]["kind"], "unavailable");
+        paused
+    });
+    wait_until("the last step", || common::text(&b, cat.split_once('/').unwrap().1).contains("two"));
     assert_eq!((&paused["state"], &paused["network"]), (&json!("disconnected"), &json!(true)), "{paused}");
     // The network itself never goes: a call that needs it works at once.
     a.json(&["invite", "--no-admin"]);

@@ -336,18 +336,20 @@ Give `steps` in place of `data` for input that must go in as one piece, like a p
 
 - A step has `data` or `pause_ms`. There are 1 to 16 steps, with at most 1 MiB and 2 seconds of pauses together.
   Core checks all of them before it types the first one.
-- Nothing else goes in between. Agents wait, and what people type in a viewer is held and goes in after the last step.
+- No other typing goes in between. Agents wait, and what people type in a viewer is held and goes in after the last step.
   Once begun, the steps go on when the caller leaves.
+- As during a `terminal.send`, a change of focus and core's own answers to the program can still come between steps.
 - `if_front: <pid>`: only while this process is the one in front, the `pid` in the terminal's `foreground`.
   `if_not_blocked: true`: not while the status is `blocked`. Both also work with `data`.
 - Core looks at the conditions right before each step, also before a pause. When one fails, or core can't tell
-  what is in front, the call fails with `refused` and the rest stays out.
+  what is in front, the call fails with `refused` and the rest stays out. So it does, also without conditions,
+  when a kept terminal gets a new program meanwhile.
 - `data.steps` in the error is the number of steps that went in, pauses too. `finished` and `unavailable`
   have it as well when the program or its holder went away. An `unavailable` without it, from a machine
   whose line broke, means that nobody knows.
-- `turn` is the terminal's turn before the first step. `terminal.wait {terminal, after_turn: <turn>}`
-  ends when a later turn has ended, also if that was before the wait. A program that is
-  blocked, has an error or exits ends it too.
+- `turn` is the terminal's turn right before the first byte. `terminal.wait {terminal, after_turn: <turn>}`
+  ends when a later turn has ended, also if that was before the wait, or when the program exits. No other
+  change of the status ends it: a program that is `blocked` before it starts to work keeps it waiting.
 - A core that knows all this has the feature `write_steps` in `hello`. For a terminal on a machine with an
   older one, steps, conditions and `after_turn` fail with `needs_update`, and nothing is typed.
 
@@ -556,7 +558,8 @@ terminal notices them, and two viewers notice them twice. With `effects: true`,
 | `{kind: "clipboard", too_big: true}` | the same with more than that |
 
 - One effect is one event with one `seq`, the same for every subscriber. It is in its place among
-  the terminal's other events: a bell printed after a status comes after that `status`.
+  the terminal's other events: it comes after what the program printed before it. Of output that core reads
+  at once, `title` and `progress` come after every `status`, and so does an effect printed after one of them.
 - Clients decide which of them acts. Core shows nothing and has no clipboard of its own.
 - Effects are only live. They are never in a snapshot, never sent again after `missed`, and never
   told for output that core reads again after a planned restart or a crash.
@@ -564,7 +567,8 @@ terminal notices them, and two viewers notice them twice. With `effects: true`,
 - `effects` adds to what you hear and narrows nothing. The filters for terminals apply to it;
   naming only documents or topics does not turn it off.
 - Effects of [other machines](Machines) come too. A machine sends them only while a client here asks,
-  and an older core sends none.
+  for the terminals it named, if it named any. An older core sends none. The limit counts for them too,
+  and core drops what is no effect of these kinds and sizes.
 - What viewers get stays the same: the raw stream still has all of it.
 - Not told: progress (OSC 9;4), Kitty notifications (OSC 99), which Ghostty's terminal library
   doesn't report, a question for the clipboard, a write to the X selection, and one that empties
@@ -759,7 +763,7 @@ serialized JSON. Documents persist atomically in `docs.json` in core state,
 survive restart and handover, and disappear when that state is wiped. Core
 never interprets their contents. These methods are API-only, with no CLI verb.
 
-Each save keeps the file before it as `docs.json.bak`. When core starts, it reads the
+Each save first writes the documents before the change to `docs.json.bak`. If that fails, the save fails. When core starts, it reads the
 documents back, and `documents` in `server.status` says how that went. When it isn't `ok`,
 `documents_why` has the reason, for a person.
 
@@ -772,8 +776,10 @@ documents back, and `documents` in `server.status` says how that went. When it i
 
 - A broken file is never deleted. It is put aside as `docs.json.bad`, a broken backup as
   `docs.json.bak.bad`, and `documents_why` names them. A later broken file takes their place.
+- A backup that is used becomes `docs.json` again at once, so an older core finds it too.
 - `recovered` and `lost` stay until core starts again after a document was saved.
-- While they are `unreadable`, `doc.get`, `doc.list` and a `doc.set` that saves fail with
+- They tell of this core's own documents. Those of another machine are in its own `server.status`, there.
+- While they are `unreadable`, `doc.get`, `doc.list` and `doc.set`, also of an ephemeral document, fail with
   `unavailable`, and core changes no file. It looks again at each of these calls and at
   `server.status`. Once it can read them, document subscribers get `missed`.
 - `doc.get` answers version 0 for a name that isn't there, also after documents were lost.

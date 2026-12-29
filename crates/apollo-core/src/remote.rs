@@ -63,8 +63,8 @@ pub struct Line {
     /// The events subscription that keeps this machine's mirror: its call id,
     /// then its channel, and a line of events not yet whole.
     mirror: Mutex<(u64, Option<u32>, Vec<u8>)>,
-    /// Whether that subscription asks for effects.
-    effects: AtomicBool,
+    /// The effects that subscription asks for.
+    effects: Mutex<Value>,
     network_peer: Option<crate::network::Peer>,
     /// The core there knows `rows` and `scroll` of `terminal.read`; an older one would ignore them.
     read_modes: AtomicBool,
@@ -98,19 +98,22 @@ impl Line {
             streams: Mutex::default(),
             next: AtomicU64::new(2),
             mirror: Mutex::default(),
-            effects: AtomicBool::new(false),
+            effects: Mutex::new(json!({"on": false})),
             bulk: Default::default(),
             retired: Default::default(),
         })
     }
 
-    /// Asks the other core to send effects, or to stop. An older one ignores it. Until its
-    /// subscription is answered nothing goes out: whoever takes the answer asks again.
-    pub(crate) fn ask_for_effects(&self, on: bool) {
-        if let Some(channel) = lock(&self.mirror).1
-            && self.effects.swap(on, Ordering::Relaxed) != on
-        {
-            self.message(&json!({"jsonrpc": "2.0", "method": "$/effects", "params": {"channel": channel, "on": on}}));
+    /// Asks the other core for effects: `on`, and for which `terminals` if not for all. An older one
+    /// ignores it. Until its subscription is answered nothing goes out: whoever takes the answer asks again.
+    pub(crate) fn ask_for_effects(&self, asked: Value) {
+        let Some(channel) = lock(&self.mirror).1 else { return };
+        let mut effects = lock(&self.effects);
+        if *effects != asked {
+            effects.clone_from(&asked);
+            let mut params = asked;
+            params["channel"] = channel.into();
+            self.message(&json!({"jsonrpc": "2.0", "method": "$/effects", "params": params}));
         }
     }
 
@@ -811,6 +814,7 @@ pub fn rename_mirror(core: &Core, st: &mut State, id: &str, old: &str, new: &str
     for (address, record) in renamed {
         core.deliver(st, "created", &address, record.clone(), &record, None);
     }
+    core.ask_for_effects(st); // by its new name
 }
 
 /// Event lines from a machine: applied to its mirror, passed on as seen from here.
@@ -862,10 +866,10 @@ fn mirror_event(core: &Core, m: &Machine, p: Value) {
     let address = format!("{name}/{raw}");
     if kind == "effect" {
         // It changes nothing in the record, and who asked may be gone by now.
-        if core.effects_asked(&st)
+        if let Some(data) = crate::effects::from_afar(&p["data"])
             && let Some(record) = st.mirrors.get(&m.id).and_then(|mirror| mirror.get(&address)).cloned()
         {
-            core.effect_event(&mut st, &address, p["data"].clone(), &record);
+            core.tell_effect(&mut st, &address, data, &record);
         }
         return;
     }

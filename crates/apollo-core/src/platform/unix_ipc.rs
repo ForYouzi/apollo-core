@@ -336,6 +336,42 @@ pub fn remove_endpoint(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
+/// Removes the socket (or TCP record) of a listener that is gone, and nothing else. Ok: none is there.
+pub fn remove_dead_endpoint(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    let dead = |path: &Path| {
+        if !path.symlink_metadata()?.file_type().is_socket() && !tcp::is_record(path) {
+            return Err(io::Error::other("it is no socket of core"));
+        }
+        match connect(path) {
+            Ok(_) => Err(io::Error::other("somebody listens there")),
+            Err(e) if matches!(e.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::InvalidData) => Ok(()),
+            Err(e) => Err(e),
+        }
+    };
+    match dead(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        looked => looked?,
+    }
+    // Another core can bind the same path just now: only what was moved away is looked at and removed.
+    let aside = path.with_file_name(format!(".apc-{}", &crate::platform::random_hex()[..8]));
+    std::fs::rename(path, &aside)?;
+    match dead(&aside) {
+        Ok(()) => std::fs::remove_file(&aside),
+        Err(e) => super::rename_noreplace(&aside, path).and(Err(e)),
+    }
+}
+
+/// Removes core's own link to an SSH agent. Ok: none is there.
+pub fn remove_agent_link(link: &Path) -> io::Result<()> {
+    match link.symlink_metadata() {
+        Ok(found) if found.file_type().is_symlink() => std::fs::remove_file(link),
+        Ok(_) => Err(io::Error::other("it is no link of core")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,6 +397,21 @@ mod tests {
         let _client = connect(&path).unwrap();
         assert!(admitted(&second.accept().unwrap().0));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing else is left");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_socket_nobody_listens_on_is_removed() {
+        let dir = crate::test_tmp().join(format!("apc-ipc-{}", &crate::platform::random_hex()[..8]));
+        std::fs::create_dir(&dir).unwrap();
+        let [live, dead, file, missing] = ["live", "dead", "file", "missing"].map(|name| dir.join(name));
+        let _listener = bind_private(&live, false).unwrap();
+        drop(bind_private(&dead, false).unwrap());
+        std::fs::write(&file, "notes").unwrap();
+        let removed = [&live, &dead, &file, &missing].map(|path| remove_dead_endpoint(path).is_ok());
+        assert_eq!(removed, [false, true, false, true]);
+        assert!(connect(&live).is_ok() && file.exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "nothing else is left");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

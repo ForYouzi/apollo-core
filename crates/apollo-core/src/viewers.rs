@@ -370,7 +370,7 @@ impl Core {
             self.image_due.notify_one();
         }
         let reports = screen.take_status_reports();
-        let mut title = screen.take_title_changed().then(|| screen.title());
+        let title = screen.take_title_changed().then(|| screen.title());
         let progress = screen.take_progress();
         let mut effects = screen.take_effects();
         // Nobody hears a program ring because a read scrolls it past its end.
@@ -384,7 +384,7 @@ impl Core {
         if full_screen && let Some(t) = st.reg.terminals.get_mut(&id) {
             t.full_screen = true;
         }
-        self.tell_said(st, id, &reports, effects, &mut title);
+        let last_effects = self.tell_said(st, id, &reports, effects);
         if !reports.is_empty() && crate::foreground::unsure(&st.reg.terminals[&id]) && st.looks.insert(id) {
             let _ = self.jobs.send(crate::notes::Job::Look(id));
         }
@@ -447,14 +447,11 @@ impl Core {
         }
         self.settle_images(st, id);
         if let Some(title) = title {
-            self.tell_title(st, id, title);
+            st.reg.terminals.get_mut(&id).expect("live terminal").title = title.clone();
+            self.save_soon();
+            self.emit(st, "title", id, serde_json::json!({"title": title}));
         }
-    }
-
-    pub(crate) fn tell_title(&self, st: &mut State, id: u32, title: String) {
-        st.reg.terminals.get_mut(&id).expect("live terminal").title = title.clone();
-        self.save_soon();
-        self.emit(st, "title", id, serde_json::json!({"title": title}));
+        self.tell_effects(st, id, last_effects);
     }
 
     /// Applies 7501 reports, or those of a `source` outside the terminal, and tells

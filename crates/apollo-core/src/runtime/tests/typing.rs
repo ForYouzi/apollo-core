@@ -4,6 +4,8 @@ use super::*;
 use crate::rpc::RpcError;
 use std::sync::atomic::{AtomicI32, Ordering};
 
+mod writing;
+
 const AGENT: i32 = i32::MAX - 1;
 const OTHER: i32 = i32::MAX - 2;
 

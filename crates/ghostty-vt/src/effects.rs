@@ -22,8 +22,8 @@ pub struct PlacedEffect {
     pub what: Effect,
     /// So many of the reports in `take_status_reports`.
     pub after_reports: usize,
-    /// The change in `take_title_changed`.
-    pub after_title: bool,
+    /// After a change in `take_title_changed` or `take_progress`, which come after all reports.
+    pub last: bool,
 }
 
 pub const CLIPBOARD_MAX_BYTES: usize = 1 << 20;
@@ -67,8 +67,8 @@ pub(super) fn listen(raw: ffi::Terminal) {
 fn effect(ud: *mut c_void, what: impl FnOnce() -> Effect) {
     let hooks = unsafe { &mut *ud.cast::<Hooks>() };
     if hooks.effects.len() < MAX_EFFECTS {
-        let (after_reports, after_title) = (hooks.statuses.len(), hooks.title_changed);
-        hooks.effects.push(PlacedEffect { what: what(), after_reports, after_title });
+        let last = hooks.title_changed || hooks.progress.is_some();
+        hooks.effects.push(PlacedEffect { what: what(), after_reports: hooks.statuses.len(), last });
     }
 }
 

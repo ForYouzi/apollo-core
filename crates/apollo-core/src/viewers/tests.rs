@@ -821,6 +821,42 @@ fn a_snapshot_after_a_dropped_backlog_has_links_the_keyboard_and_the_unfinished_
 }
 
 #[test]
+fn an_effect_comes_after_what_was_before_it_and_moves_nothing_else() {
+    use crate::events::{Filter, Sink};
+    let rig = Rig::new();
+    let subscribe = |effects: bool| {
+        let (tx, rx) = tokio::sync::mpsc::channel(crate::events::PLAIN_QUEUE);
+        let filter = Filter { effects, ..Default::default() };
+        rig.core.subscribe(&mut rig.core.lock(), filter, Sink::Plain { tx, behind: Default::default() });
+        rx
+    };
+    let (mut with, mut without) = (subscribe(true), subscribe(false));
+    let kinds = |rx: &mut tokio::sync::mpsc::Receiver<String>| -> Vec<String> {
+        let lines = std::iter::from_fn(|| rx.try_recv().ok());
+        let events = lines.map(|line| serde_json::from_str::<serde_json::Value>(&line).unwrap()["params"].clone());
+        events.map(|e| e["data"]["kind"].as_str().or(e["type"].as_str()).unwrap().to_string()).collect()
+    };
+    let (working, done) = ("\x1b]7501;state=working\x07", "\x1b]7501;state=done\x07");
+    for (said, plain, all) in [
+        // A title is told after every status of the same read, as in v0.0.1.
+        (format!("\x1b]2;one\x07\x07{working}"), vec!["status", "title"], vec!["status", "title", "bell"]),
+        (format!("\x07\x1b]2;two\x07{done}"), vec!["status", "turn", "title"], vec!["bell", "status", "turn", "title"]),
+        (format!("\x1b]9;4;1;40\x07\x07{working}"), vec!["status", "progress"], vec!["status", "progress", "bell"]),
+        (format!("{done}\x07{working}"), vec!["status", "turn", "status"], vec!["status", "turn", "bell", "status"]),
+    ] {
+        rig.prints(&said);
+        assert_eq!(
+            (kinds(&mut without), kinds(&mut with)),
+            (
+                plain.into_iter().map(String::from).collect::<Vec<_>>(),
+                all.into_iter().map(String::from).collect::<Vec<_>>()
+            ),
+            "{said:?}"
+        );
+    }
+}
+
+#[test]
 fn effects_are_what_a_program_does_now_and_big_ones_never_pile_up() {
     use crate::events::{Filter, Sink};
     let rig = Rig::new();

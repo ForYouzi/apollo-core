@@ -7,7 +7,6 @@ mod common;
 use common::framed::Viewer;
 use common::*;
 use serde_json::{Value, json};
-use std::time::Duration;
 
 fn call(s: &Session, method: &str, params: Value) -> Value {
     s.connect().call(1, method, params)
@@ -17,7 +16,6 @@ fn data(text: &str) -> Value {
     json!({"data": apollo_core::put::encode(text.as_bytes())})
 }
 
-/// The pause is long enough for a program to act on what came before it, on a machine that isn't stuck.
 fn around_a_pause(first: &str, last: &str) -> Value {
     json!([data(first), {"pause_ms": 1500}, data(last)])
 }
@@ -58,8 +56,9 @@ fn nothing_gets_between_the_steps_of_a_write() {
         std::thread::scope(|scope| {
             let steps = scope.spawn(|| write(&s, &t, around_a_pause("a", "\r"), json!({})));
             shows(&s, &t, "61");
-            // During the pause: a person, another client, an agent.
+            // A person, another client, an agent. That each waits is tested in runtime/tests/typing.
             v.typed(b"v");
+            v.conn.call("terminal.get", json!({"terminal": t})); // its key is there
             let other = scope.spawn(|| call(&s, "terminal.write", json!({"terminal": t, "data": data("w")["data"]})));
             let keys = scope.spawn(|| s.json(&["keys", &t, "k"]));
             assert_eq!(steps.join().unwrap()["result"], json!({"written": 2, "turn": 0}));
@@ -94,8 +93,10 @@ fn a_write_stops_where_its_condition_fails_and_says_how_far_it_got() {
                 reply["error"].is_object().then_some((t, conditions, reply))
             });
             let (t, conditions, reply) = stopped.expect("a write that was stopped");
-            assert_eq!(refusal(&reply), ("refused", &json!(2)), "{reply}");
-            assert!(reply["error"]["message"].as_str().unwrap().contains("2 of 3 steps"), "{reply}");
+            // Core looks before the pause and after it: how soon the program acts decides which look sees it.
+            let (kind, steps) = refusal(&reply);
+            assert!(kind == "refused" && [json!(1), json!(2)].contains(steps), "{reply}");
+            assert!(reply["error"]["message"].as_str().unwrap().contains(&format!("{steps} of 3 steps")), "{reply}");
             // Now it fails before the first step, also for plain data.
             let mut plain = json!({"terminal": t, "data": data("late\n")["data"]});
             plain.as_object_mut().unwrap().extend(conditions.as_object().unwrap().clone());
@@ -109,28 +110,6 @@ fn a_write_stops_where_its_condition_fails_and_says_how_far_it_got() {
             assert!(!text(&s, &t).contains("late"), "{}", text(&s, &t));
         }
     }
-}
-
-#[test]
-fn a_write_that_stops_before_its_enter_leaves_the_draft_of_a_person() {
-    let mut s = Session::new();
-    s.env.push(("APC_QUIET_MS".into(), "0".into()));
-    let body = "stty raw -echo; printf ready; head -c 1 >/dev/null; r state=blocked:kind=permission; exec cat";
-    let t = run(&s, &["sh", "-c", &script(&s, body)]);
-    let mut v = Viewer::attach(&s, &t, 80, 24, json!({}));
-    v.shows("ready");
-    v.typed(b"draft");
-    wait_until("the question", || get(&s, &t)["status"]["state"] == "blocked");
-    let reply = write(&s, &t, around_a_pause("more", "\r"), json!({"if_not_blocked": true}));
-    assert_eq!(refusal(&reply), ("refused", &json!(0)));
-    std::thread::scope(|scope| {
-        let send = scope.spawn(|| s.json(&["send", &t, "message", "--force"]));
-        std::thread::sleep(Duration::from_millis(700));
-        assert!(!text(&s, &t).contains("message"), "a send waits for the draft");
-        v.typed(b"\r");
-        send.join().unwrap();
-    });
-    shows(&s, &t, "message");
 }
 
 #[test]
@@ -149,8 +128,6 @@ fn the_turn_that_follows_a_write_is_found_by_a_wait() {
         };
         let found = std::thread::scope(|scope| {
             let waiting = scope.spawn(|| wait(json!({})));
-            // Still idle from the turn before: a wait that ended now would be wrong.
-            std::thread::sleep(Duration::from_millis(300));
             touch(home, "go");
             waiting.join().unwrap()
         });
