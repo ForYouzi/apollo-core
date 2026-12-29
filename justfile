@@ -3,14 +3,14 @@ set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 # Format, clippy here and for Windows, the whole suite: what CI runs on Linux.
 check: lint test
 
-# Refresh or check the help reference and command examples (no core is started).
+# Refresh or check the wiki: command reference, examples, languages and links (no core is started).
 [unix]
 docs:
     sh scripts/docs.sh --write
 
 [windows]
 docs:
-    $env:HC_UPDATE_DOCS='1'; cargo test --locked -p herdr-core --test cli_docs
+    $env:APC_UPDATE_DOCS='1'; cargo test --locked -p apollo-core --test cli_docs; python scripts/check-wiki.py --write
 
 [unix]
 docs-check:
@@ -18,13 +18,13 @@ docs-check:
 
 [windows]
 docs-check:
-    Remove-Item Env:HC_UPDATE_DOCS -ErrorAction SilentlyContinue; cargo test --locked -p herdr-core --test cli_docs
+    Remove-Item Env:APC_UPDATE_DOCS -ErrorAction SilentlyContinue; cargo test --locked -p apollo-core --test cli_docs; python scripts/check-wiki.py
 
 [unix]
 test:
     cargo test --locked
 
-# Windows' own ConPTY swallows answers to programs: hc's tests need the one it ships.
+# Windows' own ConPTY swallows answers to programs: apc's tests need the one it ships.
 [windows]
 test:
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-conpty.ps1 -Dest target/debug
@@ -47,7 +47,7 @@ lint:
 fmt:
     cargo fmt --all
 
-# After a dependency change: the licenses hc carries (`hc --licenses`).
+# After a dependency change: the licenses apc carries (`apc --licenses`).
 [unix]
 notices:
     scripts/notices
@@ -61,55 +61,18 @@ install:
 install:
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/install-local.ps1
 
-# Before a release: every check, then what changed since the last release, to review by hand.
+# Release what is on master as v<version in Cargo.toml>: the tag starts the release workflow.
 [unix]
-pre-release: check docs-check
+release:
     #!/usr/bin/env bash
     set -euo pipefail
-    last=$(git describe --tags --abbrev=0 --match 'v*')
-    echo; echo "Since $last:"; git log --oneline "$last"..HEAD
-    echo
-    if git diff --quiet "$last"..HEAD -- crates/herdr-core/src/SKILL.md; then
-      echo "review: the agent manual (hc --skill, crates/herdr-core/src/SKILL.md) is unchanged since $last. Does it still match the changes above?"
-    else
-      echo "review: the agent manual (hc --skill) changed since $last. Read it once more."
-    fi
-    echo "review: README.md and docs/ describe the changes above."
-    echo "review: skills/herdr-core/SKILL.md only says when to use hc; change it only if that changed."
-
-# Bump the version, refresh the schema snapshots, commit. Tags nothing.
-[unix]
-release-prepare version:
-    @printf '%s\n' "{{version}}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "error: version must look like 0.1.5, no v"; exit 1; }
-    @awk 'index($0, "## [{{version}}] - ") == 1 { found = 1 } END { exit !found }' CHANGELOG.md || { echo "error: write release notes in CHANGELOG.md under ## [{{version}}] - YYYY-MM-DD first"; exit 1; }
-    @[ -z "$(git status --porcelain)" ] || { echo "error: working tree must be clean"; exit 1; }
-    @[ "$(git branch --show-current)" = master ] || { echo "error: release from master"; exit 1; }
-    git fetch origin master --tags
-    @git merge-base --is-ancestor origin/master HEAD || { echo "error: behind origin/master"; exit 1; }
-    @! git rev-parse -q --verify "refs/tags/v{{version}}" >/dev/null || { echo "error: v{{version}} already exists"; exit 1; }
-    sed -i.bak 's/^version = ".*"/version = "{{version}}"/' crates/herdr-core/Cargo.toml && rm -f crates/herdr-core/Cargo.toml.bak
-    sed -i.bak '/^name = "herdr-core"$/ { n; s/^version = ".*"$/version = "{{version}}"/; }' Cargo.lock && rm -f Cargo.lock.bak
-    HC_UPDATE_SCHEMA=1 cargo test --locked -p herdr-core --test m0
-    cp schema/hc.openrpc.json schema/released.openrpc.json
-    just check
-    git add Cargo.lock crates/herdr-core/Cargo.toml schema
-    git commit -m "chore: release {{version}}"
-    @echo "v{{version}} prepared. Review it, then: just release-publish {{version}}"
-
-# Push master, wait for its CI to pass, then push the tag (starts the release). Red CI publishes nothing.
-[unix]
-release-publish version:
-    @[ -z "$(git status --porcelain)" ] || { echo "error: working tree must be clean"; exit 1; }
-    @grep -q '^version = "{{version}}"' crates/herdr-core/Cargo.toml || { echo "error: this checkout is not {{version}}; run just release-prepare {{version}}"; exit 1; }
-    @! git rev-parse -q --verify "refs/tags/v{{version}}" >/dev/null || { echo "error: v{{version}} already exists"; exit 1; }
-    git push origin HEAD:master
-    @sha="$(git rev-parse HEAD)"; run=""; \
-    for _ in $(seq 60); do \
-        run="$(gh run list --workflow ci --commit "$sha" --json databaseId -q '.[0].databaseId')"; \
-        [ -n "$run" ] && break; sleep 5; \
-    done; \
-    [ -n "$run" ] || { echo "error: no CI run for $sha"; exit 1; }; \
-    gh run watch "$run" --exit-status --interval 30 || { echo "error: CI failed; nothing published"; exit 1; }
-    git tag v{{version}}
-    git push origin v{{version}}
-    @echo "v{{version}} tagged: the release workflow builds and publishes it"
+    tag="v$(sed -n 's/^version = "\(.*\)"/\1/p' crates/apollo-core/Cargo.toml)"
+    git fetch -q origin master --tags
+    sha=$(git rev-parse origin/master)
+    git show "$sha:crates/apollo-core/Cargo.toml" | grep -qx "version = \"${tag#v}\"" || { echo "error: master is not at ${tag#v}"; exit 1; }
+    ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null || { echo "error: $tag exists; raise the version in Cargo.toml"; exit 1; }
+    [ "$(gh run list --workflow ci --commit "$sha" --event push --json conclusion --jq '.[0].conclusion')" = success ] ||
+      { echo "error: CI has not passed for $sha"; exit 1; }
+    git tag "$tag" "$sha"
+    git push origin "$tag"
+    echo "$tag is on its way: gh run watch, workflow release"

@@ -1,0 +1,226 @@
+//! Viewer streams relayed to other cores, including reattachment.
+
+use super::*;
+use std::time::Instant;
+
+/// A viewer here on a terminal there. It outlives a dropped line: when the
+/// line is back, it is attached again on the same channel here.
+#[derive(Clone)]
+pub struct Relayed {
+    pub line: Arc<Line>,
+    pub there: u32,
+    pub conn: Arc<Conn>,
+    pub machine: String,
+    pub terminal: String,
+    pub params: Value,
+    pub active_at: Instant,
+}
+
+/// Viewers left waiting by a dropped line to `m` get their terminal back.
+pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
+    let mut waiting: Vec<_> = core
+        .lock()
+        .relayed
+        .iter()
+        .filter(|(_, r)| r.machine == m.id && !Arc::ptr_eq(&r.line, &line))
+        .map(|(k, r)| (*k, r.active_at))
+        .collect();
+    // The most recently active viewer first, so it can reclaim a matching vacant grid.
+    waiting.sort_by_key(|&(_, active_at)| std::cmp::Reverse(active_at));
+    for (key @ (_, here), was_active_at) in waiting {
+        let Some(r) = core.lock().relayed.get(&key).cloned() else { continue };
+        // The screen is painted again; the viewer already has its history.
+        let mut params = r.params.clone();
+        params["history"] = 0.into();
+        params["resumed"] = true.into();
+        let deadline = deadline_for(&core, "terminal.attach", &params);
+        let sink = (r.conn.clone(), here);
+        let reply = line.call_into(&m.name, "terminal.attach", params, Some(sink), deadline).await;
+        let mut st = core.lock();
+        // Gone meanwhile (the viewer detached): nothing to resume.
+        let Some(current) = st.relayed.get(&key).filter(|v| Arc::ptr_eq(&v.line, &r.line)) else {
+            if let Ok(reply) = reply {
+                close_remote_viewer(&line, &reply);
+            }
+            continue;
+        };
+        let reply = reply.ok();
+        match reply.as_ref().and_then(|reply| reply["channel"].as_u64()) {
+            Some(there) => {
+                let there = there as u32;
+                let terminal =
+                    reply.as_ref().and_then(|r| r["terminal"]["address"].as_str()).unwrap_or(&current.terminal);
+                let missed = current.active_at != was_active_at;
+                let newer = missed
+                    && st.relayed.values().any(|v| {
+                        Arc::ptr_eq(&v.line, &line)
+                            && v.terminal == terminal
+                            && v.params["observe"] != true
+                            && v.active_at > current.active_at
+                    });
+                let terminal = terminal.to_owned();
+                let current = st.relayed.get_mut(&key).expect("still attached");
+                current.line = line.clone();
+                current.there = there;
+                current.terminal = terminal;
+                report_consumed(current, here);
+                let changed_size =
+                    current.params["cols"] != r.params["cols"] || current.params["rows"] != r.params["rows"];
+                if current.params["display"] != r.params["display"] || changed_size {
+                    let mut facts = current.params["display"].clone();
+                    if changed_size {
+                        facts["size"] = json!({"cols": current.params["cols"], "rows": current.params["rows"]});
+                    }
+                    let _ = line.frames.send(wire::encode(there, wire::FACTS, facts.to_string().as_bytes()));
+                }
+                // Only missed human activity claims the grid.
+                if !newer && missed {
+                    resend_size(current);
+                }
+            }
+            None => {
+                st.relayed.remove(&key);
+                r.conn.with(|out| out.finish(here, b"")); // after what arrived
+            }
+        }
+    }
+}
+
+/// The viewer read these bytes: the stream there may send as many more.
+fn report_consumed(viewer: &Relayed, here: u32) {
+    // Down: the next line has to hear of it.
+    if viewer.line.closed.load(Ordering::Relaxed) {
+        return;
+    }
+    let bytes = viewer.conn.outbox().take_unreported(here);
+    if let Ok(bytes @ 1..) = u32::try_from(bytes) {
+        let _ = viewer.line.frames.send(wire::encode(viewer.there, wire::CREDIT, &bytes.to_le_bytes()));
+    }
+}
+
+fn resend_size(viewer: &Relayed) {
+    let cols = viewer.params["cols"].as_u64().unwrap_or_default() as u16;
+    let rows = viewer.params["rows"].as_u64().unwrap_or_default() as u16;
+    let size = [cols.to_le_bytes(), rows.to_le_bytes()].concat();
+    let _ = viewer.line.frames.send(wire::encode(viewer.there, wire::RESIZE, &size));
+}
+
+fn close_remote_viewer(line: &Line, reply: &Value) {
+    if let Some(there) = reply["channel"].as_u64() {
+        lock(&line.streams).remove(&(there as u32));
+        let _ = line.frames.send(wire::encode(there as u32, wire::CLOSE, b""));
+    }
+}
+
+/// Opens a viewer here on a terminal there: the stream channel there is
+/// relayed to a new channel on this connection, both ways.
+pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Value) -> Result<Value, RpcError> {
+    let line = line(core, m).await?;
+    let here = conn.new_channel();
+    conn.with(|out| out.open_paused(here));
+    let deadline = deadline_for(core, "terminal.attach", &params);
+    match line.call_into(&m.name, "terminal.attach", params.clone(), Some((conn.clone(), here)), deadline).await {
+        Ok(mut r) => {
+            let there = r["channel"].as_u64().unwrap_or_default() as u32;
+            params["size_control"] = r["size_control"].clone();
+            let viewer = Relayed {
+                line,
+                there,
+                conn: conn.clone(),
+                machine: m.id.clone(),
+                terminal: r["terminal"]["address"]
+                    .as_str()
+                    .or_else(|| params["terminal"].as_str())
+                    .unwrap_or_default()
+                    .into(),
+                params,
+                active_at: Instant::now(),
+            };
+            conn.outbox().set_relayed(here, true);
+            core.lock().relayed.insert((conn_key(conn), here), viewer);
+            r["channel"] = here.into();
+            Ok(localize(core, &m.name, &[], r))
+        }
+        Err(e) => {
+            conn.with(|out| out.close(here, b""));
+            Err(e)
+        }
+    }
+}
+
+/// A viewer's frame for a relayed stream goes there. False: not relayed.
+pub fn relay_in(core: &Core, conn: &Arc<Conn>, here: u32, kind: u8, payload: &[u8]) -> bool {
+    // Local channels never relay: their credit must not wait while output is parsed.
+    if !conn.outbox().is_relayed(here) {
+        return false;
+    }
+    let mut st = core.lock();
+    let key = (conn_key(conn), here);
+    if kind == wire::CLOSE {
+        let Some(r) = st.relayed.remove(&key) else { return false };
+        lock(&r.line.streams).remove(&r.there);
+        let _ = r.line.frames.send(wire::encode(r.there, wire::CLOSE, b""));
+        conn.with(|out| out.close(here, b""));
+        return true;
+    }
+    let Some(r) = st.relayed.get_mut(&key) else { return false };
+    let resize = match (kind, payload) {
+        (wire::RESIZE, &[c0, c1, r0, r1]) => Some((u16::from_le_bytes([c0, c1]), u16::from_le_bytes([r0, r1]))),
+        _ => None,
+    }
+    .filter(|&(cols, rows)| cols > 0 && rows > 0);
+    if r.params["observe"] != true
+        && (kind == wire::DATA && !payload.is_empty()
+            || resize.is_some()
+            || (kind == wire::FOCUS && payload.first() == Some(&1)))
+    {
+        r.active_at = Instant::now();
+    }
+    // What a reattach after a dropped line brings back.
+    if let Some((cols, rows)) = resize {
+        r.params["cols"] = cols.into();
+        r.params["rows"] = rows.into();
+    } else if kind == wire::FACTS
+        && let Ok(mut facts) = serde_json::from_slice::<serde_json::Map<String, Value>>(payload)
+    {
+        if let Some(size) =
+            facts.remove("size").and_then(|size| serde_json::from_value::<crate::holder_proto::Size>(size).ok())
+            && size.cols > 0
+            && size.rows > 0
+        {
+            r.params["cols"] = size.cols.into();
+            r.params["rows"] = size.rows.into();
+        }
+        for (name, value) in facts.into_iter().filter(|(name, value)| name != "size" && !value.is_null()) {
+            r.params["display"][name] = value;
+        }
+    }
+    // Read here: our stream to the viewer may send more, and so may the one there to us.
+    if kind == wire::CREDIT {
+        if let Ok(bytes) = payload.try_into() {
+            conn.with(|out| out.credit(here, u32::from_le_bytes(bytes) as usize));
+            report_consumed(r, here);
+        }
+        return true;
+    }
+    // While the line is down this goes nowhere: typing into a gap is lost, not queued.
+    let _ = r.line.frames.send(wire::encode(r.there, kind, payload));
+    true
+}
+
+/// A viewer's connection closed: its relayed streams there end.
+pub fn conn_gone(core: &Core, conn: &Arc<Conn>) {
+    let key = conn_key(conn);
+    let mut st = core.lock();
+    let gone: Vec<(u32, Arc<Line>, u32)> = st
+        .relayed
+        .iter()
+        .filter(|((k, _), _)| *k == key)
+        .map(|((_, here), r)| (*here, r.line.clone(), r.there))
+        .collect();
+    for (here, line, there) in gone {
+        st.relayed.remove(&(key, here));
+        lock(&line.streams).remove(&there);
+        let _ = line.frames.send(wire::encode(there, wire::CLOSE, b""));
+    }
+}

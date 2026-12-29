@@ -1,0 +1,14 @@
+apollo-core
+Copyright 2026 the apollo-core authors
+
+apollo-core is a modified fork of herdr-core (https://github.com/herdrdev/herdr-core),
+licensed under the Apache License, Version 2.0. It keeps that license: see LICENSE.
+
+The files taken from herdr-core were changed by the apollo-core authors in 2026;
+this repository's history shows each change. Among other changes, the program,
+its folders, sockets, environment variables, labels and messages have new names;
+compatibility with herdr-core is removed; the API has calls for more clients;
+and installs and updates come from this project's own releases.
+
+Third-party software in the program and its licenses: `apc --licenses`, or
+THIRD-PARTY-NOTICES beside the program.

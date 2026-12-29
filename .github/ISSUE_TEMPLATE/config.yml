@@ -1,8 +1,5 @@
-blank_issues_enabled: false
+blank_issues_enabled: true
 contact_links:
-  - name: Discord
-    url: https://discord.gg/PsgRfzmUDg
-    about: Questions and conversation.
   - name: Security bug
-    url: https://github.com/herdrdev/herdr-core/security/advisories/new
+    url: https://github.com/ForYouzi/apollo-core/security/advisories/new
     about: Report vulnerabilities privately.

@@ -1,0 +1,3 @@
+# apollo-core
+
+@AGENTS.md

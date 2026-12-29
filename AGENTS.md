@@ -1,82 +1,60 @@
-# herdr-core
+# apollo-core
 
-If AGENTS.local.md exists, read it too: the maintainer's local rules.
+`apc` is a terminal runtime for coding agents: it runs programs in terminals, keeps them alive, relays raw bytes to any viewer, keeps the status programs report, and lets agents start, talk to, read, wait on and get notified by other agents. It draws nothing. It is the server for the Apollo app and Apollo TUI.
 
-`herdr-core` (alias `hc`) is a terminal runtime for coding agents: it runs
-programs in terminals, keeps them alive, relays raw bytes to any viewer,
-reads status from OSC 7501, and lets agents start, talk to, read, wait on and
-get notified by other agents. It draws nothing.
+`ForYouzi/apollo-core`, a fork of [herdr-core](https://github.com/herdrdev/herdr-core): README.md thanks it, NOTICE and LICENSE stay. This file holds the rules and the traps; the code is authoritative. [CLAUDE.md](CLAUDE.md) imports it. If AGENTS.local.md exists, read it too.
 
-Read the code. This file only holds what reading won't tell you: the rules,
-the traps, and the handful of decisions that look arbitrary until you know
-why.
+## Who decides
 
-Can (`ogulcancelik`) maintains it. The code is authoritative; ask the
-maintainer about conflicting requirements.
+Claude maintains this project for its owner and makes routine decisions: issues, design, merges on green checks, releases, cleanup, and this file. Report the calls made. Ask first about:
 
-`hc --skill` prints the manual in `crates/herdr-core/src/SKILL.md`. The
-installable skill is the short stub in `skills/herdr-core/SKILL.md`: it says
-when to use hc and points to `hc --skill`, so it rarely changes.
-Keep the manual current when changing agent-facing behavior.
+- replacing or restarting the owner's running core or app, and their dotfiles;
+- secrets, spending money, and repository visibility or ownership;
+- anything that can't be undone.
 
-## The rule
+Change only this project. Work for the Apollo app or Apollo TUI is an issue here with a plan.
 
-Core is a runtime, not a multiplexer. If a feature only makes sense with a
-layout or a workspace to return to, it does not belong here.
+## What must stay true
 
-## Rules that aren't in the code
+- **The Apollo app and Apollo TUI can do everything they do today on core.** When one of them needs something every client would need, core gets it; what is about layout, looks or one agent stays in the client.
+- **One name.** The program is `apc`, the project apollo-core, variables `APC_*`, labels `apollo.*`. No `herdr`, no `hc`, no alias, no fallback for either. The exceptions are thanks, the license, and the protocol of herdr's relay and cloud servers, marked in `network/client.rs` and `network/chain.rs`.
+- **No legacy code.** From v0.0.1 on, a planned restart must keep terminals across our own releases, and that is all the compatibility there is.
+- **Core is a runtime, not a multiplexer.** What needs a layout or a workspace doesn't belong here. Clients keep theirs with `doc.*`.
+- **Status is what a program or its hook reports**, by OSC 7501 or `terminal.report`. No screen detection, no list of agents, no code for one vendor.
+- **Labels are what apps say to each other.** Core keeps and passes them on; `apollo.name` and `apollo.name-kind` mean nothing to it. The exceptions are its own `apc.run`, and `where` in what `ls` prints.
+- **Every action reports what was observed**, never what was assumed.
 
-- Fresh code. Do not copy from Herdr 1
-  ([herdrdev/herdr](https://github.com/herdrdev/herdr)). Read it for ideas,
-  lessons and edge cases.
-- libghostty-vt comes from fresh upstream Ghostty master, not Herdr's
-  vendored copy.
-- Status comes only from OSC 7501. No screen detection, no agent registry,
-  no vendor-specific logic. This is the one most likely to be helpfully
-  added; don't.
-- Every action reports what was observed, never what was assumed.
-- One API; the CLI is one call per command. The schema is generated from one
-  method table, so params and results in `api/types.rs` are also CLI args and
-  the published schema. Change them and regenerate:
-  `HC_UPDATE_SCHEMA=1 cargo test -p herdr-core --test m0`.
-- Lean, KISS, always. Fewer lines, fewer files, fewer dependencies. No
-  abstraction before a second real caller, no config for things nobody asked
-  to configure.
-- Deciding code stays separate from IO, so it tests without processes.
-- Gate per OS only where the OS really behaves differently, and keep it in
-  `platform/` (`unix.rs`, `windows.rs`) behind one interface: shared code
-  calls `platform::…` and has no `#[cfg]` of its own. A platform quirk gets
-  a test on its platform, and other platforms keep their behavior.
-- TDD. A test first for every required documented behavior. One good test per
-  behavior, not five checking the same thing. A few end-to-end tests with real
-  PTYs beat many mocks. The suite runs in seconds; keep it that way.
-- Do not change documented behavior silently. Behavior changes need maintainer
-  agreement.
-- Aim for source files under ~32 KB, hard cap 48 KB because read tools stop
-  near 50. Split along a real seam when you next touch one that's over.
+## How the code is written
+
+- One API; the CLI is one call per command. The schema comes from one method table, so params and results in `api/types.rs` are also CLI args and the published schema. Regenerate it with `APC_UPDATE_SCHEMA=1 cargo test -p apollo-core --test m0`.
+- Lean: fewer lines, files and dependencies. No abstraction before a second caller, no setting nobody asked for.
+- Deciding code stays apart from IO, so it tests without processes.
+- Code for one OS goes in `platform/` behind one interface; shared code has no `#[cfg]`. A quirk gets a test on its platform.
+- A failing test first for every documented behavior. One good test each, and a few end to end with real PTYs. The suite runs in seconds; keep it so.
+- Source files under about 32 KB, never over 48 KB.
+- `rustfmt.toml` width 120. CI uses Rust 1.95.0; a newer clippy complains about code that is fine.
+- When agent-facing behavior changes, change the manual in `crates/apollo-core/src/SKILL.md`. `skills/apollo-core/SKILL.md` only says when to use core.
 
 ## Traps
 
-- Tests and smokes run in isolated sessions (`HC_SESSION`) with scratch XDG
-  paths under `/var/tmp`. Never touch the machine's real core, Herdr, or its
-  running agents. Clean up scratch data.
-- `just install` replaces the installed binary and restarts core. Running terminals are kept. It restarts through `scripts/restart-core.sh`, so a core it has to start inherits only the login variables that script lists, not the rest of your shell's. Never run a bare `hc server start` or an autostarting `hc` command from an agent shell when no core is running: that core, and every terminal it opens, takes your env.
-- Real-agent smokes (Claude Code with haiku, Pi with a cheap model) cost
-  money. Ask before running them.
-- A dependency change (crates or Ghostty) needs `just notices`; a test fails
-  if a crate is missing from the notices.
-- `rustfmt.toml` width 120 is the format and CI checks it: `just fmt`.
-  `just lint` is fmt, clippy, and clippy for Windows from Linux. `just check`
-  is lint plus the whole suite. Run it before proposing a commit.
+- Tests and smokes run in their own `APC_SESSION`, with scratch XDG paths under `/var/tmp`. Never touch the machine's real core or its agents. Clean up.
+- `just install` replaces the installed core and restarts it. Never run a bare `apc server start`, or a command that starts a core, from an agent's shell when none runs: that core takes your environment.
+- Tests with real agents cost money. Ask first.
+- A dependency change needs `just notices`.
+- `ac` is not our name: macOS has `/usr/sbin/ac`, and PowerShell's `ac` writes files.
 
-## Contributing
+## Delivering work
 
-Work on a branch and open a pull request to `master`. CI must pass and Can
-approves; merges are squashed. Commit messages: lowercase conventional
-commits, single line, no AI co-author lines. Only Can releases (a `v*` tag).
-CHANGELOG.md: every release gets a `## [x.y.z] - YYYY-MM-DD` section
-(`### New` / `### Fixed`), written at release time from the commits since the
-last tag; `just release-prepare` refuses without it. One line per change, in
-user words (what a person notices, not code), with the issue or PR number and
-`thanks @name` for contributors. Leave out internal changes and fixes for bugs
-that never shipped.
+1. Every change has an issue in a `vX.Y.Z` milestone. Search first.
+2. Work on a branch from `origin/master`, in a worktree when something else is running. One pull request can resolve several issues; link each with `Fixes #n`.
+3. Run `just check` and `just docs-check`. Have a model of another family review anything that isn't trivial.
+4. Merge when every check passes on the exact commit. Squash. Never go around a failing check.
+5. After the merge, check that CI and the wiki were fine on that commit, then remove the branch and worktree.
+
+Commits: lowercase conventional, one line, no AI co-author lines. Names of milestones, tags and releases are only `vX.Y.Z`.
+
+[Development](wiki/Development.md) has setup, releases and signing.
+
+## Documentation
+
+`wiki/` is the only documentation, in English and Simplified Chinese, changed together. No `docs/`, no changelog, no plans in the repository. Describe what the code does now, checked against the code. Read the English pages; open the Chinese ones to edit them.

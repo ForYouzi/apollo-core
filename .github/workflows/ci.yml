@@ -29,10 +29,10 @@ env:
   SAVE_CACHES: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/master' }}
   # Each test binary aborts if it runs this long (a hang, not a slow test):
   # 30 s on our machines; GitHub's runners are slower.
-  HC_TEST_WATCHDOG_S: "120"
-  # A test that checks hc keeps a fixed timing (50 ms to finish a key
+  APC_TEST_WATCHDOG_S: "120"
+  # A test that checks apc keeps a fixed timing (50 ms to finish a key
   # sequence) skips that check here: a loaded runner can't keep it.
-  HC_TEST_SLOW_RUNNER: "1"
+  APC_TEST_SLOW_RUNNER: "1"
 
 jobs:
   # Fast formatting/advisory checks and Windows clippy from Linux
@@ -57,6 +57,7 @@ jobs:
           key: lint
           cache-bin: false
           save-if: ${{ env.SAVE_CACHES }}
+      - run: python3 scripts/check-wiki.py
       - run: cargo fmt --all -- --check
       # Advisories (RustSec), licenses, sources: deny.toml.
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
@@ -108,19 +109,19 @@ jobs:
           cache-bin: false
           save-if: ${{ env.SAVE_CACHES }}
       - run: cargo clippy --locked --target ${{ matrix.target }} --all-targets -- -D warnings
-      # Windows' own ConPTY swallows answers to programs: hc ships Microsoft's.
+      # Windows' own ConPTY swallows answers to programs: apc ships Microsoft's.
       - if: matrix.os == 'windows'
         shell: pwsh
         run: scripts/fetch-conpty.ps1 -Dest target/${{ matrix.target }}/debug
       # cli_docs runs the built binary's help: generated reference freshness
-      # and README/docs command/flag checks, with file:line failures.
+      # and wiki command/flag checks, with file:line failures.
       - name: Tests (including human docs)
         shell: bash
         run: |
           # Full-screen scrolling tests are disabled on macOS CI because runner timing is unreliable.
           only=()
           if [ "${{ matrix.os }}" = macos ]; then
-            for t in crates/herdr-core/tests/*.rs; do
+            for t in crates/apollo-core/tests/*.rs; do
               name=$(basename "$t" .rs)
               [ "$name" = stitch ] || only+=(--test "$name")
             done
@@ -163,13 +164,14 @@ jobs:
       - if: steps.last.outputs.tag != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: /var/tmp/hc-upgrade/${{ steps.last.outputs.sha }}
+          path: /var/tmp/apc-upgrade/${{ steps.last.outputs.sha }}
           key: upgrade-from-${{ steps.last.outputs.tag }}-${{ steps.last.outputs.sha }}-${{ steps.last.outputs.cpu }}
       - name: Upgrade from the last release
+        env:
+          TAG: ${{ steps.last.outputs.tag }}
         run: |
-          tag=${{ steps.last.outputs.tag }}
-          if [ -z "$tag" ]; then echo "no release yet: nothing to upgrade from"; exit 0; fi
-          scripts/upgrade-test.sh "$tag"
+          # Before the first release: from a second build of this commit.
+          scripts/upgrade-test.sh "$TAG"
 
   # Keep the required check name stable; every platform and upgrade must pass.
   ci-ok:

@@ -22,6 +22,7 @@ fn main() {
         .filter(|version| !version.is_empty())
         .expect("expected .version in vendor/ghostty/build.zig.zon");
     println!("cargo:rustc-env=GHOSTTY_VERSION={version}");
+    println!("cargo:rustc-env=GHOSTTY_COMMIT={}", commit(&src));
     println!("cargo:rerun-if-env-changed=ZIG");
 
     let (target, host) = (std::env::var("TARGET").unwrap(), std::env::var("HOST").unwrap());
@@ -38,10 +39,10 @@ fn main() {
             Some(std::env::join_paths([zig.parent().unwrap().to_path_buf(), root.join("System32"), root]).unwrap());
     }
     let mut build = Command::new(&zig);
-    // Baseline CPU, never this machine's: hc is copied to other machines
-    // (releases, `hc machine add`), whose CPUs may lack this one's features.
+    // Baseline CPU, never this machine's: apc is copied to other machines
+    // (releases, `apc machine add`), whose CPUs may lack this one's features.
     build.current_dir(&patched).args(["build", "-Demit-lib-vt", "-Doptimize=ReleaseFast", "-Dcpu=baseline"]);
-    // The copy lives under our checkout, where Git would report hc's release tag.
+    // The copy lives under our checkout, where Git would report apc's release tag.
     build.arg(format!("-Dversion-string={version}"));
     if let Some(path) = clean_path {
         build.env("PATH", path);
@@ -77,6 +78,21 @@ fn main() {
     println!("cargo:rustc-link-lib=static={}", if windows { "ghostty-vt-static" } else { "ghostty-vt" });
 }
 
+/// The commit checked out in the submodule. `safe.directory`: in a container it may have another owner.
+fn commit(src: &Path) -> String {
+    let git = |args: &[&str]| {
+        let out =
+            Command::new("git").arg("-C").arg(src).args(["-c", "safe.directory=*", "rev-parse"]).args(args).output();
+        let out = out.expect("git is required to name libghostty-vt's commit");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    // Without a checkout of its own, git would answer for this repository.
+    assert!(git(&["--show-prefix"]).is_empty(), "vendor/ghostty is not a git checkout");
+    let commit = git(&["HEAD"]);
+    assert_eq!(commit.len(), 40, "cannot read the commit of vendor/ghostty: {commit:?}");
+    commit
+}
+
 fn patched_source(src: &Path, out: &Path) -> PathBuf {
     let dst = out.join("ghostty");
     if dst.exists() {
@@ -89,22 +105,26 @@ fn patched_source(src: &Path, out: &Path) -> PathBuf {
         copy(&path, &dst.join(name));
     }
 
-    let patch = "kitty-upload.patch";
-    println!("cargo:rerun-if-changed={patch}");
-    fs::write(out.join(patch), include_str!("kitty-upload.patch").replace("\r\n", "\n")).unwrap();
-    // Git silently skips paths outside the current subdirectory of a checkout.
-    let result = Command::new("git")
-        .current_dir(&dst)
-        .env("GIT_CEILING_DIRECTORIES", out)
-        .args(["apply", "--numstat", "--apply", "--ignore-space-change"])
-        .arg(out.join(patch))
-        .output()
-        .expect("git is required to patch libghostty-vt");
-    assert!(
-        result.status.success() && !result.stdout.is_empty(),
-        "failed to apply {patch}: {}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    for (patch, text) in [
+        ("kitty-upload.patch", include_str!("kitty-upload.patch")),
+        ("kitty-images.patch", include_str!("kitty-images.patch")),
+    ] {
+        println!("cargo:rerun-if-changed={patch}");
+        fs::write(out.join(patch), text.replace("\r\n", "\n")).unwrap();
+        // Git silently skips paths outside the current subdirectory of a checkout.
+        let result = Command::new("git")
+            .current_dir(&dst)
+            .env("GIT_CEILING_DIRECTORIES", out)
+            .args(["apply", "--numstat", "--apply", "--ignore-space-change"])
+            .arg(out.join(patch))
+            .output()
+            .expect("git is required to patch libghostty-vt");
+        assert!(
+            result.status.success() && !result.stdout.is_empty(),
+            "failed to apply {patch}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
     dst
 }
 

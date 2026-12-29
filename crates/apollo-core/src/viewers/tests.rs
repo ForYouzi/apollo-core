@@ -1,0 +1,375 @@
+use super::*;
+use std::cell::Cell;
+
+thread_local! {
+    pub(super) static PAINTS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[test]
+fn resize_drags_serialize_no_paints() {
+    let root = crate::test_tmp().join(format!("apc-resize-{}", crate::platform::random_hex()));
+    let paths = crate::paths::Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "test".into(), name: "test".into() }).unwrap();
+    let id = {
+        let mut st = core.lock();
+        let id = st
+            .reg
+            .create(
+                crate::terminals::NewTerminal { argv: vec!["sh".into()], cols: 80, rows: 24, ..Default::default() },
+                0,
+            )
+            .unwrap();
+        st.screens.insert(id, ghostty_vt::Terminal::new(80, 24, 1 << 20));
+        id
+    };
+    let leader = Arc::new(Conn::default());
+    let request = |observe| AttachRequest {
+        caller: None,
+        observe,
+        size_control: true,
+        snapshot: false,
+        history: 0,
+        size: (80, 24),
+        display: Display::default(),
+        resumed: false,
+    };
+    let channel = core.attach(&leader, id, request(false)).unwrap();
+    core.attach(&Arc::new(Conn::default()), id, request(true)).unwrap();
+    PAINTS.set(0);
+    for cols in 81..100 {
+        core.viewer_resize(&leader, channel, cols, 24);
+    }
+    assert_eq!(PAINTS.get(), 0, "who follows the grid needs no paint");
+    drop(core);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A core with one terminal, whose program is this test.
+struct Rig {
+    core: Arc<Core>,
+    id: u32,
+    holder: std::sync::mpsc::Receiver<Vec<u8>>,
+    /// Last, so that the core has written its last file when it goes.
+    _root: Root,
+}
+
+struct Root(std::path::PathBuf);
+
+/// A viewer that renders what it is sent, as far as it gave credit.
+struct Screen {
+    conn: Arc<Conn>,
+    channel: u32,
+    vt: ghostty_vt::Terminal,
+    raw: String,
+    snapshot: Vec<u8>,
+    closed: bool,
+}
+
+const QUERY: &str = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
+const OK: &str = "\x1b_Gi=31;OK\x1b\\";
+const DA1: &str = "\x1b[?62;22c";
+
+impl Rig {
+    fn new() -> Rig {
+        let root = crate::test_tmp().join(format!("apc-view-{}", crate::platform::random_hex()));
+        let paths = crate::paths::Paths {
+            socket: root.join("core.sock"),
+            holder_socket: root.join("holder.sock"),
+            state: root.clone(),
+            config: root.join("config.toml"),
+        };
+        paths.create_dirs().unwrap();
+        let core = Core::start(paths, crate::api::CoreInfo { id: "test".into(), name: "test".into() }).unwrap();
+        let (link, holder) = crate::runtime::Link::fake("fake");
+        let id = {
+            let mut st = core.lock();
+            let new =
+                crate::terminals::NewTerminal { argv: vec!["sh".into()], cols: 80, rows: 24, ..Default::default() };
+            let id = st.reg.create(new, 0).unwrap();
+            st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
+            st.screens.insert(id, ghostty_vt::Terminal::new(80, 24, 1 << 20));
+            st.holders.push(link);
+            id
+        };
+        Rig { core, id, holder, _root: Root(root) }
+    }
+
+    fn attach(&self, graphics: bool, snapshot: bool) -> Screen {
+        let conn = Arc::new(Conn::default());
+        let display = Display { graphics: graphics.then_some(true), ..Default::default() };
+        let request = AttachRequest {
+            caller: None,
+            observe: false,
+            size_control: true,
+            snapshot,
+            history: 0,
+            size: (80, 24),
+            display,
+            resumed: false,
+        };
+        let channel = self.core.attach(&conn, self.id, request).unwrap();
+        conn.with(|out| out.resume(channel));
+        let vt = ghostty_vt::Terminal::new(80, 24, 1 << 20);
+        let mut screen = Screen { conn, channel, vt, raw: String::new(), snapshot: Vec::new(), closed: false };
+        screen.reads();
+        screen
+    }
+
+    fn prints(&self, bytes: impl AsRef<[u8]>) {
+        self.core.output(&mut self.core.lock(), self.id, bytes.as_ref());
+    }
+
+    fn answers(&self, from: &Screen, bytes: &str) {
+        self.core.viewer_input(&from.conn, from.channel, bytes.as_bytes(), true);
+    }
+
+    /// What the program was given since the last look.
+    fn input(&self) -> String {
+        let frames: Vec<_> = self.holder.try_iter().filter(|f| f[0] == proto::INPUT).collect();
+        String::from_utf8(frames.iter().flat_map(|f| f[9..].to_vec()).collect()).unwrap()
+    }
+}
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Screen {
+    /// Everything its credit lets through, without giving more.
+    fn reads(&mut self) {
+        self.raw.clear();
+        while let Some(frame) = { self.conn.outbox().next_frame() } {
+            let payload = &frame[wire::HEADER..];
+            match frame[4] {
+                wire::DATA => {
+                    self.raw.push_str(&String::from_utf8_lossy(payload));
+                    self.vt.write(payload);
+                }
+                wire::SNAPSHOT => {
+                    self.snapshot.extend(payload);
+                    let length = u32::from_le_bytes(self.snapshot[..4].try_into().unwrap()) as usize;
+                    if self.snapshot.len() == length + 4 {
+                        self.vt = ghostty_vt::Terminal::restore(&self.snapshot[4..], 1 << 20).unwrap();
+                        self.snapshot.clear();
+                    }
+                }
+                wire::CLOSE => self.closed = true,
+                _ => {}
+            }
+        }
+    }
+
+    fn gives_credit(&mut self) {
+        self.conn.with(|out| out.credit(self.channel, 1 << 30));
+        self.reads();
+    }
+}
+
+#[test]
+fn an_answer_is_whole_when_its_query_came_in_two_reads() {
+    for viewer in [false, true] {
+        let rig = Rig::new();
+        let viewer = viewer.then(|| rig.attach(true, false));
+        rig.input();
+        rig.prints("\x1b[6n\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AA");
+        assert_eq!(rig.input(), "\x1b[1;1R");
+        rig.prints("AA\x1b\\\x1b[c");
+        if let Some(viewer) = &viewer {
+            assert_eq!(rig.input(), "", "DA1 waits");
+            rig.answers(viewer, OK);
+        }
+        assert_eq!(rig.input(), format!("{OK}{DA1}"));
+    }
+}
+
+#[test]
+fn an_upload_in_pieces_gets_one_answer_before_the_replies_behind_it() {
+    let rig = Rig::new();
+    let (first, second) = (rig.attach(true, false), rig.attach(true, true));
+    rig.input();
+    // Only the first piece names the image. It says OK, or the number it asked for.
+    for (name, answer) in [("i=7,p=2", "\x1b_Gi=7,p=2;OK\x1b\\"), ("I=5", "\x1b_Gi=90,I=5;OK\x1b\\")] {
+        rig.prints(format!("\x1b_Ga=T,{name},f=24,s=1,v=3,m=1;AAAA\x1b\\"));
+        rig.prints("\x1b_Gm=1;AAAA\x1b\\");
+        rig.prints("\x1b_Gm=0;AAAA\x1b\\\x1b[c");
+        assert_eq!(rig.input(), "", "{name}: DA1 waits");
+        rig.answers(&second, answer);
+        rig.answers(&first, answer);
+        assert_eq!(rig.input(), format!("{answer}{DA1}"), "{name}");
+    }
+}
+
+#[test]
+fn an_answer_counts_only_from_a_viewer_that_shows_images() {
+    let rig = Rig::new();
+    let (shows, other) = (rig.attach(true, false), rig.attach(false, false));
+    rig.input();
+    rig.prints(format!("{QUERY}\x1b[c"));
+    rig.answers(&other, "\x1b_Gi=31;ENOTSUP:no\x1b\\");
+    assert_eq!(rig.input(), "");
+    rig.answers(&shows, OK);
+    assert_eq!(rig.input(), format!("{OK}{DA1}"));
+    // A probe of a feature may stay without an answer; it must not take the next one.
+    rig.prints("\x1b_Ga=q,i=31,e=T,U=1\x1b\\");
+    rig.prints(format!("{QUERY}\x1b[c"));
+    rig.answers(&shows, OK);
+    assert_eq!(rig.input(), format!("{OK}{DA1}"));
+}
+
+#[test]
+fn core_answers_when_the_only_viewer_could_not_see_the_image() {
+    let rig = Rig::new();
+    // In the middle of a sequence too long to replay.
+    rig.prints(format!("\x1b_Ga=T,i=31,f=24,s=160,v=200;{}", "A".repeat(100_000)));
+    let mut viewer = rig.attach(true, true);
+    rig.input();
+    rig.prints(format!("{}\x1b\\\x1b[c{QUERY}", "A".repeat(28_000)));
+    // The first image came with the paint; the query behind it is the viewer's.
+    assert_eq!(rig.input(), format!("{OK}{DA1}"));
+    viewer.gives_credit();
+    assert_eq!(viewer.vt.images(false).len(), 1);
+    rig.answers(&viewer, OK);
+    assert_eq!(rig.input(), OK);
+
+    // While a read scrolls the program, viewers see nothing of it.
+    rig.core.lock().stitching.insert(rig.id);
+    rig.prints(format!("{QUERY}\x1b[c"));
+    assert_eq!(rig.input(), format!("{OK}{DA1}"));
+    rig.core.lock().stitching.clear();
+    viewer.reads();
+    rig.answers(&viewer, OK);
+    assert_eq!(rig.input(), OK, "nobody asked it, so this is typing");
+}
+
+#[test]
+fn core_answers_what_a_slow_viewer_never_gets_to_see() {
+    let rig = Rig::new();
+    let mut slow = rig.attach(true, false);
+    rig.input();
+    rig.prints(format!("{QUERY}\x1b[c"));
+    slow.reads(); // this one it saw
+    rig.prints("x".repeat(wire::WINDOW));
+    rig.prints(format!("{QUERY}\x1b[c"));
+    assert_eq!(rig.input(), "");
+    for _ in 0..5 {
+        rig.prints("x".repeat(1 << 20));
+    }
+    assert_eq!(rig.input(), "", "in order: the one it saw comes first");
+    rig.answers(&slow, OK);
+    assert_eq!(rig.input(), format!("{OK}{DA1}{OK}{DA1}"));
+    // Nothing is left over that would take the answer to a later query.
+    slow.gives_credit();
+    rig.prints(format!("{QUERY}\x1b[c"));
+    assert_eq!(rig.input(), "");
+    rig.answers(&slow, "\x1b_Gi=31;EPERM:mine\x1b\\");
+    assert_eq!(rig.input(), format!("\x1b_Gi=31;EPERM:mine\x1b\\{DA1}"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn core_answers_for_a_viewer_that_leaves_or_stays_silent() {
+    let rig = Rig::new();
+    let (silent, leaves) = (rig.attach(true, false), rig.attach(true, false));
+    let timer = tokio::spawn(rig.core.clone().expire_image_answers());
+    rig.input();
+    rig.prints(format!("{QUERY}\x1b[c"));
+    rig.core.detach(&leaves.conn, None);
+    assert_eq!(rig.input(), "", "the other can still answer");
+    tokio::task::yield_now().await;
+    tokio::time::advance(image_answer_wait() + std::time::Duration::from_millis(1)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(rig.input(), format!("{OK}{DA1}"));
+    rig.answers(&silent, OK);
+    assert_eq!(rig.input(), "", "too late: it has its answer");
+    rig.prints(format!("{QUERY}\x1b[c"));
+    rig.core.detach(&silent.conn, None);
+    assert_eq!(rig.input(), format!("{OK}{DA1}"));
+    timer.abort();
+}
+
+#[test]
+fn a_viewer_that_missed_the_start_of_an_upload_is_painted_when_it_ends() {
+    for snapshot in [false, true] {
+        let rig = Rig::new();
+        rig.prints("one\x1b_Ga=T,i=7,f=24,s=1,v=2,c=4,r=3,m=1,q=2;AAAA\x1b\\");
+        let mut viewer = rig.attach(true, snapshot);
+        assert!(viewer.vt.images(false).is_empty());
+        rig.prints("\x1b_Gm=0;AAAA\x1b\\two");
+        viewer.reads();
+        rig.prints("three");
+        viewer.reads();
+        let st = rig.core.lock();
+        assert_eq!(viewer.vt.plain_text(), st.screens[&rig.id].plain_text());
+        let at = |vt: &ghostty_vt::Terminal| vt.images(false).iter().map(|i| i.placements.clone()).collect::<Vec<_>>();
+        assert_eq!((at(&viewer.vt).len(), at(&viewer.vt)), (1, at(&st.screens[&rig.id])));
+    }
+}
+
+#[test]
+fn every_viewer_gets_the_last_screen_before_the_end() {
+    let rig = Rig::new();
+    let mut viewers = vec![rig.attach(false, false), rig.attach(true, true)];
+    // One that skips the rest of a long sequence, and all while a read holds the output back.
+    rig.prints(format!("\x1b_Gm=1;{}", "A".repeat(100_000)));
+    viewers.push(rig.attach(false, false));
+    rig.core.lock().stitching.insert(rig.id);
+    rig.prints("\x1b\\last words");
+    rig.core.record_finish(&mut rig.core.lock(), rig.id, proto::Exit { code: Some(0), signal: None }, "exited");
+    for (n, viewer) in viewers.iter_mut().enumerate() {
+        viewer.gives_credit();
+        assert!(viewer.closed && viewer.vt.plain_text().contains("last words"), "viewer {n}");
+    }
+}
+
+#[test]
+fn a_paint_has_the_status_that_came_in_the_same_read() {
+    let rig = Rig::new();
+    let mut viewer = rig.attach(false, true);
+    rig.prints("\x1b]7501;state=working\x1b\\");
+    viewer.reads();
+    rig.prints(vec![b'x'; wire::WINDOW]);
+    viewer.reads();
+    rig.prints(vec![b'x'; wire::MAX_PENDING - 4096]);
+    rig.prints(format!("{}\x1b]7501;state=done\x1b\\", "x".repeat(8192)));
+    viewer.vt.take_status_reports();
+    viewer.gives_credit();
+    let states: Vec<_> = viewer.vt.take_status_reports().iter().map(|r| r.state).collect();
+    assert_eq!(states, ["done"]);
+}
+
+#[test]
+fn a_snapshot_after_a_dropped_backlog_has_links_the_keyboard_and_the_unfinished_sequence() {
+    for (cut, rest, title) in [("\x1b]2;cut", " title\x07after", "cut title"), ("price \u{20ac}\x1b[3", "1mafter", "")]
+    {
+        let rig = Rig::new();
+        let mut viewer = rig.attach(false, true);
+        rig.prints(vec![b'x'; wire::WINDOW]);
+        viewer.reads();
+        rig.prints("\x1b]8;;https://example.com/target\x1b\\link\x1b]8;;\x1b\\\r\n\x1b[>1u\x1b[>1u");
+        PAINTS.set(0);
+        rig.prints(format!("{}\r\n{cut}", "\x1b[m".repeat(wire::MAX_PENDING / 3 + 1)));
+        assert_eq!(PAINTS.get(), 1, "its backlog was dropped");
+        viewer.gives_credit();
+        let find =
+            |vt: &ghostty_vt::Terminal, what: &[u8]| vt.snapshot().unwrap().windows(what.len()).any(|w| w == what);
+        assert!(find(&viewer.vt, b"https://example.com/target"));
+        rig.prints(rest);
+        viewer.reads();
+        let ours = rig.core.lock().screens[&rig.id].plain_text();
+        assert!(ours.ends_with("after"), "{:?}", &ours[ours.len() - 80..]);
+        assert_eq!(viewer.vt.plain_text(), ours);
+        assert_eq!(viewer.vt.title(), title);
+        let escape = |vt: &ghostty_vt::Terminal| vt.encode_key(120, 0, "", 0);
+        for level in [b"\x1b[27u".as_slice(), b"\x1b[27u", b"\x1b"] {
+            assert_eq!(escape(&viewer.vt), level);
+            viewer.vt.write(b"\x1b[<u");
+        }
+    }
+}

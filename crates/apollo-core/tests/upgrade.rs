@@ -1,0 +1,169 @@
+//! An update never breaks anything: terminals started by another build keep
+//! running, stay readable and typeable after the swap, and machines on
+//! different builds keep talking. `scripts/upgrade-test.sh` builds the other
+//! one and runs these.
+
+#![cfg(unix)] // Windows: tests/windows.rs
+
+mod common;
+
+use common::*;
+use serde_json::Value;
+
+/// The build updates start from.
+fn old_build() -> std::path::PathBuf {
+    std::env::var_os("APC_OLD_BIN").expect("APC_OLD_BIN: run scripts/upgrade-test.sh").into()
+}
+
+#[test]
+#[ignore = "needs another build: scripts/upgrade-test.sh"]
+fn a_draft_outlasts_a_handover_to_another_build_and_back() {
+    let mut s = Session::new();
+    s.env.extend([("APC_QUIET_MS".into(), "0".into()), ("APC_DRAFT_MS".into(), "8000".into())]);
+    install(&mut s, std::path::Path::new(BIN));
+    let t = start(&s, &["sh", "-c", BYTES]);
+    let mut person = common::framed::Viewer::attach(&s, &t, 80, 24, serde_json::json!({}));
+    let typed = std::time::Instant::now();
+    person.typed(b"draft");
+    person.shows("74"); // its last letter arrived
+    for build in [old_build(), BIN.into()] {
+        install(&mut s, &build);
+        s.json(&["server", "restart"]);
+        assert_eq!(get(&s, &t)["screen"], "exact");
+    }
+    s.json(&["send", &t, "x"]);
+    assert!(typed.elapsed() >= std::time::Duration::from_millis(7900), "the draft was forgotten");
+    says(&s, &t, "78");
+}
+
+#[test]
+#[ignore = "needs another build: scripts/upgrade-test.sh"]
+fn an_old_retained_holder_restores_the_new_cores_environment_after_raw_restart() {
+    let old = old_build();
+    let mut s = Session::new();
+    s.env.push(("APC_RESTART_VALUE".into(), "old-holder".into()));
+    s.env.push(("APC_HOLDER_GRACE_MS".into(), "100".into()));
+    install(&mut s, &old);
+    s.json(&["server", "start"]); // keeps this environment, which an autostart may not
+    let terminal = start(&s, &["sh", "-c", "echo ready; while read line; do echo got-$line; done"]);
+    says(&s, &terminal, "ready");
+    install(&mut s, std::path::Path::new(BIN));
+    s.env.retain(|(key, _)| key != "APC_RESTART_VALUE");
+    s.env.push(("APC_RESTART_VALUE".into(), "saved-core".into()));
+    let pid = s.json(&["server", "restart"])["pid"].clone();
+    let reply = s.connect().call(1, "server.restart", serde_json::json!({}));
+    assert!(reply.get("error").is_none(), "{reply}");
+    // No autostarting CLI: only the old holder can launch the successor.
+    wait_until("old holder launches the new executable", || {
+        let Ok(stream) = apollo_core::platform::connect(&s.socket()) else { return false };
+        apollo_core::client::call(&stream, "server.status", serde_json::json!({}))
+            .is_ok_and(|status| status["pid"] != pid)
+    });
+    let out = s.apc(&["exec", "printf '%s' \"$APC_RESTART_VALUE\""]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "old-holder", "a restart keeps the core's environment");
+    s.json(&["send", &terminal, "after"]);
+    says(&s, &terminal, "got-after");
+}
+
+/// Puts `bin` in place as this session's `apollo-core` (a rename, as an update does).
+fn install(s: &mut Session, bin: &std::path::Path) {
+    let dir = s.root.join("bin");
+    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = dir.join("apc.new");
+    std::fs::copy(bin, &tmp).unwrap();
+    std::fs::rename(&tmp, dir.join("apc")).unwrap();
+    s.bin = dir.join("apc");
+}
+
+fn start(s: &Session, args: &[&str]) -> String {
+    s.json(&[&["run", "--bg"], args].concat())["address"].as_str().unwrap().to_string()
+}
+
+fn says(s: &Session, t: &str, what: &str) {
+    wait_until(&format!("{t} shows {what}"), || text(s, t).contains(what));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_materialized_or_replaced_executable_can_start_its_first_holder() {
+    for retain_old in [true, false] {
+        let mut s = Session::new();
+        s.env.push(("APC_HOLDER_GRACE_MS".into(), "100".into()));
+        install(&mut s, std::path::Path::new(BIN));
+        let pid = s.json(&["server", "status"])["pid"].clone();
+        if retain_old {
+            std::fs::rename(&s.bin, s.root.join("retired-core")).unwrap();
+        }
+        install(&mut s, std::path::Path::new(BIN));
+        let t = start(&s, &["sh", "-c", "echo first-holder; sleep 100"]);
+        says(&s, &t, "first-holder");
+        let status = s.json(&["server", "status"]);
+        assert_eq!(status["pid"], pid, "the running core did not need a restart");
+        assert_eq!(status["holder"]["current"], true);
+
+        unsafe { libc::kill(pid.as_i64().unwrap() as i32, libc::SIGKILL) };
+        wait_until("the isolated core exited", || !pid_alive(pid.as_i64().unwrap()));
+        // Only the holder may restart it: no CLI autostart during this wait.
+        wait_until("holder recovery from the installed executable", || s.connect_ok());
+        let recovered = s.json(&["server", "status"]);
+        let recovered_pid = recovered["pid"].as_u64().unwrap();
+        assert_ne!(recovered["pid"], pid);
+        assert_eq!(
+            std::fs::read_link(format!("/proc/{recovered_pid}/exe")).unwrap(),
+            s.bin,
+            "recovery runs the installed executable, never the retired build"
+        );
+        assert_eq!(get(&s, &t)["state"], "live");
+    }
+}
+
+#[test]
+#[ignore = "needs another build: scripts/upgrade-test.sh"]
+fn an_update_keeps_terminals_and_machines_running() {
+    let old = old_build();
+    let new = std::path::PathBuf::from(BIN);
+    let mut rohan = Session::new();
+    let mut s = Session::new();
+    install(&mut rohan, &old);
+    install(&mut s, &old);
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
+
+    let echo = "echo before; while read l; do echo got-$l; done";
+    let live = start(&s, &["--name", "echo", "sh", "-c", echo]);
+    let done = start(&s, &["sh", "-c", "echo finished-early; exit 5"]);
+    says(&s, &live, "before");
+    wait_until("the early one finished", || get(&s, &done)["state"] == "finished");
+    s.json(&["machine", "add", "rohan"]);
+    let afar = start(&s, &["--on", "rohan", "sh", "-c", echo]);
+    says(&s, &afar, "before");
+
+    // This machine updates; rohan stays on the old build.
+    let was = s.json(&["server", "status"]);
+    install(&mut s, &new);
+    s.apc(&["server", "restart"]);
+    let now = s.json(&["server", "status"]);
+    assert_ne!(now["pid"], was["pid"], "a new core runs");
+    assert_eq!(now["holders"][0]["instance"], was["holder"]["instance"], "the same holder runs the terminals");
+    assert_eq!(now["holders"][0]["current"], false, "and is of another build");
+    let t = get(&s, &live);
+    assert_eq!((t["state"].as_str(), t["name"].as_str()), (Some("live"), Some("echo")), "{t}");
+    says(&s, &live, "before");
+    s.json(&["send", &live, "after"]);
+    says(&s, &live, "got-after");
+    let d = get(&s, &done);
+    assert_eq!((d["state"].as_str(), d["exit_code"].as_i64()), (Some("finished"), Some(5)), "{d}");
+    assert!(text(&s, &done).contains("finished-early"));
+
+    let connected = || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected";
+    wait_until("the line to the old rohan", connected);
+    s.json(&["send", &afar, "mixed"]);
+    says(&s, &afar, "got-mixed");
+    // Then rohan updates too, under its running terminal.
+    install(&mut rohan, &new);
+    rohan.apc(&["server", "restart"]);
+    wait_until("the line back", || connected() && s.apc(&["--json", "send", &afar, "both"]).status.success());
+    says(&s, &afar, "got-both");
+    let list: Value = s.json(&["ls"]);
+    assert!(list["terminals"].as_array().unwrap().iter().any(|t| t["address"] == live.as_str()), "{list}");
+}

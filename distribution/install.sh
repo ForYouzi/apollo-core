@@ -1,20 +1,19 @@
 #!/bin/sh
-# Installs herdr-core (hc), or updates it:
+# Installs apollo-core (apc), or updates it:
 #
-#   curl -fsSL https://releases.herdr.dev/core/install.sh | sh
+#   curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh
 #
-# Into ~/.local/bin/herdr-core, with `hc` beside it only if no `hc` exists
-# (some window managers ship one). An hc that is already there is swapped
-# the planned way (hc update --from): running terminals keep running. One
-# from a package manager is left to it. HC_VERSION=0.2.0 picks a version;
-# HERDR_RELEASES_URL points elsewhere (tests).
+# Into ~/.local/bin/apc. One that is already there is swapped the planned way
+# (apc update --from): running terminals keep running. Another program of that
+# name is left alone. APC_VERSION=0.0.1 picks a version;
+# APC_RELEASES_URL points at another server (tests, mirrors).
 set -eu
 
-releases=${HERDR_RELEASES_URL:-https://releases.herdr.dev}
-bin=${HC_INSTALL_DIR:-$HOME/.local/bin}
+releases=https://github.com/ForYouzi/apollo-core/releases
+bin=${APC_INSTALL_DIR:-$HOME/.local/bin}
 
 say() { printf '%s\n' "$*"; }
-fail() { say "hc: $*" >&2; exit 1; }
+fail() { say "apc: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "needs $1"; }
 need curl
 need tar
@@ -22,7 +21,7 @@ need tar
 case "$(uname -s)" in
   Linux) os=linux ;;
   Darwin) os=macos ;;
-  *) fail "hc runs on Linux and macOS for now" ;;
+  *) fail "apc runs on Linux and macOS for now" ;;
 esac
 case "$(uname -m)" in
   x86_64 | amd64) arch=x86_64 ;;
@@ -37,10 +36,17 @@ sha256() {
 }
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp" "$bin/herdr-core.staged"' EXIT
+staged=
+trap 'rm -rf "$tmp"; [ -z "$staged" ] || rm -f "$staged"' EXIT
 
-manifest="$releases/core/latest.json"
-[ -n "${HC_VERSION:-}" ] && manifest="$releases/core/$HC_VERSION/manifest.json"
+if [ -n "${APC_RELEASES_URL:-}" ]; then
+  manifest="${APC_RELEASES_URL%/}/core/latest.json"
+  [ -z "${APC_VERSION:-}" ] || manifest="${APC_RELEASES_URL%/}/core/$APC_VERSION/manifest.json"
+elif [ -n "${APC_VERSION:-}" ]; then
+  manifest="$releases/download/v$APC_VERSION/manifest.json"
+else
+  manifest="$releases/latest/download/manifest.json"
+fi
 curl -fsSL "$manifest" -o "$tmp/manifest.json" || fail "cannot reach $manifest"
 # Read without jq: the manifest is flat enough for sed once spaces are gone.
 flat=$(tr -d '\n ' < "$tmp/manifest.json")
@@ -50,78 +56,66 @@ want=$(printf '%s' "$entry" | sed -n 's/.*"sha256":"\([^"]*\)".*/\1/p')
 version=$(printf '%s' "$flat" | sed -n 's/^{"version":"\([^"]*\)".*/\1/p')
 [ -n "$url" ] && [ -n "$want" ] || fail "no build for $target in $manifest"
 
-# Tells the release server's download counter a new install from an update;
-# the file is the same either way. Only plain URLs on the release server in
-# use are marked: one with a query or fragment (a mirror's signed URL) is
-# fetched exactly as the manifest gives it.
-src=install
-if [ -x "$bin/herdr-core" ]; then src=update; fi
-case $url in
-  *[?#]*) download=$url ;;
-  "$releases"/*) download="$url?src=$src" ;;
-  *) download=$url ;;
-esac
-curl -fsSL "$download" -o "$tmp/hc.tar.gz" || fail "download failed: $url"
-[ "$(sha256 "$tmp/hc.tar.gz")" = "$want" ] || fail "the download is damaged (checksum mismatch); try again"
-tar -xzf "$tmp/hc.tar.gz" -C "$tmp"
-core=$tmp/herdr-core
+curl -fsSL "$url" -o "$tmp/apc.tar.gz" || fail "download failed: $url"
+[ "$(sha256 "$tmp/apc.tar.gz")" = "$want" ] || fail "the download is damaged (checksum mismatch); try again"
+tar -xzf "$tmp/apc.tar.gz" -C "$tmp"
+core=$tmp/apc
 if ! "$core" --version >/dev/null 2>&1; then
   # A noexec mount under the temp dir fails the check with EACCES, which is
   # not "cannot run here": stage on the destination filesystem and re-check.
   mkdir -p "$bin"
-  core=$bin/herdr-core.staged
-  cp "$tmp/herdr-core" "$core" && chmod 755 "$core" || fail "cannot stage hc in $bin"
-  "$core" --version >/dev/null 2>&1 || fail "the downloaded hc does not run on this machine"
-fi
-# App completion must converge even before the first bundled release exists.
-if [ "${HC_BUNDLE_ONLY:-0}" = 1 ] && [ ! -x "$tmp/Herdr Core.app/Contents/MacOS/herdr-core" ]; then
-  exit 0
+  staged=$(mktemp "$bin/.apc.XXXXXX") || fail "cannot write to $bin"
+  core=$staged
+  cp "$tmp/apc" "$core" && chmod 755 "$core" || fail "cannot stage apc in $bin"
+  "$core" --version >/dev/null 2>&1 || fail "the downloaded apc does not run on this machine"
 fi
 mkdir -p "$bin"
+# Never over someone else's program of that name.
+if [ -e "$bin/apc" ] || [ -L "$bin/apc" ]; then
+  case "$("$bin/apc" --version 2>/dev/null)" in
+    "apollo-core "*) ;;
+    *) fail "$bin/apc is another program; move it, or set APC_INSTALL_DIR" ;;
+  esac
+fi
 
 bundle=0
 if [ "$os" = macos ] && [ "$(id -u)" != 0 ]; then
   case "$bin" in "$HOME"/*) bundle=1 ;; esac
 fi
-if [ "$bundle" = 1 ] && [ -x "$tmp/Herdr Core.app/Contents/MacOS/herdr-core" ]; then
+if [ "$bundle" = 1 ] && [ -x "$tmp/Apollo Core.app/Contents/MacOS/apc" ]; then
   action=installed
-  [ ! -x "$bin/herdr-core" ] || action=updated
-  bundled="$tmp/Herdr Core.app/Contents/MacOS/herdr-core"
+  [ ! -x "$bin/apc" ] || action=updated
+  bundled="$tmp/Apollo Core.app/Contents/MacOS/apc"
   if [ "$action" = updated ]; then
-    installed=$("$bin/herdr-core" --version)
-    candidate=$("$bundled" --version)
+    installed=$("$bin/apc" --version) candidate=$("$bundled" --version)
     awk -v old="$installed" -v new="$candidate" 'BEGIN {
-      sub(/^hc /, "", old); sub(/^hc /, "", new)
+      sub(/^apollo-core /, "", old); sub(/^apollo-core /, "", new)
       split(old, a, /[.-]/); split(new, b, /[.-]/)
       for (i=1; i<=3; i++) { if (a[i]+0 > b[i]+0) exit 1; if (a[i]+0 < b[i]+0) exit 0 }
-    }' || fail "$candidate is older than $installed; use hc update --from with --force to downgrade"
+    }' || fail "$candidate is older than $installed; use apc update --from with --force to downgrade"
   fi
-  case "$releases" in
-    https://releases.herdr.dev | https://releases.herdr.dev/)
-      /usr/bin/codesign --verify --strict -R '=identifier "dev.herdr.core" and anchor apple generic and certificate leaf[subject.OU] = "2W9652Q7QR"' "$tmp/Herdr Core.app" || fail "not a signed Herdr release" ;;
-  esac
-  "$bundled" --hc-install-bundle "$bundled" "$bin/herdr-core" || fail "installing Herdr Core.app failed"
+  # Signed ad hoc: the checksum above says the download is whole.
+  /usr/bin/codesign --verify --strict -R '=identifier "io.github.foryouzi.apollo-core"' "$tmp/Apollo Core.app" || fail "the download's signature is damaged"
+  "$bundled" --apc-install-bundle "$bundled" "$bin/apc" || fail "installing Apollo Core.app failed"
   # A fresh install must not start a core (especially not a system/root core).
   if [ "$action" = updated ]; then
-    "$bin/herdr-core" server restart >/dev/null || fail "restarting the core failed"
+    "$bin/apc" server restart >/dev/null || fail "restarting the core failed"
   fi
-  say "hc $version $action as Herdr Core.app. Recreate pre-update terminals if macOS privacy access is broken; running terminals were kept."
-elif [ -x "$bin/herdr-core" ]; then
+  say "apc $version $action as Apollo Core.app."
+elif [ -x "$bin/apc" ]; then
   # Swapped the planned way, so its terminals keep running.
-  "$bin/herdr-core" update --from "$core" >/dev/null || fail "updating $bin/herdr-core failed (see above)"
-  say "hc updated to $version."
+  "$bin/apc" update --from "$core" >/dev/null || fail "updating $bin/apc failed (see above)"
+  say "apc updated to $version."
 else
-  cp "$core" "$bin/herdr-core.new"
-  chmod 755 "$bin/herdr-core.new"
-  mv -f "$bin/herdr-core.new" "$bin/herdr-core"
-  say "hc $version installed into $bin/herdr-core."
-fi
-if ! command -v hc >/dev/null 2>&1 && [ ! -e "$bin/hc" ]; then
-  ln -s herdr-core "$bin/hc"
+  [ -n "$staged" ] || staged=$(mktemp "$bin/.apc.XXXXXX") || fail "cannot write to $bin"
+  [ "$core" = "$staged" ] || cp "$core" "$staged"
+  chmod 755 "$staged"
+  mv -f "$staged" "$bin/apc"
+  say "apc $version installed into $bin/apc."
 fi
 
 case ":$PATH:" in
   *":$bin:"*) ;;
-  *) say "Add $bin to your PATH to use hc." ;;
+  *) say "Add $bin to your PATH to use apc." ;;
 esac
-say "Agents: hc --skill. People: hc --help."
+say "Agents: apc --skill. People: apc --help."

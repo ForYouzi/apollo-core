@@ -1,14 +1,11 @@
-# A release: push a tag `v<version>` matching crates/herdr-core/Cargo.toml.
-# Five builds: Linux x86_64/aarch64, macOS x86_64/aarch64, and Windows x86_64.
-# Linux uses static musl for compatibility with older distros.
-# Upload versioned files first, core/latest.json last, so nobody sees a
-# version whose files aren't up yet.
+# A release: push a tag `v<version in Cargo.toml>` on a commit of master whose CI passed (`just release`).
+# It builds five platforms, tries each package on its own system, and only then publishes them all at
+# once, so an update never sees half a release. A manual run builds and tries, and publishes nothing.
 name: release
 
 on:
   push:
     tags: ["v*"]
-  # Builds only; publishing needs a tag.
   workflow_dispatch:
 
 permissions:
@@ -21,10 +18,39 @@ concurrency:
 
 env:
   RUST_TOOLCHAIN: 1.95.0
-  IS_TAG: ${{ github.ref_type == 'tag' }}
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/apollo-core/Cargo.toml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a version: $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: The tag is this version, on master, and its CI passed
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          want="v${{ steps.version.outputs.version }}"
+          [ "$GITHUB_REF_NAME" = "$want" ] || { echo "tag $GITHUB_REF_NAME, but Cargo.toml says $want"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/master || { echo "$GITHUB_SHA is not on master"; exit 1; }
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci --commit "$GITHUB_SHA" --event push --json conclusion --jq '[.[] | select(.conclusion == "success")] | length')
+          [ "$passed" -gt 0 ] || { echo "no passed CI run for $GITHUB_SHA on master"; exit 1; }
+
   build:
+    needs: check
     strategy:
       fail-fast: true
       matrix:
@@ -36,8 +62,8 @@ jobs:
           - { name: macos-x86_64, target: x86_64-apple-darwin, runner: macos-15 }
           - { name: windows-x86_64, target: x86_64-pc-windows-msvc, runner: windows-2022 }
     runs-on: ${{ matrix.runner }}
-    # Only tag pushes can use the release environment's Apple certificate.
-    environment: ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'release' || 'build' }}
+    # Only a pushed tag uses the release environment's secrets.
+    environment: ${{ github.event_name == 'push' && 'release' || 'build' }}
     timeout-minutes: 75
     defaults:
       run:
@@ -61,49 +87,37 @@ jobs:
           cache-bin: false
           # Tags can't share their caches; only manual builds on master save one.
           save-if: ${{ github.ref == 'refs/heads/master' }}
-      - name: Version matches the tag
-        if: env.IS_TAG == 'true'
-        run: |
-          want="v$(sed -n 's/^version = "\(.*\)"/\1/p' crates/herdr-core/Cargo.toml | head -1)"
-          [ "$want" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME but Cargo.toml says $want"; exit 1; }
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }} -p herdr-core
+        run: cargo build --release --locked --target ${{ matrix.target }} -p apollo-core
         env:
           CC_x86_64_unknown_linux_musl: ${{ github.workspace }}/scripts/zig-cc-cross.sh
           CC_aarch64_unknown_linux_musl: ${{ github.workspace }}/scripts/zig-cc-cross.sh
       - name: Assemble macOS bundle
         if: runner.os == 'macOS'
-        run: sh scripts/mac-bundle target/${{ matrix.target }}/release/herdr-core 'target/${{ matrix.target }}/release/Herdr Core.app'
-      - name: Sign macOS bundle and standalone executable
+        run: sh scripts/mac-bundle target/${{ matrix.target }}/release/apc 'target/${{ matrix.target }}/release/Apollo Core.app'
+      # Ad hoc until there is a certificate (wiki/Development.md, macOS signing).
+      - name: Sign for macOS
         if: runner.os == 'macOS'
         env:
-          APPLE_CERTIFICATE_P12: ${{ github.event_name == 'push' && github.ref_type == 'tag' && secrets.APPLE_CERTIFICATE_P12 || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ github.event_name == 'push' && github.ref_type == 'tag' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
-        run: |
-          if [ "$IS_TAG" = true ] && [ "${{ github.event_name }}" = push ]; then
-            : "${APPLE_CERTIFICATE_P12:?missing release certificate}"
-            : "${APPLE_CERTIFICATE_PASSWORD:?missing release certificate password}"
-          fi
-          scripts/mac-sign 'target/${{ matrix.target }}/release/Herdr Core.app'
-          scripts/mac-sign 'target/${{ matrix.target }}/release/herdr-core'
-      - name: Notarize macOS bundle and standalone executable
-        if: runner.os == 'macOS' && github.event_name == 'push' && github.ref_type == 'tag'
-        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
-          bash scripts/mac-notarize 'target/${{ matrix.target }}/release/Herdr Core.app'
-          bash scripts/mac-notarize 'target/${{ matrix.target }}/release/herdr-core'
+          for it in 'Apollo Core.app' apc; do
+            scripts/mac-sign "target/${{ matrix.target }}/release/$it"
+            [ -z "$APPLE_CERTIFICATE_P12" ] || bash scripts/mac-notarize "target/${{ matrix.target }}/release/$it"
+          done
       - name: Pack
         if: runner.os != 'Windows'
         run: |
-          bin=target/${{ matrix.target }}/release/herdr-core
+          bin=target/${{ matrix.target }}/release/apc
           "$bin" --version # it runs on its own platform
-          if [ "${{ runner.os }}" = Linux ]; then file "$bin" | grep -q 'static' || { file "$bin"; echo "not static"; exit 1; }; fi
+          if [ "${{ runner.os }}" = Linux ]; then [[ "$(file "$bin")" == *static* ]] || { file "$bin"; echo "not static"; exit 1; }; fi
           mkdir -p dist
-          if [ "${{ runner.os }}" = macOS ]; then bin="$(dirname "$bin")/Herdr Core.app"; fi
-          sh scripts/package "$bin" dist/herdr-core-${{ matrix.name }}.tar.gz
+          if [ "${{ runner.os }}" = macOS ]; then bin="$(dirname "$bin")/Apollo Core.app"; fi
+          sh scripts/package "$bin" dist/apollo-core-${{ matrix.name }}.tar.gz
       # Windows: a zip of the exe, Microsoft's ConPTY (Windows' own swallows
       # answers to programs) and its notices. Zipped by Windows' tar, which
       # is also what unpacks it.
@@ -111,123 +125,179 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $bin = "target/${{ matrix.target }}/release/herdr-core.exe"
+          $bin = "target/${{ matrix.target }}/release/apc.exe"
           & $bin --version
           if ($LASTEXITCODE) { throw "it does not run" }
           # A clean Windows has no Visual C++ runtime.
           $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($bin)).ToLower()
-          foreach ($dll in "vcruntime140", "msvcp140", "api-ms-win-crt-") { if ($text.Contains($dll)) { throw "herdr-core.exe imports $dll" } }
+          foreach ($dll in "vcruntime140", "msvcp140", "api-ms-win-crt-") { if ($text.Contains($dll)) { throw "apc.exe imports $dll" } }
           New-Item -ItemType Directory -Force stage/THIRD-PARTY-NOTICES, dist | Out-Null
           Copy-Item $bin stage/
-          Copy-Item LICENSE stage/
-          Copy-Item crates/herdr-core/THIRD-PARTY-NOTICES stage/THIRD-PARTY-NOTICES/herdr-core.txt
+          Copy-Item LICENSE, NOTICE stage/
+          Copy-Item crates/apollo-core/THIRD-PARTY-NOTICES stage/THIRD-PARTY-NOTICES/apollo-core.txt
           scripts/fetch-conpty.ps1 -Dest stage
           Copy-Item distribution/windows/* stage/THIRD-PARTY-NOTICES/
-          tar -a -cf dist/herdr-core-${{ matrix.name }}.zip -C stage herdr-core.exe conpty LICENSE THIRD-PARTY-NOTICES
+          tar -a -cf dist/apollo-core-${{ matrix.name }}.zip -C stage apc.exe conpty LICENSE NOTICE THIRD-PARTY-NOTICES
           if ($LASTEXITCODE) { throw "zip failed" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: herdr-core-${{ matrix.name }}
-          path: dist/herdr-core-${{ matrix.name }}.*
+          name: apollo-core-${{ matrix.name }}
+          path: dist/apollo-core-${{ matrix.name }}.*
           if-no-files-found: error
           retention-days: 7
 
-  # Sign Windows builds for maintainer tag/manual runs. ConPTY is already signed.
-  # Azure trusts only the signing environment (v* tags and master).
-  # Azure IDs are environment variables; the job condition needs repository-level
-  # AZURE_SIGNING_PROFILE. Unset profile means unsigned releases.
-  sign-windows:
-    needs: build
-    if: >-
-      github.triggering_actor == 'ogulcancelik' && vars.AZURE_SIGNING_PROFILE != ''
-      && ((github.event_name == 'push' && github.ref_type == 'tag') || github.event_name == 'workflow_dispatch')
-    environment: signing
-    runs-on: windows-2022
-    timeout-minutes: 15
+  collect:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
-      id-token: write
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: herdr-core-windows-x86_64
-          path: dist
-      - run: |
-          New-Item -ItemType Directory -Force stage | Out-Null
-          tar -xf dist/herdr-core-windows-x86_64.zip -C stage
-          if ($LASTEXITCODE) { throw "unzip failed" }
-      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
-        with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
-        with:
-          endpoint: https://eus.codesigning.azure.net/
-          signing-account-name: herdrsigning
-          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
-          files: ${{ github.workspace }}\stage\herdr-core.exe
-          description: Herdr
-          description-url: https://herdr.dev
-      - name: Check the signature
-        run: |
-          $sig = Get-AuthenticodeSignature stage\herdr-core.exe
-          $sig | Format-List Status, StatusMessage, SignerCertificate
-          if ($sig.Status -ne 'Valid') { exit 1 }
-      - run: |
-          Remove-Item dist/herdr-core-windows-x86_64.zip
-          tar -a -cf dist/herdr-core-windows-x86_64.zip -C stage herdr-core.exe conpty LICENSE THIRD-PARTY-NOTICES
-          if ($LASTEXITCODE) { throw "zip failed" }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: herdr-core-windows-x86_64
-          path: dist/herdr-core-windows-x86_64.zip
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 7
-
-  publish:
-    needs: [build, sign-windows]
-    # Only a tag push by Can publishes: anyone with write access can re-run an
-    # old tag's run, which would point latest.json back at that version.
-    # sign-windows may be skipped, not failed.
-    if: >-
-      !cancelled() && needs.build.result == 'success' && needs.sign-windows.result != 'failure'
-      && github.event_name == 'push' && github.ref_type == 'tag' && github.triggering_actor == 'ogulcancelik'
-    # The R2 keys live here, usable only from v* tags.
-    environment: release
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+      issues: read
     env:
-      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-      AWS_DEFAULT_REGION: auto
-      ENDPOINT: https://${{ vars.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
-      BUCKET: ${{ vars.R2_BUCKET }}
-      RELEASES_URL: ${{ vars.RELEASES_URL }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.check.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: apollo-core-*
           path: dist
           merge-multiple: true
-      - name: Manifest
+      - name: List and checksums
         run: |
-          version=${GITHUB_REF_NAME#v}
-          export NOTES="$(awk -v heading="## [$version] - " 'index($0, heading) == 1 { found = 1; next } found && /^## / { exit } found && /^- / { sub(/^- /, ""); print; exit }' CHANGELOG.md)"
-          scripts/manifest dist > dist/manifest.json && cat dist/manifest.json
-      - name: Upload
+          archives=(dist/*); [ "${#archives[@]}" -eq 5 ] || { printf '%s\n' "${archives[@]}"; echo "expected five archives"; exit 1; }
+          scripts/manifest dist > manifest.json
+          cp manifest.json distribution/install.sh distribution/install.ps1 dist/
+          (cd dist && sha256sum -- * > SHA256SUMS)
+          cat dist/SHA256SUMS
+      - name: Notes
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/herdr-core/Cargo.toml | head -1)
-          s3() { aws s3 cp --endpoint-url "$ENDPOINT" "$@"; }
-          for f in dist/herdr-core-*.tar.gz dist/herdr-core-*.zip dist/manifest.json; do
-            s3 "$f" "s3://$BUCKET/core/$version/$(basename "$f")" --cache-control "public, max-age=31536000, immutable"
-          done
-          s3 dist/manifest.json "s3://$BUCKET/core/latest.json" --cache-control "no-cache" --content-type application/json
-          s3 distribution/install.sh "s3://$BUCKET/core/install.sh" --cache-control "no-cache" --content-type text/x-shellscript
-          s3 distribution/install.ps1 "s3://$BUCKET/core/install.ps1" --cache-control "no-cache" --content-type text/plain
+          {
+            echo '```sh'
+            echo "curl -fsSL https://github.com/$GH_REPO/releases/latest/download/install.sh | sh"
+            echo '```'
+            echo "Windows and updates: [Install](https://github.com/$GH_REPO/wiki/Install). macOS builds are signed ad hoc and Windows builds are not signed. \`SHA256SUMS\` has every file's checksum."
+            echo
+            echo '## Resolved issues'
+            echo
+            gh issue list --state closed --search "milestone:v$VERSION reason:completed" --limit 200 --json number,title --jq 'sort_by(.number)[] | "- #\(.number) \(.title)"'
+          } > notes.md
+          cat notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: |
+            dist
+            notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  # What a person does, on each system, with these very files. Nothing is public yet.
+  try:
+    needs: [check, collect]
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-22.04-arm, macos-15, macos-15-intel, windows-2022]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+      - name: Serve them from a folder
+        shell: bash
+        run: |
+          server=$PWD/server
+          if [ "$RUNNER_OS" = Windows ]; then server=/$(cygpath -m "$server"); fi
+          mkdir -p "server/core/$VERSION"
+          cp dist/apollo-core-* "server/core/$VERSION/"
+          sed "s|https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/|file://$server/core/$VERSION/|" dist/manifest.json > server/core/latest.json
+          [ "$(grep -c "file://$server/core/$VERSION/" server/core/latest.json)" = 5 ] || { cat server/core/latest.json; exit 1; }
+          echo "APC_RELEASES_URL=file://$server" >> "$GITHUB_ENV"
+      - if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          sh dist/install.sh
+          "$HOME/.local/bin/apc" --version | grep -Fx "apollo-core $VERSION"
+          said=$("$HOME/.local/bin/apc" run echo it-works)
+          [ "$said" = it-works ]
+          "$HOME/.local/bin/apc" update --force
+          said=$("$HOME/.local/bin/apc" run echo still-works)
+          [ "$said" = still-works ]
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File dist/install.ps1
+          if ($LASTEXITCODE) { throw "install failed" }
+          $apc = "$env:LOCALAPPDATA\Programs\apollo-core\apc.exe"
+          $says = & $apc --version
+          if ($says -ne "apollo-core $env:VERSION") { throw "it says $says" }
+          & $apc server start
+          if ($LASTEXITCODE) { throw "the core does not start" }
+          $says = & $apc run cmd /c "echo it-works"
+          if ("$says".Trim() -ne "it-works") { throw "it ran: $says" }
+          & $apc update --force
+          if ($LASTEXITCODE) { throw "update failed" }
+
+  publish:
+    needs: [check, collect, try]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+      - name: Draft, check what arrived, then publish
+        run: |
+          # A run started again fills its own draft; a published release is never touched.
+          if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null)" = false ]; then
+            echo "$GITHUB_REF_NAME is published already"; exit 1
+          fi
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
+          gh release upload "$GITHUB_REF_NAME" --clobber dist/*
+          mkdir got
+          gh release download "$GITHUB_REF_NAME" --dir got
+          diff -r dist got
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+
+  # The public links, as people use them.
+  links:
+    needs: [check, publish]
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-15, windows-2022]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      FROM: https://github.com/${{ github.repository }}/releases/latest/download
+    steps:
+      - if: runner.os != 'Windows'
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors "$FROM/install.sh" | sh
+          "$HOME/.local/bin/apc" --version | grep -Fx "apollo-core $VERSION"
+          [ "$("$HOME/.local/bin/apc" run echo it-works)" = it-works ]
+          "$HOME/.local/bin/apc" update
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          powershell -c "irm $env:FROM/install.ps1 | iex"
+          if ($LASTEXITCODE) { throw "install failed" }
+          $apc = "$env:LOCALAPPDATA\Programs\apollo-core\apc.exe"
+          $says = & $apc --version
+          if ($says -ne "apollo-core $env:VERSION") { throw "it says $says" }
+          & $apc update
+          if ($LASTEXITCODE) { throw "update failed" }
