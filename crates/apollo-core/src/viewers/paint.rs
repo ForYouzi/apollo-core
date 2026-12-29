@@ -11,7 +11,7 @@ pub(super) const ANSI: usize = 0;
 pub(super) const REFLOW: usize = 1;
 pub(super) const SNAPSHOT: usize = 2;
 /// Added to a form: with the images too.
-pub(super) const IMAGES: usize = 3;
+pub(crate) const IMAGES: usize = 3;
 pub(crate) const FORMS: usize = 6;
 /// The bare screen in each of these forms, where someone needs it.
 pub(crate) type Screens = [Option<Bare>; FORMS];

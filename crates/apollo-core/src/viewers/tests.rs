@@ -313,6 +313,45 @@ fn a_viewer_that_missed_the_start_of_an_upload_is_painted_when_it_ends() {
 }
 
 #[test]
+fn the_end_of_a_missed_upload_brings_its_image_and_every_line_behind_it() {
+    let lines = |name: &str| (0..40).map(|n| format!("\r\n{name} {n}")).collect::<String>();
+    // The image is 160 by 200 pixels in two pieces. The viewer comes between them, or inside
+    // the first one, which is too long to replay.
+    let first = format!("\x1b_Ga=T,i=7,f=24,s=160,v=200,c=4,r=3,m=1,q=2;{}", "A".repeat(100_000));
+    for snapshot in [false, true] {
+        for inside in [false, true] {
+            let rig = Rig::new();
+            rig.prints(format!("one{first}{}", if inside { "" } else { "\x1b\\" }));
+            let mut viewer = rig.attach(true, snapshot);
+            // The same read begins the next upload, and has more lines than fit on the screen.
+            rig.prints(format!(
+                "{}{}\x1b_Gm=0;{}\x1b\\{QUERY}{}\x1b_Ga=T,i=8,f=24,s=1,v=2,m=1,q=2;AAAA\x1b\\",
+                if inside { "\x1b\\" } else { "" },
+                lines("before"),
+                "A".repeat(28_000),
+                lines("after"),
+            ));
+            viewer.gives_credit();
+            let what = format!("snapshot: {snapshot}, inside: {inside}");
+            let ids = |vt: &ghostty_vt::Terminal| vt.images(false).iter().map(|i| i.id).collect::<Vec<_>>();
+            assert_eq!(ids(&viewer.vt), [7], "{what}");
+            rig.input();
+            rig.answers(&viewer, OK);
+            assert_eq!(rig.input(), OK, "{what}: it saw the query behind the image");
+            rig.prints("\x1b_Gm=0;AAAA\x1b\\end");
+            viewer.reads();
+            assert_eq!(ids(&viewer.vt), [7, 8], "{what}");
+            let core = rig.core.lock();
+            let ours = core.screens[&rig.id].plain_text();
+            let theirs = viewer.vt.plain_text();
+            // Without history in the first paint, it has what came since.
+            let since = ours.find("before 0").unwrap();
+            assert!(theirs.ends_with(&ours[since..]), "{what}: {theirs:?}");
+        }
+    }
+}
+
+#[test]
 fn every_viewer_gets_the_last_screen_before_the_end() {
     let rig = Rig::new();
     let mut viewers = vec![rig.attach(false, false), rig.attach(true, true)];

@@ -16,8 +16,8 @@ use std::time::Instant;
 mod paint;
 #[cfg(test)]
 mod tests;
-use paint::{ANSI, IMAGES, Now, Paint, Paints, REFLOW, SNAPSHOT, paint, paints, with_state};
-pub(crate) use paint::{FORMS, Screens, bare_screen};
+use paint::{ANSI, Now, Paint, REFLOW, SNAPSHOT, paint, paints, with_state};
+pub(crate) use paint::{FORMS, IMAGES, Screens, bare_screen};
 
 /// What a viewer's own terminal looks like, reported by the client.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Default, Debug, PartialEq)]
@@ -344,9 +344,16 @@ impl Core {
         let viewers_here = viewers.get(&id);
         relay.viewer_answers = !scrolling && viewers_here.into_iter().flatten().any(Viewer::answers_images);
         let (mut recovery_forms, mut then_answers) = ([false; FORMS], false);
-        for viewer in viewers_here.into_iter().flatten().filter(|v| v.recovering) {
-            recovery_forms[viewer.form()] = true;
-            then_answers |= !scrolling && viewer.shows_images() && !viewer.observe;
+        relay.missed = Default::default();
+        for viewer in viewers_here.into_iter().flatten().filter(|v| v.recovering || v.missed_upload && !scrolling) {
+            let answers = !scrolling && viewer.shows_images() && !viewer.observe;
+            if viewer.recovering {
+                recovery_forms[viewer.form()] = true;
+                then_answers |= answers;
+            } else {
+                relay.missed.forms[viewer.form()] = true;
+                relay.missed.answers |= answers;
+            }
         }
         let (out, recovered) = if recovery_forms.contains(&true) {
             relay.feed_to_ground(screen, bytes, recovery_forms, then_answers)
@@ -356,7 +363,7 @@ impl Core {
         if let Some(watchers) = output_watch.get_mut(&id).filter(|_| !scrolling) {
             watchers.retain(|w| w.send(out.clone()).is_ok());
         }
-        let (asked, uploading) = (relay.take_asked(), relay.uploading);
+        let (asked, uploaded) = (relay.take_asked(), relay.uploaded.take());
         let (replies, wait) = relay.take_replies(screen, attached(viewers_here), attached(viewers_here));
         let replies = ordered_replies(gates.entry(id).or_default(), &replies);
         if let Some(link) = holder {
@@ -380,52 +387,58 @@ impl Core {
         if !reports.is_empty() {
             self.report_status(st, id, &reports, None);
         }
-        let (at, missed, recovered) = recovered.map_or((0, false, Paints::default()), |ground| {
+        let painted = |ground: crate::relay::Ground| {
             let mut form = 0..;
             let paint = |screen| form.next().zip(screen).map(|(form, screen)| with_state(st, id, form, screen));
-            (ground.at, ground.uploading, ground.screens.map(paint))
-        });
-        let (mut behind, mut late) = (Vec::new(), Vec::new());
-        for (index, v) in st.viewers.get_mut(&id).into_iter().flatten().enumerate().filter(|_| !scrolling) {
-            let mut from = 0;
-            let mut paint = None;
-            if v.recovering {
-                paint = recovered[v.form()].as_ref();
-                if paint.is_none() {
-                    continue;
-                }
-                from = at;
-                v.recovering = false;
-                v.missed_upload = missed && v.shows_images();
+            let paints = ground.screens.map(paint);
+            let grid = st.reg.terminals.get(&id).map_or((0, 0), |t| (t.cols, t.rows));
+            (ground.at, Now { paints, grid, recovering: false, uploading: ground.uploading })
+        };
+        let (recovered, uploaded) = (recovered.map(painted), uploaded.map(painted));
+        // Sends the bytes up to `to`. False: it falls too far behind.
+        let send = |v: &mut Viewer, ob: &mut wire::Outbox, from: usize, to: usize| {
+            if !ob.data(v.channel, &out[from..to]) {
+                return false;
             }
-            if v.missed_upload && !uploading {
-                late.push(index); // the image is whole, but not in these bytes
+            let (_, end) = ob.position(v.channel);
+            let here = |asked: &&crate::relay::Asked| (asked.at > from || from == 0) && asked.at <= to;
+            for asked in asked.iter().filter(here).filter(|_| !v.observe) {
+                v.answers.expect(asked, v.answers_images(), end - (to - asked.at) as u64);
+            }
+            true
+        };
+        let mut behind = Vec::new();
+        for (index, v) in st.viewers.get_mut(&id).into_iter().flatten().enumerate().filter(|_| !scrolling) {
+            let ground = recovered.as_ref().and_then(|(at, now)| Some((*at, now, now.paints[v.form()].as_ref()?)));
+            if v.recovering && ground.is_none() {
                 continue;
             }
             v.conn.clone().with(|ob| {
-                if let Some(paint) = paint {
+                let mut from = 0;
+                if let Some((at, now, paint)) = ground.filter(|_| v.recovering) {
                     paint.queue(ob, v.channel);
+                    v.painted(now);
+                    from = at;
                 }
-                if !ob.data(v.channel, &out[from..]) {
-                    behind.push(index);
-                } else if !v.observe {
-                    let (_, end) = ob.position(v.channel);
-                    for asked in asked.iter().filter(|asked| asked.at > from || from == 0) {
-                        v.answers.expect(asked, v.answers_images(), end - (out.len() - asked.at) as u64);
+                let mut fits = true;
+                if let Some((at, now)) = uploaded.as_ref().filter(|_| v.missed_upload) {
+                    fits = send(v, ob, from, *at);
+                    if fits {
+                        v.repaint(ob, now);
                     }
+                    from = *at;
+                }
+                if !fits || !send(v, ob, from, out.len()) {
+                    behind.push(index);
                 }
             });
         }
-        if !behind.is_empty() || !late.is_empty() {
-            let now = paints(st, id, behind.iter().chain(&late).map(|&index| &st.viewers[&id][index]));
+        if !behind.is_empty() {
+            let now = paints(st, id, behind.iter().map(|&index| &st.viewers[&id][index]));
             let viewers = st.viewers.get_mut(&id).expect("viewers with queued output");
             for index in behind {
                 let v = &mut viewers[index];
                 v.conn.clone().with(|ob| v.recover(ob, &now));
-            }
-            for index in late {
-                let v = &mut viewers[index];
-                v.conn.clone().with(|ob| v.repaint(ob, &now));
             }
         }
         self.settle_images(st, id);

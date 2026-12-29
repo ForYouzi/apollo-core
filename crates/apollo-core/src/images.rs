@@ -176,9 +176,8 @@ mod tests {
             viewer.write(format!("\x1b[?47h{}\x1b[?47l", image(9)).as_bytes());
             viewer.write(&screen.paint_over(0, reflow, [&below_text(&screen, false, 0), &[]]));
             for alternate in [false, true] {
-                let at = |t: &Terminal| {
-                    t.images(alternate).iter().map(|i| (i.id, i.placements.clone())).collect::<Vec<_>>()
-                };
+                let at =
+                    |t: &Terminal| t.images(alternate).iter().map(|i| (i.id, i.placements.clone())).collect::<Vec<_>>();
                 assert_eq!(at(&viewer), at(&screen), "alternate: {alternate}");
             }
             assert!(!viewer.alt_screen());

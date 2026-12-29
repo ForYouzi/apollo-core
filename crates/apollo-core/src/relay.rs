@@ -44,6 +44,12 @@ pub struct Relay {
     pub(crate) viewer_answers: bool,
     /// An upload in several commands has begun and not ended.
     pub(crate) uploading: bool,
+    /// Rows of history before the command that may end it.
+    history: u32,
+    /// How to paint the viewers that missed the start of that upload.
+    pub(crate) missed: Missed,
+    /// Where it ended in the bytes fed now, if some did.
+    pub(crate) uploaded: Option<Ground>,
     /// Win32 input mode (DEC 9001) at this point in the output stream.
     pub win32_input: bool,
     /// Mode 2048 was enabled with no viewer to report the grid.
@@ -79,7 +85,14 @@ pub(crate) struct Asked {
     optional: bool,
 }
 
-/// Where a sequence too long to replay ended, for viewers that missed it.
+#[derive(Default)]
+pub(crate) struct Missed {
+    pub forms: [bool; crate::viewers::FORMS],
+    /// One of them answers for images once it has the paint.
+    pub answers: bool,
+}
+
+/// Where a sequence too long to replay or an upload ended, for viewers that missed it.
 pub(crate) struct Ground {
     /// Where the bytes for viewers go on.
     pub at: usize,
@@ -221,9 +234,10 @@ impl Relay {
 
     /// `feed` for the rest of a read of which viewers already get `at` bytes.
     fn feed_after(&mut self, screen: &mut Screen, input: &[u8], at: usize) -> Vec<u8> {
-        let before = self.asked.len();
+        let (asked, uploaded) = (self.asked.len(), self.uploaded.is_some());
         let out = self.feed(screen, input);
-        self.asked[before..].iter_mut().for_each(|asked| asked.at += at);
+        self.asked[asked..].iter_mut().for_each(|asked| asked.at += at);
+        self.uploaded.iter_mut().filter(|_| !uploaded).for_each(|ground| ground.at += at);
         out
     }
 
@@ -266,6 +280,9 @@ impl Relay {
                     let begins = seq.starts_with(b"\x1b_");
                     if begins {
                         self.apc = Some(screen.pending_responses());
+                        if self.uploading {
+                            self.history = screen.history_rows();
+                        }
                         self.left_out = graphics::names_a_file(&seq);
                     } else if seq != b"\x1b\\" {
                         self.left_out = false; // any other sequence ends an APC too
@@ -304,7 +321,20 @@ impl Relay {
         if std::mem::take(&mut self.left_out) {
             return;
         }
-        self.uploading = command.map_or(self.uploading, |command| graphics::uploading(command, self.uploading));
+        let before = self.uploading;
+        self.uploading = command.map_or(before, |command| graphics::uploading(command, before));
+        self.ask(screen, command, keep, at);
+        if before && !self.uploading && self.uploaded.is_none() && self.missed.forms.contains(&true) {
+            // The image can scroll rows away that a viewer without it still has on its screen.
+            // shortcut: a full history drops old rows for them, so they aren't counted then.
+            let scrolled = screen.history_rows().saturating_sub(self.history) as usize;
+            let screens = screens(screen, self.missed.forms, scrolled);
+            self.uploaded = Some(Ground { at, screens, uploading: false });
+            self.viewer_answers |= self.missed.answers;
+        }
+    }
+
+    fn ask(&mut self, screen: &mut Screen, command: Option<&[u8]>, keep: usize, at: usize) {
         let ours = screen.responses_after(keep).to_vec();
         // The answer names the image; the last command of a long upload doesn't.
         // Without one, a viewer may still have an error to tell.
@@ -356,8 +386,12 @@ impl Relay {
         self.image_ended(screen, command.as_deref(), at);
         let uploading = self.uploading;
         self.viewer_answers |= shows_images && !uploading;
-        let screens =
-            std::array::from_fn(|form| forms[form].then(|| crate::viewers::bare_screen(screen, form, 0)).flatten());
+        if uploading {
+            let shows = |(form, missed): (usize, &mut bool)| *missed |= forms[form] && form >= crate::viewers::IMAGES;
+            self.missed.forms.iter_mut().enumerate().for_each(shows);
+            self.missed.answers |= shows_images;
+        }
+        let screens = screens(screen, forms, 0);
         out.extend(self.feed_after(screen, &bytes[n..], at));
         (out, Some(Ground { at, screens, uploading }))
     }
@@ -426,6 +460,10 @@ impl Relay {
             Some(_) => Seq::Done { maybe_query: false },
         }
     }
+}
+
+fn screens(screen: &Screen, forms: [bool; crate::viewers::FORMS], history: usize) -> crate::viewers::Screens {
+    std::array::from_fn(|form| forms[form].then(|| crate::viewers::bare_screen(screen, form, history)).flatten())
 }
 
 /// CAN and SUB end any sequence.
@@ -718,9 +756,12 @@ mod tests {
     fn a_sequence_cut_by_a_restart_is_judged_when_the_rest_of_it_comes() {
         let image = "\x1b_Ga=T,i=7,f=24,s=1,v=1,c=2,r=1,q=2;AAAA\x1b\\";
         let file = "\x1b_Ga=T,i=7,t=f,f=100,q=2;L3NlY3JldA==\x1b\\";
-        for (sequence, shown, replies) in
-            [(image, image, ""), (file, "", ""), ("\x1b]2;title\x07", "\x1b]2;title\x07", ""), ("\x1b[c", "", "\x1b[?62;22c")]
-        {
+        for (sequence, shown, replies) in [
+            (image, image, ""),
+            (file, "", ""),
+            ("\x1b]2;title\x07", "\x1b]2;title\x07", ""),
+            ("\x1b[c", "", "\x1b[?62;22c"),
+        ] {
             for cut in 1..sequence.find(';').unwrap_or(sequence.len()).min(sequence.len()) {
                 let mut screen = Screen::new(80, 24, 1 << 20);
                 let mut relay = Relay::default();
