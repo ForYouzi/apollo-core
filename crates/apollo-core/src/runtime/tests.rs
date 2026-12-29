@@ -62,13 +62,19 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
     };
     let channel = attach();
     while frames.try_recv().is_ok() {}
+    viewer.with(|out| out.resume(channel));
+    // It answers what it got.
+    let answer = |bytes: &[u8]| {
+        while viewer.outbox().next_frame().is_some() {}
+        core.viewer_input(&viewer, channel, bytes, true);
+    };
     let runtime = tokio::runtime::Handle::current();
     let baseline = runtime.metrics().num_alive_tasks();
     let timer = tokio::spawn(core.clone().expire_image_answers());
     let probe = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c";
     for _ in 0..1000 {
         core.output(&mut core.lock(), id, probe);
-        core.viewer_input(&viewer, channel, b"\x1b_Gi=31;OK\x1b\\", true);
+        answer(b"\x1b_Gi=31;OK\x1b\\");
         assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c"));
         assert!(frames.try_recv().is_err());
         assert_eq!(core.lock().image_deadlines.len(), 1);
@@ -86,13 +92,13 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
     tokio::task::yield_now().await;
     assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c"));
     assert!(core.lock().image_deadlines.is_empty());
-    core.viewer_input(&viewer, channel, b"\x1b_Gi=31;OK\x1b\\", true);
+    answer(b"\x1b_Gi=31;OK\x1b\\");
     assert!(frames.try_recv().is_err(), "core answered already");
     // A complete answer received while input is gated owns its following DA1.
     for expire_before_release in [false, true] {
         core.lock().gates.entry(id).or_default().set_busy(true);
         core.output(&mut core.lock(), id, probe);
-        core.viewer_input(&viewer, channel, b"\x1b_Gi=31;OK\x1b\\", true);
+        answer(b"\x1b_Gi=31;OK\x1b\\");
         assert!(frames.try_recv().is_err());
         if expire_before_release {
             tokio::time::advance(wait * 2).await;
@@ -105,7 +111,7 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
     // The program can write DA1 in a later output chunk, after its answer was queued.
     core.lock().gates.entry(id).or_default().set_busy(true);
     core.output(&mut core.lock(), id, b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\");
-    core.viewer_input(&viewer, channel, b"\x1b_Gi=31;OK\x1b\\", true);
+    answer(b"\x1b_Gi=31;OK\x1b\\");
     core.output(&mut core.lock(), id, b"\x1b[c\x1b[6n\x1b[5n");
     assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, b"\x1b[1;1R"));
     assert!(frames.try_recv().is_err(), "later DA1 and 0n cannot overtake a queued answer");
@@ -113,7 +119,7 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
     assert_eq!(held, b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c\x1b[0n");
     core.lock().gates.entry(id).or_default().set_busy(true);
     core.output(&mut core.lock(), id, probe);
-    core.viewer_input(&viewer, channel, b"\x1b_Gi=31;OK\x1b\\", true);
+    answer(b"\x1b_Gi=31;OK\x1b\\");
     core.output(&mut core.lock(), id, b"\x1b_Gi=32,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c");
     tokio::time::advance(wait * 2).await;
     tokio::task::yield_now().await;
@@ -121,17 +127,17 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
     let held = core.lock().gates.get_mut(&id).unwrap().set_busy(false);
     assert_eq!(held, b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c\x1b_Gi=32;OK\x1b\\\x1b[?62;22c");
     core.output(&mut core.lock(), id, probe);
-    core.viewer_input(&viewer, channel, b"\x1b_Gi=31;OK\x1b\\\x1b_Gi=99;O", true);
+    answer(b"\x1b_Gi=31;OK\x1b\\\x1b_Gi=99;O");
     assert_eq!(
         frames.try_recv().unwrap(),
         proto::frame(proto::INPUT, id, b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c"),
         "the rest may be the start of an answer nobody waits for any more"
     );
-    core.viewer_input(&viewer, channel, b"K\x1b\\", true);
+    answer(b"K\x1b\\");
     assert_eq!(frames.try_recv().unwrap(), proto::frame(proto::INPUT, id, b"\x1b_Gi=99;OK\x1b\\"));
     core.lock().gates.entry(id).or_default().set_busy(true);
     core.output(&mut core.lock(), id, probe);
-    core.viewer_input(&viewer, channel, b"\x1b_Gi=31;OK\x1b\\", true);
+    answer(b"\x1b_Gi=31;OK\x1b\\");
     core.output(&mut core.lock(), id, b"\x1b_Gi=32,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c");
     core.detach(&viewer, Some(channel));
     while let Ok(frame) = frames.try_recv() {
@@ -199,6 +205,8 @@ async fn handover_carries_held_replies_and_answers_including_final_holder_output
     while frames.try_recv().is_ok() {}
     core.lock().gates.entry(id).or_default().set_busy(true);
     core.output(&mut core.lock(), id, b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c");
+    viewer.with(|out| out.resume(channel));
+    while viewer.outbox().next_frame().is_some() {}
     core.viewer_input(&viewer, channel, b"\x1b_Gi=31;OK\x1b\\", true);
     assert!(frames.try_recv().is_err());
     let last_output = core.clone();

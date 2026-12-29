@@ -107,7 +107,24 @@ fn begins_answer(tail: &[u8]) -> bool {
     }
 }
 
-/// Tells what the outer terminal says by itself from what a person types.
+const PASTE: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
+
+/// Where `input` goes on behind `marker`.
+fn behind(input: &[u8], marker: &[u8]) -> Option<usize> {
+    input.windows(marker.len()).position(|w| w == marker).map(|at| at + marker.len())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Part {
+    Keys,
+    /// Text, whatever it looks like, and the marks around it.
+    Paste,
+    /// What the outer terminal says by itself.
+    Answers,
+}
+
+/// Tells the parts of the input apart.
 #[derive(Default)]
 struct Sorter {
     pasting: bool,
@@ -116,41 +133,56 @@ struct Sorter {
 }
 
 impl Sorter {
-    /// The parts of `input` with the kind of frame each goes in.
-    fn sort<'a>(&mut self, input: &'a [u8]) -> Vec<(u8, &'a [u8])> {
-        let mut parts: Vec<(u8, &[u8])> = Vec::new();
+    /// Where the unfinished end of `input` starts, and whether that may be the end of a paste.
+    fn tail(&self, input: &[u8]) -> (usize, bool) {
+        let (mut pasting, mut at) = (self.pasting, 0);
+        while let Some(next) = behind(&input[at..], if pasting { PASTE_END } else { PASTE }) {
+            at += next;
+            pasting = !pasting;
+        }
+        if !pasting {
+            return (at + incomplete_tail(&input[at..]), false);
+        }
+        let from = at.max(input.len().saturating_sub(PASTE_END.len() - 1));
+        let tail = (from..input.len()).find(|&at| PASTE_END.starts_with(&input[at..]));
+        (tail.unwrap_or(input.len()), tail.is_some())
+    }
+
+    /// Answers next to each other stay together: core needs that to tell them apart.
+    fn sort<'a>(&mut self, input: &'a [u8]) -> Vec<(Part, &'a [u8])> {
+        let mut parts: Vec<(Part, &[u8])> = Vec::new();
         let (mut from, mut at) = (0, 0);
         while at < input.len() {
             let rest = &input[at..];
-            let len = if self.answering {
+            let (part, len) = if self.pasting {
+                let end = behind(rest, PASTE_END);
+                self.pasting = end.is_none();
+                (Part::Paste, end.unwrap_or(rest.len()))
+            } else if self.answering {
                 let end = string_end(rest);
                 self.answering = end.is_none();
-                end.unwrap_or(rest.len())
+                (Part::Answers, end.unwrap_or(rest.len()))
             } else if rest[0] != 0x1b {
-                at += 1;
-                continue;
+                (Part::Keys, rest.iter().position(|b| *b == 0x1b).unwrap_or(rest.len()))
             } else {
                 // One that isn't whole by now is a key: alt+] sends the start of a string.
-                let sequence = &rest[..sequence_len(rest).unwrap_or(1)];
-                match sequence {
-                    b"\x1b[200~" => self.pasting = true,
-                    b"\x1b[201~" => self.pasting = false,
-                    _ => {}
-                }
-                if self.pasting || !is_answer(sequence) {
-                    at += sequence.len();
-                    continue;
-                }
-                self.answering = sequence[1] != b'[' && string_end(sequence).is_none();
-                sequence.len()
+                let len = sequence_len(rest).filter(|_| rest[1] != 0x1b).unwrap_or(1);
+                let sequence = &rest[..len];
+                self.pasting = sequence == PASTE;
+                let answer = is_answer(sequence);
+                self.answering = answer && sequence[1] != b'[' && string_end(sequence).is_none();
+                let part = if self.pasting { Part::Paste } else { [Part::Keys, Part::Answers][usize::from(answer)] };
+                (part, sequence.len())
             };
-            parts.push((wire::DATA, &input[from..at]));
-            parts.push((wire::AUTOMATIC_INPUT, &input[at..at + len]));
             at += len;
-            from = at;
+            match parts.last_mut().filter(|(last, _)| *last == part) {
+                Some((_, bytes)) => *bytes = &input[from..at],
+                None => {
+                    from = at - len;
+                    parts.push((part, &input[from..at]));
+                }
+            }
         }
-        parts.push((wire::DATA, &input[from..]));
-        parts.retain(|(_, part)| !part.is_empty());
         parts
     }
 }
@@ -265,13 +297,21 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
     if tty {
         out(ASK_DISPLAY);
         let deadline = Instant::now() + Duration::from_millis(500);
-        let mut carry = Vec::new();
+        let (mut carry, mut sorter) = (Vec::new(), Sorter::default());
         while Instant::now() < deadline {
             let Some(chunk) = read_stdin(50) else { break };
             carry.extend(chunk);
-            let tail = carry.split_off(incomplete_tail(&carry)); // a reply may arrive in pieces
-            let (rest, done) = take_replies(&carry, &mut facts);
-            early.extend(rest);
+            let tail = carry.split_off(sorter.tail(&carry).0); // a reply may arrive in pieces
+            let mut done = false;
+            for (part, bytes) in sorter.sort(&carry) {
+                if part != Part::Answers {
+                    early.extend(bytes);
+                    continue;
+                }
+                let (rest, last) = take_replies(bytes, &mut facts);
+                early.extend(rest);
+                done |= last;
+            }
             carry = tail;
             if done {
                 break;
@@ -361,10 +401,10 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
         let mut input = std::mem::take(&mut carry);
         input.extend(std::mem::take(&mut pending));
         match read_stdin(wait) {
-            // An answer can stop for a moment on a slow line.
+            // An answer or a paste can stop for a moment on a slow line.
             Some(chunk) if chunk.is_empty() && heard.elapsed() < ANSWER_PAUSE => {
-                let at = incomplete_tail(&input);
-                if begins_answer(&input[at..]) || sorter.answering {
+                let (at, ends_paste) = sorter.tail(&input);
+                if begins_answer(&input[at..]) || sorter.answering || ends_paste {
                     carry = input.split_off(at);
                 }
             }
@@ -372,7 +412,7 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
             Some(chunk) => {
                 heard = Instant::now();
                 input.extend(chunk);
-                carry = input.split_off(incomplete_tail(&input));
+                carry = input.split_off(sorter.tail(&input).0);
             }
             None if tty => {
                 detached = true; // the window closed
@@ -385,10 +425,19 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
             break;
         }
         // Replies are ours even when late: a Windows console answers DA1 at
-        // once but passes the rest on to the real terminal.
-        let (rest, finished) = take_replies(&input, &mut facts);
-        // The core reports geometry itself: the outer terminal's mode 2048 replies stop here.
-        input = if rest.contains(&0x1b) { crate::relay::without_resize_reports(&rest) } else { rest };
+        // once but passes the rest on to the real terminal. And the core reports
+        // geometry itself: the outer terminal's mode 2048 replies stop here.
+        let mut finished = false;
+        let mut parts = Vec::new();
+        for (part, bytes) in sorter.sort(&input) {
+            if part != Part::Answers {
+                parts.push((part, bytes.to_vec()));
+                continue;
+            }
+            let (rest, last) = take_replies(bytes, &mut facts);
+            finished |= last;
+            parts.push((part, crate::relay::without_resize_reports(&rest)));
+        }
         if asking.is_some_and(|since| finished || since.elapsed() > Duration::from_millis(500)) {
             asking = None;
         }
@@ -396,24 +445,38 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
             send(channel, wire::FACTS, serde_json::to_string(&facts).unwrap_or_default().as_bytes());
             sent = facts.clone();
         }
-        let detach = find_detach(&input, detach_key);
-        if let Some(at) = detach {
-            input.truncate(at);
-        }
-        for (seq, focused) in [(&b"\x1b[I"[..], true), (&b"\x1b[O"[..], false)] {
-            while let Some(at) = input.windows(3).position(|w| w == seq) {
-                input.drain(at..at + 3);
-                send(channel, wire::FOCUS, &[focused as u8]);
-                if focused && asking.is_none() {
-                    out(ASK_DISPLAY); // the theme may have changed while we were away
-                    asking = Some(Instant::now());
+        let mut detach = false;
+        let mut frames: Vec<(u8, Vec<u8>)> = Vec::new();
+        for (part, mut bytes) in parts {
+            if part != Part::Answers
+                && let Some(at) = find_detach(&bytes, detach_key)
+            {
+                bytes.truncate(at);
+                detach = true;
+            }
+            for (seq, focused) in [(&b"\x1b[I"[..], true), (&b"\x1b[O"[..], false)] {
+                while let Some(at) = bytes.windows(3).position(|w| w == seq).filter(|_| part == Part::Keys) {
+                    bytes.drain(at..at + 3);
+                    send(channel, wire::FOCUS, &[focused as u8]);
+                    if focused && asking.is_none() {
+                        out(ASK_DISPLAY); // the theme may have changed while we were away
+                        asking = Some(Instant::now());
+                    }
                 }
             }
+            let kind = if part == Part::Answers { wire::AUTOMATIC_INPUT } else { wire::DATA };
+            match frames.last_mut().filter(|(last, _)| *last == kind) {
+                Some((_, frame)) => frame.extend(bytes),
+                None => frames.push((kind, bytes)),
+            }
+            if detach {
+                break;
+            }
         }
-        for (kind, part) in sorter.sort(&input).into_iter().filter(|_| !observe) {
-            send(channel, kind, part);
+        for (kind, bytes) in frames.into_iter().filter(|(_, bytes)| !observe && !bytes.is_empty()) {
+            send(channel, kind, &bytes);
         }
-        if detach.is_some() {
+        if detach {
             detached = true;
             send(channel, wire::CLOSE, &[]);
             break;
@@ -474,7 +537,11 @@ mod tests {
     fn answers_are_told_from_keys_and_pastes() {
         let sort = |sorter: &mut Sorter, input: &str| {
             let parts = sorter.sort(input.as_bytes()).into_iter();
-            let name = |kind| if kind == wire::DATA { "keys" } else { "answer" };
+            let name = |part| match part {
+                Part::Keys => "keys",
+                Part::Paste => "paste",
+                Part::Answers => "answer",
+            };
             parts.map(|(kind, part)| (name(kind), String::from_utf8(part.to_vec()).unwrap())).collect::<Vec<_>>()
         };
         for answer in [
@@ -488,14 +555,22 @@ mod tests {
         ] {
             let expected = [("keys", "a"), ("answer", answer), ("keys", "b")].map(|(kind, part)| (kind, part.into()));
             assert_eq!(sort(&mut Sorter::default(), &format!("a{answer}b")), expected);
+            let two = format!("{answer}\x1b[?62;22c");
+            assert_eq!(sort(&mut Sorter::default(), &two), [("answer", two.clone())]);
             for paste in [format!("\x1b[200~{answer}\x1b[201~"), format!("\x1b[200~x{answer}")] {
-                assert_eq!(sort(&mut Sorter::default(), &paste), [("keys", paste)]);
+                assert_eq!(sort(&mut Sorter::default(), &paste), [("paste", paste)]);
             }
         }
         for key in
             ["\x1b", "\x1b]", "\x1bPx", "\x1b[A", "\x1b[1;2R", "\x1b[97;5u", "\x1b[<0;1;1M", "\x1b[3~", "\x1bOP", "é"]
         {
             assert_eq!(sort(&mut Sorter::default(), key), [("keys", key.to_string())]);
+        }
+        // The Esc key right before them doesn't hide what they are.
+        for (behind, part) in [("\x1b[200~\x1b[?6c", "paste"), ("\x1b[?6c", "answer"), ("\x1b[A", "keys")] {
+            let parts = sort(&mut Sorter::default(), &format!("\x1b{behind}"));
+            let expected = [("keys", "\x1b".to_string()), (part, behind.to_string())];
+            assert!(parts == expected || part == "keys" && parts.len() == 1, "{parts:?}");
         }
         // In pieces, when it is longer than what is held back.
         let mut sorter = Sorter::default();
@@ -504,6 +579,17 @@ mod tests {
         assert_eq!(sort(&mut sorter, "AA\x07b"), [("answer", "AA\x07".into()), ("keys", "b".into())]);
         let cut = format!("{long}\x1b");
         assert_eq!(incomplete_tail(cut.as_bytes()), long.len(), "its terminator stays whole");
+        // Only the end of a paste is waited for in one.
+        let pasting = Sorter { pasting: true, ..Default::default() };
+        for (input, tail) in [
+            ("a\x1b]0;b", (6, false)),
+            ("a\x1b", (1, true)),
+            ("a\x1b[20", (1, true)),
+            ("a\x1b[201~\x1b[?6", (7, false)),
+            ("a\x1b[201~\x1b[200~\x1b[?6", (17, false)),
+        ] {
+            assert_eq!(pasting.tail(input.as_bytes()), tail, "{input:?}");
+        }
     }
 
     #[test]

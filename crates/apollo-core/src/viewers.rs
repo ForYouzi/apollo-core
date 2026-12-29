@@ -562,7 +562,8 @@ impl Core {
         if viewer.observe || bytes.is_empty() {
             return;
         }
-        let (bytes, answered) = viewer.answers.input(bytes, automatic);
+        let (sent, _) = conn.outbox().position(channel);
+        let (bytes, answered) = viewer.answers.input(bytes, automatic, sent);
         if !automatic {
             self.apply_size(&mut st, id, index);
         }
