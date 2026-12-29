@@ -327,6 +327,8 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 只有本 core 自己的客户端才能更新、暂停或取消暂停机器，以及跟踪机器。拨入的 core 或你的网络中的设备会收到 `denied`。
 
+无论是否已加入网络，`network.status` 都带有 `login_configured`：本 core 的配置中是否设置了 `cloud_url`，即 `network.login.start` 能否在不提供地址的情况下使用。它不会给出该地址，也不会向其发出请求。无法读取配置时同样为 false。较旧的 core 不带此字段。
+
 ## 进程
 
 `terminal.processes {terminal}` 列出一个存活终端的全部进程。它只在调用时读取，没有对应的事件。终端记录中的 `foreground` 只是前台程序的组长。

@@ -1440,6 +1440,11 @@
           "joined": {
             "type": "boolean"
           },
+          "login_configured": {
+            "default": false,
+            "description": "Whether `cloud_url` is set in this core's config, so that `network.login.start` needs no address.",
+            "type": "boolean"
+          },
           "members": {
             "items": {
               "$ref": "#/components/schemas/NetworkMemberView"

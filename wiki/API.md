@@ -597,6 +597,10 @@ answers `{machine, version}` once that core has said hello with this version. Pr
 Only this core's own clients can update, pause or unpause a machine, or follow machines. A core that
 dialed in, or a device of your network, gets `denied`.
 
+`network.status` has `login_configured`, with and without a network: whether `cloud_url` is set in this core's
+config, so that `network.login.start` works without an address. It doesn't say which address, and nothing is
+asked there. False also when the config can't be read. An older core leaves it out.
+
 ## Processes
 
 `terminal.processes {terminal}` lists every process of a live terminal. It is

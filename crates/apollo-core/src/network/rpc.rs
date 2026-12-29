@@ -801,6 +801,7 @@ fn status_with(
     machines: &[Machine],
     removed_net: Option<[u8; 32]>,
 ) -> Result<NetworkStatusResult, RpcError> {
+    let login_configured = crate::config::load(&paths.config).is_ok_and(|config| config.cloud_url().is_ok());
     let build_status = |local: &LocalNetwork,
                         state: Option<&chain::NetworkState>,
                         peer_cores: &BTreeMap<EndpointId, crate::api::CoreInfo>,
@@ -841,6 +842,7 @@ fn status_with(
             .unwrap_or_default();
         NetworkStatusResult {
             joined: true,
+            login_configured,
             network_id: Some(hex_encode(&local.network_id)),
             mode: Some(mode_str),
             cloud_url,
@@ -869,7 +871,7 @@ fn status_with(
     }
 
     let Some(local) = store::load_network(paths).map_err(|e| RpcError::internal(e.to_string()))? else {
-        return Ok(NetworkStatusResult::default());
+        return Ok(NetworkStatusResult { login_configured, ..Default::default() });
     };
     let own = local.public_key();
     let state = local.replay().ok();
