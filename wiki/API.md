@@ -528,9 +528,11 @@ answers `{machine, version}` once that core has said hello with this version. Pr
   `copying` with `percent`, then `restarting`. It is gone when the call ends, also after an error.
 - It goes on when the caller leaves. A second update to the same target fails with `busy`.
 - It asks nobody: `needs_login` means a person must log in first.
-- A copy over a line that breaks goes on where it stopped. It is given up after 5 tries in a row
-  that brought nothing, or 10 minutes. The copy is checked by its SHA-256 before it is used.
-- `refused`: another program is called apc there, the version there is newer, the machine is
+- A copy over a line that breaks goes on where it stopped. A try ends after 60 seconds without a
+  byte. The copy is given up after 5 tries in a row that brought nothing, or after an hour.
+  To Windows it goes in one piece.
+- The copy is checked there before it is used: by its SHA-256, or by `cksum` where nothing makes one.
+- `refused`: another program is called apc there or took its place meanwhile, the version there is newer, the machine is
   paused, or apc here was replaced since core started (run `apc server restart` first).
 - `unavailable`: apc was replaced there, but its core did not come back. The message says why.
 

@@ -24,31 +24,37 @@ fn named(core: &Core, name: &str) -> Result<Machine, RpcError> {
     found.ok_or_else(|| crate::machines::unknown(&st.machines, name))
 }
 
-/// The machine's record now: by id, it may have another name since.
+/// Whether `now` is the machine `m` was: a device may get its id only with its first hello.
+fn same(now: &Machine, m: &Machine) -> bool {
+    if m.is_network() { now.target == m.target } else { now.id == m.id }
+}
+
+/// The machine's record now: it may have another name or id since.
 fn record_of(core: &Core, m: &Machine) -> Result<MachineView, RpcError> {
     let st = core.lock();
-    let found = crate::remote::records(&st).into_iter().find(|r| r.machine.id == m.id);
+    let found = crate::remote::records(&st).into_iter().find(|r| same(&r.machine, m));
     found.ok_or_else(|| crate::machines::unknown(&st.machines, &m.name))
 }
 
 /// Saved first: a pause that would be gone after a restart is none.
-fn set_paused(core: &Core, m: &Machine, paused: bool) -> Result<(), RpcError> {
+async fn set_paused(core: &Arc<Core>, m: &Machine, paused: bool) -> Result<(), RpcError> {
     let not_saved = |e: std::io::Error| RpcError::internal(format!("cannot save it, nothing changed: {e}"));
     let net = core.network().filter(|_| m.is_network());
     if let Some(net) = &net {
-        net.set_paused(core, &m.target, paused).map_err(not_saved)?;
+        net.set_paused(core, &m.target, paused).await.map_err(not_saved)?;
     }
     let mut st = core.lock();
     let mut machines = st.machines.clone();
-    if let Some(saved) = machines.iter_mut().find(|saved| saved.id == m.id) {
-        saved.paused = paused;
-    }
+    let saved = machines.iter_mut().find(|saved| same(saved, m));
+    let Some(saved) = saved else { return Err(crate::machines::unknown(&st.machines, &m.name)) };
+    saved.paused = paused;
+    let id = saved.id.clone();
     if net.is_none() {
         crate::machines::try_save(&core.paths.state, &machines).map_err(not_saved)?;
     }
     *st.machines = machines;
     if paused {
-        crate::remote::forget(core, &mut st, &m.id, br#"{"reason":"disconnected"}"#);
+        crate::remote::forget(core, &mut st, &id, br#"{"reason":"disconnected"}"#);
     }
     Ok(())
 }
@@ -59,14 +65,20 @@ pub(super) async fn machine_connect(core: Ctx<'_>, p: MachineParams) -> Result<M
         if from_afar(core) {
             return Err(own_clients_only("ending a pause is"));
         }
-        set_paused(core, &m, false)?;
+        set_paused(core, &m, false).await?;
     }
-    let connected = matches!(core.lock().lines.get(&m.id), Some(LineState::Connected(_)));
-    if !connected {
-        crate::remote::keep_up(core.core, m.id.clone());
-        crate::remote::dialed(core, &m.id).await;
+    let mut now = record_of(core, &m)?;
+    if now.state != "connected" {
+        crate::remote::keep_up(core.core, now.machine.id.clone());
+        loop {
+            crate::remote::dialed(core, &now.machine.id).await;
+            let dialed = std::mem::replace(&mut now, record_of(core, &m)?);
+            if now.machine.id == dialed.machine.id {
+                break;
+            }
+        }
     }
-    record_of(core, &m)
+    Ok(now)
 }
 
 pub(super) async fn machine_disconnect(core: Ctx<'_>, p: MachineParams) -> Result<MachineView, RpcError> {
@@ -74,7 +86,7 @@ pub(super) async fn machine_disconnect(core: Ctx<'_>, p: MachineParams) -> Resul
         return Err(own_clients_only("pausing a machine is"));
     }
     let m = named(core, &p.machine)?;
-    set_paused(core, &m, true)?;
+    set_paused(core, &m, true).await?;
     record_of(core, &m)
 }
 
@@ -156,17 +168,54 @@ async fn update(updating: Arc<Updating>, m: Machine) -> Result<MachineUpdateResu
             _ => e,
         })?;
     let old = updating.old.lock().unwrap().take();
-    let back = crate::remote::redialed(&updating.core, &m.id, old.as_ref()).await;
-    // What its core said in the hello of the new line.
-    let answers = updating.core.lock().machines.iter().find(|now| now.id == m.id).map(|now| now.version.clone());
-    let not_back = match (back, answers) {
-        (Ok(()), Some(answers)) if answers == env!("CARGO_PKG_VERSION") => None,
-        (Ok(()), answers) => Some(format!("the one that answers is {}", answers.unwrap_or_default())),
-        (Err(why), _) => Some(why),
+    let not_back = match crate::remote::redialed(&updating.core, &m.id, old.as_ref()).await {
+        Ok(Some(answers)) if answers == env!("CARGO_PKG_VERSION") => None,
+        Ok(Some(answers)) => Some(format!("the one that answers is {answers}")),
+        Ok(None) => Some("the one that answers doesn't say its version".into()),
+        Err(why) => Some(why),
     };
     if let Some(why) = not_back {
         let message = format!("{} has {version} now, but its core didn't come back: {why}", m.name);
         return Err(RpcError::new("unavailable", message, "apc machine ls shows its line"));
     }
     Ok(MachineUpdateResult { machine: m.name, version })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn connecting_answers_with_the_id_the_first_hello_gave() {
+        let root = crate::test_tmp().join(format!("apc-connect-id-{}", crate::platform::random_hex()));
+        let paths = crate::paths::Paths {
+            socket: root.join("core.sock"),
+            holder_socket: root.join("holder.sock"),
+            state: root.clone(),
+            config: root.join("config.toml"),
+        };
+        paths.create_dirs().unwrap();
+        let core = Core::start(paths, CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+        let target = format!("{}{}", crate::network::TARGET, iroh::SecretKey::generate().public());
+        let device = json!({"name": "box", "target": target, "id": target, "host": "", "version": "", "session": null});
+        core.lock().machines.push(serde_json::from_value(device).unwrap());
+        // Between the dial and its answer, as `bind_peer_core` does it.
+        let hello = tokio::spawn({
+            let core = core.clone();
+            async move {
+                let mut st = core.lock();
+                st.machines[0].id = "its-own".into();
+                st.lines.clear();
+                st.lines.insert("its-own".into(), LineState::NeedsUpdate { since_ms: 1 });
+                core.changed.notify_waiters();
+            }
+        });
+        let call = Call { core: &core, conn: None, peer: None, plain: None, can_wait: true };
+        let answer = machine_connect(&call, MachineParams { machine: "box".into() }).await;
+        hello.await.unwrap();
+        let answer = answer.unwrap_or_else(|e| panic!("{}", e.message));
+        assert_eq!((answer.machine.id.as_str(), answer.state.as_str()), ("its-own", "needs_update"));
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
