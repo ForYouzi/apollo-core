@@ -591,7 +591,8 @@ itself when it runs in an SSH login with `SSH_AUTH_SOCK`, so a client that uses
 - Core chooses when an agent is registered, when the one in use ends, and when
   a program starts. No program and no answer waits for the rest: just after that,
   and every 30 seconds, core looks whether the agent hangs up within a second, as
-  a forwarded one does when nothing is behind it any more. Then it uses the next.
+  a forwarded one does when nothing is behind it any more. Then it uses the next
+  one that doesn't. If all do, the newest stays in use: it may come back.
 - On Windows, and when others can enter the folder of core's socket, it answers
   `unavailable`.
 
