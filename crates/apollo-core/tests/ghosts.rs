@@ -181,7 +181,13 @@ else:
 #[test]
 fn detached_programs_survive_a_normal_exit() {
     let s = Session::new();
-    let script = format!("{} {} sleep 0.3", stubborn(&s, "same", false), stubborn(&s, "detached", true));
+    // Ends only once both ignore the hangup, however slow the machine is.
+    let script = format!(
+        "{} {} until [ -s {root}/same ] && [ -s {root}/detached ]; do sleep 0.05; done",
+        stubborn(&s, "same", false),
+        stubborn(&s, "detached", true),
+        root = s.root.display()
+    );
     let t = run(&s, &script);
     let pids = started(&s, &["same", "detached"]);
     let survivors = Survivors(pids);
