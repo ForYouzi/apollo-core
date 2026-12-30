@@ -747,9 +747,16 @@ impl Layout {
         if last && matches!(&to, Spot::NewTab { workspace, .. } if *workspace == home) {
             return Ok(());
         }
+        let leaf = self.tab_of_pane(&pane)?.layout.leaf_extra(&pane).map(std::mem::take);
         self.remove_pane(&pane);
         entry.cwd = cwd;
         self.put(Some(pane.clone()), entry, to, made)?;
+        // Its new leaf says the same about it.
+        if let (Some(leaf), Some(new)) = (leaf, &made.pane)
+            && let Some(extra) = self.tab_of_pane(new)?.layout.leaf_extra(new)
+        {
+            *extra = leaf;
+        }
         self.note_moved(Some(pane), made.pane.clone());
         Ok(())
     }
@@ -853,6 +860,14 @@ impl Space {
 impl Tree {
     fn has(&self, id: &str) -> bool {
         self.panes().contains(&id)
+    }
+
+    /// What clients wrote on the leaf of a pane.
+    fn leaf_extra(&mut self, id: &str) -> Option<&mut Extra> {
+        match self {
+            Self::Pane { pane, extra } => (pane == id).then_some(extra),
+            Self::Split { first, second, .. } => first.leaf_extra(id).or_else(|| second.leaf_extra(id)),
+        }
     }
 
     /// The ratio of the split that has these two panes on its two sides.

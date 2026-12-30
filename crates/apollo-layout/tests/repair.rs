@@ -2,7 +2,7 @@
 
 use apollo_layout::ids::split_pane_id;
 use apollo_layout::{Closing, Intent, Layout, LiveTerminal, Pane, Repaired, Seen, Split, Spot, Tree, missing_labels};
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn repair(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Repaired {
     let seen = Seen { live: live.to_vec(), now_ms, gone: Vec::new() };
@@ -289,6 +289,60 @@ fn an_agent_that_lost_its_pane_gets_it_back_with_every_field() {
     let attach = Intent::Attach { terminal: "t2".into(), to, now_ms: NOW };
     let mut back = away.apply(&attach).unwrap().layout;
     assert_eq!(json!(back.pane_mut("w1:p2").unwrap()), full);
+}
+
+#[test]
+fn a_pane_that_moves_takes_what_a_client_wrote_on_its_leaf() {
+    let layout = two_workspaces();
+    let mut doc = json!(layout);
+    let leaf = json!({"pane": "w1:p1", "app": {"size": 200}, "of_tomorrow": 1});
+    set_leaf(&mut doc["workspaces"][0]["tabs"], &leaf);
+    let layout = Layout::read(doc).unwrap();
+    let space = |id: &str| layout.space(id).unwrap();
+    let first = |id: &str| space(id).tabs.last().unwrap().root.clone();
+    let beside = |pane: String| Spot::Beside { pane, split: Split::Down, ratio: 0.5, before: true };
+    let tab = |workspace: &str| Spot::NewTab {
+        workspace: workspace.into(),
+        name: None,
+        automatic: false,
+        asked_for: None,
+        at: None,
+    };
+    let workspace = Spot::NewWorkspace {
+        cwd: "/new".into(),
+        name: None,
+        tab_name: None,
+        worktree: None,
+        asked_for: None,
+        tab_asked_for: None,
+        at: None,
+    };
+    let places = [beside(first("w1")), beside(first("w2")), tab("w1"), tab("w2"), workspace];
+    for to in places {
+        let done = layout.apply(&Intent::MovePane { pane: "w1:p1".into(), to: to.clone() }).unwrap();
+        let mut leaf = leaf.clone();
+        leaf["pane"] = json!(done.made.pane.unwrap());
+        assert_eq!(find_leaf(&json!(done.layout), &leaf["pane"]), Some(leaf), "{to:?}");
+    }
+}
+
+/// Puts `leaf` in the place of the one for the same pane.
+fn set_leaf(value: &mut Value, leaf: &Value) {
+    match value {
+        Value::Object(fields) if fields.get("pane") == Some(&leaf["pane"]) => *value = leaf.clone(),
+        Value::Object(fields) => fields.values_mut().for_each(|value| set_leaf(value, leaf)),
+        Value::Array(all) => all.iter_mut().for_each(|value| set_leaf(value, leaf)),
+        _ => {}
+    }
+}
+
+fn find_leaf(value: &Value, pane: &Value) -> Option<Value> {
+    match value {
+        Value::Object(fields) if fields.get("pane") == Some(pane) => Some(value.clone()),
+        Value::Object(fields) => fields.values().find_map(|value| find_leaf(value, pane)),
+        Value::Array(all) => all.iter().find_map(|value| find_leaf(value, pane)),
+        _ => None,
+    }
 }
 
 #[test]

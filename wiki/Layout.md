@@ -34,7 +34,7 @@ The place of each pane is the same everywhere. Its size can differ a little, as 
 - `number` is the smallest free one in the workspace. A pane keeps it until it closes or leaves the workspace. Its default name is `<workspace> #<number>`.
 - An empty name, `null` and no name mean the same: each client shows its own automatic name. `automatic` says that a client named the tab after what it started. A name given by a person ends that.
 - A pane without a `terminal` has `app`: something that only one client can show. The other one keeps it, does not show it, and gives its place to the neighbour. A tab with only such panes is not listed there.
-- Every part keeps fields that a client does not know. `app` on a split or on a pane in the tree is for how one client draws that part.
+- Every part keeps fields that a client does not know. `app` on a split or on a pane in the tree is for how one client draws that part. A pane that moves takes along what is on it in the tree.
 - Times are those of the core that has the document.
 - A client that reads a higher `schema` than it knows never writes.
 
