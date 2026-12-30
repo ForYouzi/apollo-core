@@ -28,8 +28,12 @@ soon() { # <seconds> <what> <command>
     sleep 0.2
   done
 }
+each() { # <jq program>, on the whole record of every terminal
+  local t
+  for t in $(user "$apc" --json ls --all | jq -r '.terminals[].address' | sort); do user "$apc" --json get "$t" | jq -c "$1"; done
+}
 show() {
-  user "$apc" --json ls --all | jq -r '.terminals[] | [.name, .state, .reason, .exit_code, .pid, .cwd] | map(tostring) | join("\t")' || :
+  each '[.address, .name, .state, .reason, .exit_code, .pid, .argv]' || :
   user sh -c 'cat ~/.local/state/apollo-core/*/core.log' || root journalctl --no-pager -n 50 || :
 }
 wrong() { echo "$way: WRONG: $*"; bad=1; }
@@ -53,7 +57,7 @@ keep() { # <name> <program>
   user mkdir -p "/home/tester/at/$1"
   user "$apc" --json run --bg --keep --name "$1" --label "apollo.space-name=$way" --cwd "/home/tester/at/$1" "${@:2}" > /dev/null
 }
-places() { user "$apc" --json ls --all | jq -S '[.terminals[] | {address, name, labels, cwd}] | sort_by(.address)'; }
+place='{address, name, labels, cwd}'
 answers() { user "$apc" read "$1" | grep back:42 > /dev/null; }
 
 for way in linger login exit; do
@@ -89,7 +93,7 @@ for way in linger login exit; do
     user "$apc" send "$t" exit > /dev/null
     soon 10 "the end of $t" is "$t" '.state == "finished" and .exit_code == 0'
   done
-  before=$(places)
+  before=$(each "$place")
   [ "$way" != login ] || ! root test -e /var/lib/systemd/linger/tester || wrong "it lingers"
 
   began=$SECONDS
@@ -116,7 +120,8 @@ for way in linger login exit; do
     fi
   done
   for t in failed "${closed[@]}"; do is "$t" '.state == "finished"' || wrong "$t is back"; done
-  [ "$(places)" = "$before" ] || { wrong "not at their places"; diff <(echo "$before") <(places) || :; }
+  after=$(each "$place")
+  [ "$after" = "$before" ] || { wrong "not at their places"; diff <(echo "$before") <(echo "$after") || :; }
   show
 done
 [ "$bad" = 0 ] && echo "every kept terminal came back, and no closed one"
