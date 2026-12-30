@@ -38,6 +38,15 @@ struct Known {
     terminal: Option<u32>,
 }
 
+/// The process group of `pid`, what a terminal has in front. The program that a person means need not
+/// lead it: some systems have an `env` that stays before what it starts.
+pub fn group_of(pid: u32) -> i32 {
+    match unsafe { libc::getpgid(pid as i32) } {
+        group if group > 0 => group,
+        _ => pid as i32,
+    }
+}
+
 /// The longest line that a program on the terminal of `pid` can read, while the system collects
 /// lines for it. What is longer loses its end without a word, on macOS also its Enter.
 pub fn line_limit(pid: u32) -> Option<usize> {

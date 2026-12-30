@@ -693,8 +693,9 @@ impl Core {
         if let Some(t) = self.lock().reg.terminals.get(&id) {
             t.check_program()?;
         }
+        let front = front.map(crate::platform::group_of);
         let to = match front {
-            Some(pid) => To::Agent(Some(pid as i32)),
+            Some(group) => To::Agent(Some(group)),
             // What is forced is for whatever is there.
             None if force => To::Agent(None),
             None => self.meant(id).await,
@@ -702,6 +703,11 @@ impl Core {
         self.settle(id).await?;
         let (status, turn, reported, to_shell) = self
             .type_in(id, quiet(), true, to, |st, t| {
+                // Whom an agent may have handed the terminal to is not who was asked for.
+                if front.is_some_and(|group| t.front != Some(group)) {
+                    let message = format!("another process is in front in {}", t.address);
+                    return Err(RpcError::new("refused", message, "nothing was typed"));
+                }
                 let to_shell = check_running(t);
                 if !force {
                     to_shell.clone()?;

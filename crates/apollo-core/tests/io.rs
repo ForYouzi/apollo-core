@@ -292,3 +292,29 @@ fn a_line_that_the_program_could_not_read_whole_is_refused() {
     assert!(write(&raw, &format!("{long}\n"))["error"].is_null());
     wait_until("all of it", || text(&s, &raw).contains("6000"));
 }
+
+/// The agent need not lead the group in front: `env` of some systems stays before it.
+#[test]
+fn what_is_for_a_process_goes_to_it_behind_one_that_started_it() {
+    let s = Session::new();
+    let t = run(&s, &["sh", "-c", "cat; :"]);
+    let child = || {
+        let all = call(&s, "terminal.processes", json!({"terminal": t}));
+        let cat = all["result"]["processes"].as_array()?.iter().find(|p| p["argv"][0] == "cat")?.clone();
+        cat["pid"].as_u64()
+    };
+    wait_until("the child", || child().is_some());
+    let child = child().unwrap();
+    assert_ne!(get(&s, &t)["foreground"]["pid"], child);
+    let send = |pid: u64, text: &str| call(&s, "terminal.send", json!({"terminal": t, "text": text, "if_front": pid}));
+    let write = |pid: u64, text: &str| {
+        let data = apollo_core::put::encode(text.as_bytes());
+        call(&s, "terminal.write", json!({"terminal": t, "data": data, "if_front": pid}))
+    };
+    assert!(send(child, "sent")["error"].is_null());
+    assert!(write(child, "written\r")["error"].is_null());
+    wait_until("both", || ["sent", "written"].iter().all(|word| text(&s, &t).matches(word).count() == 2));
+    let other = std::process::id() as u64;
+    assert_eq!(send(other, "no")["error"]["data"]["kind"], "refused");
+    assert_eq!(write(other, "no")["error"]["data"]["kind"], "refused");
+}

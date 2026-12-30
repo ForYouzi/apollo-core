@@ -22,7 +22,7 @@ pub struct WriteParams {
     pub data: Option<String>,
     /// Instead of `data`: up to 16 steps, with nothing else in between. At most 1 MiB raw and 2 s of pauses together.
     pub steps: Option<Vec<WriteStep>>,
-    /// Only while this process is the one in front: the `pid` in the terminal's `foreground`.
+    /// Only while this process is in front: the `pid` in the terminal's `foreground`, or another of its process group.
     pub if_front: Option<u32>,
     /// Not while its status is `blocked`.
     #[serde(default)]
@@ -107,7 +107,7 @@ fn may_write(
         if front <= 0 {
             return Err(("refused", format!("cannot tell what is in front in {address}")));
         }
-        if front as u32 != pid {
+        if front != crate::platform::group_of(pid) {
             return Err(("refused", format!("process {front} is in front in {address}, not {pid}")));
         }
     }

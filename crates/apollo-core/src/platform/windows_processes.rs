@@ -213,6 +213,11 @@ impl Memory {
     }
 }
 
+/// There are no groups here: one process is in front.
+pub fn group_of(pid: u32) -> i32 {
+    pid as i32
+}
+
 /// Nothing collects lines for a program here with a limit.
 pub fn line_limit(_pid: u32) -> Option<usize> {
     None

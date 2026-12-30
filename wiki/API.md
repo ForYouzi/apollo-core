@@ -380,7 +380,7 @@ Give `steps` in place of `data` for input that must go in as one piece, like a p
 - No other typing goes in between. Agents wait, and what people type in a viewer is held and goes in after the last step.
   Once begun, the steps go on when the caller leaves.
 - As during a `terminal.send`, a change of focus and core's own answers to the program can still come between steps.
-- `if_front: <pid>`: only while this process is the one in front, the `pid` in the terminal's `foreground`.
+- `if_front: <pid>`: only while this process is in front: the `pid` in the terminal's `foreground`, or another process of its group.
   `if_not_blocked: true`: not while the status is `blocked`. Both also work with `data`.
   `terminal.send` takes `if_front` too, and refuses without typing anything.
 - A program like `cat` or `read` gets whole lines, which the system collects: at most 1023 bytes each on macOS, 4095 on Linux.
