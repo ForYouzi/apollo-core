@@ -117,7 +117,7 @@ async fn relay(paths: &Paths, m: &Value) -> io::Result<i32> {
         None => crate::machines::dial(paths, to, session, json!({})).await,
     };
     let crate::machines::Dialed { child, stdin: mut there, mut stdout, stderr, hello: answer, .. } =
-        dialed.map_err(|e| io::Error::other(e.error))?;
+        dialed.map_err(|e| io::Error::other(*e.error))?;
     if answer["core"]["id"] != m["id"] {
         let (name, id) = (m["name"].as_str().unwrap_or_default(), answer["core"]["id"].as_str().unwrap_or("?"));
         return Err(io::Error::other(RpcError::new(
@@ -138,8 +138,9 @@ async fn relay(paths: &Paths, m: &Value) -> io::Result<i32> {
     }
     let said = tokio::spawn(async move { tokio::io::copy(&mut stderr, &mut tokio::io::stderr()).await });
     // The other way alone ends nothing: who is done asking still gets the answers.
-    tokio::spawn(async move { tokio::io::copy_buf(&mut stdin, &mut there).await });
-    tokio::io::copy_buf(&mut stdout, &mut out).await?;
+    tokio::spawn(async move { tokio::io::copy(&mut stdin, &mut there).await });
+    // Not `copy_buf`: that leaves what doesn't end a line in stdout's buffer.
+    tokio::io::copy(&mut stdout, &mut out).await?;
     let soon = std::time::Duration::from_secs(1);
     let (status, _) = tokio::join!(tokio::time::timeout(soon, child.wait()), tokio::time::timeout(soon, said));
     Ok(status.ok().and_then(Result::ok).and_then(|status| status.code()).unwrap_or(1))

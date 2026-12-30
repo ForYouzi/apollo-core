@@ -26,8 +26,8 @@ pub const AUTOMATIC_INPUT: u8 = 6;
 /// Core → viewer: u16 LE cols, u16 LE rows, flags (bit 0: this viewer leads).
 pub const SIZE_CONTROL: u8 = 7;
 /// Core → viewer: the next piece of a snapshot. All pieces of one, joined, are
-/// its length (u32 LE) and then its bytes. A frame of another kind before its
-/// end cancels it.
+/// its length (u32 LE) and then its bytes. Another frame with output or a size
+/// before its end cancels it; CREDIT and REATTACHED do not.
 pub const SNAPSHOT: u8 = 8;
 /// To a viewer with an `input_id`, and back from it. Core → viewer: a dropped line to the terminal's
 /// machine is back. u32 LE, which time this is, and u64 LE, how many bytes of its DATA the program got.

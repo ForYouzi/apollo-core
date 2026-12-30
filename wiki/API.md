@@ -238,7 +238,7 @@ The snapshot comes in SNAPSHOT frames, at most 16 KiB each:
    snapshot that follows them. They can be split between frames.
 2. When that many bytes are there, decode them into a new terminal that
    replaces the old one. One frame never holds parts of two snapshots.
-3. If another kind of frame arrives on the channel before the end, the
+3. If DATA, SIZE_CONTROL or CLOSE arrives on the channel before the end (CREDIT and REATTACHED do not count), the
    snapshot was cut short. Drop what came of it. This happens when the line to
    another machine is lost. That frame can be DATA without any bytes.
 
