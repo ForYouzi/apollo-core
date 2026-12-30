@@ -18,7 +18,7 @@ Windows（PowerShell）：
 powershell -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex"
 ```
 
-提供 Linux 和 macOS 的 x86_64 与 aarch64 构建版本，以及 Windows 的 x86_64 构建版本。Linux 构建为静态链接。在 Windows 上，模板需要 PATH 中存在 `sh`，例如 Git for Windows 提供的版本；带引号的命令行由 `cmd.exe` 运行。
+提供 Linux 的 x86_64 与 aarch64 构建版本、面向 Apple 芯片的 macOS 构建版本，以及 Windows 的 x86_64 构建版本。没有面向 Intel Mac 的构建版本。Linux 构建为静态链接。在 Windows 上，模板需要 PATH 中存在 `sh`，例如 Git for Windows 提供的版本；带引号的命令行由 `cmd.exe` 运行。
 
 主程序位于 `~/.local/bin/apollo-core`（Windows 上为 `%LOCALAPPDATA%\Programs\apollo-core\apollo-core.exe`）。同一目录下的 `apc` 是指向它的链接。如果链接丢失，请再次运行安装程序。`APC_INSTALL_DIR` 用于指定其他目录，`APC_VERSION=0.0.1` 用于指定其他版本。
 

@@ -60,7 +60,7 @@ Milestones, tags and releases are named `vX.Y.Z`, with nothing before it.
 ```mermaid
 flowchart LR
   tag["tag vX.Y.Z"] --> check["on master, CI passed, version matches"]
-  check --> build["build and pack five platforms"]
+  check --> build["build and pack four platforms"]
   build --> try["install, run and update each package on its own system"]
   try --> draft["draft release: archives, installers, manifest, checksums"]
   draft --> publish["publish as latest"]
@@ -69,7 +69,7 @@ flowchart LR
 
 The program is built and packed as `apollo-core`, with `apc` beside it: a link, on macOS also inside the app, and in the Windows zip a copy. v0.0.1 updates itself from what is called `apc`, so it must stay there. `scripts/try-upgrade.sh` updates the published v0.0.1 with the new packages, goes back to it, and forward again.
 
-Nothing is public before the packages have been installed, run and updated on their own systems, and the draft holds the very same files. The package for Intel Macs is only built, and started once under Rosetta. So an update never sees half of a release. A manual run of the workflow on a branch does all of this except publishing. Once a release is published, the workflow installs it on Linux, macOS and Windows with the commands from [Install](Install). Its notes list the issues of the milestone that were closed as completed. A tag is never moved, and a release is never replaced: a mistake is fixed in the next one.
+Nothing is public before all four packages have been installed, run and updated on their own systems, and the draft holds the very same files. So an update never sees half of a release. A manual run of the workflow on a branch does all of this except publishing. Once a release is published, the workflow installs it on Linux, macOS and Windows with the commands from [Install](Install). Its notes list the issues of the milestone that were closed as completed. A tag is never moved, and a release is never replaced: a mistake is fixed in the next one.
 
 ## macOS signing
 

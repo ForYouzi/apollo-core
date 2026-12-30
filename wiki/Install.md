@@ -18,7 +18,7 @@ Windows (PowerShell):
 powershell -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex"
 ```
 
-There are builds for Linux and macOS on x86_64 and aarch64, and for Windows on x86_64. Linux builds are static. On Windows, templates need `sh` on PATH, such as Git for Windows provides; a quoted command line runs in `cmd.exe`.
+There are builds for Linux on x86_64 and aarch64, for macOS on Apple silicon, and for Windows on x86_64. There are none for Intel Macs. Linux builds are static. On Windows, templates need `sh` on PATH, such as Git for Windows provides; a quoted command line runs in `cmd.exe`.
 
 You find it at `~/.local/bin/apollo-core` (Windows: `%LOCALAPPDATA%\Programs\apollo-core\apollo-core.exe`). Beside it is `apc`, a link to it. Run the installer again when the link is missing. `APC_INSTALL_DIR` picks another folder, and `APC_VERSION=0.0.1` another version.
 

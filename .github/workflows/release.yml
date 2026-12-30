@@ -1,5 +1,5 @@
 # A release: push a tag `v<version in Cargo.toml>` on a commit of master whose CI passed (`just release`).
-# It builds five platforms, tries the packages on their systems, and only then publishes them all at
+# It builds four platforms, tries each package on its own system, and only then publishes them all at
 # once, so an update never sees half a release. A manual run builds and tries, and publishes nothing.
 name: release
 
@@ -56,16 +56,13 @@ jobs:
       matrix:
         include:
           - { name: linux-x86_64, target: x86_64-unknown-linux-musl, runner: ubuntu-latest }
-          - { name: linux-aarch64, target: aarch64-unknown-linux-musl, runner: ubuntu-22.04-arm }
-          # Both on one Apple Silicon Mac, of which GitHub has few.
-          - { name: macos, target: "aarch64-apple-darwin,x86_64-apple-darwin", runner: macos-15 }
-          - { name: windows-x86_64, target: x86_64-pc-windows-msvc, runner: windows-2022 }
+          - { name: linux-aarch64, target: aarch64-unknown-linux-musl, runner: ubuntu-26.04-arm }
+          - { name: macos-aarch64, target: aarch64-apple-darwin, runner: macos-latest }
+          - { name: windows-x86_64, target: x86_64-pc-windows-msvc, runner: windows-latest }
     runs-on: ${{ matrix.runner }}
     # Only a pushed tag uses the release environment's secrets.
     environment: ${{ github.event_name == 'push' && 'release' || 'build' }}
     timeout-minutes: 75
-    env:
-      TARGETS: ${{ matrix.target }}
     defaults:
       run:
         shell: bash
@@ -89,13 +86,13 @@ jobs:
           # Tags can't share their caches; only manual builds on master save one.
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Build
-        run: for target in ${TARGETS//,/ }; do cargo build --release --locked --target "$target" -p apollo-core; done
+        run: cargo build --release --locked --target ${{ matrix.target }} -p apollo-core
         env:
           CC_x86_64_unknown_linux_musl: ${{ github.workspace }}/scripts/zig-cc-cross.sh
           CC_aarch64_unknown_linux_musl: ${{ github.workspace }}/scripts/zig-cc-cross.sh
       - name: Assemble macOS bundle
         if: runner.os == 'macOS'
-        run: for target in ${TARGETS//,/ }; do sh scripts/mac-bundle "target/$target/release/apollo-core" "target/$target/release/Apollo Core.app"; done
+        run: sh scripts/mac-bundle target/${{ matrix.target }}/release/apollo-core 'target/${{ matrix.target }}/release/Apollo Core.app'
       # Ad hoc until there is a certificate (wiki/Development.md, macOS signing).
       - name: Sign for macOS
         if: runner.os == 'macOS'
@@ -106,26 +103,19 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
-          for target in ${TARGETS//,/ }; do
-            for it in 'Apollo Core.app' apollo-core; do
-              scripts/mac-sign "target/$target/release/$it"
-              [ -z "$APPLE_CERTIFICATE_P12" ] || bash scripts/mac-notarize "target/$target/release/$it"
-            done
+          for it in 'Apollo Core.app' apollo-core; do
+            scripts/mac-sign "target/${{ matrix.target }}/release/$it"
+            [ -z "$APPLE_CERTIFICATE_P12" ] || bash scripts/mac-notarize "target/${{ matrix.target }}/release/$it"
           done
       - name: Pack
         if: runner.os != 'Windows'
         run: |
+          bin=target/${{ matrix.target }}/release/apollo-core
+          "$bin" --version # it runs on its own platform
+          if [ "${{ runner.os }}" = Linux ]; then [[ "$(file "$bin")" == *static* ]] || { file "$bin"; echo "not static"; exit 1; }; fi
           mkdir -p dist
-          for target in ${TARGETS//,/ }; do
-            bin=target/$target/release/apollo-core name=${{ matrix.name }}
-            "$bin" --version # it runs on its own platform
-            if [ "${{ runner.os }}" = Linux ]; then
-              [[ "$(file "$bin")" == *static* ]] || { file "$bin"; echo "not static"; exit 1; }
-            else
-              bin="$(dirname "$bin")/Apollo Core.app" name=macos-${target%%-*}
-            fi
-            sh scripts/package "$bin" "dist/apollo-core-$name.tar.gz"
-          done
+          if [ "${{ runner.os }}" = macOS ]; then bin="$(dirname "$bin")/Apollo Core.app"; fi
+          sh scripts/package "$bin" dist/apollo-core-${{ matrix.name }}.tar.gz
       # Windows: a zip of the exe, a copy called apc.exe (v0.0.1 updates itself
       # from that one; a zip has no links), Microsoft's ConPTY (Windows' own swallows
       # answers to programs) and its notices. Zipped by Windows' tar, which
@@ -152,7 +142,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: apollo-core-${{ matrix.name }}
-          path: dist/apollo-core-*
+          path: dist/apollo-core-${{ matrix.name }}.*
           if-no-files-found: error
           retention-days: 7
 
@@ -178,7 +168,7 @@ jobs:
           merge-multiple: true
       - name: List and checksums
         run: |
-          archives=(dist/*); [ "${#archives[@]}" -eq 5 ] || { printf '%s\n' "${archives[@]}"; echo "expected five archives"; exit 1; }
+          archives=(dist/*); [ "${#archives[@]}" -eq 4 ] || { printf '%s\n' "${archives[@]}"; echo "expected four archives"; exit 1; }
           scripts/manifest dist > manifest.json
           cp manifest.json distribution/install.sh distribution/install.ps1 dist/
           (cd dist && sha256sum -- * > SHA256SUMS)
@@ -212,8 +202,7 @@ jobs:
     needs: [check, collect]
     strategy:
       matrix:
-        # Intel Macs get a package, which its build starts under Rosetta; nothing else runs on one.
-        runner: [ubuntu-latest, ubuntu-22.04-arm, macos-15, windows-2022]
+        runner: [ubuntu-latest, ubuntu-26.04-arm, macos-latest, windows-latest]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     env:
@@ -230,7 +219,7 @@ jobs:
           mkdir -p "server/core/$VERSION"
           cp dist/apollo-core-* "server/core/$VERSION/"
           sed "s|https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/|file://$server/core/$VERSION/|" dist/manifest.json > server/core/latest.json
-          [ "$(grep -c "file://$server/core/$VERSION/" server/core/latest.json)" = 5 ] || { cat server/core/latest.json; exit 1; }
+          [ "$(grep -c "file://$server/core/$VERSION/" server/core/latest.json)" = 4 ] || { cat server/core/latest.json; exit 1; }
           echo "APC_RELEASES_URL=file://$server" >> "$GITHUB_ENV"
       - if: runner.os != 'Windows'
         shell: bash
@@ -307,7 +296,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, macos-15, windows-2022]
+        runner: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     env:

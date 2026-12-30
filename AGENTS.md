@@ -42,6 +42,7 @@ Change only this project. Work for the Apollo app or Apollo TUI is an issue here
 - `just install` replaces the installed core and restarts it. Never run a bare `apc server start`, or a command that starts a core, from an agent's shell when none runs: that core takes your environment.
 - Tests with real agents cost money. Ask first.
 - A dependency change needs `just notices`.
+- CI and releases run on the latest images of GitHub (`ubuntu-latest`, `macos-latest`, `windows-latest`; ARM Linux has no such name, so its newest). There are no builds or tests for Intel Macs.
 - `ac` is not our name: macOS has `/usr/sbin/ac`, and PowerShell's `ac` writes files.
 
 ## Delivering work
