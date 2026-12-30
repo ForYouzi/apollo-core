@@ -561,7 +561,12 @@ impl Layout {
             .filter_map(|(_, _, _, pane)| pane.terminal.clone())
             .collect();
         let one_pane = matches!(what, What::Pane(_));
-        for pending in self.pending.values_mut() {
+        let mut starting = std::mem::take(&mut self.pending);
+        for pending in starting.values_mut() {
+            if let Some(Spot::Beside { pane, .. } | Spot::Again { pane }) = &mut pending.to {
+                // It can have moved since.
+                *pane = self.resolve(pane).to_owned();
+            }
             // Nobody wants it any more: it ends as soon as it runs.
             pending.closed |= match &pending.to {
                 Some(Spot::NewTab { workspace, .. }) => *what == What::Workspace(workspace.clone()),
@@ -570,6 +575,7 @@ impl Layout {
                 Some(Spot::NewWorkspace { .. }) | None => false,
             };
         }
+        self.pending = starting;
         let tab = match what {
             What::Pane(_) => ids.iter().next().and_then(|id| self.tab_id_of(id)),
             What::Workspace(_) | What::Tab(_) | What::Detached(_) => None,

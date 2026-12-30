@@ -1,7 +1,9 @@
 //! What a repair does. The tests are those that Apollo TUI had for its own layout.
 
 use apollo_layout::ids::split_pane_id;
-use apollo_layout::{Closing, Intent, Layout, LiveTerminal, Pane, Repaired, Seen, Split, Spot, Tree, missing_labels};
+use apollo_layout::{
+    Closing, Intent, Layout, LiveTerminal, Pane, Repaired, Seen, Split, Spot, Tree, What, Writer, missing_labels,
+};
 use serde_json::{Value, json};
 
 fn repair(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Repaired {
@@ -97,6 +99,41 @@ fn a_pane_that_gets_a_new_program_is_left_alone() {
     let repaired = repair(&old, &living, NOW).layout;
     assert_eq!(repaired.workspaces[0].tabs[1].panes["w1:p3"].terminal.as_deref(), Some("t9"));
     assert!(repaired.pending.is_empty());
+}
+
+/// Moves w1:p3 to a workspace of its own, and gives its new id.
+fn moved(layout: &Layout) -> (Layout, String) {
+    let to = serde_json::from_value(json!({"new_workspace": {"cwd": "/there"}})).unwrap();
+    let after = layout.apply(&Intent::MovePane { pane: "w1:p3".into(), to }).unwrap().layout;
+    let pane = after.resolve("w1:p3").to_owned();
+    assert_ne!(pane, "w1:p3");
+    (after, pane)
+}
+
+/// Somebody ended its program to start another one there, and it moved to another workspace meanwhile.
+#[test]
+fn a_pane_that_moves_while_it_gets_a_new_program_is_left_alone() {
+    let mut old = layout();
+    pending(&mut old, "op-x", "w1:p3", 1_000);
+    let (old, _) = moved(&old);
+    let mut living = all();
+    living.retain(|terminal| terminal.id != "t3");
+    assert_eq!(repair(&old, &living, NOW).layout, old);
+
+    // Its new program can know the id of before.
+    living.push(live("t9", 60_000, &[("apollo.pane", "w1:p3")]));
+    assert_eq!(repair(&old, &living, NOW).layout, old);
+}
+
+#[test]
+fn a_program_that_starts_in_a_pane_that_moved_and_was_closed_ends() {
+    let by: Writer = serde_json::from_value(json!({"computer": "c", "pid": 1, "started_ms": 1})).unwrap();
+    let content = Box::new(Pane::new(String::new()));
+    let to = Spot::Again { pane: "w1:p3".into() };
+    let start = Intent::Begin { op: "op-x".into(), content, to, by: by.clone(), now_ms: NOW };
+    let (now, pane) = moved(&layout().apply(&start).unwrap().layout);
+    let close = Intent::Close { what: What::Pane(pane), layout: None, by, now_ms: NOW };
+    assert!(now.apply(&close).unwrap().layout.pending["op-x"].closed);
 }
 
 #[test]

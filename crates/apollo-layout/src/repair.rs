@@ -216,7 +216,8 @@ pub fn repair(layout: &Layout, seen: &Seen) -> Repaired {
         }
     }
 
-    let starting: HashSet<String> = layout.pending.values().map(|entry| entry.pane.clone()).collect();
+    let starting: HashSet<String> =
+        layout.pending.values().map(|entry| layout.resolve(&entry.pane).to_owned()).collect();
     let gone: Vec<(String, String)> = layout
         .panes()
         .filter_map(|(_, _, id, pane)| {
@@ -292,7 +293,7 @@ pub fn repair(layout: &Layout, seen: &Seen) -> Repaired {
                 && PRIVATE_LABELS.iter().all(|label| terminal.label(label).is_none())
                 && !is_named(&layout, &terminal.id)
                 && !terminal.label(OP_LABEL).is_some_and(|op| layout.pending.contains_key(op))
-                && terminal.label(PANE_LABEL).is_some_and(|pane| !starting.contains(pane))
+                && terminal.label(PANE_LABEL).is_some_and(|pane| !starting.contains(layout.resolve(pane)))
         })
         .collect();
     lost.sort_by(|a, b| (a.created_ms, &a.id).cmp(&(b.created_ms, &b.id)));
