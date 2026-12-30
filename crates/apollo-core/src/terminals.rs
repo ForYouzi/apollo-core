@@ -144,6 +144,9 @@ pub struct Terminal {
     /// memory: the shell gets what is typed now.
     #[serde(default)]
     pub suspended: bool,
+    /// The viewer whose size counted has left and will not come back (private).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) vacant: bool,
     /// The process group last seen in front, unless it was a shell's own prompt (private).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) front: Option<i32>,
@@ -482,6 +485,7 @@ impl Registry {
                 typed: Vec::new(),
                 records: BTreeMap::new(),
                 suspended: false,
+                vacant: false,
                 front: None,
                 status_of: None,
                 job: None,
@@ -643,6 +647,7 @@ const PRIVATE: &[&str] = &[
     "first_task_turn",
     "reporters",
     "report_seqs",
+    "vacant",
     "front",
     "job",
     "news",

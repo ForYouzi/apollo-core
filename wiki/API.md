@@ -285,9 +285,10 @@ A viewer can include `"size":{"cols":80,"rows":24}` alongside the display fields
 of FACTS. This updates its preferred grid without claiming control. The core
 applies the preference while that viewer leads. RESIZE, entering focus, and
 human DATA claim control. Attach with `resumed: true` to join passively. A
-passive viewer takes control only if there is no leader and the terminal
-either has no explicit or previously claimed size or already matches the
-viewer's grid.
+passive viewer takes control only if there is no leader and one of these holds:
+the terminal has no explicit or previously claimed size, it already matches the
+viewer's grid, or the leader closed its stream or ended and no other viewer but
+observers is attached. After a crash of core or a lost line the leader may come back.
 
 With a leader, the core sends mode 2048 geometry on subscription
 and when the grid or cell pixels change. With vacant control and at least

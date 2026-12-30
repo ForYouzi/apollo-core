@@ -248,11 +248,14 @@ impl Core {
         });
         let channel = conn.new_channel();
         let recovering = st.screens[&id].continuation().is_none();
+        // After a crash or a lost line anybody can come back first, so then only the size tells who led.
+        let others = |of: fn(&Viewer) -> bool| st.viewers.get(&id).is_some_and(|vs| vs.iter().any(of));
+        let t = &st.reg.terminals[&id];
+        let free = !t.sized || (t.vacant && !others(|v| !v.observe));
         let claim = !req.observe
             && (!req.resumed
-                || (!st.viewers.get(&id).is_some_and(|vs| vs.iter().any(|v| v.leads))
-                    && ((!st.reg.terminals[&id].sized && req.size.0 > 0 && req.size.1 > 0)
-                        || req.size == st.screens[&id].size())));
+                || (!others(|v| v.leads)
+                    && ((free && req.size.0 > 0 && req.size.1 > 0) || req.size == st.screens[&id].size())));
         let viewers = st.viewers.entry(id).or_default();
         let index = viewers.len();
         viewers.push(Viewer {
@@ -707,6 +710,17 @@ impl Core {
         let mut st = self.lock();
         self.unsubscribe(&mut st, conn, channel);
         let theirs = |v: &Viewer| Arc::ptr_eq(&v.conn, conn) && channel.is_none_or(|c| c == v.channel);
+        // A line from another core comes back, a program here that ended does not, unless this core ends it.
+        let ended = !conn.network && conn.peer_id.get().is_none() && !*self.leaving.borrow();
+        if channel.is_some() || ended {
+            let State { viewers, reg, .. } = &mut *st;
+            for (id, _) in viewers.iter().filter(|(_, vs)| vs.iter().any(|v| v.leads && theirs(v))) {
+                if let Some(t) = reg.terminals.get_mut(id) {
+                    t.vacant = true;
+                    self.save_soon();
+                }
+            }
+        }
         self.drop_viewers(&mut st, theirs, None);
     }
 
@@ -757,6 +771,7 @@ impl Core {
             }
         }
         let rec = st.reg.terminals.get_mut(&id).expect("live terminal");
+        rec.vacant = false;
         let first_size = valid_size && !rec.sized;
         if valid_size {
             rec.sized = true;
