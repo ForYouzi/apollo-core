@@ -66,6 +66,32 @@ fn a_machine_says_what_a_client_must_know_of_it() {
 }
 
 #[test]
+fn ssh_asks_a_program_of_the_client_without_a_terminal() {
+    let rohan = Session::new();
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
+    let asked = s.root.join("asked");
+    let program =
+        |answer: &str| executable(&s, &format!("#!/bin/sh\necho \"$1\" >> {}\necho {answer}\n", asked.display()));
+
+    let (_, err) = s.err(&["machine", "add", "otp-rohan"]);
+    assert_eq!(err["error"]["kind"], "needs_login", "nobody to ask");
+    let (_, err) = s.err(&["machine", "add", "otp-rohan", "--askpass", &program("000000")]);
+    assert_eq!(err["error"]["kind"], "needs_login", "a wrong code");
+    let right = program("123456");
+    assert_eq!(
+        s.json(&["machine", "add", "otp-rohan", "--askpass", &right])["id"],
+        rohan.json(&["server", "status"])["core"]["id"]
+    );
+    std::fs::remove_file(s.root.join("otp-ok")).unwrap();
+    assert_eq!(s.json(&["machine", "login", "otp-rohan", "--askpass", &right])["name"], "otp-rohan");
+    assert_eq!(std::fs::read_to_string(asked).unwrap().matches("Verification code:").count(), 3);
+
+    let (_, err) = s.err(&["machine", "add", "noapc", "--askpass", &right]);
+    assert_eq!(err["error"]["kind"], "apc_missing", "it never asks about an install");
+}
+
+#[test]
 fn a_helper_on_another_machine_gets_the_terminal_type_an_app_gave_its_starter() {
     let (rohan, s) = with_rohan();
     let env = json!({"TERM_PROGRAM": "kitty", "TERM_PROGRAM_VERSION": "apollo 1"});

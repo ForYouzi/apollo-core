@@ -54,7 +54,7 @@ Host box
 在脚本中，使用 `apc machine add user@host --name box --install` 可直接复制而无需询问。
 已安装 apollo-core 的机器也可直接使用。当操作系统和 CPU 架构匹配时，会复制你当前的构建；否则（Windows 上始终如此）会使用该版本对应目标平台的发布构建。对于通过 `--via` 连接的 Windows 机器，请自行安装。
 
-SSH 密码、验证码和主机密钥提示需要有人在终端操作。
+SSH 密码、验证码和主机密钥提示需要有人在终端操作，或由一个程序来询问：`apc machine add user@host --askpass <program>`，`apc machine login` 也支持。SSH 把问题作为参数交给该程序，并把它打印的内容当作回答。此时不会询问是否安装：没有 core 的机器会以 `apc_missing` 失败，`--install` 则允许复制。
 在 Windows 上，请使用 SSH 密钥或 SSH 代理；apc 在 Windows 上不共享交互式密码登录。
 
 要访问同一主机上独立的 core 会话：

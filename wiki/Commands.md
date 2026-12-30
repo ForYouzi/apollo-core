@@ -492,6 +492,7 @@ Options:
       --install            Copy this apc there when it has none or one too old, without asking (for scripts; in a terminal you are asked)
       --name <NAME>        What to call it here (default: the target's host)
       --session <SESSION>  The apc session on that machine (default: its default)
+      --askpass <PROGRAM>  Let ssh ask this program for a password, a code or a new host key, instead of this terminal: it gets the question as its argument and prints the answer (SSH_ASKPASS). Not on Windows
   -h, --help               Print help
 ```
 
@@ -536,8 +537,9 @@ Arguments:
   <MACHINE>  The machine's name
 
 Options:
-      --json  JSON output even in a terminal
-  -h, --help  Print help
+      --askpass <PROGRAM>  Let ssh ask this program for a password, a code or a new host key, instead of this terminal: it gets the question as its argument and prints the answer (SSH_ASKPASS). Not on Windows
+      --json               JSON output even in a terminal
+  -h, --help               Print help
 ```
 
 ## apc machine ls

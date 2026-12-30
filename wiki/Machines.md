@@ -55,7 +55,10 @@ The other machine needs core. In an interactive terminal, add asks before copyin
 For a script, `apc machine add user@host --name box --install` allows that copy without asking.
 A machine with apollo-core works too, as it is. When the OS and CPU match, it copies your current build. Otherwise, and always for Windows, it uses this version's released build for that target. On a Windows machine reached with `--via`, install it yourself.
 
-SSH passwords, codes, and host-key prompts need a person at a terminal.
+SSH passwords, codes, and host-key prompts need a person at a terminal, or a program that asks:
+`apc machine add user@host --askpass <program>`, also on `apc machine login`. SSH gives it the question as
+its argument and takes what it prints as the answer. Then nothing asks about an install: a machine without core
+fails with `apc_missing`, and `--install` allows the copy.
 On Windows, use SSH keys or an SSH agent; apc does not share interactive password logins there.
 
 To reach a separate core session on the same host:

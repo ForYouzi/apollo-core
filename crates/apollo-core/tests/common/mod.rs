@@ -302,7 +302,7 @@ pub fn fake_ssh(local: &Session, hosts: &[(&str, &Session)]) -> (String, String)
     let script = format!(
         "#!/bin/sh\ntarget=$1; shift\nok={root}/otp-ok\nsleep ${{APC_TEST_SSH_DELAY:-0}}\n\
          [ -e {root}/down ] && {{ echo \"ssh: connect to host $target port 22: Connection refused\" >&2; exit 255; }}\ncase \"$target\" in otp-*)\n  \
-         if [ \"$*\" = 'exit 0' ]; then printf 'Verification code: '; read c; [ \"$c\" = 123456 ] || exit 255; touch $ok; exit 0; fi\n  \
+         if [ \"$*\" = 'exit 0' ]; then if [ \"$SSH_ASKPASS_REQUIRE\" = force ]; then c=$(\"$SSH_ASKPASS\" 'Verification code: '); else printf 'Verification code: '; read c; fi; [ \"$c\" = 123456 ] || exit 255; touch $ok; exit 0; fi\n  \
          [ -e $ok ] || {{ echo \"$target: Permission denied (keyboard-interactive).\" >&2; exit 255; }} ;;\nesac\n\
          case \"$target\" in noisy-*) echo 'Welcome to rohan!' ;; esac\ncase \"$target\" in rc-*) set -- \"false; $*\" ;; esac\n\
          case \"$target\" in\n{cases}  *noapc*) exec env -i HOME=/nonexistent PATH=/usr/bin:/bin sh -c \"$*\" ;;\n  \

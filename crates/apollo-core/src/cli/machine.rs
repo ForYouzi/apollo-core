@@ -8,12 +8,22 @@ use crate::api::{
 #[derive(Subcommand)]
 pub(super) enum MachineCmd {
     /// Add a machine you reach with ssh: apc machine add vps.
-    Add(MachineAddParams),
+    Add {
+        #[command(flatten)]
+        machine: MachineAddParams,
+        #[command(flatten)]
+        ask: Ask,
+    },
     /// List machines.
     Ls,
     /// Log in again (a password or code) after the machine says it needs one.
     /// On Windows: reconnect once its SSH keys work.
-    Login(MachineParams),
+    Login {
+        #[command(flatten)]
+        machine: MachineParams,
+        #[command(flatten)]
+        ask: Ask,
+    },
     /// Connect to a machine now, and end its pause.
     Connect(MachineParams),
     /// Pause a machine: close the line and don't dial it until `apc machine connect`.
@@ -31,6 +41,14 @@ pub(super) enum MachineCmd {
     /// Block or unblock a network device locally on this core.
     #[command(hide = true)]
     Block(MachineBlockParams),
+}
+
+#[derive(clap::Args)]
+pub(super) struct Ask {
+    /// Let ssh ask this program for a password, a code or a new host key, instead of this terminal: it
+    /// gets the question as its argument and prints the answer (SSH_ASKPASS). Not on Windows.
+    #[arg(long, value_name = "PROGRAM")]
+    askpass: Option<std::path::PathBuf>,
 }
 
 pub(super) fn linger_user(m: &Value) -> String {
@@ -59,15 +77,16 @@ pub(super) fn machine(
 ) -> Result<Out, RpcError> {
     let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
     Ok(match action {
-        MachineCmd::Add(p) => {
+        MachineCmd::Add { machine: p, ask } => {
             let target =
                 p.via.clone().or_else(|| p.target.clone().map(crate::machines::ssh_target)).unwrap_or_default();
             let reach = crate::machines::Reach { target: &target, via: p.via.is_some() };
-            if at_terminal() {
-                crate::machines::login(paths, reach)?;
+            let person = ask.askpass.is_none() && at_terminal();
+            if person || ask.askpass.is_some() {
+                crate::machines::login(paths, reach, ask.askpass.as_deref())?;
             }
             let m = match call("machine.add", to(&p)) {
-                Err(e) if (p.install || at_terminal()) && matches!(e.kind.as_str(), "apc_missing" | "incompatible") => {
+                Err(e) if (p.install || person) && matches!(e.kind.as_str(), "apc_missing" | "incompatible") => {
                     let what = if e.kind == "apc_missing" { "has no apc" } else { "has an apc too old to talk to" };
                     if !p.install {
                         eprint!("{target} {what}. Copy this apc ({}) there? [Y/n] ", env!("CARGO_PKG_VERSION"));
@@ -147,12 +166,12 @@ pub(super) fn machine(
             };
             Out { json: r, human }
         }
-        MachineCmd::Login(p) => {
-            if !at_terminal() {
+        MachineCmd::Login { machine: p, ask } => {
+            if ask.askpass.is_none() && !at_terminal() {
                 return Err(RpcError::new(
                     "usage",
                     "logging in needs a terminal",
-                    "a person types the password or code",
+                    "a person types the password or code, or --askpass names a program that asks",
                 ));
             }
             let r = call("machine.list", json!({}))?;
@@ -169,7 +188,7 @@ pub(super) fn machine(
                 let human = format!("{}: {}", p.machine, line_state(&m));
                 return Ok(Out { json: m, human });
             }
-            crate::machines::login(paths, reach_of(m))?;
+            crate::machines::login(paths, reach_of(m), ask.askpass.as_deref())?;
             let m = call("machine.connect", to(&p))?;
             let human = format!("logged in to {}: {}", p.machine, line_state(&m));
             Out { json: m, human }

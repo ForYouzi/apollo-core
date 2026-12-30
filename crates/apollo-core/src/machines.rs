@@ -222,8 +222,9 @@ fn ssh(paths: &crate::paths::Paths, target: &str, extra: &[&str]) -> std::proces
 
 /// Logs in from this terminal, so ssh can ask for a password or a code. The
 /// login stays up for the core's connections (10 minutes once unused). A
-/// command (`via`) logs in its own way: nothing to do.
-pub fn login(paths: &crate::paths::Paths, to: Reach) -> Result<(), RpcError> {
+/// command (`via`) logs in its own way: nothing to do. With `askpass`, ssh asks that program
+/// instead (the question is its argument, what it prints the answer), so no terminal is needed.
+pub fn login(paths: &crate::paths::Paths, to: Reach, askpass: Option<&std::path::Path>) -> Result<(), RpcError> {
     check_target(to)?;
     let target = to.target;
     if to.via || cfg!(windows) {
@@ -231,7 +232,15 @@ pub fn login(paths: &crate::paths::Paths, to: Reach) -> Result<(), RpcError> {
     }
     paths.create_dirs().map_err(|e| RpcError::internal(e.to_string()))?;
     let mut cmd = ssh(paths, target, &["BatchMode=no", "ControlPersist=600"]);
-    cmd.env_remove("SSH_ASKPASS").env("SSH_ASKPASS_REQUIRE", "never").arg(target).arg("exit 0");
+    match askpass {
+        Some(program) => cmd
+            .env("SSH_ASKPASS", program)
+            .env("SSH_ASKPASS_REQUIRE", "force")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null()),
+        None => cmd.env_remove("SSH_ASKPASS").env("SSH_ASKPASS_REQUIRE", "never"),
+    };
+    cmd.arg(target).arg("exit 0");
     match cmd.status() {
         Ok(s) if s.success() => Ok(()),
         Ok(_) => Err(RpcError::new("needs_login", format!("logging in to {target} failed"), "ssh said why, above")),
