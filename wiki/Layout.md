@@ -57,7 +57,7 @@ A program is never ended or lost because a client died in between. This is why s
 - A client repairs when it starts, when its connection comes back, and when it missed something. Two that repair at the same moment do no harm: the second write is refused, and that client then finds nothing left to do. Labels that a program lacks are given again.
 - A pane goes when its program exited or was killed, never because core lost it.
 - Closing a pane ends its program. What a person put in the background there goes on.
-- A program that somebody started with the label `apollo.space` gets a pane in that workspace, and with `apollo.tab` in that tab. A name that is no id makes a new one, and the next program with this name finds it.
+- A program that somebody started with the label `apollo.space` gets a pane in that workspace, and with `apollo.tab` in that tab. A name that is no id makes a new one, and the next program with this name finds it. The client that gives it the pane also keeps it, with `outlive_parent: true`: it no longer ends with the agent that started it.
 
 ## Labels
 
