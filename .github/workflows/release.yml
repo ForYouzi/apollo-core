@@ -43,8 +43,7 @@ jobs:
           want="v${{ steps.version.outputs.version }}"
           [ "$GITHUB_REF_NAME" = "$want" ] || { echo "tag $GITHUB_REF_NAME, but Cargo.toml says $want"; exit 1; }
           git merge-base --is-ancestor "$GITHUB_SHA" origin/master || { echo "$GITHUB_SHA is not on master"; exit 1; }
-          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci --commit "$GITHUB_SHA" --event push --json conclusion --jq '[.[] | select(.conclusion == "success")] | length')
-          [ "$passed" -gt 0 ] || { echo "no passed CI run for $GITHUB_SHA on master"; exit 1; }
+          scripts/ci-passed "$GITHUB_SHA"
 
   build:
     needs: check

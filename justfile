@@ -73,8 +73,7 @@ release:
     sha=$(git rev-parse origin/master)
     git show "$sha:crates/apollo-core/Cargo.toml" | grep -qx "version = \"${tag#v}\"" || { echo "error: master is not at ${tag#v}"; exit 1; }
     ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null || { echo "error: $tag exists; raise the version in Cargo.toml"; exit 1; }
-    [ "$(gh run list --workflow ci --commit "$sha" --event push --json conclusion --jq '.[0].conclusion')" = success ] ||
-      { echo "error: CI has not passed for $sha"; exit 1; }
+    scripts/ci-passed "$sha"
     git tag "$tag" "$sha"
     git push origin "$tag"
     echo "$tag is on its way: gh run watch, workflow release"
