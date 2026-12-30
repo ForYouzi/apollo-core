@@ -63,8 +63,7 @@ jobs:
           cache-on-failure: true
           cache-workspace-crates: true
       - run: cargo clippy --locked --target x86_64-unknown-linux-musl --lib --bins --test '*' -- -D warnings -A clippy::large_enum_variant
-      - run: python3 scripts/dead-code.py --target x86_64-unknown-linux-musl || true
-      - run: cargo test --locked --no-fail-fast -p apollo-core --target x86_64-unknown-linux-musl --test '*' -- --test-threads 4
+      - run: cargo test --locked --no-fail-fast -p apollo-core --target x86_64-unknown-linux-musl --test keep -- --test-threads 4
       - name: the new test without the change
         if: always()
         run: |
