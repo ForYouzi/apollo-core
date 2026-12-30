@@ -274,7 +274,7 @@ async fn an_interrupt_looks_when_its_turn_to_type_comes() {
     let rig = Rig::new(Some("working"));
     let turn = rig.hold_turn().await;
     let (core, id) = (rig.core.clone(), rig.id);
-    let interrupt = tokio::spawn(async move { core.interrupt(id, Duration::from_millis(10)).await.map(drop) });
+    let interrupt = tokio::spawn(async move { core.interrupt(id, None, Duration::from_millis(10)).await.map(drop) });
     a_moment().await;
     assert_eq!(rig.looks(), 0, "it is not its turn");
     drop(turn);
