@@ -232,7 +232,9 @@ fn what_a_shutdown_ended_just_before_core_comes_back() {
     hangup(&long_ago);
     std::thread::sleep(Duration::from_millis(5200));
     let [zsh, well, other] = [ends(1, &["--keep"]), ends(0, &["--keep"]), ends(1, &[])];
-    [&zsh, &well, &other].map(|t| hangup(t));
+    for t in [&zsh, &well, &other] {
+        hangup(t);
+    }
     let taken = run(&s, &["--keep", "--name", "build", "sh", "-c", "exit 1"]);
     wait_until("its end", || get(&s, &taken)["state"] == "finished");
     let now = run(&s, &["--keep", "--name", "build", "sleep", "300"]);
