@@ -588,20 +588,19 @@ impl Core {
             self.forget_live_screen(st, id);
             self.screens_due.notify_one();
         }
-        // `--rm`: gone now, unless a run or its parent is waiting for the result.
+        self.remove_unawaited(st, id);
+        self.prune(st);
+    }
+
+    /// A finished `--rm` terminal goes, unless a run or its parent still waits for the result.
+    pub(crate) fn remove_unawaited(&self, st: &mut State, id: u32) {
         let rm = st.reg.terminals.get(&id).is_some_and(|t| {
-            !t.is_live()
-                && t.rm
-                && !st.waited_removals.contains(&id)
-                && !t
-                    .parent
-                    .as_ref()
-                    .is_some_and(|p| st.waiting.contains_key(&(crate::remote::stable_address(st, p), id)))
+            let awaited = |parent: &String| st.waiting.contains_key(&(crate::remote::stable_address(st, parent), id));
+            !t.is_live() && t.rm && !st.waited_removals.contains(&id) && !t.parent.as_ref().is_some_and(awaited)
         });
         if rm {
             self.remove(st, id);
         }
-        self.prune(st);
     }
 
     /// Forgets finished terminals past their retention. Runs when one finishes,

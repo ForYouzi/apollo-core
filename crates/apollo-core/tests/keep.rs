@@ -132,6 +132,21 @@ fn every_kill_of_an_rm_terminal_gets_its_last_record_and_nothing_stays() {
 }
 
 #[test]
+fn an_rm_child_goes_when_the_wait_that_held_it_gives_up() {
+    let s = Session::new();
+    let parent = run(&s, &["sleep", "100"]);
+    let child = |args: &[&str]| as_parent(&s, &parent, args)["address"].as_str().unwrap().to_owned();
+    let gone = child(&["run", "--bg", "--rm", "sleep", "100"]);
+    child(&["run", "--bg", "sleep", "100"]);
+    std::thread::scope(|scope| {
+        scope.spawn(|| as_parent(&s, &parent, &["wait", "--children", "all", "--timeout", "1"]));
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert_eq!(s.json(&["kill", &gone])["reason"], "killed");
+    });
+    assert_eq!(s.err(&["get", &gone]).1["error"]["kind"], "not_found");
+}
+
+#[test]
 fn recovery_saves_only_client_overrides_and_refreshes_the_core_environment() {
     let mut s = Session::new();
     s.env.push(("APC_KEEP_BASE".into(), "old-secret".into()));

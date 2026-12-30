@@ -2,7 +2,7 @@
 //! the row layout `apc ls` shares with it.
 
 use std::collections::HashSet;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use crate::attach::{RawMode, out, read_stdin, window_size};
 
@@ -168,11 +168,11 @@ pub fn cells(text: &str) -> usize {
 
 /// What fits into the first `n` columns, color codes kept.
 fn clip(label: &str, n: usize) -> String {
-    let mut shown = 0;
+    let mut shown = String::new();
     shown_chars(label)
-        .take_while(|(v, c)| {
-            shown += if *v { c.width().unwrap_or(0) } else { 0 };
-            shown <= n
+        .take_while(|(visible, c)| {
+            shown.extend(visible.then_some(*c));
+            cells(&shown) <= n
         })
         .map(|(_, c)| c)
         .collect()

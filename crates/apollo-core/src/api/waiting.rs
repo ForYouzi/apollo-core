@@ -56,6 +56,7 @@ impl Drop for Watching {
                 *n -= 1;
                 if *n == 0 {
                     st.waiting.remove(key);
+                    self.core.remove_unawaited(&mut st, key.1);
                 }
             }
         }
