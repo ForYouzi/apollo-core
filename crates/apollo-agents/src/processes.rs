@@ -26,6 +26,8 @@ struct Process {
     in_front: bool,
     /// On Windows: it only started the one that is in front.
     starts: bool,
+    /// On Windows: it is in front, and started nothing that is there.
+    is_alone: bool,
     info: ForegroundProcess,
 }
 
@@ -44,7 +46,8 @@ pub enum Sight {
     InFront(Agent, Owner),
     /// It lives, but another program has the terminal, such as the shell after Ctrl+Z.
     Behind,
-    /// It is part of what is in front, which doesn't look like an agent this time.
+    /// It is part of what is in front, which doesn't look like an agent this time. Or what is in front
+    /// only starts a program, which is not there yet. Write nothing then, and look again soon.
     Unclear,
     Gone,
 }
@@ -81,14 +84,48 @@ fn number(value: &Value) -> Option<u32> {
     value.as_u64()?.try_into().ok()
 }
 
-/// Whether this program is there only to start another one: a shell, or the helper with which core
-/// starts an agent again.
+/// Whether this program can be there to start another one: a shell, or one that [`only_starts`].
 fn starts_another(process: &ForegroundProcess) -> bool {
     let argv = process.argv.as_deref().unwrap_or_default();
-    let program = argv.first().map_or(process.name.as_str(), String::as_str);
-    is_shell(program)
-        || matches!(lookup_name(basename(program)).as_str(), "apc" | "apollo-core")
-            && argv.get(1).is_some_and(|arg| arg == "__resume")
+    is_shell(argv.first().map_or(process.name.as_str(), String::as_str)) || only_starts(process)
+}
+
+/// Whether this program is there for nothing but to start another one, and ends with it: a shell with
+/// a command, `env`, `npx`, or the helper with which core starts an agent again.
+fn only_starts(process: &ForegroundProcess) -> bool {
+    let Some((program, args)) = process.argv.as_deref().and_then(<[String]>::split_first) else {
+        return false;
+    };
+    let words = args.iter().map(|arg| arg.trim_matches('"').to_lowercase());
+    match lookup_name(basename(program)).as_str() {
+        "apc" | "apollo-core" => args.first().is_some_and(|arg| arg == "__resume"),
+        "env" => !args.is_empty(),
+        "node" => match args.first().map(|script| lookup_name(basename(script))).as_deref() {
+            Some("npx-cli") => true,
+            Some("npm-cli") => args.get(1).is_some_and(|arg| matches!(arg.as_str(), "exec" | "x")),
+            _ => false,
+        },
+        // `/k` keeps it, whatever stands behind.
+        "cmd" => words.into_iter().find(|word| matches!(word.as_str(), "/c" | "/k")).is_some_and(|word| word == "/c"),
+        "pwsh" | "powershell" => {
+            let is = |word: &str, name: &str, least: usize| word.len() >= least && name.starts_with(word);
+            for word in words {
+                if is(&word, "-noexit", 4) {
+                    return false;
+                }
+                if is(&word, "-command", 2) || is(&word, "-file", 2) || is(&word, "-encodedcommand", 2) || word == "-ec"
+                {
+                    return true;
+                }
+            }
+            false
+        }
+        _ if is_shell(program) => words
+            .into_iter()
+            .take_while(|word| word.starts_with('-'))
+            .any(|word| !word.starts_with("--") && word.ends_with('c')),
+        _ => false,
+    }
 }
 
 /// Windows has no process groups: core lists one program in front, which can be the one that started
@@ -103,8 +140,8 @@ fn go_past_starters(list: &mut [Process], answer: &Value) {
     };
     // Windows starts these for programs. Nobody uses them.
     let is_console = |name: &str| matches!(lookup_name(basename(name)).as_str(), "conhost" | "openconsole");
-    // Core's helper, the shell of a `.cmd`, and room for one more.
-    for _ in 0..4 {
+    // Core's helper, `env`, and `npx`, which starts another shell, each with the shell of a `.cmd`.
+    for _ in 0..8 {
         if !starts_another(&list[at].info) {
             return;
         }
@@ -113,7 +150,10 @@ fn go_past_starters(list: &mut [Process], answer: &Value) {
             let info = &list[*child].info;
             *child != at && parent(info.pid) == Some(pid) && !is_console(&info.name)
         });
-        let (Some(child), None) = (children.next(), children.next()) else {
+        let (first, second) = (children.next(), children.next());
+        drop(children);
+        let (Some(child), None) = (first, second) else {
+            list[at].is_alone = first.is_none();
             return;
         };
         if list[child].in_front {
@@ -138,6 +178,7 @@ impl Processes {
                     started_ms: process["started_ms"].as_u64().unwrap_or(0),
                     in_front: process["foreground"] == true,
                     starts: false,
+                    is_alone: false,
                     info: ForegroundProcess {
                         pid: number(&process["pid"])?,
                         name: text(&process["name"]).unwrap_or_default(),
@@ -173,14 +214,24 @@ impl Processes {
         self.list.iter().any(|process| process.info.pid == pid)
     }
 
+    /// What is in front only starts a program, and that is not there. Then its command line can name an
+    /// agent, but it isn't the agent.
+    fn starter_alone(&self) -> Option<&Process> {
+        self.list.iter().find(|process| process.is_alone && only_starts(&process.info))
+    }
+
     fn alive(&self, owner: &Owner) -> Option<&Process> {
         self.list.iter().find(|process| process.info.pid == owner.pid && process.started_ms == owner.started_ms)
     }
 
     /// Looks for the agent that is known to run here, or for a new one.
     pub fn look_for(&self, known: Option<(Agent, Owner)>, system: &dyn System) -> Sight {
-        let seen = self.agent_in_front(system);
+        let starter = self.starter_alone();
+        let seen = self.agent_in_front(system).filter(|_| starter.is_none());
         let Some((agent, owner)) = known else {
+            if starter.is_some() {
+                return Sight::Unclear;
+            }
             return seen.map_or(Sight::Gone, |(agent, owner)| Sight::InFront(agent, owner));
         };
         let old = self.alive(&owner);
@@ -194,6 +245,8 @@ impl Processes {
             Some(old) if old.in_front => Sight::Unclear,
             Some(_) => Sight::Behind,
             None if !self.complete => Sight::Unclear,
+            // One from before this start is no news. One that came after it has ended.
+            None if starter.is_some_and(|starter| starter.started_ms > owner.started_ms) => Sight::Unclear,
             None => Sight::Gone,
         }
     }
@@ -282,7 +335,8 @@ mod tests {
             (vec![shell, helper, cmd, (42, 41, &["claude.exe"]), (43, 41, &["conhost.exe"])], 40, claude(42)),
             // Nobody can tell which of two it is, or what another program started.
             (vec![shell, helper, (42, 40, &["claude.exe"]), (43, 40, &["claude.exe"])], 40, Sight::Gone),
-            (vec![shell, helper, (42, 10, &["claude.exe"])], 40, Sight::Gone),
+            // The one that runs beside it is not what it starts.
+            (vec![shell, helper, (42, 10, &["claude.exe"])], 40, Sight::Unclear),
             (vec![shell, (20, 10, &["vim.exe"]), (21, 20, &["claude.exe"])], 20, Sight::Gone),
             // Another core command is what the person looks at.
             (vec![shell, (40, 10, &["apc.exe", "attach"]), (42, 40, &["claude.exe"])], 40, Sight::Gone),
@@ -293,6 +347,18 @@ mod tests {
                 claude(21),
             ),
             (vec![shell, (20, 10, &["pwsh", "-NoExit", "-Command", "& 'claude'"])], 20, Sight::Gone),
+            // `npx` starts it through one more shell.
+            (
+                vec![
+                    shell,
+                    (40, 10, &["cmd.exe", "/c", "npx.cmd claude"]),
+                    (41, 40, &["node.exe", r"C:\node/node_modules/npm/bin/npx-cli.js", "claude"]),
+                    (42, 41, &["cmd.exe", "/d", "/s", "/c", "claude"]),
+                    (43, 42, &["node.exe", r"C:\x/node_modules/@anthropic-ai/claude-code/cli.js"]),
+                ],
+                40,
+                claude(43),
+            ),
             (vec![(SHELL, 1, &["pwsh", "-NoExit", "-Command", "& 'claude'"])], SHELL, Sight::Gone),
             // The program itself has no name that is known, but the one before it goes when it ends.
             (vec![shell, (41, 10, &["cmd.exe", "/c", "claude.cmd"]), (42, 41, &["other.exe"])], 41, claude(41)),
@@ -307,6 +373,56 @@ mod tests {
         let ended = on_windows(&[(SHELL, 1, &["pwsh", "-NoExit", "-Command", "& 'claude'"])], SHELL);
         assert_eq!(ended.has_agent(&Elsewhere), Some(false));
         assert_eq!(ended.idle_shell(SHELL).as_deref(), Some("pwsh"));
+    }
+
+    /// Core starts an agent again with its helper and `cmd /c`, and the agent itself comes some
+    /// milliseconds later.
+    #[test]
+    fn what_only_starts_an_agent_is_not_the_agent() {
+        let own = |pid| Owner { pid, started_ms: u64::from(pid) * 10, group: None };
+        let shell: (u32, u32, &[&str]) = (SHELL, 1, &["pwsh.exe"]);
+        let helper: (u32, u32, &[&str]) = (40, 10, &[r"C:\core\apollo-core.exe", "__resume", "x.json"]);
+        let cmd: (u32, u32, &[&str]) = (41, 40, &["cmd", "/d", "/c", "claude.CMD", "--resume", "x"]);
+        let node: (u32, u32, &[&str]) = (42, 41, &["node.exe", r"C:\x/node_modules/@anthropic-ai/claude-code/cli.js"]);
+        let before = Some((Agent::Claude, own(30)));
+        let itself = Some((Agent::Claude, own(42)));
+        // The helper alone, then `cmd`, then the agent.
+        for list in
+            [vec![shell, helper], vec![shell, helper, cmd], vec![shell, helper, cmd, (43, 41, &["conhost.exe"])]]
+        {
+            let seen = on_windows(&list, 40);
+            assert_eq!(seen.look_for(None, &Elsewhere), Sight::Unclear, "{list:?}");
+            assert_eq!(seen.look_for(before, &Elsewhere), Sight::Unclear, "one from before the computer went down");
+        }
+        let seen = on_windows(&[shell, helper, cmd, node], 40);
+        for known in [None, before, itself, Some((Agent::Claude, own(41)))] {
+            assert_eq!(seen.look_for(known, &Elsewhere), Sight::InFront(Agent::Claude, own(42)), "{known:?}");
+        }
+        // It has ended, and what started it goes too.
+        for list in [vec![shell, helper, cmd], vec![shell, helper]] {
+            assert_eq!(on_windows(&list, 40).look_for(itself, &Elsewhere), Sight::Gone, "{list:?}");
+        }
+        assert_eq!(on_windows(&[shell], SHELL).look_for(itself, &Elsewhere), Sight::Gone);
+
+        for (argv, waits) in [
+            (&["cmd.exe", "/c", "claude.cmd"][..], true),
+            (&["powershell.exe", "-NoProfile", "-Command", "& 'claude'"], true),
+            (&["pwsh.exe", "-nop", "-File", r"C:\npm\claude.ps1"], true),
+            (&["bash.exe", "-lc", "claude"], true),
+            (&["env.exe", "A=b", "claude"], true),
+            (&["node.exe", r"C:\node/node_modules/npm/bin/npm-cli.js", "exec", "claude"], true),
+            // These wait for a person, or stay with what they do.
+            (&["cmd.exe"], false),
+            (&["cmd.exe", "/d", "/k", "claude /c"], false),
+            (&["pwsh.exe", "-NoLogo"], false),
+            (&["pwsh.exe", "-NoExit", "-Command", "& 'claude'"], false),
+            (&["bash.exe", "--login", "-i"], false),
+            (&["node.exe", r"C:\node/node_modules/npm/bin/npm-cli.js", "install"], false),
+            (&["vim.exe"], false),
+        ] {
+            let seen = on_windows(&[shell, (20, 10, argv)], 20).look_for(None, &Elsewhere);
+            assert_eq!(seen, if waits { Sight::Unclear } else { Sight::Gone }, "{argv:?}");
+        }
     }
 
     #[test]

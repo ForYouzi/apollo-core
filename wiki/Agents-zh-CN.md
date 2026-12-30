@@ -45,6 +45,8 @@ Apollo TUI 和 Apollo app 认识相同的编码智能体，并对它们给出相
 
 Windows 没有进程组，core 只给出一个前台程序。它可能是一个仅用于启动智能体的 shell，或 core 的辅助程序。这时，它启动的唯一程序才算数。智能体结束后仍然保留的 shell（如使用 `-NoExit` 或 `/k`）不是智能体。
 
+在智能体出现之前，前台只有它的启动程序：core 的辅助程序、带命令的 shell（例如 `cmd /c`）、`env` 或 `npx`。此时还无法确定任何内容。客户端不写入任何内容，并很快再看一次，因为智能体出现时 core 不会通知。
+
 Cursor 也叫 `agent`，许多其他程序也使用这个名称。只有当它运行 `cursor-agent/versions` 文件夹中的 Cursor 脚本时，才会被识别。
 
 来自 npm 的智能体可能以 `node <script>` 的形式运行，而脚本只叫 `cli.js` 或 `index.js`。此时由路径中最后一个 `node_modules` 之后的包名说明它是哪个智能体。包中的其他脚本（例如 `install.cjs`）不是智能体。智能体恢复时，也由同一个包列表说明它的选项从哪里开始。

@@ -45,6 +45,8 @@ The processes of a terminal say which agent it has. Core gives them with `termin
 
 Windows has no process groups, and core names one program in front. A shell or the helper of core can be there only to start the agent. Then the only program that it started counts. A shell that stays when its agent has ended, as with `-NoExit` or `/k`, is no agent.
 
+Before the agent is there, only its starter is in front: the helper of core, a shell with a command such as `cmd /c`, `env` or `npx`. Then nothing is known yet. A client writes nothing and looks again soon, because core tells no news when the agent comes.
+
 Cursor is also called `agent`, like many other programs. It counts only when it runs the script of Cursor, from the folder `cursor-agent/versions`.
 
 An agent from npm can run as `node <script>`, with a script that is only called `cli.js` or `index.js`. Then the package after the last `node_modules` in the path says which agent it is. Other scripts of the package, such as `install.cjs`, are no agent. The same list of packages says where the options of the agent begin when it comes back.
