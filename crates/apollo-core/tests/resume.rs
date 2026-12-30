@@ -499,22 +499,19 @@ fn many_agents_come_back_one_after_the_other() {
         return;
     }
     let f = Fixture::new(bash());
-    let s = &f.session;
-    let note = format!("python3 -c 'import time; print(time.time())' >> {}; exec cat", s.root.join("times").display());
     let all: Vec<String> = (0..5).map(|_| f.plain()).collect();
+    let started = |t: &String| f.reg_record(t)["program_started_ms"].as_u64();
+    let before: Vec<_> = all.iter().map(started).collect();
     for t in &all {
-        let set = f.set(t, json!({"argv": ["/bin/sh", "-c", note], "how": "direct"}));
+        let set = f.set(t, json!({"argv": ["/bin/cat"], "how": "direct"}));
         assert_eq!(set["result"]["address"], t.as_str(), "{set}");
     }
     f.holder_loss(&all[0]);
-    let times = || -> Vec<f64> {
-        let text = fs::read_to_string(s.root.join("times")).unwrap_or_default();
-        text.lines().filter_map(|line| line.parse().ok()).collect()
-    };
-    wait_until("all are back", || times().len() == all.len());
-    let (times, first) = (times(), times().into_iter().fold(f64::MAX, f64::min));
-    let last = times.into_iter().fold(0.0, f64::max);
-    assert!(last - first > 0.3, "five programs, 100 ms apart: {}", last - first);
+    let again = || all.iter().zip(&before).filter_map(|(t, was)| started(t).filter(|at| Some(*at) != *was));
+    wait_until("all are back", || again().count() == all.len());
+    let mut times: Vec<u64> = again().collect();
+    times.sort();
+    assert!(times.windows(2).all(|two| two[1] - two[0] > 50), "each about 100 ms after the last: {times:?}");
 }
 
 #[test]
@@ -534,6 +531,43 @@ fn one_conversation_comes_back_in_one_terminal() {
     assert_eq!(other["result"]["address"], first.as_str(), "{other}");
     assert_eq!(f.reg_record(&second)["resume"]["asked"]["key"], "agent/one", "another key takes nothing");
     assert_eq!(f.set(&first, json!({"key": ""}))["error"]["code"], -32602);
+}
+
+/// The system ends the shell of the first terminal, which exits with an error, right before core.
+#[test]
+fn a_conversation_that_moved_right_before_a_shutdown_comes_back_once() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let s = &f.session;
+    let second = f.plain();
+    let shell = "trap 'exit 1' HUP; echo READY; while :; do sleep 0.05; done";
+    let first = run(s, &["--keep", "--", "/bin/sh", "-c", shell]);
+    wait_until("its trap", || text(s, &first).contains("READY"));
+    let launches = s.root.join("launches");
+    let argv = json!(["/bin/sh", "-c", format!("echo started >> {}; exec cat", launches.display())]);
+    let take = |t: &str| {
+        let set = f.set(t, json!({"argv": argv, "how": "direct", "key": "agent/one"}));
+        assert_eq!(set["result"]["address"], t, "{set}");
+    };
+    take(&first);
+    assert_eq!(unsafe { libc::kill(get(s, &first)["pid"].as_i64().unwrap() as i32, libc::SIGHUP) }, 0);
+    wait_until("its end", || get(s, &first)["state"] == "finished");
+    take(&second);
+
+    let status = s.json(&["server", "status"]);
+    let [core, holder] = [&status["pid"], &status["holder"]["pid"]].map(|pid| pid.as_i64().unwrap() as i32);
+    assert_eq!(unsafe { libc::kill(core, libc::SIGTERM) }, 0);
+    wait_until("core gone", || !s.connect_ok());
+    assert_eq!(unsafe { libc::kill(holder, libc::SIGKILL) }, 0);
+    assert_eq!(get(s, &first)["reason"], "host_shutdown", "it is lost too, and gets a shell");
+    wait_until("both are back", || [&first, &second].iter().all(|t| get(s, t)["pid"].is_number()));
+    f.verify_shell(&first);
+    let launched = || fs::read_to_string(&launches).unwrap_or_default().lines().count();
+    wait_until("the conversation", || launched() > 0);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(launched(), 1);
 }
 
 #[test]
