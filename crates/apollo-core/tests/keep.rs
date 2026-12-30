@@ -259,15 +259,9 @@ fn what_a_shutdown_ended_just_before_core_comes_back() {
 #[cfg(target_os = "linux")]
 #[test]
 fn what_ends_while_systemd_shuts_down_is_lost_and_waits_for_the_next_start() {
-    use std::os::unix::fs::PermissionsExt;
     let mut s = Session::new();
     let bin = s.root.join("fakebin");
-    std::fs::create_dir(&bin).unwrap();
-    let systemctl = |says: &str| {
-        std::fs::write(bin.join("new"), format!("#!/bin/sh\n{says}\n")).unwrap();
-        std::fs::set_permissions(bin.join("new"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::rename(bin.join("new"), bin.join("systemctl")).unwrap();
-    };
+    let systemctl = |says: &str| fake_systemctl(&bin, says);
     systemctl("echo running");
     s.env.push(("PATH".into(), format!("{}:/usr/bin:/bin", bin.display())));
     s.json(&["server", "start"]); // with this PATH as it is; a core that starts by itself puts the login's first

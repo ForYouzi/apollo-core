@@ -96,6 +96,10 @@ pub struct State {
     pub just_ended: Vec<(Instant, crate::terminals::Terminal)>,
     /// Ends of which the system is being asked whether it shuts down.
     pub asking: HashMap<u32, Exit>,
+    /// Commands of ended programs, of which it is being asked too, before they are forgotten.
+    pub asking_resume: HashSet<u32>,
+    /// When it last said that it shuts down.
+    pub shutdown_told: Option<Instant>,
     /// Waited runs holding their `--rm` terminal through output collection.
     pub waited_removals: HashSet<u32>,
     /// A message was typed into this agent while it worked (so it sits in its

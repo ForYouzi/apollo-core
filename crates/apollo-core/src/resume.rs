@@ -12,9 +12,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
+use std::sync::Arc;
 
 pub(crate) const TOKEN: &str = "OSC7577_TOKEN";
 const EXIT_GRACE_MS: u64 = 2000;
+/// How long the system's word that it shuts down counts without asking again.
+const SHUTDOWN_COUNTS: std::time::Duration = std::time::Duration::from_secs(10);
 const RAPID_LOSS_MS: u64 = 10_000;
 
 pub(crate) fn prepare_state(state: &std::path::Path, registry: &mut crate::terminals::Registry) {
@@ -354,9 +357,16 @@ impl Core {
         }
     }
 
-    pub(crate) fn reconcile_resume(&self, id: u32) {
+    /// Forgets the command of a program that ended while its terminal goes on.
+    pub(crate) fn reconcile_resume(self: &Arc<Self>, id: u32) {
+        self.reconcile(id, !platform::HOST_SHUTDOWN_IS_ASKED);
+    }
+
+    /// `sure`: this is no shutdown that ended the program before its shell.
+    fn reconcile(self: &Arc<Self>, id: u32, sure: bool) {
         let healthy = |st: &State| {
             !st.stopping
+                && st.shutdown_told.is_none_or(|at| at.elapsed() > SHUTDOWN_COUNTS)
                 && !st.killing.contains(&id)
                 && st.link(id).is_some()
                 && !self.restart.load(std::sync::atomic::Ordering::SeqCst)
@@ -393,12 +403,31 @@ impl Core {
         let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| !t.parking && t.scope == scope) else { return };
         let Some(resume) = &mut t.resume else { return };
         let now = crate::runtime::now_ms();
+        let mut next = resume.clone();
         let mut changed = false;
         for (owner, gone) in observations {
-            changed |= resume.check_exit(owner, gone, front, now);
+            changed |= next.check_exit(owner, gone, front, now);
         }
-        if changed {
+        if !changed {
+            return;
+        }
+        let forgets = t.keep && next.owners().count() < resume.owners().count();
+        if sure || !forgets {
+            *resume = next;
             self.save(&st);
+        } else if st.asking_resume.insert(id) {
+            let core = self.clone();
+            std::thread::spawn(move || {
+                let shutdown = platform::ask_host_shutdown();
+                let mut st = core.lock();
+                st.asking_resume.remove(&id);
+                if shutdown {
+                    st.shutdown_told = Some(std::time::Instant::now());
+                } else {
+                    drop(st);
+                    core.reconcile(id, true);
+                }
+            });
         }
     }
 }

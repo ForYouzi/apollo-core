@@ -447,3 +447,15 @@ pub fn wait_until_for(what: &str, timeout: Duration, mut ok: impl FnMut() -> boo
 pub fn pid_alive(pid: i64) -> bool {
     unsafe { libc::kill(pid as i32, 0) == 0 }
 }
+
+/// A stand-in for systemd in the folder `bin`: what it says when it is asked for its state.
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+pub fn fake_systemctl(bin: &std::path::Path, says: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(bin).unwrap();
+    let new = bin.join("new");
+    std::fs::write(&new, format!("#!/bin/sh\n{says}\n")).unwrap();
+    std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::rename(new, bin.join("systemctl")).unwrap();
+}

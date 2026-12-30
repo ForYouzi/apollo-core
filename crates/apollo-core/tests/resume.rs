@@ -699,6 +699,34 @@ fn a_command_does_not_wait_out_its_grace_behind_another_program() {
     assert!(ended.elapsed() < std::time::Duration::from_millis(1900), "{:?}", ended.elapsed());
 }
 
+/// In a shutdown an agent ends long before a shell that ignores the signal.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_command_outlives_an_agent_that_a_shutdown_ended_before_its_shell() {
+    let mut f = Fixture::new(bash());
+    let bin = f.session.root.join("fakebin");
+    fake_systemctl(&bin, "echo running");
+    f.session.env.push(("PATH".into(), format!("{}:/usr/bin:/bin", bin.display())));
+    let s = &f.session;
+    s.json(&["server", "start"]);
+    let ends = |f: &Fixture, seconds: &str| {
+        let t = run(s, &["--keep", "--cwd", s.root.to_str().unwrap(), "--", "/bin/bash", "-i"]);
+        s.json(&["send", &t, &format!("sleep {seconds}")]);
+        wait_until("the agent is in front", || get(s, &t)["foreground"]["argv"][1] == seconds);
+        let agent = get(s, &t)["foreground"]["pid"].as_i64().unwrap();
+        assert!(f.set(&t, json!({"pid": agent}))["error"].is_null());
+        assert_eq!(unsafe { libc::kill(agent as i32, libc::SIGTERM) }, 0);
+        t
+    };
+    let asked = |t: &str| f.reg_record(t)["resume"]["asked"].clone();
+    let before = ends(&f, "301");
+    wait_until("the command is forgotten", || asked(&before).is_null());
+    fake_systemctl(&bin, "echo stopping; exit 1");
+    let t = ends(&f, "302");
+    std::thread::sleep(std::time::Duration::from_millis(4500)); // twice the grace, and the question
+    assert!(!asked(&t).is_null(), "it was the shutdown that ended it");
+}
+
 #[test]
 fn a_suspended_owner_keeps_its_command() {
     if !can_resume() {
