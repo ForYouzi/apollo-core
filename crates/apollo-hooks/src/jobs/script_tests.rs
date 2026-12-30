@@ -82,7 +82,7 @@ impl Alone {
 
     /// As [`Hooks`](crate::Hooks) runs it.
     fn command(&self, args: &[&str]) -> Command {
-        // Cargo puts the folder of what it built there, on Windows, and core can be in it.
+        // On Windows cargo puts its own folder there, and core can be in it.
         let system = std::env::var_os("PATH").unwrap_or_default();
         let without = std::env::split_paths(&system).filter(|folder| !folder.join("apollo-core.exe").exists());
         let system = std::env::join_paths(without).unwrap().into_string().unwrap();
