@@ -116,6 +116,22 @@ fn failed_shell_restart_stays_live_and_retries() {
 }
 
 #[test]
+fn every_kill_of_an_rm_terminal_gets_its_last_record_and_nothing_stays() {
+    let s = Session::new();
+    // It takes its time to end, so that all of them wait for it.
+    let t = run(&s, &["--rm", "sh", "-c", "trap 'sleep 0.3; exit' HUP TERM; echo up; while :; do sleep 0.05; done"]);
+    wait_until("the trap", || text(&s, &t).contains("up"));
+    let ends = std::thread::scope(|scope| {
+        let kill = || s.connect().call(1, "terminal.kill", serde_json::json!({"terminal": t}));
+        let calls: Vec<_> = (0..6).map(|_| scope.spawn(kill)).collect();
+        calls.into_iter().map(|call| call.join().unwrap()).collect::<Vec<_>>()
+    });
+    assert!(ends.iter().all(|r| r["result"]["reason"] == "killed"), "{ends:#?}");
+    assert_eq!(s.json(&["ls", "--all"])["terminals"], serde_json::json!([]));
+    assert_eq!(s.err(&["kill", &t]).1["error"]["kind"], "not_found");
+}
+
+#[test]
 fn recovery_saves_only_client_overrides_and_refreshes_the_core_environment() {
     let mut s = Session::new();
     s.env.push(("APC_KEEP_BASE".into(), "old-secret".into()));

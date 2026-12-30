@@ -133,26 +133,16 @@ pub(crate) fn not_stopping(st: &crate::runtime::State) -> Result<(), RpcError> {
     }
 }
 
-/// Removes a finished `--rm` terminal once the caller has its record.
-pub(super) struct RemoveAfterAnswer<'a> {
+struct RemoveAfterRun<'a> {
     core: &'a Core,
     id: u32,
 }
 
-impl<'a> RemoveAfterAnswer<'a> {
-    /// For a live one, unless another call has its removal already. Made only then: dropping it locks.
-    pub(super) fn hold(core: &'a Core, id: u32) -> Option<Self> {
-        let mut st = core.lock();
-        let rm = st.reg.terminals.get(&id).is_some_and(|t| t.rm && t.is_live());
-        (rm && st.waited_removals.insert(id)).then(|| RemoveAfterAnswer { core, id })
-    }
-}
-
-impl Drop for RemoveAfterAnswer<'_> {
+impl Drop for RemoveAfterRun<'_> {
     fn drop(&mut self) {
         let mut st = self.core.lock();
         st.waited_removals.remove(&self.id);
-        if st.reg.terminals.get(&self.id).is_some_and(|t| !t.is_live() && !st.parent_waits_for(t)) {
+        if st.reg.terminals.get(&self.id).is_some_and(|t| !t.is_live()) {
             self.core.remove(&mut st, self.id);
         }
     }
@@ -163,7 +153,7 @@ async fn start<'a>(
     p: RunParams,
     template: Option<crate::templates::Template>,
     dialed_in: bool,
-) -> Result<(Terminal, Option<RemoveAfterAnswer<'a>>), RpcError> {
+) -> Result<(Terminal, Option<RemoveAfterRun<'a>>), RpcError> {
     not_stopping(&core.lock())?;
     core.ensure_holder().await.map_err(no_holder)?;
     let settings = crate::config::load(&core.paths.config)?;
@@ -251,7 +241,7 @@ async fn start<'a>(
         st.link(id).expect("assigned holder").send(&proto::json_frame(proto::SPAWN, id, &spawn));
         (id, rx)
     };
-    let removal = if p.wait && p.rm { Some(RemoveAfterAnswer { core, id }) } else { None };
+    let removal = if p.wait && p.rm { Some(RemoveAfterRun { core, id }) } else { None };
     let answer = tokio::time::timeout(spawn_timeout(), &mut rx).await;
     conclude(core, id, answer.ok().and_then(Result::ok), &mut rx).map(|started| (started, removal))
 }

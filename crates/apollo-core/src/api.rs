@@ -306,7 +306,8 @@ fn removed(id: u32) -> RpcError {
 fn record(core: Ctx<'_>, id: u32) -> Result<Terminal, RpcError> {
     let afar = from_afar(core);
     let st = core.lock();
-    let mut t = st.reg.terminals.get(&id).cloned().ok_or_else(|| removed(id))?;
+    let last = || st.kills.get(&id)?.1.as_ref();
+    let mut t = st.reg.terminals.get(&id).or_else(last).cloned().ok_or_else(|| removed(id))?;
     if afar && let Some(p) = &t.parent {
         t.parent = Some(crate::remote::stable_address(&st, p));
     }
@@ -466,16 +467,46 @@ async fn terminal_get(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcErr
 
 async fn terminal_kill(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {
     let id = resolve(core, &p.terminal)?;
-    let removal = run::RemoveAfterAnswer::hold(core, id);
-    if core.lock().reg.terminals.get(&id).is_some_and(|t| t.is_live()) {
-        core.lock().killing.insert(id);
+    let kill = Kill::begin(core, id);
+    if kill.live {
         core.kill(&[id]).await;
     }
     core.saw(p.caller.as_deref(), id); // covers the exit it caused
     let result = record(core, id).map(Public);
-    drop(removal);
+    drop(kill);
     core.flush_saved().await?;
     result
+}
+
+/// A kill in progress, for the record of a terminal that goes as it ends. Several can wait for one.
+struct Kill<'a> {
+    core: &'a Core,
+    id: u32,
+    live: bool,
+}
+
+impl<'a> Kill<'a> {
+    fn begin(core: &'a Core, id: u32) -> Self {
+        let mut st = core.lock();
+        let live = st.reg.terminals.get(&id).is_some_and(|t| t.is_live());
+        if live {
+            st.killing.insert(id);
+        }
+        st.kills.entry(id).or_default().0 += 1;
+        Kill { core, id, live }
+    }
+}
+
+impl Drop for Kill<'_> {
+    fn drop(&mut self) {
+        let mut st = self.core.lock();
+        if let Some((calls, _)) = st.kills.get_mut(&self.id) {
+            *calls -= 1;
+            if *calls == 0 {
+                st.kills.remove(&self.id);
+            }
+        }
+    }
 }
 
 async fn terminal_rm(core: Ctx<'_>, p: TerminalParams) -> Result<RemoveResult, RpcError> {
