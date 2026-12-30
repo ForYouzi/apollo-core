@@ -820,13 +820,13 @@ impl Core {
         key: Option<String>,
         timeout: Duration,
     ) -> Result<(Interrupted, String), RpcError> {
-        let pid = {
+        let (watches_front, pid) = {
             let st = self.lock();
             let t = st.reg.terminals.get(&id).ok_or_else(|| RpcError::new("not_found", "terminal removed", ""))?;
             t.check_program()?;
-            t.pid.unwrap_or(0) as i32
+            (!crate::status::stands(t), t.pid.unwrap_or(0) as i32)
         };
-        let before = self.foreground(id).await;
+        let had_job = watches_front && self.foreground(id).await != pid;
         let (key, has_status, was_working) = self
             .type_in(id, Duration::ZERO, false, To::Agent(None), |st, t| {
                 check_running(t)?;
@@ -857,7 +857,7 @@ impl Core {
             if !live(&self.lock()) {
                 return Ok((Interrupted::Exited, key));
             }
-            if before != pid && self.foreground(id).await == pid {
+            if had_job && self.foreground(id).await == pid {
                 return Ok((Interrupted::Stopped, key));
             }
             if Instant::now() >= deadline {
