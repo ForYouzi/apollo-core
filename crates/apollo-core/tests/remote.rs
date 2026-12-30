@@ -83,46 +83,16 @@ fn ssh_asks_a_program_of_the_client_without_a_terminal() {
         s.json(&["machine", "add", "otp-rohan", "--askpass", &right])["id"],
         rohan.json(&["server", "status"])["core"]["id"]
     );
+    let list = br#"{"jsonrpc":"2.0","id":7,"method":"terminal.list","params":{}}"#;
+    let out = s.apc_input(&["connect", "--on", "otp-rohan"], &[list.as_slice(), b"\n"].concat());
+    assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap()["id"], 7, "a client rides that login");
     std::fs::remove_file(s.root.join("otp-ok")).unwrap();
+    assert_eq!(s.err(&["connect", "--on", "otp-rohan"]).1["error"]["kind"], "needs_login");
     assert_eq!(s.json(&["machine", "login", "otp-rohan", "--askpass", &right])["name"], "otp-rohan");
     assert_eq!(std::fs::read_to_string(asked).unwrap().matches("Verification code:").count(), 3);
 
     let (_, err) = s.err(&["machine", "add", "noapc", "--askpass", &right]);
     assert_eq!(err["error"]["kind"], "apc_missing", "it never asks about an install");
-}
-
-#[test]
-fn a_client_of_another_machines_core_can_do_what_one_there_can() {
-    use std::io::{BufRead, BufReader, Write};
-    let (rohan, s) = with_rohan();
-    let id = rohan.json(&["server", "status"])["core"]["id"].as_str().unwrap().to_string();
-    for on in ["rohan", id.as_str()] {
-        let mut client = s.cmd();
-        client.args(["connect", "--on", on]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
-        let mut client = client.spawn().unwrap();
-        let (mut to, mut from) = (client.stdin.take().unwrap(), BufReader::new(client.stdout.take().unwrap()));
-        let mut call = |method: &str, params: Value| -> Value {
-            writeln!(to, "{}", json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})).unwrap();
-            let mut line = String::new();
-            from.read_line(&mut line).unwrap();
-            let reply: Value = serde_json::from_str(&line).unwrap();
-            assert!(reply["error"].is_null(), "{reply}");
-            reply["result"].clone()
-        };
-        assert_eq!(call("hello", json!({}))["core"]["id"], *id);
-        let t = call("terminal.run", json!({"argv": ["cat"], "name": format!("made-{}", on.len())}))["address"].clone();
-        assert_eq!(rohan.json(&["get", t.as_str().unwrap()])["state"], "live", "an address as it is there");
-        let doc = call(
-            "doc.set",
-            json!({"name": format!("lease-{}", on.len()), "version": 0, "value": 1, "ephemeral": true, "emit": [{"topic": "changed"}]}),
-        );
-        assert!(doc["version"].is_u64(), "{doc}");
-        drop(to);
-        assert!(client.wait().unwrap().success());
-    }
-    assert_eq!(s.err(&["connect", "--on", "nobody"]).1["error"]["kind"], "machine_unknown");
-    s.json(&["machine", "disconnect", "rohan"]);
-    assert_eq!(s.err(&["connect", "--on", "rohan"]).1["error"]["kind"], "unavailable");
 }
 
 #[test]
@@ -396,6 +366,8 @@ fn listing_an_unknown_machine_reports_the_routing_error() {
     assert_eq!(error["error"]["kind"], "machine_unknown");
 }
 
+#[path = "remote/clients.rs"]
+mod clients;
 #[path = "remote/peers.rs"]
 mod peers;
 

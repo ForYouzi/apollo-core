@@ -268,6 +268,12 @@ fn is_windows(target: &str) -> bool {
     WINDOWS.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|t| t == target)
 }
 
+pub(crate) fn note_windows(target: &str) {
+    if !is_windows(target) {
+        WINDOWS.lock().unwrap_or_else(|p| p.into_inner()).push(target.to_string());
+    }
+}
+
 /// Where install.ps1 puts core, from the home folder an ssh session starts in.
 /// Not PATH: sessions riding a shared login keep the PATH from before an
 /// install. `.\` reads the same in cmd and PowerShell.
@@ -294,16 +300,6 @@ fn pipe(
     cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     cmd.kill_on_drop(true);
     Ok(cmd)
-}
-
-/// The same pipe for a client of its own: a connection to the core there as a program there has one.
-pub fn connect_command(
-    paths: &crate::paths::Paths,
-    to: Reach,
-    session: Option<&str>,
-    windows: bool,
-) -> Result<std::process::Command, RpcError> {
-    to.command(paths, &OPTIONS, &connect_line(session, windows))
 }
 
 /// What runs there for `pipe`.
@@ -425,8 +421,20 @@ pub async fn dial(
     session: Option<&str>,
     hello: Value,
 ) -> Result<Dialed, Unreached> {
+    let mut params = json!({"generation": crate::api::GENERATION});
+    params.as_object_mut().unwrap().extend(hello.as_object().cloned().unwrap_or_default());
+    dial_saying(paths, to, session, &json!({"jsonrpc": "2.0", "id": 1, "method": "hello", "params": params})).await
+}
+
+/// Dials with a hello of somebody's own.
+pub async fn dial_saying(
+    paths: &crate::paths::Paths,
+    to: Reach<'_>,
+    session: Option<&str>,
+    hello: &Value,
+) -> Result<Dialed, Unreached> {
     let mut probe_windows = false;
-    match dial_once(paths, to, session, hello.clone(), is_windows(to.target), &mut probe_windows).await {
+    match dial_once(paths, to, session, hello, is_windows(to.target), &mut probe_windows).await {
         Err(e) if probe_windows => match dial_once(paths, to, session, hello, true, &mut probe_windows).await {
             Err(_) if !is_windows(to.target) => Err(e),
             result => result,
@@ -439,7 +447,7 @@ async fn dial_once(
     paths: &crate::paths::Paths,
     to: Reach<'_>,
     session: Option<&str>,
-    hello: Value,
+    hello: &Value,
     windows: bool,
     probe_windows: &mut bool,
 ) -> Result<Dialed, Unreached> {
@@ -451,10 +459,7 @@ async fn dial_once(
         .map_err(|e| not_reached(&format!("cannot run it: {e}"), format!("{ssh} can't be started: {e}")))?;
     let (mut stdin, stdout, mut stderr) =
         (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
-    let mut params = json!({"generation": crate::api::GENERATION});
-    params.as_object_mut().unwrap().extend(hello.as_object().cloned().unwrap_or_default());
-    let req = json!({"jsonrpc": "2.0", "id": 1, "method": "hello", "params": params});
-    let _ = stdin.write_all(format!("{req}\n").as_bytes()).await;
+    let _ = stdin.write_all(format!("{hello}\n").as_bytes()).await;
     // A login may print a banner first: the reply is the first line that is one.
     let mut lines = BufReader::new(Box::new(stdout) as Reader);
     let reply = async {
@@ -463,7 +468,7 @@ async fn dial_once(
             line.clear();
             match lines.read_line(&mut line).await {
                 Ok(1..) => match serde_json::from_str::<Value>(&line) {
-                    Ok(reply) if reply["id"] == 1 => return Some(reply),
+                    Ok(reply) if reply["id"] == hello["id"] => return Some(reply),
                     _ => continue,
                 },
                 _ => return None,
@@ -491,8 +496,8 @@ async fn dial_once(
                 *probe_windows = status != Some(255) && !err.contains(NOT_HERE) && !wants_login(&err);
             }
             let missing_windows = windows && err.contains(NOT_HERE);
-            if missing_windows && !is_windows(target) {
-                WINDOWS.lock().unwrap_or_else(|p| p.into_inner()).push(target.to_string());
+            if missing_windows {
+                note_windows(target);
             }
             // Some connection wrappers collapse all remote failures to exit code 1.
             if status == Some(127) || err.contains(NOT_HERE) {
@@ -513,8 +518,8 @@ async fn dial_once(
             return Err(not_reached(why.trim(), known));
         }
     };
-    if windows && !is_windows(target) {
-        WINDOWS.lock().unwrap_or_else(|p| p.into_inner()).push(target.to_string());
+    if windows {
+        note_windows(target);
     }
     match reply.get("error") {
         Some(e) if e["data"]["kind"] == "unsupported_generation" => Err(RpcError::new(

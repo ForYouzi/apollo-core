@@ -4,6 +4,8 @@ use super::*;
 use crate::api::{
     MachineAccessParams, MachineAddParams, MachineBlockParams, MachineParams, MachineRenameParams, MachineRmParams,
 };
+use std::io;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 #[derive(Subcommand)]
 pub(super) enum MachineCmd {
@@ -96,14 +98,51 @@ pub(super) fn connect_on(
             Err(e) => return e,
         }
     }
-    let mut command = match crate::machines::connect_command(paths, reach_of(m), session, windows) {
-        Ok(command) => command,
-        Err(e) => return e,
-    };
-    match command.status() {
-        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
-        Err(e) => RpcError::internal(format!("cannot run {}: {e}", command.get_program().display())),
+    if windows {
+        crate::machines::note_windows(reach_of(m).target);
     }
+    super::streams::run(json, relay(paths, m))
+}
+
+/// The client's hello is what the machine is dialed with. Nothing else it says goes there before
+/// the core that answers is known to be the one that was added; from then on every byte goes through as it is.
+async fn relay(paths: &Paths, m: &Value) -> io::Result<i32> {
+    let mut stdin = BufReader::new(tokio::io::stdin());
+    let mut first = Vec::new();
+    stdin.read_until(b'\n', &mut first).await?;
+    let hello = serde_json::from_slice::<Value>(&first).ok().filter(|r| r["method"] == "hello" && !r["id"].is_null());
+    let (to, session) = (reach_of(m), m["session"].as_str());
+    let dialed = match &hello {
+        Some(hello) => crate::machines::dial_saying(paths, to, session, hello).await,
+        None => crate::machines::dial(paths, to, session, json!({})).await,
+    };
+    let crate::machines::Dialed { child, stdin: mut there, mut stdout, stderr, hello: answer, .. } =
+        dialed.map_err(|e| io::Error::other(e.error))?;
+    if answer["core"]["id"] != m["id"] {
+        let (name, id) = (m["name"].as_str().unwrap_or_default(), answer["core"]["id"].as_str().unwrap_or("?"));
+        return Err(io::Error::other(RpcError::new(
+            "unreachable",
+            format!("another core answers at {}: {id}, not the one added as {name}", to.target),
+            format!("if that is right: apc machine rm {name}, then add it again"),
+        )));
+    }
+    let (mut child, mut stderr) = (child.expect("its own"), stderr.expect("its own"));
+    let mut out = tokio::io::stdout();
+    match hello {
+        Some(hello) => {
+            let answer = json!({"jsonrpc": "2.0", "id": hello["id"], "result": answer});
+            out.write_all(format!("{answer}\n").as_bytes()).await?;
+            out.flush().await?;
+        }
+        None => there.write_all(&first).await?,
+    }
+    let said = tokio::spawn(async move { tokio::io::copy(&mut stderr, &mut tokio::io::stderr()).await });
+    // The other way alone ends nothing: who is done asking still gets the answers.
+    tokio::spawn(async move { tokio::io::copy_buf(&mut stdin, &mut there).await });
+    tokio::io::copy_buf(&mut stdout, &mut out).await?;
+    let soon = std::time::Duration::from_secs(1);
+    let (status, _) = tokio::join!(tokio::time::timeout(soon, child.wait()), tokio::time::timeout(soon, said));
+    Ok(status.ok().and_then(Result::ok).and_then(|status| status.code()).unwrap_or(1))
 }
 
 pub(super) fn machine(
