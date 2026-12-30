@@ -620,3 +620,36 @@ fn a_topic_can_be_sent_and_followed_from_a_shell() {
     follow.wait().unwrap();
     assert_eq!(s.err(&["emit", "tui.focus", "{pane"]).1["error"]["kind"], "usage");
 }
+
+#[test]
+fn one_client_goes_on_where_another_stopped() {
+    let s = Session::new();
+    let t = run(&s, &["--keep", "sh", "-c", "stty -echo; echo ready; while read l; do echo \"$$ got $l\"; done"]);
+    let layout = |tabs: Value| json!({"name": "apollo.layout", "value": {"tabs": tabs}, "version": 0});
+    let mut other = s.connect();
+    let start = other.call(1, "events.subscribe", json!({"docs": ["apollo.layout"]}));
+    assert_eq!(start["result"]["docs"], json!([]));
+
+    // Both are open: the other hears of it at once and reads the same.
+    let mut one = framed::Viewer::attach(&s, &t, 80, 24, json!({}));
+    let at = std::time::Instant::now();
+    let set = one.conn.call("doc.set", layout(json!([{"name": "Fix login", "panes": [t]}])));
+    assert_eq!(set["result"]["version"], 1, "{set}");
+    let heard = next_event(&mut other, |m| m["params"]["type"] == "doc");
+    assert_eq!(heard["params"]["data"]["version"], 1);
+    let read = plain(s.connect().call(2, "doc.get", json!({"name": "apollo.layout"})));
+    assert!(at.elapsed() < std::time::Duration::from_millis(500), "{:?}", at.elapsed());
+    assert_eq!(read["value"]["tabs"][0]["name"], "Fix login");
+    one.typed(b"first\n");
+    one.shows("got first");
+    let pid = get(&s, &t)["pid"].clone();
+    drop(one);
+
+    // The first is closed: the other finds its terminal by the layout, with its screen and its program.
+    let terminal = read["value"]["tabs"][0]["panes"][0].as_str().unwrap();
+    let mut two = framed::Viewer::attach(&s, terminal, 100, 30, json!({}));
+    two.shows("got first");
+    two.typed(b"second\n");
+    two.shows("got second");
+    assert_eq!(get(&s, &t)["pid"], pid);
+}
