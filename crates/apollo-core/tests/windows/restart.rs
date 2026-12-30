@@ -254,3 +254,55 @@ fn stopping_the_server_ends_a_flooded_conpty_and_its_holder() {
     s.json(&["server", "stop"]);
     wait_until("core, holder and ConPTY program exit", || ![core, holder, program].into_iter().any(alive));
 }
+
+/// A client that doesn't read holds the core up while it leaves. Who comes meanwhile is for the next one.
+#[test]
+fn a_restart_takes_nobody_into_the_core_that_leaves() {
+    use apollo_core::{platform, wire};
+    use std::io::Write;
+    let s = Session::new();
+    let flood = s.bg(&["cmd", "/c", "for /L %i in (0,0,1) do @echo ----------------------------------------"]);
+    let (directory, prefix) = platform::endpoints(&s.root);
+    let socket = directory.join(format!("{prefix}{}.sock", s.name));
+    for _ in 0..5 {
+        let mut stuck = platform::connect(&socket).unwrap();
+        let call =
+            |id: u32, method: &str, params| json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        stuck.write_all(format!("{}\n", call(1, "hello", json!({"framed": true}))).as_bytes()).unwrap();
+        let attach = call(2, "terminal.attach", json!({"terminal": flood, "cols": 80, "rows": 24})).to_string();
+        stuck.write_all(&wire::encode(0, wire::DATA, attach.as_bytes())).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let out = cmd(&s.name, &s.root).args(["server", "restart"]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+}
+
+/// OpenSSH on Windows can have Git's sh as its shell. What core counts on when it dials such a machine:
+/// the line for sh finds core where the installer puts it, and the one for cmd only opens a cmd.
+#[test]
+fn a_machine_whose_shell_is_gits_sh_is_reached() {
+    let sh = Path::new(r"C:\Program Files\Git\bin\sh.exe");
+    if !sh.exists() {
+        return;
+    }
+    let s = Session::new();
+    let folder = s.root.join("AppData/Local/Programs/apollo-core");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::copy(BIN, folder.join("apollo-core.exe")).unwrap();
+    s.json(&["server", "start"]);
+    let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "hello", "params": {}});
+    for (windows, expected) in [(false, "\"id\":1"), (true, "Microsoft Windows [")] {
+        let mut child = cmd_at(sh, &s.name, &s.root)
+            .env("HOME", &s.root)
+            .args(["-c", &apollo_core::machines::connect_line(None, windows)])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), format!("{hello}\n").as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.lines().next().unwrap_or_default().contains(expected), "{windows}: {out:?}");
+    }
+}

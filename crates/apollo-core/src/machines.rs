@@ -274,6 +274,9 @@ pub(crate) fn note_windows(target: &str) {
     }
 }
 
+/// What a cmd says first that was not given its line: Git's sh makes folders of `/d /c`.
+const WAITING_CMD: &str = "Microsoft Windows [";
+
 /// Where install.ps1 puts core, from the home folder an ssh session starts in.
 /// Not PATH: sessions riding a shared login keep the PATH from before an
 /// install. `.\` reads the same in cmd and PowerShell.
@@ -286,7 +289,7 @@ const WINDOWS_APC: &str = r".\AppData\Local\Programs\apollo-core\apc.exe";
 pub(crate) const REMOTE_SCOPE: &str = "remote-connect";
 
 /// The pipe to the core there: `apollo-core connect`, found on PATH, else in
-/// ~/.local/bin; else the same for `apc`, when it is
+/// ~/.local/bin, or where Windows has it (its sshd can use Git's sh); else the same for `apc`, when it is
 /// no other program of that name. On Windows, whose shell may be cmd or PowerShell, one line
 /// both read alike; the installer put apc on PATH. Never prompts: a login a
 /// person must type fails fast.
@@ -313,7 +316,8 @@ pub fn connect_line(session: Option<&str>, windows: bool) -> String {
     } else {
         let session = session.map(|s| format!("APC_SESSION={s} ")).unwrap_or_default();
         format!(
-            "sh -c 'd=\"$HOME/.local/bin\"; for p in \"$(command -v apollo-core)\" \"$d/apollo-core\" \"$(command -v apc)\" \"$d/apc\"; do \
+            "sh -c 'd=\"$HOME/.local/bin\"; for p in \"$(command -v apollo-core)\" \"$d/apollo-core\" \
+             \"$HOME/AppData/Local/Programs/apollo-core/apollo-core.exe\" \"$(command -v apc)\" \"$d/apc\"; do \
              [ -x \"$p\" ] || continue; \
              case \"$p\" in */apc) case \"$(\"$p\" --version 2> /dev/null < /dev/null)\" in \"apollo-core \"*) ;; *) continue;; esac;; esac; \
              {session}{scope}={REMOTE_SCOPE} exec \"$p\" connect; done; echo \"{NOT_HERE}\" >&2; exit 127'"
@@ -443,12 +447,17 @@ pub async fn dial_saying(
     session: Option<&str>,
     hello: &Value,
 ) -> Result<Dialed, Unreached> {
-    let mut probe_windows = false;
-    match dial_once(paths, to, session, hello, is_windows(to.target), &mut probe_windows).await {
-        Err(e) if probe_windows => match dial_once(paths, to, session, hello, true, &mut probe_windows).await {
-            Err(_) if !is_windows(to.target) => Err(e),
-            result => result,
-        },
+    let (windows, mut other_shell) = (is_windows(to.target), false);
+    match dial_once(paths, to, session, hello, windows, &mut other_shell).await {
+        Err(e) if other_shell => {
+            if windows {
+                WINDOWS.lock().unwrap_or_else(|p| p.into_inner()).retain(|t| t != to.target);
+            }
+            match dial_once(paths, to, session, hello, !windows, &mut other_shell).await {
+                Err(_) if !windows && !is_windows(to.target) => Err(e),
+                result => result,
+            }
+        }
         other => other,
     }
 }
@@ -459,9 +468,10 @@ async fn dial_once(
     session: Option<&str>,
     hello: &Value,
     windows: bool,
-    probe_windows: &mut bool,
+    other_shell: &mut bool,
 ) -> Result<Dialed, Unreached> {
     let target = to.target;
+    *other_shell = false;
     let not_reached = |why: &str, known: String| Unreached { error: unreachable(to, why).into(), known };
     let ssh = if to.via { "its command" } else { "ssh" };
     let mut child = pipe(paths, to, session, windows)?
@@ -479,6 +489,10 @@ async fn dial_once(
             match lines.read_line(&mut line).await {
                 Ok(1..) => match serde_json::from_str::<Value>(&line) {
                     Ok(reply) if reply["id"] == hello["id"] => return Some(reply),
+                    _ if windows && line.starts_with(WAITING_CMD) => {
+                        *other_shell = true;
+                        return None;
+                    }
                     _ => continue,
                 },
                 _ => return None,
@@ -489,6 +503,7 @@ async fn dial_once(
     let reply = match reply {
         Err(_) => return Err(not_reached("no answer within 20 s", "no answer within 20 s".into())),
         Ok(Some(reply)) => reply,
+        Ok(None) if *other_shell => return Err(not_reached("its shell is not one of Windows", String::new())),
         Ok(None) => {
             // Bounded: something it started may hold stderr open, and a dial
             // that never ends leaves the machine "connecting" for good.
@@ -503,7 +518,7 @@ async fn dial_once(
             if !windows {
                 // Windows may find Git's sh but fail in its shim or mangle
                 // the script's quoting. Only our marker proves the script ran.
-                *probe_windows = status != Some(255) && !err.contains(NOT_HERE) && !wants_login(&err);
+                *other_shell = status != Some(255) && !err.contains(NOT_HERE) && !wants_login(&err);
             }
             let missing_windows = windows && err.contains(NOT_HERE);
             if missing_windows {

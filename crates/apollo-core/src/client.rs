@@ -380,7 +380,10 @@ pub fn call(stream: &Stream, method: &str, params: Value) -> Result<Value, RpcEr
 
 /// `call` for whoever reads on after the reply: more can come with it.
 pub fn call_on(stream: &mut BufReader<&Stream>, method: &str, params: Value) -> Result<Value, RpcError> {
-    let lost = |e: std::io::Error| unavailable(format!("lost the core: {e}"));
+    let lost = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset => unavailable(CLOSED.into()),
+        _ => unavailable(format!("lost the core: {e}")),
+    };
     let req = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
     let mut to: &Stream = stream.get_ref();
     to.write_all(format!("{req}\n").as_bytes()).map_err(lost)?;

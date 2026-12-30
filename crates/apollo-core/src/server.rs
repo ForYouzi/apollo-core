@@ -162,6 +162,7 @@ pub fn serve() -> io::Result<()> {
             starts = crate::client::hold_starts(&core.paths).await;
         }
         platform::remove_endpoint(&socket);
+        drop(listener); // On Windows this is what removes it: who comes now waits for the next core.
         // Programs that outlive a restart still have it as their agent.
         if !core.restart.load(std::sync::atomic::Ordering::SeqCst) {
             platform::remove_endpoint(&core.paths.ssh_agent());

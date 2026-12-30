@@ -231,7 +231,10 @@ fn a_windows_probe_keeps_native_core_errors() {
 
 #[test]
 fn a_windows_machine_with_git_sh_installs_the_native_build_when_missing() {
+    const GIT_SH: &str = "git sh";
     for (uname, sh_error, sh_code, missing_error) in [
+        // Its sshd uses Git's sh: that finds core once it is there, and a line for cmd only opens one.
+        ("MINGW64_NT-10.0 x86_64", "apollo-core is not installed here", 127, GIT_SH),
         ("MINGW64_NT-10.0 x86_64", "", 0, "is not recognized"),
         ("MSYS_NT-10.0 x86_64", "", 0, "is not recognized"),
         ("", "'sh' 不是內部或外部命令、可執行的程式或批次檔。", 9009, "系統找不到指定的路徑。"),
@@ -265,6 +268,11 @@ fn a_windows_machine_with_git_sh_installs_the_native_build_when_missing() {
         .unwrap();
         let wrapper = bin.join("ssh");
         std::fs::write(&wrapper, format!(r#"#!/bin/sh
+[ '{missing_error}' = '{GIT_SH}' ] && case "$2" in
+  cmd\ *) echo 'Microsoft Windows [Version 10.0.26100.1]'; exec cat > /dev/null;;
+  *\\*) exit 127;;
+  sh\ *) [ -f '{root}/installed' ] && exec {ssh} rohan '{core} connect';;
+esac
 case "$2" in
   sh\ *) cat >&2 <<'ERROR'
 {sh_error}
@@ -272,6 +280,7 @@ ERROR
     exit {sh_code};;
   'uname -sm') [ -n '{uname}' ] || {{ echo '無法辨識 uname' >&2; exit 1; }}; echo '{uname}'; exit 0;;
   'cmd /d /c "echo apollo-core-windows"') echo apollo-core-windows; exit 0;;
+  powershell\ *--version) echo 'apollo-core test'; exit 0;;
   powershell\ *) [ -f '{root}/copied' ] || exit 1; touch '{root}/installed'; exit 0;;
   *--version) echo 'apollo-core test'; exit 0;;
 esac

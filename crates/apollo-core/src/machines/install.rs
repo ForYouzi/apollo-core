@@ -651,7 +651,8 @@ fn install_windows(there: There, session: Option<&str>, step: Step<'_>) -> Resul
     if !out.status.success() {
         return Err(install_failed(there.why(&out), "apc there may have been replaced; try again"));
     }
-    there.answer(&format!("{WINDOWS_EXE} --version"))
+    // Git's sh takes no `\`, and cmd no `./`.
+    there.answer(&format!("powershell -NoProfile -Command {} --version", WINDOWS_EXE.replace('\\', "/")))
 }
 
 #[cfg(test)]
