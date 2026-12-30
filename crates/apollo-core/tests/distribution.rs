@@ -9,6 +9,7 @@ mod common;
 use common::*;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::time::Duration;
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// This build's version: what scripts/manifest writes, what apc says it is.
@@ -650,7 +651,8 @@ fn a_machine_of_another_cpu_gets_the_released_build_for_it() {
     let t = run(&s, &["sh", "-c", &format!("{BIN} machine add odd; echo added-$?; sleep 100")]);
     wait_until("the offer", || text(&s, &t).contains("[Y/n]"));
     s.json(&["send", &t, "y"]);
-    wait_until("added", || text(&s, &t).contains("added-0"));
+    // It packs, sends and starts a whole debug build: long on a machine with much else to do.
+    wait_until_for("added", Duration::from_secs(60), || text(&s, &t).contains("added-0"));
     assert!(odd.root.join(".local/bin/apc").is_file());
     odd.bin = odd.root.join(".local/bin/apc");
     drop(r);
