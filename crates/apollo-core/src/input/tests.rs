@@ -216,14 +216,14 @@ fn busy_guard_clears_busy_on_drop() {
 }
 
 #[test]
-fn replies_held_for_a_program_that_is_gone_are_dropped_and_typing_is_not() {
+fn what_is_held_for_a_program_that_is_gone_never_reaches_the_next() {
     let mut gate = Gate::default();
     gate.set_busy(true);
     gate.reply(b"answer");
     gate.viewer(b"typed ", true);
     gate.viewer(b"\x1b[?62;22c", false);
     gate.viewer(b"on", true);
-    gate.forget_replies();
+    gate.forget_held();
     assert!(!gate.has_queued_reply());
-    assert_eq!(gate.set_busy(false), b"typed on");
+    assert_eq!(gate.set_busy(false), b"");
 }

@@ -42,8 +42,6 @@ pub struct Gate {
     busy: bool,
     held: Vec<u8>,
     held_human: bool,
-    /// Which of the held bytes answer the program.
-    held_replies: Vec<std::ops::Range<usize>>,
     held_reply: bool,
     draft: usize,
     /// How much of the draft was there before the agent's input.
@@ -298,7 +296,6 @@ impl Gate {
             Vec::new()
         } else {
             self.held_human = false;
-            self.held_replies.clear();
             self.held_reply = false;
             std::mem::take(&mut self.held)
         }
@@ -321,12 +318,10 @@ impl Gate {
         self.held_reply
     }
 
-    /// The program is gone: replies held for it must not reach the next one. Typing may.
-    pub(crate) fn forget_replies(&mut self) {
+    /// The program is gone: nothing held for it may reach the next one.
+    pub(crate) fn forget_held(&mut self) {
         self.held_reply = false;
-        for replies in std::mem::take(&mut self.held_replies).into_iter().rev() {
-            self.held.drain(replies);
-        }
+        self.held.clear();
     }
 
     /// An answer about an image, DA1 or `0n`: what programs read in order.
@@ -345,9 +340,6 @@ impl Gate {
         }
         if self.busy {
             self.held_human |= human && !bytes.is_empty();
-            if !human {
-                self.held_replies.push(self.held.len()..self.held.len() + bytes.len());
-            }
             self.held.extend_from_slice(bytes);
             Vec::new()
         } else {

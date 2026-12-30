@@ -219,6 +219,7 @@ async fn automatic_input_survives_a_relays_reconnect() {
             conn: conn.clone(),
             machine: machine.id.clone(),
             terminal: "t1".into(),
+            pid: Value::Null,
             params: json!({"terminal": "t1"}),
             gaps: 0,
             asked: None,
@@ -237,6 +238,15 @@ async fn automatic_input_survives_a_relays_reconnect() {
     assert!(relay_in(&core, &conn, 7, wire::AUTOMATIC_INPUT, b"[48;24;80t"));
     assert_eq!(rx.recv().await.unwrap(), wire::encode(10, wire::AUTOMATIC_INPUT, b"[48;24;80t"));
 
+    // Dropped again before the answer: it waits for the next line.
+    let (frames, mut asked) = mpsc::unbounded_channel();
+    let dropped = Line::new(frames, None);
+    let task = tokio::spawn(reattach(core.clone(), machine.clone(), dropped.clone()));
+    asked.recv().await.unwrap();
+    dropped.close();
+    task.await.unwrap();
+    assert_eq!(core.lock().relayed.len(), 1);
+
     // Counted, and the line comes back twice before the viewer reads of the first time.
     core.lock().relayed.values_mut().for_each(|r| r.params["input_id"] = "a view".into());
     let mut said = Vec::new();
@@ -249,7 +259,9 @@ async fn automatic_input_survives_a_relays_reconnect() {
         let request = rx.recv().await.unwrap();
         let request: Value = serde_json::from_slice(&request[wire::HEADER..]).unwrap();
         assert_eq!(request["params"]["input_id"], "a view");
-        line.take_reply(json!({"id": request["id"], "result": {"channel": there, "input_received": 5}}));
+        line.take_reply(
+            json!({"id": request["id"], "result": {"channel": there, "input_received": 5, "terminal": {"pid": null}}}),
+        );
         task.await.unwrap();
         said.push(conn.outbox().next_frame().unwrap()[wire::HEADER..].to_vec());
         last = Some(rx);
@@ -295,7 +307,7 @@ async fn detaching_a_relay_drops_output_waiting_for_credit() {
     });
     let (frames, mut rx) = mpsc::unbounded_channel();
     let line = Line::new(frames, None);
-    lock(&line.streams).insert(17, Stream { sink: (conn.clone(), 7), remote_cols: None });
+    lock(&line.streams).insert(17, Stream { sink: (conn.clone(), 7), remote_cols: None, early: None });
     core.lock().relayed.insert(
         (conn_key(&conn), 7),
         Relayed {
@@ -304,6 +316,7 @@ async fn detaching_a_relay_drops_output_waiting_for_credit() {
             conn: conn.clone(),
             machine: "away".into(),
             terminal: "t1".into(),
+            pid: Value::Null,
             params: json!({}),
             active_at: std::time::Instant::now(),
             gaps: 0,
@@ -358,6 +371,7 @@ async fn reattach_applies_missed_sizes_without_replaying_delivered_activity() {
                 conn: conn.clone(),
                 machine: machine.id.clone(),
                 terminal: target.into(),
+                pid: Value::Null,
                 params: json!({"terminal": target, "cols": 80, "rows": 24}),
                 gaps: 0,
                 asked: None,
@@ -444,6 +458,7 @@ async fn failed_reattach_drains_pending_data_before_close() {
             conn: conn.clone(),
             machine: machine.id.clone(),
             terminal: "t1".into(),
+            pid: Value::Null,
             params: json!({"terminal": "t1"}),
             gaps: 0,
             asked: None,
@@ -509,6 +524,7 @@ async fn a_new_attachment_replaces_what_the_old_one_left_queued() {
             conn: conn.clone(),
             machine: machine.id.clone(),
             terminal: "t1".into(),
+            pid: Value::Null,
             params: json!({"terminal": "t1"}),
             gaps: 0,
             asked: None,

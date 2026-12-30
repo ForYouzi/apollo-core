@@ -107,7 +107,7 @@ pub(super) async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public
         }
         let lost = (!t.keep && t.holder.is_none()).then(|| t.reason.clone().unwrap_or_else(|| "holder_lost".into()));
         match t.recovery {
-            Recovery::Manual if t.is_lost() => t.waiting = true,
+            Recovery::Manual if t.is_lost() => (t.waiting, t.missing_folder) = (true, None),
             // Parked: only the next start of core brings it back.
             Recovery::Auto if was == Recovery::Manual && t.reason.as_deref() != Some("parked") => {
                 (t.waiting, t.missing_folder) = (false, None);
@@ -155,17 +155,18 @@ pub(super) async fn terminal_recover(core: Ctx<'_>, p: RecoverParams) -> Result<
         (Some(line), argv) if argv.is_empty() => Some(crate::platform::shell_line(&line)),
         _ => return Err(RpcError::invalid_params("give argv or line, not both")),
     };
+    let as_it_says = argv.is_none() && p.cwd.is_none();
+    let its_folder = |t: &crate::terminals::Terminal| match t.folder_gone().filter(|_| as_it_says) {
+        Some(folder) => Err(no_folder(&folder)),
+        None => Ok(()),
+    };
     // Every start gives the terminal a new scope: with another one than now, somebody else's program
     // came and went meanwhile, and what it waits for is no longer what this caller saw.
     let scope = {
         let st = core.lock();
         waits(&st, id)?;
-        let t = &st.reg.terminals[&id];
-        let missing = t.resume.as_ref().and_then(|resume| resume.missing_folder());
-        if let Some(folder) = missing.filter(|_| argv.is_none() && p.cwd.is_none()) {
-            return Err(no_folder(folder));
-        }
-        t.scope.clone()
+        its_folder(&st.reg.terminals[&id])?;
+        st.reg.terminals[&id].scope.clone()
     };
     if let Some(cwd) = p.cwd.clone() {
         if !std::path::Path::new(&cwd).is_absolute() {
@@ -207,6 +208,7 @@ pub(super) async fn terminal_recover(core: Ctx<'_>, p: RecoverParams) -> Result<
             let message = format!("{} was started by another call meanwhile", crate::terminals::address(id));
             return Err(RpcError::new("refused", message, "it waits again; look at it before starting it once more"));
         }
+        its_folder(&st.reg.terminals[&id])?;
         if !core.claim(&mut st, id, &usual, lost, Some(by_hand)) {
             return Err(no_holder("it disconnected"));
         }

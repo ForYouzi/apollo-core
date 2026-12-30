@@ -250,6 +250,13 @@ impl Terminal {
         crate::holder_proto::Size { cols, rows, xpixel, ypixel }
     }
 
+    /// The folder its command starts in, if that is gone: a shell in its place would forget the conversation.
+    pub(crate) fn folder_gone(&self) -> Option<String> {
+        let resume = self.resume.as_ref().filter(|resume| resume.has_command())?;
+        let folder = resume.folder().or(self.last_cwd.as_deref()).unwrap_or(&self.cwd);
+        (!std::path::Path::new(folder).is_dir()).then(|| folder.to_owned())
+    }
+
     /// Its command to start again, also in the record a claim would bring back.
     pub(crate) fn resumes(&mut self) -> impl Iterator<Item = &mut Option<crate::resume::Resume>> {
         std::iter::once(&mut self.resume).chain(self.before.as_mut().map(|before| &mut before.resume))
@@ -529,7 +536,9 @@ impl Registry {
                     "holder_lost" | "stopped_by_restart" | "server_stop" | "host_shutdown" | "signaled" | "parked"
                 );
             t.state = if pending { "live" } else { "finished" }.into();
-            t.missing_folder.take_if(|_| !pending);
+            t.typed.clear(); // of the program that is gone
+            // A parked one waits for the next start, whatever its folder does.
+            t.missing_folder.take_if(|_| !pending || reason == "parked");
             t.waiting = pending && (t.recovery == Recovery::Manual || reason == "parked" || t.missing_folder.is_some());
             if let Some(f) = &t.foreground {
                 t.last_cwd = Some(f.cwd.clone());
@@ -747,6 +756,17 @@ mod tests {
                 assert_eq!(r.terminals[&id].finished_ms.is_none(), pending);
             }
         }
+    }
+
+    #[test]
+    fn what_was_typed_is_counted_for_the_program_not_for_the_agent_in_it() {
+        let mut r = Registry::default();
+        let id = r.create(NewTerminal { argv: vec!["sh".into()], keep: true, ..Default::default() }, 0).unwrap();
+        r.terminals.get_mut(&id).unwrap().typed.push(("a view".into(), 7));
+        crate::status::reset(r.terminals.get_mut(&id).unwrap());
+        assert_eq!(r.terminals[&id].typed.len(), 1, "its shell goes on");
+        r.finish(id, None, None, "holder_lost", 0);
+        assert!(r.terminals[&id].typed.is_empty(), "another program comes");
     }
 
     #[test]

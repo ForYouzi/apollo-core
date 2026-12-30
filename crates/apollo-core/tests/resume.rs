@@ -483,6 +483,40 @@ fn a_terminal_waits_for_the_folder_of_its_command() {
 }
 
 #[test]
+fn what_waits_for_a_folder_follows_its_command_and_whoever_takes_over() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let s = &f.session;
+    let [other, taken, parked] = [f.plain(), f.plain(), f.plain()];
+    let command = |t: &str, cwd: &std::path::Path| {
+        let argv = ["sh", "-c", "pwd -P; echo HERE; read l"];
+        s.connect().call(1, "terminal.resume", json!({"terminal": t, "argv": argv, "cwd": cwd}))
+    };
+    let all = [&other, &taken, &parked];
+    all.iter().for_each(|t| drop(command(t, &f.cwd)));
+    fs::remove_dir(&f.cwd).unwrap();
+    let holder = s.json(&["server", "status"])["holder"]["pid"].as_i64().unwrap();
+    assert_eq!(unsafe { libc::kill(holder as i32, libc::SIGKILL) }, 0);
+    wait_until("they wait", || all.iter().all(|t| get(s, t)["missing_folder"].is_string()));
+
+    command(&other, &s.root);
+    wait_until("the new command, where that folder is", || text(s, &other).contains("HERE"));
+    assert_eq!(s.json(&["keep", &taken, "--recovery", "manual"])["missing_folder"], Value::Null);
+    let park = s.connect().call(1, "terminal.park", json!({"terminals": [parked]}));
+    assert_eq!(park["result"]["terminals"][0]["reason"], "parked", "{park}");
+
+    fs::create_dir(&f.cwd).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2500)); // twice as long as core needs to look
+    assert_eq!([&taken, &parked].map(|t| get(s, t)["waiting"].clone()), [json!(true), json!(true)]);
+    assert_eq!(s.json(&["recover", &taken])["waiting"], false, "a person starts it");
+    s.json(&["server", "stop"]);
+    s.json(&["server", "start"]);
+    wait_until("the next start", || get(s, &parked)["waiting"] == false);
+}
+
+#[test]
 fn a_command_set_by_api_is_what_recovery_starts() {
     if !can_resume() {
         return;

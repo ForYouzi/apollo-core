@@ -682,25 +682,6 @@ fn an_image_without_a_place_can_still_get_one_on_a_later_viewer() {
 }
 
 #[test]
-fn an_answer_among_typed_keys_goes_with_the_program_it_was_for() {
-    let rig = Rig::new();
-    let viewer = rig.attach(true, false);
-    rig.input();
-    let held = || {
-        let mut st = rig.core.lock();
-        let gate = st.gates.get_mut(&rig.id).unwrap();
-        gate.forget_replies();
-        String::from_utf8(gate.set_busy(false)).unwrap()
-    };
-    // An agent's text is going in, and the program ends before the end of it.
-    rig.core.lock().gates.entry(rig.id).or_default().set_busy(true);
-    rig.prints(format!("{QUERY}\x1b[c"));
-    rig.types(&viewer, &format!("a{OK}b"));
-    assert_eq!(rig.input(), "");
-    assert_eq!(held(), "ab");
-}
-
-#[test]
 fn a_viewer_that_missed_the_start_of_an_upload_is_painted_when_it_ends() {
     for snapshot in [false, true] {
         let rig = Rig::new();

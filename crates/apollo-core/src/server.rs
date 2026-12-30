@@ -216,15 +216,13 @@ struct Identity {
     machine_id: Option<String>,
 }
 
-/// What a copy of another machine's disk must not bring along: that
-/// machine's terminals, screens, files, execs and the cores that dialed it.
-/// Kept: the machines it reaches and the clients' docs (settings, not life).
-const CLONE_FORGETS: &[&str] = &["terminals.json", "peers.json", "screens", "files", "execs"];
+/// What stays behind when the disk is in another machine now: the cores that dialed that one, and
+/// what it was in the middle of. Its kept terminals come back as after a shutdown.
+const LEFT_BEHIND: &[&str] = &["peers.json", "files", "execs"];
 
 /// Permanent core identity: created on first start, kept until state is
 /// wiped, or until the disk turns up under another machine id (a snapshot,
-/// an image): then this is a new machine, with a new id and none of the
-/// old one's life. A hostname change is no clone: people rename machines.
+/// a new computer): then this is a new machine, with a new id. A hostname change is no clone: people rename machines.
 /// A file from before machine ids adopts the current one; with none
 /// readable, the id stays.
 fn load_identity(state: &Path, machine_id: Option<String>) -> io::Result<CoreInfo> {
@@ -232,11 +230,9 @@ fn load_identity(state: &Path, machine_id: Option<String>) -> io::Result<CoreInf
     let saved: Option<Identity> = crate::paths::read_state(&path)?;
     let info = match saved {
         Some(saved) if saved.machine_id.is_some() && machine_id.is_some() && saved.machine_id != machine_id => {
-            info!(
-                "this disk came from another machine: core has a new identity, and that machine's terminals are gone"
-            );
+            info!("this disk came from another machine: core has a new identity");
             // All gone before the new identity is written, or the next start tries again.
-            for name in CLONE_FORGETS {
+            for name in LEFT_BEHIND {
                 let p = state.join(name);
                 let gone = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
                 if let Err(e) = gone.or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) {
@@ -943,7 +939,7 @@ mod tests {
     }
 
     #[test]
-    fn a_disk_under_another_machine_id_is_a_new_machine_without_the_old_ones_life() {
+    fn a_disk_in_another_machine_brings_everything_but_what_was_under_way() {
         let dir = std::env::temp_dir().join(format!("apc-identity-{}", platform::random_hex()));
         std::fs::create_dir_all(dir.join("screens")).unwrap();
         let id = |m: Option<&str>| load_identity(&dir, m.map(String::from)).unwrap().id;
@@ -958,8 +954,8 @@ mod tests {
         assert_ne!(copy, first, "a copy is another machine");
         assert_eq!(id(Some("b")), copy);
         let left = |f: &str| dir.join(f).exists();
-        assert!(!left("terminals.json") && !left("peers.json") && !left("screens"), "its life forgotten");
-        assert!(left("machines.json") && left("docs.json"), "its settings kept");
+        assert!(!left("peers.json"), "who dialed the other one");
+        assert!(["terminals.json", "screens", "machines.json", "docs.json"].iter().all(|f| left(f)));
 
         // A core.json from before machine ids adopts the current one, same id.
         std::fs::write(dir.join("core.json"), r#"{"id":"old","name":"x"}"#).unwrap();

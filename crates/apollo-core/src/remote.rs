@@ -22,6 +22,8 @@ struct Stream {
     sink: Sink,
     /// The last grid forwarded to a size-following viewer.
     remote_cols: Option<u16>,
+    /// A REATTACHED that came before the viewer here was in `relayed`.
+    early: Option<Vec<u8>>,
 }
 
 /// A pending reply and where a stream it opens goes.
@@ -136,7 +138,7 @@ impl Line {
         let Some((waiter, sink)) = reply["id"].as_u64().and_then(|id| lock(&self.pending).remove(&id)) else { return };
         if let (Some(sink), Some(there)) = (sink, reply["result"]["channel"].as_u64()) {
             sink.0.with(|out| out.reattached(sink.1));
-            lock(&self.streams).insert(there as u32, Stream { sink, remote_cols: None });
+            lock(&self.streams).insert(there as u32, Stream { sink, remote_cols: None, early: None });
         }
         let _ = waiter.send(reply);
     }

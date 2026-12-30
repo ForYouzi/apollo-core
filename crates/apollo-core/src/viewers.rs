@@ -172,7 +172,7 @@ pub struct AttachRequest {
     pub input_id: Option<String>,
 }
 
-/// How many `input_id`s a terminal remembers.
+/// How many `input_id`s a terminal remembers, beside those of attached viewers.
 const MAX_TYPED: usize = 64;
 
 /// Refuses to show `id` in `caller` if `id` already shows `caller`, itself or through others.
@@ -230,11 +230,16 @@ impl Core {
                 v.conn.with(|out| out.close(v.channel, b""));
             }
             self.drop_viewers(&mut st, older, Some(id));
-            let typed = &mut st.reg.terminals.get_mut(&id).expect("has a screen").typed;
+            let State { reg, viewers, .. } = &mut *st;
+            let typed = &mut reg.terminals.get_mut(&id).expect("has a screen").typed;
+            let attached =
+                |of: &String| viewers.get(&id).into_iter().flatten().any(|v| v.input_id.as_ref() == Some(of));
             let at = typed.iter().position(|(of, _)| of == input);
             let last = at.map_or_else(|| (input.clone(), 0), |at| typed.remove(at));
-            if typed.len() >= MAX_TYPED {
-                typed.remove(0);
+            if typed.len() >= MAX_TYPED
+                && let Some(oldest) = typed.iter().position(|(of, _)| !attached(of))
+            {
+                typed.remove(oldest);
             }
             typed.push(last);
             typed.last().expect("just added").1

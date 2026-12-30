@@ -24,7 +24,7 @@ pub struct ResumeParams {
     #[serde(deserialize_with = "Option::deserialize")]
     pub argv: Option<Vec<String>>,
     /// Folder to start it in, absolute (default: where `pid` ran, else the terminal's last folder).
-    /// If it is gone at recovery, a plain shell starts.
+    /// If it is gone at recovery, the terminal waits until it is back.
     pub cwd: Option<String>,
     #[serde(default)]
     pub how: ResumeHow,
@@ -130,14 +130,22 @@ pub(super) async fn terminal_resume(core: Ctx<'_>, p: ResumeParams) -> Result<Pu
             }
         };
         t.resumes().flatten().for_each(|resume| resume.ask(asked.clone()));
+        let mut changed = vec![id];
         if let Some(key) = asked.and_then(|asked| asked.key) {
             let st = &mut *st;
             let others = st.reg.terminals.iter_mut().filter(|(other, _)| **other != id).map(|(_, t)| t);
             // Also one that a shutdown may have ended, which comes back as it was before.
-            let theirs = others.chain(st.just_ended.iter_mut().map(|(_, t)| t)).flat_map(|t| t.resumes().flatten());
-            for resume in theirs.filter(|r| r.asked.as_ref().is_some_and(|asked| asked.key.as_ref() == Some(&key))) {
-                resume.asked = None;
+            for t in others.chain(st.just_ended.iter_mut().map(|(_, t)| t)) {
+                let theirs =
+                    |r: &&mut crate::resume::Resume| r.asked.as_ref().is_some_and(|a| a.key.as_ref() == Some(&key));
+                for resume in t.resumes().flatten().filter(theirs) {
+                    resume.asked = None;
+                }
+                changed.push(t.id());
             }
+        }
+        for id in changed {
+            core.look_for_folder(&mut st, id);
         }
         core.save(&st);
     }

@@ -328,7 +328,10 @@ starts as `input_received`.
 - AUTOMATIC_INPUT is not counted. Never send it again.
 
 So nothing is lost or comes twice, also when several machines are in between and when lines drop again and
-again. When core is killed, a key it was passing on at that moment can come twice.
+again. When core is killed, a key it was passing on at that moment can come twice, and what it held back while
+an agent's message went in is lost.
+
+When another program runs in the terminal once a line is back, core closes the stream in place of REATTACHED.
 
 ## Run options
 

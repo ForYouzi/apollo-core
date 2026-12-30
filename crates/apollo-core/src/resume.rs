@@ -262,13 +262,13 @@ impl Resume {
             .map(|(_, record)| record)
     }
 
-    /// Where its command starts, if it says so and that folder is gone.
-    pub(crate) fn missing_folder(&self) -> Option<&str> {
+    /// Where its command starts, if that is known.
+    pub(crate) fn folder(&self) -> Option<&str> {
         let folder = match &self.asked {
             Some(asked) => asked.cwd.as_ref().or(asked.owner_cwd.as_ref()),
             None => self.choice().and_then(|r| r.reported_cwd.as_ref().or(r.owner_cwd.as_ref())),
         };
-        folder.map(String::as_str).filter(|folder| !std::path::Path::new(folder).is_dir())
+        folder.map(String::as_str)
     }
 
     /// `given`: somebody chose `cwd`, whatever the command says.

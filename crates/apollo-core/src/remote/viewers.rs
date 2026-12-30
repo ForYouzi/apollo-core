@@ -12,6 +12,8 @@ pub struct Relayed {
     pub conn: Arc<Conn>,
     pub machine: String,
     pub terminal: String,
+    /// The process its input is counted for.
+    pub pid: Value,
     pub params: Value,
     pub active_at: Instant,
     /// How often it was told REATTACHED.
@@ -33,6 +35,13 @@ impl Relayed {
         let said = [&self.gaps.to_le_bytes()[..], &received.to_le_bytes()].concat();
         self.conn.with(|out| out.control(wire::encode(here, wire::REATTACHED, &said)));
         self.asked = Some(Asked { said, there });
+    }
+
+    /// The core there says that a further line of its own is back.
+    fn tell_further(&mut self, here: u32, said: Vec<u8>) {
+        if let Some(received) = said.get(4..12).map(|n| u64::from_le_bytes(n.try_into().expect("8 bytes"))) {
+            self.tell_reattached(here, received, Some(said));
+        }
     }
 }
 
@@ -64,10 +73,14 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
             }
             continue;
         };
+        if reply.is_err() && line.closed.load(Ordering::Relaxed) {
+            continue; // dropped again: the next line has it
+        }
         let counted = r.params["input_id"].is_string();
         let mut reply = reply.ok();
-        // Its core was replaced by an older one: what it typed can't be told any more.
-        if let Some(reply) = reply.take_if(|reply| counted && !reply["input_received"].is_u64()) {
+        // Another program runs there, or an older core: neither may get what was typed for this one.
+        let other = |reply: &Value| !reply["input_received"].is_u64() || reply["terminal"]["pid"] != r.pid;
+        if let Some(reply) = reply.take_if(|reply| counted && other(reply)) {
             close_remote_viewer(&line, &reply);
         }
         match reply.as_ref().and_then(|reply| reply["channel"].as_u64()) {
@@ -91,6 +104,9 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
                 current.asked = None;
                 if let Some(received) = reply.as_ref().and_then(|r| r["input_received"].as_u64()) {
                     current.tell_reattached(here, received, None);
+                }
+                if let Some(said) = lock(&line.streams).get_mut(&there).and_then(|stream| stream.early.take()) {
+                    current.tell_further(here, said);
                 }
                 report_consumed(current, here);
                 let changed_size =
@@ -145,6 +161,10 @@ fn close_remote_viewer(line: &Line, reply: &Value) {
 /// relayed to a new channel on this connection, both ways.
 pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Value) -> Result<Value, RpcError> {
     let line = line(core, m).await?;
+    let gone = || RpcError::new("unavailable", "the connection has ended", "");
+    if conn.gone.load(Ordering::SeqCst) {
+        return Err(gone()); // while the machine was dialed: a newer stream may have its place
+    }
     if !line.input_id.load(Ordering::Relaxed) {
         params["input_id"] = Value::Null; // it would hand on what it can't do itself
     }
@@ -158,9 +178,14 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
             if !r["input_received"].is_u64() {
                 params["input_id"] = Value::Null;
             }
+            // By its address from now on: a name can become another terminal's.
+            if r["terminal"]["address"].is_string() {
+                params["terminal"] = r["terminal"]["address"].clone();
+            }
             let viewer = Relayed {
                 line,
                 there,
+                pid: r["terminal"]["pid"].clone(),
                 conn: conn.clone(),
                 machine: m.id.clone(),
                 terminal: r["terminal"]["address"]
@@ -181,7 +206,11 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
             // It ended meanwhile: nothing would ever take the viewer away.
             if conn.gone.load(Ordering::SeqCst) {
                 close_remote_viewer(&viewer.line, &r);
-                return Err(RpcError::new("unavailable", "the connection has ended", ""));
+                return Err(gone());
+            }
+            // It has typed nothing yet.
+            if let Some(said) = lock(&viewer.line.streams).get_mut(&there).and_then(|stream| stream.early.take()) {
+                let _ = viewer.line.frames.send(wire::encode(there, wire::REATTACHED, &said));
             }
             conn.outbox().set_relayed(here);
             if viewer.params["input_id"].is_string() {
@@ -304,8 +333,9 @@ pub(super) fn confirmed(core: &Core, line: &Arc<Line>, there: u32, bytes: usize)
 
 /// The core there has a further line of its own to the terminal, which came back.
 pub(super) fn reattached_there(core: &Core, line: &Arc<Line>, there: u32, said: Vec<u8>) {
-    let Some(received) = said.get(4..12).map(|n| u64::from_le_bytes(n.try_into().expect("8 bytes"))) else { return };
     if let Some((here, r)) = viewer_of(&mut core.lock(), line, there) {
-        r.tell_reattached(here, received, Some(said));
+        r.tell_further(here, said);
+    } else if let Some(stream) = lock(&line.streams).get_mut(&there) {
+        stream.early = Some(said);
     }
 }

@@ -94,6 +94,8 @@ pub struct State {
     pub kills: HashMap<u32, (usize, Option<crate::terminals::Terminal>)>,
     /// Kept terminals that ended with an error a moment ago, as they were before.
     pub just_ended: Vec<(Instant, crate::terminals::Terminal)>,
+    /// Ends of which the system is being asked whether it shuts down.
+    pub asking: HashMap<u32, Exit>,
     /// Waited runs holding their `--rm` terminal through output collection.
     pub waited_removals: HashSet<u32>,
     /// A message was typed into this agent while it worked (so it sits in its
@@ -243,8 +245,8 @@ impl Link {
     }
 
     pub fn input(&self, id: u32, bytes: &[u8]) {
-        if !bytes.is_empty() {
-            self.send(&proto::frame(proto::INPUT, id, bytes));
+        for bytes in bytes.chunks(1 << 20) {
+            self.send(&proto::frame(proto::INPUT, id, bytes)); // far below what a frame holds
         }
     }
 }
@@ -517,14 +519,21 @@ impl Core {
         let Some(t) = st.reg.terminals.get(&id).filter(asks).filter(|_| !known) else {
             return self.finish_as(st, id, exit, platform::host_shutdown_in_progress());
         };
-        let (core, scope) = (self.clone(), t.scope.clone());
+        // That program in that holder, whatever becomes of the terminal meanwhile.
+        let ended = |t: &crate::terminals::Terminal| (t.scope.clone(), t.holder.clone(), t.pid);
+        let (core, was) = (self.clone(), ended(t));
+        st.asking.insert(id, exit);
         std::thread::spawn(move || {
             let shutdown = platform::ask_host_shutdown();
             let mut st = core.lock();
             // A core that was told to end meanwhile leaves it to the next one: the holder, if it is still
             // there, says it again.
             let ending = core.restart.load(std::sync::atomic::Ordering::SeqCst);
-            if !ending && st.reg.terminals.get(&id).is_some_and(|t| t.scope == scope) {
+            if ending {
+                return;
+            }
+            st.asking.remove(&id);
+            if st.reg.terminals.get(&id).is_some_and(|t| ended(t) == was) {
                 core.finish_as(&mut st, id, exit, shutdown);
             }
         });
@@ -544,6 +553,9 @@ impl Core {
     /// with an error before core is told: it is lost like the others, not finished.
     pub(crate) fn lose_just_ended(&self) {
         let mut st = self.lock();
+        for (id, exit) in std::mem::take(&mut st.asking) {
+            self.finish_as(&mut st, id, exit, true);
+        }
         for (at, mut was) in std::mem::take(&mut st.just_ended) {
             let id = was.id();
             let Some(now) = st.reg.terminals.get(&id).filter(|t| !t.is_live()) else { continue };
@@ -626,7 +638,7 @@ impl Core {
         }
         st.relays.remove(&id);
         if let Some(gate) = st.gates.get_mut(&id) {
-            gate.forget_replies();
+            gate.forget_held();
         }
         if let Some(snapshot) = st.screens.remove(&id).and_then(|s| s.snapshot()) {
             let saved = write_secret(&self.snapshot_path(id), &snapshot);
