@@ -324,9 +324,7 @@ mod tests {
             assert_eq!(installed, before.replace('@', &new));
             // Again, there is nothing to change.
             assert_eq!(after(install, &installed).unwrap(), installed);
-            let removed = after(remove, &installed).unwrap();
-            let empty = [",\"hooks\":{}", ", \"hooks\" : {}"].map(|empty| before.replace('@', empty));
-            assert!(removed == was || empty.contains(&removed), "{removed}");
+            assert_eq!(after(remove, &installed).unwrap(), was);
         }
     }
 

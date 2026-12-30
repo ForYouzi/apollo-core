@@ -439,11 +439,11 @@ fn take_out_of(agent: Agent, commands: &Commands, draft: &mut Draft<'_>, setting
         return Ok(false);
     };
     let removed = commands.take_out(os, &path, events)?;
-    let is_empty = events.is_empty();
-    if removed && is_empty && matches!(commands.shape, Shape::Named) {
-        settings.as_object_mut().into_iter().for_each(|root| drop(root.remove(OUR_NAME)));
+    // Without an event in it, it says nothing.
+    if removed && events.is_empty() && !matches!(commands.shape, Shape::Flat) {
+        settings.as_object_mut().into_iter().for_each(|root| drop(root.remove(commands.key())));
     }
-    if removed && matches!(commands.shape, Shape::OwnFile) && settings == json!({"hooks": {}}) {
+    if removed && matches!(commands.shape, Shape::OwnFile) && settings == json!({}) {
         return draft.remove_settings(settings_path);
     }
     if removed {
@@ -559,6 +559,15 @@ pub(super) fn install(agent: Agent, mut draft: Draft<'_>) -> Result<Plan, String
     Ok(draft.done())
 }
 
+/// The folder that a hook was in can be ours too. One with something else in it stays, and so does
+/// that of the agent itself.
+fn remove_folder_of(agent: Agent, draft: &mut Draft<'_>, hook: &str) {
+    let above = hook.rfind(['/', '\\']).map_or("", |at| &hook[..at]);
+    if above != draft.machine.folder(agent) || matches!(agent, Agent::Pi | Agent::Omp) {
+        draft.remove_folder(above);
+    }
+}
+
 /// Says what was removed, or that there was nothing.
 fn say_removed(draft: &mut Draft<'_>, removed: bool, what: &str, at: &str) {
     draft.say(if removed { format!("removed {what} at {at}") } else { format!("no {what} found at {at}") });
@@ -599,6 +608,9 @@ pub(super) fn remove(agent: Agent, mut draft: Draft<'_>) -> Result<Plan, String>
         _ => {}
     }
     let removed = draft.remove(&path)?;
+    if removed && agent != Agent::Hermes {
+        remove_folder_of(agent, &mut draft, &path);
+    }
     let entries = format!("apollo {name} hook entries");
     match agent {
         Agent::Pi | Agent::Omp => {
@@ -610,6 +622,7 @@ pub(super) fn remove(agent: Agent, mut draft: Draft<'_>) -> Result<Plan, String>
             let manifest = draft.remove(&machine.join(&plugin_folder, "plugin.yaml"))?;
             if removed || manifest {
                 draft.remove_folder(&plugin_folder);
+                draft.remove_folder(&machine.join(&folder, "plugins"));
             }
             say_removed(&mut draft, removed || manifest, "hermes integration plugin", &plugin_folder);
             draft.say(if taken_out == [true] {
@@ -646,6 +659,9 @@ fn remove_opencode(mut draft: Draft<'_>) -> Result<Plan, String> {
         draft.remove_folder(&tui2);
     }
     let removed = draft.remove(&path)?;
+    if removed {
+        remove_folder_of(Agent::OpenCode, &mut draft, &path);
+    }
     say_removed(&mut draft, removed, "opencode integration plugin", &path);
     let removed = draft.remove(&tui)?;
     say_removed(&mut draft, removed, "opencode tui integration plugin", &tui);

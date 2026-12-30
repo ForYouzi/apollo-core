@@ -29,7 +29,8 @@
       },
       "put": [],
       "removed": [
-        "/home/me/.gemini/config/hooks/apollo-agent-state.sh"
+        "/home/me/.gemini/config/hooks/apollo-agent-state.sh",
+        "/home/me/.gemini/config/hooks"
       ],
       "say": [
         "removed antigravity-cli hook at /home/me/.gemini/config/hooks/apollo-agent-state.sh",

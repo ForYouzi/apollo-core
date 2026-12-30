@@ -29,7 +29,8 @@
       },
       "put": [],
       "removed": [
-        "/home/me/.copilot/hooks/apollo-agent-state.sh"
+        "/home/me/.copilot/hooks/apollo-agent-state.sh",
+        "/home/me/.copilot/hooks"
       ],
       "say": [
         "removed copilot hook at /home/me/.copilot/hooks/apollo-agent-state.sh",

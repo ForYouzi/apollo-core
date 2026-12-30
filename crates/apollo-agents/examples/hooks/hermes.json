@@ -32,7 +32,8 @@
       "removed": [
         "/home/me/.hermes/plugins/apollo-agent-state/__init__.py",
         "/home/me/.hermes/plugins/apollo-agent-state/plugin.yaml",
-        "/home/me/.hermes/plugins/apollo-agent-state"
+        "/home/me/.hermes/plugins/apollo-agent-state",
+        "/home/me/.hermes/plugins"
       ],
       "say": [
         "removed hermes integration plugin at /home/me/.hermes/plugins/apollo-agent-state",

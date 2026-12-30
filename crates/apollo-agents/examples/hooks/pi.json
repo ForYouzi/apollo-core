@@ -24,7 +24,8 @@
       "changed": {},
       "put": [],
       "removed": [
-        "/home/me/.pi/agent/extensions/apollo-agent-state.ts"
+        "/home/me/.pi/agent/extensions/apollo-agent-state.ts",
+        "/home/me/.pi/agent/extensions"
       ],
       "say": [
         "removed pi integration extension at /home/me/.pi/agent/extensions/apollo-agent-state.ts"

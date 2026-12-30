@@ -31,7 +31,8 @@
       },
       "put": [],
       "removed": [
-        "C:\\Users\\me\\.claude\\hooks\\apollo-agent-state.ps1"
+        "C:\\Users\\me\\.claude\\hooks\\apollo-agent-state.ps1",
+        "C:\\Users\\me\\.claude\\hooks"
       ],
       "say": [
         "removed claude hook at C:\\Users\\me\\.claude\\hooks\\apollo-agent-state.ps1",

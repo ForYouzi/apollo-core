@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
+use super::agents::commands;
 use super::draft::Draft;
 use super::opencode::*;
 use super::*;
@@ -134,6 +135,36 @@ fn every_example_of_a_person_keeps_what_is_theirs() {
         seen.insert(agent.label());
     }
     assert_eq!(seen, AGENTS.iter().map(|agent| agent.label()).collect());
+}
+
+/// What we added goes when nothing of the person is in it.
+#[test]
+fn nothing_empty_is_left_where_nothing_was() {
+    let settings = "{\n  \"theme\": \"dark\"\n}\n";
+    for agent in AGENTS {
+        let machine = linux();
+        let hook = needs(agent, &machine).into_iter().rev().nth(1).unwrap();
+        let folder = needs(agent, &machine).pop().unwrap();
+        let json = needs(agent, &machine).into_iter().find(|path| path.ends_with(".json") && agent != Agent::Grok);
+        let mut disk = match &json {
+            Some(path) => Memory::with(&[(path, settings)]),
+            None => Memory::with(&[(&format!("{folder}/mine"), "")]),
+        };
+        disk.carry_out(&install(agent, &machine, &disk).unwrap());
+        let plan = remove(agent, &machine, &disk).unwrap();
+        disk.carry_out(&plan);
+        if let Some(path) = json.filter(|_| commands(agent).is_some()) {
+            // Cursor wants to know the version of the file, also without a hook in it.
+            let left = disk.text(&path).replace(",\n  \"version\": 1", "");
+            assert_eq!(left, settings, "{agent:?}");
+        }
+        // The folder of the hook goes when nothing else is in it, but never that of the agent.
+        let above = &hook[..hook.rfind('/').unwrap()];
+        let goes = plan.steps.contains(&Step::RemoveFolder { path: above.to_owned() });
+        assert_eq!(goes, !matches!(agent, Agent::Codex | Agent::Devin | Agent::Cursor), "{agent:?}: {:?}", plan.steps);
+        // Nothing was there, so nothing goes.
+        assert_eq!(remove(agent, &machine, &disk).unwrap().steps, [], "{agent:?}");
+    }
 }
 
 const FOLDER: &str = "/opencode";

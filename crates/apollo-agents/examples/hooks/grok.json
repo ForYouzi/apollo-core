@@ -28,7 +28,8 @@
       "put": [],
       "removed": [
         "/home/me/.grok/hooks/apollo.json",
-        "/home/me/.grok/hooks/apollo-agent-state.sh"
+        "/home/me/.grok/hooks/apollo-agent-state.sh",
+        "/home/me/.grok/hooks"
       ],
       "say": [
         "removed grok hook at /home/me/.grok/hooks/apollo-agent-state.sh",

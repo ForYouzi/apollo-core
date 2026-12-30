@@ -81,6 +81,8 @@ What belongs to a person stays:
 - Settings that can't be read are not changed, and neither are those of Kimi when only one of our two marks is there. The error says which file it is.
 - A file with the name of a hook that is not ours is not replaced and not removed. Installing says so. What a person added to our file for Grok or to our block for Antigravity stays.
 
+Removing also takes away what is empty then: the list of events, and the folder of the hook. The line `hooks = true` in `config.toml` of Codex stays. Nobody can tell whether the person wrote it, and hooks of the person need it too.
+
 `examples/hooks` has the settings of a person for each agent, and what is in them after installing and removing.
 
 ## Conversation and way back

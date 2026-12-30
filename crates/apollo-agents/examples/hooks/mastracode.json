@@ -29,7 +29,8 @@
       },
       "put": [],
       "removed": [
-        "/home/me/.mastracode/hooks/apollo-agent-state.sh"
+        "/home/me/.mastracode/hooks/apollo-agent-state.sh",
+        "/home/me/.mastracode/hooks"
       ],
       "say": [
         "removed mastracode hook at /home/me/.mastracode/hooks/apollo-agent-state.sh",

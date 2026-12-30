@@ -22,7 +22,8 @@
       "changed": {},
       "put": [],
       "removed": [
-        "/home/me/.config/kilo/plugin/apollo-agent-state.js"
+        "/home/me/.config/kilo/plugin/apollo-agent-state.js",
+        "/home/me/.config/kilo/plugin"
       ],
       "say": [
         "removed kilo integration plugin at /home/me/.config/kilo/plugin/apollo-agent-state.js"

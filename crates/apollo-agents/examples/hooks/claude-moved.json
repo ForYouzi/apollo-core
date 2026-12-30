@@ -31,7 +31,8 @@
       },
       "put": [],
       "removed": [
-        "/work/claude/hooks/apollo-agent-state.sh"
+        "/work/claude/hooks/apollo-agent-state.sh",
+        "/work/claude/hooks"
       ],
       "say": [
         "removed claude hook at /work/claude/hooks/apollo-agent-state.sh",

@@ -29,7 +29,8 @@
       },
       "put": [],
       "removed": [
-        "/home/me/.letta/hooks/apollo-agent-session.sh"
+        "/home/me/.letta/hooks/apollo-agent-session.sh",
+        "/home/me/.letta/hooks"
       ],
       "say": [
         "removed letta hook at /home/me/.letta/hooks/apollo-agent-session.sh",

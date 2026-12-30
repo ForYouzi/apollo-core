@@ -29,7 +29,8 @@
       },
       "put": [],
       "removed": [
-        "/home/me/.qoder/hooks/apollo-agent-state.sh"
+        "/home/me/.qoder/hooks/apollo-agent-state.sh",
+        "/home/me/.qoder/hooks"
       ],
       "say": [
         "removed qodercli hook at /home/me/.qoder/hooks/apollo-agent-state.sh",

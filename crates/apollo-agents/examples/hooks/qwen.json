@@ -29,7 +29,8 @@
       },
       "put": [],
       "removed": [
-        "/home/me/.qwen/hooks/apollo-agent-session.sh"
+        "/home/me/.qwen/hooks/apollo-agent-session.sh",
+        "/home/me/.qwen/hooks"
       ],
       "say": [
         "removed qwen hook at /home/me/.qwen/hooks/apollo-agent-session.sh",

@@ -24,7 +24,8 @@
       "changed": {},
       "put": [],
       "removed": [
-        "/home/me/.omp/agent/extensions/apollo-omp-agent-state.ts"
+        "/home/me/.omp/agent/extensions/apollo-omp-agent-state.ts",
+        "/home/me/.omp/agent/extensions"
       ],
       "say": [
         "removed omp integration extension at /home/me/.omp/agent/extensions/apollo-omp-agent-state.ts"

@@ -29,7 +29,8 @@
       },
       "put": [],
       "removed": [
-        "/home/me/.factory/hooks/apollo-agent-state.sh"
+        "/home/me/.factory/hooks/apollo-agent-state.sh",
+        "/home/me/.factory/hooks"
       ],
       "say": [
         "removed droid hook at /home/me/.factory/hooks/apollo-agent-state.sh",

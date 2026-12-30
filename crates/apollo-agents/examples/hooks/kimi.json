@@ -30,7 +30,8 @@
       },
       "put": [],
       "removed": [
-        "/home/me/.kimi-code/hooks/apollo-agent-state.sh"
+        "/home/me/.kimi-code/hooks/apollo-agent-state.sh",
+        "/home/me/.kimi-code/hooks"
       ],
       "say": [
         "removed kimi hook at /home/me/.kimi-code/hooks/apollo-agent-state.sh",
