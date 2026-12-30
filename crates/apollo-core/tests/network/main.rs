@@ -179,7 +179,8 @@ fn wait_connected(s: &Session, name: &str) {
     let start = std::time::Instant::now();
     while machine_state(s, name).as_deref() != Some("connected") {
         assert!(
-            start.elapsed() < Duration::from_secs(10),
+            // One try to reach a device takes up to 10 s, and the next one comes after it.
+            start.elapsed() < Duration::from_secs(30),
             "timed out waiting for {name} connected; machine ls = {}",
             s.json(&["machine", "ls"])
         );
