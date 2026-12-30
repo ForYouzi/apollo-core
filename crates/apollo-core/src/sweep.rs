@@ -4,7 +4,6 @@
 
 #[cfg(windows)]
 use crate::platform::{environ, processes};
-#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 pub const VAR: &str = "APC_SCOPE";
@@ -58,10 +57,28 @@ fn now() -> u64 {
     0
 }
 
-/// On Windows each terminal's job object ends everything it started when the
-/// job closes (its program ended, or the holder died): nothing to hunt.
+/// On Windows each terminal's job object ends what it started when the job
+/// closes (its program ended, or the holder died). Git's sh starts programs
+/// outside of it: their console closes, which most follow, and the rest is ended.
 #[cfg(windows)]
-pub fn sweep(_: &[String]) {}
+pub fn sweep(tokens: &[String]) {
+    for (end, wait) in [(false, 500), (true, 2000)] {
+        let deadline = Instant::now() + Duration::from_millis(wait);
+        loop {
+            let pids = members(tokens);
+            if pids.is_empty() {
+                return;
+            }
+            if end {
+                pids.into_iter().for_each(crate::platform::end_process);
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
 
 /// Hang up, then terminate, then kill every process carrying one of
 /// `tokens`, looking again before each step (they may fork). Returns once none

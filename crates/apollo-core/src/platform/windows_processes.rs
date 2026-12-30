@@ -77,6 +77,16 @@ pub(crate) fn processes() -> Vec<(i32, i32, u64)> {
     live().into_iter().map(|p| (p.pid as i32, p.parent as i32, p.started.unwrap_or(u64::MAX))).collect()
 }
 
+pub(crate) fn end_process(pid: i32) {
+    unsafe {
+        let process = OpenProcess(PROCESS_TERMINATE, 0, pid as u32);
+        if !process.is_null() {
+            let process = OwnedHandle::from_raw_handle(process);
+            TerminateProcess(process.as_raw_handle(), 1);
+        }
+    }
+}
+
 /// Every process of the machine, as one snapshot has them.
 pub(super) fn snapshot() -> Vec<PROCESSENTRY32W> {
     let mut all = Vec::new();

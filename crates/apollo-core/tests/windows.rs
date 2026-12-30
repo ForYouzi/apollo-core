@@ -865,6 +865,41 @@ fn what_a_shell_runs_is_in_front_until_it_ends() {
     }
 }
 
+/// Git's sh starts programs outside the job of the terminal.
+#[test]
+fn what_gits_sh_started_ends_with_its_terminal() {
+    let sh = r"C:\Program Files\Git\bin\sh.exe";
+    if !Path::new(sh).exists() {
+        return;
+    }
+    let s = Session::new();
+    let start = || {
+        let t = s.bg(&["--keep", sh, "-c", "bash -c 'ping -n 60 127.0.0.1; true'; true"]);
+        let mut pid = 0;
+        wait_until("ping in front", || {
+            let front = s.json(&["get", &t])["foreground"].clone();
+            pid = front["pid"].as_u64().unwrap_or_default();
+            front["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case("ping.exe"))
+        });
+        (t, pid)
+    };
+    let (t, ping) = start();
+    s.json(&["kill", &t]);
+    wait_until("the program of a killed terminal ended", || !alive(ping));
+
+    let (t, ping) = start();
+    let old = s.json(&["get", &t])["pid"].clone();
+    let status = s.json(&["server", "status"]);
+    let pid = |of: &Value| of.as_u64().unwrap().to_string();
+    let (core, holder) = (pid(&status["pid"]), pid(&status["holder"]["pid"]));
+    Command::new("taskkill").args(["/F", "/PID", &core, "/PID", &holder]).output().unwrap();
+    wait_until("the terminal is back", || {
+        let now = s.json(&["get", &t])["pid"].clone();
+        now.is_u64() && now != old
+    });
+    assert!(!alive(ping), "what ran in it goes on beside the new program");
+}
+
 #[test]
 fn every_process_of_a_terminal_is_listed_with_its_original_command_line() {
     let s = Session::new();
