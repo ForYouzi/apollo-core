@@ -73,8 +73,8 @@ fn runs_a_file(shell: &str, argv: &[String]) -> bool {
     }
 }
 
-/// Git's sh starts a program that is none of its own from a fork, both outside the job. A shell that
-/// has a line waits for that program.
+/// Git's sh starts programs outside the job, from forks that can be gone. A shell that has a line waits
+/// for them.
 fn runs_a_line(shell: &str, argv: &[String]) -> bool {
     matches!(shell, "sh" | "bash" | "dash" | "zsh" | "ksh")
         && argv.get(1..).unwrap_or_default().iter().take_while(|arg| arg.starts_with('-')).any(|arg| arg.ends_with('c'))
@@ -106,8 +106,8 @@ fn newest_child(parent: u32, procs: &[Proc]) -> Option<u32> {
     newest(procs, |p| p.parent == parent && p.pid != parent)
 }
 
-/// `shell` and what it started, wherever that is. When a fork is gone, what it left counts as started by
-/// the shell: it has the mark of the same terminal.
+/// `shell` and the programs that began after it with the mark of its terminal. Between them can be forks
+/// that are gone, and shells of Git without the mark: then the program counts as started by `shell`.
 fn outside(shell: u32) -> Vec<Proc> {
     let scope = |pid| {
         let env = super::windows_processes::environ(pid as i32)?;
@@ -115,23 +115,19 @@ fn outside(shell: u32) -> Vec<Proc> {
             |entry: &[u8]| entry.strip_prefix(crate::sweep::VAR.as_bytes())?.strip_prefix(b"=").map(<[u8]>::to_vec);
         env.split(|byte| *byte == 0).find_map(value)
     };
-    let mut found: Vec<Proc> = unsafe { about(shell) }.into_iter().collect();
-    let (Some(since), Some(its)) = (found.first().map(|p| p.started), scope(shell)) else { return found };
+    let (Some(first), Some(its)) = (unsafe { about(shell) }, scope(shell)) else { return Vec::new() };
     let all = super::windows_processes::snapshot();
-    let live: std::collections::HashSet<u32> = all.iter().map(|p| p.th32ProcessID).collect();
-    let mut at = 0;
-    while at < found.len() && found.len() < 64 {
-        let parent = found[at].pid;
-        let children = all.iter().filter(|p| p.th32ParentProcessID == parent && p.th32ProcessID != parent);
-        found.extend(children.filter_map(|p| unsafe { about(p.th32ProcessID) }).filter(|p| p.started >= since));
-        at += 1;
+    let parents: std::collections::HashMap<u32, u32> =
+        all.iter().map(|p| (p.th32ProcessID, p.th32ParentProcessID)).collect();
+    let began = all.iter().filter_map(|p| unsafe { about(p.th32ProcessID) }).filter(|p| p.started > first.started);
+    let mut ours: Vec<Proc> = began.filter(|p| scope(p.pid).as_ref() == Some(&its)).collect();
+    let marked: std::collections::HashSet<u32> = ours.iter().map(|p| p.pid).collect();
+    for p in &mut ours {
+        let above = std::iter::successors(parents.get(&p.pid), |pid| parents.get(pid)).take(32);
+        p.parent = above.copied().find(|pid| marked.contains(pid)).unwrap_or(shell);
     }
-    // Only few of a whole system have lost their parent.
-    let orphans = all.iter().filter(|p| !live.contains(&p.th32ParentProcessID));
-    let orphans = orphans.filter_map(|p| unsafe { about(p.th32ProcessID) });
-    let ours = orphans.filter(|p| p.started > since && scope(p.pid).as_ref() == Some(&its));
-    found.extend(ours.map(|p| Proc { parent: shell, ..p }));
-    found
+    ours.push(first);
+    ours
 }
 
 /// Console hosts aside: Windows starts them for console programs, and they are never what a person is using.
