@@ -1,5 +1,5 @@
 # A release: push a tag `v<version in Cargo.toml>` on a commit of master whose CI passed (`just release`).
-# It builds five platforms, tries each package on its own system, and only then publishes them all at
+# It builds five platforms, tries the packages on their systems, and only then publishes them all at
 # once, so an update never sees half a release. A manual run builds and tries, and publishes nothing.
 name: release
 
@@ -57,7 +57,7 @@ jobs:
         include:
           - { name: linux-x86_64, target: x86_64-unknown-linux-musl, runner: ubuntu-latest }
           - { name: linux-aarch64, target: aarch64-unknown-linux-musl, runner: ubuntu-22.04-arm }
-          # Both on one Apple Silicon Mac, of which GitHub has few; the Intel one is tried under Rosetta.
+          # Both on one Apple Silicon Mac, of which GitHub has few.
           - { name: macos, target: "aarch64-apple-darwin,x86_64-apple-darwin", runner: macos-15 }
           - { name: windows-x86_64, target: x86_64-pc-windows-msvc, runner: windows-2022 }
     runs-on: ${{ matrix.runner }}
@@ -212,7 +212,8 @@ jobs:
     needs: [check, collect]
     strategy:
       matrix:
-        runner: [ubuntu-latest, ubuntu-22.04-arm, macos-15, macos-15-intel, windows-2022]
+        # Intel Macs get a package, which its build starts under Rosetta; nothing else runs on one.
+        runner: [ubuntu-latest, ubuntu-22.04-arm, macos-15, windows-2022]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     env:
