@@ -130,45 +130,44 @@ jobs:
           fi
           cargo test --locked --no-fail-fast --target ${{ matrix.target }} "${only[@]}" -- --test-threads ${{ matrix.threads }}
 
-  # From the last release, and from the first: it is still out there, and knows least.
+  # From the last release: there is nothing to do before v0.1.0 is one.
   upgrade:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        from: [last, v0.0.1]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           fetch-depth: 0 # the release tags
           persist-credentials: false
-      - run: rustup toolchain install --no-self-update # rust-toolchain.toml
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - name: The release to start from
+        id: last
+        run: |
+          if tag=$(git describe --tags --abbrev=0 --match 'v*' --exclude 'v0.0.*'); then
+            printf 'tag=%s\nsha=%s\n' "$tag" "$(git rev-parse --short "$tag")" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.last.outputs.tag
+        run: rustup toolchain install --no-self-update # rust-toolchain.toml
+      - if: steps.last.outputs.tag
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.16.0
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: steps.last.outputs.tag
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # Upgrade builds native GNU, unlike the musl test jobs.
           key: linux-upgrade-dev
           cache-workspace-crates: true
           cache-bin: false
           save-if: ${{ env.SAVE_CACHES }}
-      - name: The release to start from
-        id: last
-        env:
-          FROM: ${{ matrix.from }}
-        run: |
-          tag=$FROM; [ "$tag" != last ] || tag=$(git describe --tags --abbrev=0 --match 'v*')
-          sha=$(git rev-parse --short "$tag")
-          printf 'tag=%s\nsha=%s\n' "$tag" "$sha" >> "$GITHUB_OUTPUT"
       # A release's binary never changes: built once, kept by its tag.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - if: steps.last.outputs.tag
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /var/tmp/apc-upgrade/${{ steps.last.outputs.sha }}
           key: upgrade-from-${{ steps.last.outputs.tag }}-${{ steps.last.outputs.sha }}
       - name: Upgrade
+        if: steps.last.outputs.tag
         env:
           TAG: ${{ steps.last.outputs.tag }}
         run: scripts/upgrade-test.sh "$TAG"
@@ -184,10 +183,7 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: x86_64-unknown-linux-musl
+      - run: rustup toolchain install --no-self-update # rust-toolchain.toml
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.16.0

@@ -1,6 +1,5 @@
 #!/bin/sh
-# Checks that an update keeps every terminal and machine running: tests/upgrade.rs, and that a device
-# still on <ref> and one of this build reach each other: tests/network.
+# Checks that an update keeps every terminal and machine running: tests/upgrade.rs.
 # Usage: scripts/upgrade-test.sh <ref>
 # It updates from a build of <ref> (CI: the last release tag).
 set -eu
@@ -8,7 +7,7 @@ ref=${1:?usage: scripts/upgrade-test.sh <ref>}
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 sha=$(git rev-parse --short "$ref")
-bin=/var/tmp/apc-upgrade/$sha/apc
+bin=/var/tmp/apc-upgrade/$sha/apollo-core
 if [ ! -x "$bin" ]; then
     src=/var/tmp/apc-upgrade/$sha-src
     rm -rf "$src"
@@ -19,12 +18,9 @@ if [ ! -x "$bin" ]; then
     else
         git -C "$src" submodule update --init --depth 1 vendor/ghostty
     fi
-    # v0.0.1 calls its program apc.
-    name=$(sed -n '/^\[\[bin\]\]/,/^name/s/^name = "\(.*\)"/\1/p' "$src/crates/apollo-core/Cargo.toml")
-    (cd "$src" && CARGO_TARGET_DIR=/var/tmp/apc-upgrade/target cargo build --locked -q --bin "$name")
+    (cd "$src" && CARGO_TARGET_DIR=/var/tmp/apc-upgrade/target cargo build --locked -q --bin apollo-core)
     mkdir -p "$(dirname "$bin")"
-    cp "/var/tmp/apc-upgrade/target/debug/$name" "$bin"
+    cp /var/tmp/apc-upgrade/target/debug/apollo-core "$bin"
     git worktree remove --force "$src"
 fi
 APC_OLD_BIN="$bin" cargo test --locked -q --test upgrade -- --include-ignored --nocapture
-APC_OLD_BIN="$bin" cargo test --locked -q --test network -- --ignored --nocapture

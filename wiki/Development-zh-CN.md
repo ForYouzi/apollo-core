@@ -31,6 +31,7 @@ just docs-check
 - `just docs-check` 会将[命令参考](Commands-zh-CN)及 wiki 中的每条命令与构建出的程序进行比对，并检查 wiki 的页面、语言和链接。`just docs` 用于生成命令参考和导航。
 - 修改方法、参数或返回值后，运行：`APC_UPDATE_SCHEMA=1 cargo test -p apollo-core --test m0`。
 - 变更依赖后，运行：`just notices`（仅 Unix，需要 `jq`）。`apc --licenses` 和每个压缩包都会包含这些许可文本。
+- `scripts/upgrade-test.sh <ref>` 会构建另一个版本，并检查从它更新时终端和机器保持运行。从 v0.1.0 起一旦有了发布版本，CI 就从上一个发布版本执行此检查。
 - `python3 scripts/same-versions.py <checkout>...` 比较核心、Apollo 应用和 Apollo TUI 各检出目录中的 Rust 版本和直接使用的库版本。例外及其原因写在脚本里。
 
 测试使用各自的独立会话。切勿将其指向正在运行的 core。
@@ -54,7 +55,7 @@ CI 为其 Linux 任务设置了两个变量：
 
 里程碑、标签和发布版本均命名为 `vX.Y.Z`，前面不加任何前缀。
 
-1. 在 pull request 中设置 `crates/apollo-core/Cargo.toml` 中的版本号。将 `schema/apc.openrpc.json` 复制覆盖 `schema/released.openrpc.json`：已发布的 API 只增不减。
+1. 在 pull request 中设置 `crates/apollo-core/Cargo.toml` 中的版本号。将 `schema/apc.openrpc.json` 复制覆盖 `schema/released.openrpc.json`：从 v0.1.0 起，已发布的 API 只增不减。
 2. 合并后，等待 `master` 上该提交的 CI 通过。
 3. 运行 `just release`。它会检查版本号、分支和 CI 状态，然后推送标签。
 
@@ -68,7 +69,7 @@ flowchart LR
   publish --> links["通过公开链接安装"]
 ```
 
-程序以 `apollo-core` 为名构建和打包，旁边带有 `apc`：它是一个链接，在 macOS 上应用内部也有一个，在 Windows 的 zip 中则是一份副本。v0.0.1 会从名为 `apc` 的文件更新自身，因此必须保留它。`scripts/try-upgrade.sh` 用新包更新已发布的 v0.0.1，退回该版本，然后再次更新。
+程序以 `apollo-core` 为名构建和打包，旁边带有 `apc`：它是一个链接，在 macOS 上应用内部也有一个，在 Windows 的 zip 中则是一份副本。
 
 四个包都在各自的系统上安装、运行并更新过，且草稿中的文件与之完全相同之前，不会公开任何内容。因此更新过程不会看到不完整的发布版本。在分支上手动运行该工作流会完成除发布之外的所有步骤。发布后，工作流会用[安装](Install-zh-CN)中的命令在 Linux、macOS 和 Windows 上安装它。发布说明会列出该里程碑下以“已完成”状态关闭的 issue。标签绝不移动，发布版本绝不替换：若有失误，在下一个发布版本中修复。
 

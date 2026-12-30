@@ -110,8 +110,8 @@ jobs:
           mkdir -p dist
           if [ "${{ runner.os }}" = macOS ]; then bin="$(dirname "$bin")/Apollo Core.app"; fi
           sh scripts/package "$bin" dist/apollo-core-${{ matrix.name }}.tar.gz
-      # Windows: a zip of the exe, a copy called apc.exe (v0.0.1 updates itself
-      # from that one; a zip has no links), Microsoft's ConPTY (Windows' own swallows
+      # Windows: a zip of the exe, a copy called apc.exe (a zip has no links),
+      # Microsoft's ConPTY (Windows' own swallows
       # answers to programs) and its notices. Zipped by Windows' tar, which
       # is also what unpacks it.
       - name: Pack (Windows)
@@ -180,14 +180,12 @@ jobs:
             gh issue list --state closed --search "milestone:v$VERSION reason:completed" --limit 200 --json number,title --jq 'sort_by(.number)[] | "- #\(.number) \(.title)"'
           } > notes.md
           cat notes.md
-      - run: cp scripts/try-upgrade.sh .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-files
           path: |
             dist
             notes.md
-            try-upgrade.sh
           if-no-files-found: error
           retention-days: 7
 
@@ -252,9 +250,6 @@ jobs:
             }
           }
           & $names[0] server stop
-      - name: From v0.0.1 and back
-        shell: bash
-        run: bash try-upgrade.sh dist "$VERSION"
 
   publish:
     needs: [check, collect, try]
