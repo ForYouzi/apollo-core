@@ -97,6 +97,7 @@ Apollo TUI 和 Apollo app 认识相同的编码智能体，并对它们给出相
 2. 钩子把自己的会话填入该位置，并调用 `terminal.resume`。只有当 `agent`、`pid` 和 `started_ms` 属于它自己的进程时才会这样做。因此没有客户端打开时，以及用户打开另一个会话时，也能正常工作。
 3. 如果标签属于另一个进程，或 `argv` 为空，钩子会让 core 忘记它的命令。因此新的智能体绝不会带着前一个智能体的选项启动。
 4. 已打开的客户端在写入 `apollo.resume` 之后，或在 `apollo.conversation` 变化时，自己调用 `terminal.resume`。命令相同，因此重复调用没有坏处。没有钩子的智能体只能通过这种方式恢复。
+5. core 重新启动智能体后，新进程的命令行中有该会话。为它写入 `apollo.resume` 的客户端也会为该进程写入 `apollo.conversation-pid` 和文件夹。因此即使在钩子报告之前终端再次丢失，会话也能恢复。
 
 关于选项的规则只在该 crate 中：
 

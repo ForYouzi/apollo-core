@@ -97,6 +97,7 @@ Core starts an agent again when its terminal was lost, with the command from `te
 2. The hook puts its conversation there and calls `terminal.resume`. It does so only when `agent`, `pid` and `started_ms` are those of its own process. So this works when no client is open, and also when a person opens another conversation.
 3. When the label is about another process, or has an empty `argv`, the hook makes core forget its command. So a new agent never starts with the options of the one before it.
 4. A client that is open calls `terminal.resume` itself when it wrote `apollo.resume` or when `apollo.conversation` changes. It is the same command, so it does no harm twice. An agent without a hook comes back only this way.
+5. When core started an agent again, the command line of the new process has the conversation. The client that writes `apollo.resume` for it also writes `apollo.conversation-pid` and the folder for this process. So the conversation also comes back when the terminal is lost again before the hook told it.
 
 The rules about options are only in the crate:
 
