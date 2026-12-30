@@ -10,7 +10,6 @@ pub(crate) use bridge::{local, serve};
 #[cfg(test)]
 mod tests;
 
-pub const FEATURE: &str = "network_stream_v1";
 pub const MAX: usize = 32 * 1024;
 pub const SETUP: Duration = Duration::from_secs(10);
 const LINE: usize = 65536;

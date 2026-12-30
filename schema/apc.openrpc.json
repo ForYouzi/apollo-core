@@ -21,7 +21,7 @@
             "type": "integer"
           },
           "input_received": {
-            "description": "How many bytes of DATA with this `input_id` the program got; null without one, or if the\nterminal's core can't count.",
+            "description": "How many bytes of DATA with this `input_id` the program got; null without one.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -696,12 +696,6 @@
             "$ref": "#/components/schemas/Facts",
             "description": "See `server.status`."
           },
-          "features": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
           "framed": {
             "type": "boolean"
           },
@@ -768,7 +762,6 @@
           "core",
           "framed",
           "methods",
-          "features",
           "codec",
           "facts",
           "now_ms",
@@ -939,7 +932,7 @@
                 "type": "null"
               }
             ],
-            "description": "That machine as of the last connection: see `server.status`. An older core doesn't say."
+            "description": "That machine as of the last connection: see `server.status`."
           },
           "host": {
             "description": "What that core calls itself (its hostname).",
@@ -1028,7 +1021,7 @@
             "type": "string"
           },
           "version": {
-            "description": "What the apc there says it is now: `apollo-core 0.0.2`.",
+            "description": "What the apc there says it is now: `apollo-core 0.1.0`.",
             "type": "string"
           }
         },
@@ -1066,7 +1059,7 @@
                 "type": "null"
               }
             ],
-            "description": "That machine as of the last connection: see `server.status`. An older core doesn't say."
+            "description": "That machine as of the last connection: see `server.status`."
           },
           "host": {
             "description": "What that core calls itself (its hostname).",
@@ -2219,7 +2212,7 @@
           "recovery": {
             "$ref": "#/components/schemas/Recovery",
             "default": "auto",
-            "description": "Who starts it again after a loss, while it is kept. One recorded before there was a choice: auto."
+            "description": "Who starts it again after a loss, while it is kept."
           },
           "reported": {
             "default": false,
@@ -2451,8 +2444,7 @@
           },
           "documents": {
             "$ref": "#/components/schemas/DocumentsState",
-            "default": "ok",
-            "description": "How the saved documents came back when this core started. Not `ok`: tell the person, and\ndon't take a document that isn't there for one that was never written. Older cores don't say."
+            "description": "How the saved documents came back when this core started. Not `ok`: tell the person, and\ndon't take a document that isn't there for one that was never written."
           },
           "documents_why": {
             "description": "Why it isn't `ok`, with the files a broken one was put aside as.",
@@ -2545,7 +2537,8 @@
           "holders",
           "live",
           "finished",
-          "resume_commands"
+          "resume_commands",
+          "documents"
         ],
         "type": "object"
       },
@@ -2842,7 +2835,7 @@
           "recovery": {
             "$ref": "#/components/schemas/Recovery",
             "default": "auto",
-            "description": "Who starts it again after a loss, while it is kept. One recorded before there was a choice: auto."
+            "description": "Who starts it again after a loss, while it is kept."
           },
           "reported": {
             "default": false,
@@ -3027,7 +3020,7 @@
       "WriteResult": {
         "properties": {
           "turn": {
-            "description": "Turns that had ended before the first byte: `terminal.wait` with this as `after_turn` waits for the next one.\nAn older core on another machine leaves it out.",
+            "description": "Turns that had ended before the first byte: `terminal.wait` with this as `after_turn` waits for the next one.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -3072,7 +3065,7 @@
     }
   },
   "info": {
-    "description": "Terminal runtime for coding agents. JSON-RPC 2.0, one message per line on the apc socket (or framed after `hello`). Protocol generation 1. Errors carry a stable `data.kind`.",
+    "description": "Terminal runtime for coding agents. JSON-RPC 2.0, one message per line on the apc socket (or framed after `hello`). Protocol generation 2. Errors carry a stable `data.kind`.",
     "license": {
       "name": "Apache-2.0"
     },
@@ -3081,7 +3074,7 @@
   },
   "methods": [
     {
-      "description": "Handshake: protocol generation, core identity, methods and features. `framed: true` switches the connection to framed mode.",
+      "description": "Handshake: protocol generation, core identity and methods. `framed: true` switches the connection to framed mode.",
       "errors": [
         {
           "code": -32000,
@@ -3127,19 +3120,6 @@
               }
             ],
             "description": "Another core dialing in: who it is. Its terminals may then be parents\nof terminals here, and hear from them."
-          }
-        },
-        {
-          "description": "Features supported by a core dialing in.",
-          "name": "features",
-          "required": false,
-          "schema": {
-            "default": [],
-            "description": "Features supported by a core dialing in.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
           }
         },
         {

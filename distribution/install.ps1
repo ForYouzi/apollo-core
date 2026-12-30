@@ -7,7 +7,7 @@
 # there is swapped the planned way (apc update --from): running terminals keep
 # running. Another program called apollo-core stops this; one called apc stays,
 # and then only apollo-core is installed. No admin needed.
-# APC_VERSION=0.0.1 picks a version; APC_RELEASES_URL points at another server
+# APC_VERSION=0.1.0 picks a version; APC_RELEASES_URL points at another server
 # (tests, mirrors); APC_INSTALL_DIR installs elsewhere.
 #
 # `-File install.ps1 <release zip> [session]` installs from a zip already
@@ -60,9 +60,7 @@ try {
     New-Item -ItemType Directory -Force "$tmp\core" | Out-Null
     & $tar -xf "$tmp\core.zip" -C "$tmp\core"
     if ($LASTEXITCODE -or -not (Test-Path "$tmp\core\conpty\conpty.dll")) { Fail "the download is not complete" }
-    # A version before 0.0.2 is only called apc.
-    $name = if (Test-Path "$tmp\core\apollo-core.exe") { "apollo-core.exe" } else { "apc.exe" }
-    $new = "$tmp\core\$name"
+    $new = "$tmp\core\apollo-core.exe"
     $version = (& $new --version) -replace "^apollo-core ", ""
     if ($LASTEXITCODE) { Fail "the downloaded program does not run on this machine" }
 
@@ -74,19 +72,18 @@ try {
         if ("$(& "$dir\$file" --version)" -match "^apollo-core ") { "ours" } else { "taken" }
     }
     $short = Place "apc.exe"
-    if ((Place $name) -eq "taken") { Fail "$dir\$name is another program; move it, or set APC_INSTALL_DIR" }
+    if ((Place "apollo-core.exe") -eq "taken") { Fail "$dir\apollo-core.exe is another program; move it, or set APC_INSTALL_DIR" }
     $exe = "apollo-core.exe", "apc.exe" | Where-Object { (Place $_) -eq "ours" } | Select-Object -First 1
     if ($exe) {
-        # Swapped the planned way, so its terminals keep running. v0.0.1 only takes an apc.exe.
-        if (-not (Test-Path "$tmp\core\$exe")) { Copy-Item $new "$tmp\core\$exe" }
-        & "$dir\$exe" update --from "$tmp\core\$exe" | Out-Null
+        # Swapped the planned way, so its terminals keep running.
+        & "$dir\$exe" update --from $new | Out-Null
         if ($LASTEXITCODE) { Fail "updating $dir\$exe failed (see above)" }
         Write-Host "apollo-core updated to $version."
     } else {
         Copy-Item -Recurse -Force $new, "$tmp\core\conpty" $dir
-        if ($name -eq "apollo-core.exe" -and $short -eq "free") {
+        if ($short -eq "free") {
             # Where the disk has no hard links, a copy.
-            try { New-Item -ItemType HardLink -Path "$dir\apc.exe" -Target "$dir\$name" | Out-Null } catch { Copy-Item "$dir\$name" "$dir\apc.exe" }
+            try { New-Item -ItemType HardLink -Path "$dir\apc.exe" -Target "$dir\apollo-core.exe" | Out-Null } catch { Copy-Item "$dir\apollo-core.exe" "$dir\apc.exe" }
         }
         Write-Host "apollo-core $version installed into $dir."
     }

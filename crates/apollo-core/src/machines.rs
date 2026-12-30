@@ -44,7 +44,7 @@ pub struct Machine {
     /// Remote account for loginctl enable-linger, when applicable.
     #[serde(default)]
     pub logout_linger_user: Option<String>,
-    /// That machine as of the last connection: see `server.status`. An older core doesn't say.
+    /// That machine as of the last connection: see `server.status`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facts: Option<Box<crate::platform::Facts>>,
 }
@@ -278,7 +278,7 @@ pub(crate) fn note_windows(target: &str) {
 /// Not PATH: sessions riding a shared login keep the PATH from before an
 /// install. `.\` reads the same in cmd and PowerShell.
 const WINDOWS_EXE: &str = r".\AppData\Local\Programs\apollo-core\apollo-core.exe";
-/// The same before v0.0.2.
+/// The same by its short name.
 const WINDOWS_APC: &str = r".\AppData\Local\Programs\apollo-core\apc.exe";
 
 // A reserved scope, not a flag or variable of its own: a core strips APC_SCOPE
@@ -286,7 +286,7 @@ const WINDOWS_APC: &str = r".\AppData\Local\Programs\apollo-core\apc.exe";
 pub(crate) const REMOTE_SCOPE: &str = "remote-connect";
 
 /// The pipe to the core there: `apollo-core connect`, found on PATH, else in
-/// ~/.local/bin; else the same for `apc`, all there is before v0.0.2, when it is
+/// ~/.local/bin; else the same for `apc`, when it is
 /// no other program of that name. On Windows, whose shell may be cmd or PowerShell, one line
 /// both read alike; the installer put apc on PATH. Never prompts: a login a
 /// person must type fails fast.
@@ -323,6 +323,8 @@ pub fn connect_line(session: Option<&str>, windows: bool) -> String {
 
 /// Never asks a person, and notices a connection that died.
 const OPTIONS: [&str; 4] = ["BatchMode=yes", "ConnectTimeout=10", "ServerAliveInterval=15", "ServerAliveCountMax=4"];
+
+pub(crate) const OTHER_GENERATION: &str = "speaks another protocol generation";
 
 /// What the pipe's line says when there is no apc there.
 const NOT_HERE: &str = "apollo-core is not installed here";
@@ -394,6 +396,14 @@ fn needs_login(to: Reach) -> RpcError {
         format!("{target} wants a login typed by a person (a password or a code)"),
         format!("run `{}` in a terminal", to.add()),
     )
+}
+
+/// What the core on `target` said to our hello instead of its own.
+pub(crate) fn refused_hello(e: &Value, target: &str, hint: String) -> RpcError {
+    match e["data"]["kind"] == "unsupported_generation" {
+        true => RpcError::new("incompatible", format!("apc on {target} {OTHER_GENERATION}"), hint),
+        false => RpcError::from_json(e),
+    }
 }
 
 /// An open pipe to the core there, past its hello.
@@ -522,13 +532,7 @@ async fn dial_once(
         note_windows(target);
     }
     match reply.get("error") {
-        Some(e) if e["data"]["kind"] == "unsupported_generation" => Err(RpcError::new(
-            "incompatible",
-            format!("apc on {target} speaks another protocol generation"),
-            format!("in a terminal, `{}` offers to update it", to.add()),
-        )
-        .into()),
-        Some(e) => Err(RpcError::from_json(e).into()),
+        Some(e) => Err(refused_hello(e, target, format!("in a terminal, `{}` offers to update it", to.add())).into()),
         None => Ok(Dialed {
             child: Some(child),
             stdin: Box::new(stdin),

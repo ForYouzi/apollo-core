@@ -11,18 +11,14 @@ pub fn both_names(dir: &Path, mark: &str) {
     assert_eq!(links.lines().filter(|line| line.ends_with(".exe")).count(), 2, "a link, not a copy: {links}");
 }
 
-/// What v0.0.1's own update leaves: only the file it knows.
 #[test]
-fn a_core_that_is_only_called_apc_puts_the_other_name_beside_it() {
+fn an_update_puts_a_missing_name_back() {
     let s = Session::new();
     let exe = installed(&s);
     let dir = exe.parent().unwrap();
     std::fs::remove_file(&exe).unwrap();
-    let out = apc_at(&s, &dir.join("apc.exe"), &["ls"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    both_names(dir, "old-build");
     let new = release(&s.root.join("new"), "new-build");
-    let out = apc_at(&s, &exe, &["update", "--from", new.to_str().unwrap()]);
+    let out = apc_at(&s, &dir.join("apc.exe"), &["update", "--from", new.to_str().unwrap()]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     both_names(dir, "new-build");
 }

@@ -31,15 +31,7 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
             st.reg.create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
         st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
         st.screens.insert(id, Screen::new(80, 24, 1 << 20));
-        st.holders.push(Link {
-            writer,
-            pid: 0,
-            instance: "fake".into(),
-            current: true,
-            follows_log: true,
-            bye,
-            bye_rx: None,
-        });
+        st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
         id
     };
     let viewer = Arc::new(crate::wire::Conn::default());
@@ -181,7 +173,6 @@ async fn handover_carries_held_replies_and_answers_including_final_holder_output
             pid: 0,
             instance: "fake".into(),
             current: true,
-            follows_log: true,
             bye: bye.clone(),
             bye_rx: Some(done),
         });
@@ -233,15 +224,7 @@ async fn handover_carries_held_replies_and_answers_including_final_holder_output
     let (bye, _) = mpsc::channel();
     {
         let mut st = successor.lock();
-        st.holders.push(Link {
-            writer,
-            pid: 0,
-            instance: "fake".into(),
-            current: true,
-            follows_log: true,
-            bye,
-            bye_rx: None,
-        });
+        st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
         let welcome = proto::Welcome {
             version: proto::VERSION,
             instance: "fake".into(),
@@ -250,7 +233,6 @@ async fn handover_carries_held_replies_and_answers_including_final_holder_output
             login_session: None,
             draining: false,
             previous: "handover".into(),
-            follows_log: true,
             terminals: vec![proto::HeldTerminal {
                 id,
                 pid: 0,
@@ -288,15 +270,7 @@ async fn plain_status_reply_precedes_the_rest_of_a_key_batch() {
             st.reg.create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
         st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
         st.screens.insert(id, Screen::new(80, 24, 1 << 20));
-        st.holders.push(Link {
-            writer,
-            pid: 0,
-            instance: "fake".into(),
-            current: true,
-            follows_log: true,
-            bye,
-            bye_rx: None,
-        });
+        st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
         id
     };
     {
@@ -333,15 +307,7 @@ async fn keys_pressed_during_a_paste_follow_its_submit() {
             st.reg.create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
         st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
         st.screens.insert(id, Screen::new(80, 24, 1 << 20));
-        st.holders.push(Link {
-            writer,
-            pid: 0,
-            instance: "fake".into(),
-            current: true,
-            follows_log: true,
-            bye,
-            bye_rx: None,
-        });
+        st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
         id
     };
     let person = Arc::new(crate::wire::Conn::default());
@@ -629,7 +595,6 @@ fn a_holder_of_another_protocol_is_refused_and_one_of_another_build_reports_both
             login_session: None,
             draining: false,
             previous: "none".into(),
-            follows_log: true,
             terminals: vec![],
         };
         io::Write::write_all(&mut holder, &proto::json_frame(proto::WELCOME, 0, &welcome)).unwrap();
@@ -686,7 +651,6 @@ fn on_fake_holder(root: &std::path::Path, answers: &[&str]) -> (Arc<Core>, u32, 
         login_session: None,
         draining: false,
         previous: "crash".into(),
-        follows_log: true,
         terminals: vec![held],
     };
     let mut welcome = proto::json_frame(proto::WELCOME, 0, &welcome);
@@ -940,7 +904,6 @@ fn crashed_with(id: u32) -> proto::Welcome {
         login_session: None,
         draining: false,
         previous: "crash".into(),
-        follows_log: true,
         terminals: vec![proto::HeldTerminal {
             id,
             pid: 1,
@@ -1023,15 +986,7 @@ async fn cancelled_stitch_restores_viewport_before_releasing_busy_gate() {
     let (bye, bye_rx) = mpsc::channel::<()>();
     let id = {
         let mut st = core.lock();
-        st.holders.push(Link {
-            writer,
-            pid: 1,
-            instance: "fake".into(),
-            current: true,
-            follows_log: true,
-            bye,
-            bye_rx: Some(bye_rx),
-        });
+        st.holders.push(Link { writer, pid: 1, instance: "fake".into(), current: true, bye, bye_rx: Some(bye_rx) });
         let id = st
             .reg
             .create(
@@ -1138,15 +1093,7 @@ async fn an_answer_as_a_run_gives_up_counts_or_its_program_is_ended() {
             let new = crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
             let id = st.reg.create(new, 0).unwrap();
             st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
-            st.holders.push(Link {
-                writer,
-                pid: 0,
-                instance: "fake".into(),
-                current: true,
-                follows_log: true,
-                bye,
-                bye_rx: None,
-            });
+            st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
             st.pending.insert(id, tx);
             id
         };

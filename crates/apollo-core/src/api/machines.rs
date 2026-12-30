@@ -9,7 +9,7 @@ use std::sync::Mutex;
 #[derive(serde::Serialize, schemars::JsonSchema)]
 pub struct MachineUpdateResult {
     pub machine: String,
-    /// What the apc there says it is now: `apollo-core 0.0.2`.
+    /// What the apc there says it is now: `apollo-core 0.1.0`.
     pub version: String,
 }
 

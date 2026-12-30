@@ -520,9 +520,9 @@ async fn remote_invite_rpc_allows_live_admin_and_denies_non_admin_and_demoted() 
 async fn client_only_network_member_connects_and_keeps_line_after_stream_attempt() {
     use tokio::io::{AsyncBufReadExt, BufReader};
 
-    // Shipped client hellos that must always remain accepted over a network line.
+    // Client hellos that stay accepted over a network line in all of generation 2.
     const SHIPPED_CLIENT_HELLOS: &[&str] = &[
-        r#"{"jsonrpc":"2.0","id":0,"method":"hello","params":{"framed":true,"generation":1}}"#,
+        r#"{"jsonrpc":"2.0","id":0,"method":"hello","params":{"framed":true,"generation":2}}"#,
         r#"{"jsonrpc":"2.0","id":0,"method":"hello","params":{"framed":true}}"#,
     ];
 
@@ -733,15 +733,46 @@ async fn network_with(member: EndpointId) -> (Arc<Core>, Arc<Network>) {
     (core, network)
 }
 
+fn device(key: EndpointId) -> crate::machines::Machine {
+    let target = format!("net:{key}");
+    let m =
+        serde_json::json!({"name": "box", "target": target, "id": target, "host": "", "version": "", "session": null});
+    serde_json::from_value(m).unwrap()
+}
+
+#[tokio::test]
+async fn a_device_of_another_generation_is_incompatible() {
+    let peer = loopback_endpoint(SHARED_CORE_ALPN).await;
+    let (core, network) = network_with(peer.id()).await;
+    network.lock_view().hints.insert(peer.id(), vec![peer.bound_sockets()[0]]);
+    let accepting = peer.clone();
+    let other = tokio::spawn(async move {
+        let conn = accepting.accept().await.unwrap().await.unwrap();
+        let (mut tx, mut rx) = conn.accept_bi().await.unwrap();
+        rx.read_exact(&mut [0; 32]).await.unwrap();
+        tx.write_all(&[1; 32]).await.unwrap();
+        let (mut tx, _rx) = conn.accept_bi().await.unwrap();
+        let refused = serde_json::json!({"id": 1, "error": {"data": {"kind": "unsupported_generation"}}});
+        crate::stream::line(&mut tx, &refused).await.unwrap();
+        conn.closed().await;
+    });
+    let refused = network.dial(&core, &device(peer.id()), serde_json::json!({}), false).await.err().unwrap();
+    assert_eq!((refused.kind.as_str(), refused.hint.as_str()), ("incompatible", "run `apc update` on that machine"));
+    assert_eq!(crate::network::known_dial_failure(&refused), crate::machines::OTHER_GENERATION);
+    other.abort();
+    peer.close().await;
+    let tmp = core.paths.state.parent().unwrap().to_owned();
+    *core.network.lock().unwrap() = None;
+    drop((network, core));
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
 #[tokio::test]
 async fn a_line_nobody_answers_is_not_used_again_and_a_core_that_stops_says_so() {
     let peer = loopback_endpoint(SHARED_CORE_ALPN).await;
     let (core, network) = network_with(peer.id()).await;
     network.lock_view().hints.insert(peer.id(), vec![peer.bound_sockets()[0]]);
-    let target = format!("net:{}", peer.id());
-    let m =
-        serde_json::json!({"name": "box", "target": target, "id": target, "host": "", "version": "", "session": null});
-    let m: crate::machines::Machine = serde_json::from_value(m).unwrap();
+    let m = device(peer.id());
     // It takes every connection and then says nothing, like a core that went away.
     let (opened, mut lines) = tokio::sync::mpsc::unbounded_channel();
     let accepting = peer.clone();

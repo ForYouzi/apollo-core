@@ -11,11 +11,16 @@ returns the same document from a running core.
 This file covers what OpenRPC does not describe: the two connection modes,
 the attach stream, and event notifications.
 
-Status: preview (protocol generation 1, version 0.x).
+Status: preview (protocol generation 2, version 0.x).
+
+Give `generation: 2` in `hello`. A core of another generation refuses it with `unsupported_generation`. A machine
+whose core is of another one has the state `needs_update`, and calls to it fail
+with that: update it with `machine.update`, a device of your network with `apc update` there.
+Within a generation, a call that an older core there has no method for fails with `needs_update` as well.
 
 `hello` and `server.status` answer with core's `version`.
 
-The API only grows. `schema/released.openrpc.json` is the API as last released;
+From v0.1.0 on, the API only grows. `schema/released.openrpc.json` is the API as last released;
 a test fails on any change that would break a client of it: a removed
 method, param or result field, a new required input, an input that accepts
 less, or an answer that can carry a new kind of value or loses its type.
@@ -58,8 +63,6 @@ and for `stream.open`, here and on another machine:
 | `no_folder` | the folder to start in isn't there, or is a file |
 | `denied` | the program can't be run, or the folder can't be entered |
 | `unknown` | anything else |
-
-A core of v0.0.1 sends no `cause`: take that as `unknown`.
 
 When a holder doesn't answer in time, or ends, core can't tell whether the
 program started: `data.started` is `"unknown"`. It is left out when the program
@@ -313,7 +316,7 @@ it is `{"reason":"disconnected"}`; the program runs on.
 
 A viewer that must lose no key gives `terminal.attach` an `input_id`: a random name of 1 to 64 characters, its
 own, and the same whenever it comes back. `input_received` in the answer is how many bytes of its DATA the
-program got so far. It is null or missing when the terminal's core can't count. The viewer keeps two things:
+program got so far. The viewer keeps two things:
 the bytes it sent that are not confirmed, and `count`, what the program has of those before them. `count`
 starts as `input_received`.
 
@@ -388,8 +391,6 @@ Give `steps` in place of `data` for input that must go in as one piece, like a p
 - `turn` is the terminal's turn right before the first byte. `terminal.wait {terminal, after_turn: <turn>}`
   ends when a later turn has ended, also if that was before the wait, or when the program exits. No other
   change of the status ends it: a program that is `blocked` before it starts to work keeps it waiting.
-- A core that knows all this has the feature `write_steps` in `hello`. For a terminal on a machine with an
-  older one, steps, conditions and `after_turn` fail with `needs_update`, and nothing is typed.
 
 `terminal.clear {terminal}` drops the scrollback and the main screen, except the line
 with the cursor. That line moves to the top, with all the rows it wraps over. The program isn't told.
@@ -422,8 +423,6 @@ wrap their text themselves. Core can't tell which of their rows belong together,
 With `idle`, core stops when the state changes and puts the view back. You get the screen, with
 `complete: false` and the new state in `why`. It is `changed` if the program was idle again by then,
 and `no_status` if it reports no state.
-A core that knows `rows` and `scroll` has the feature `read_modes` in `hello`. For a terminal on a
-machine with an older one, the call fails with `needs_update`.
 
 ## Folders and paths
 
@@ -561,8 +560,6 @@ the terminal's record, which does not show the command. Nothing starts now.
   started again, nor the next one with its options.
 - With `key`, 1 to 256 bytes in the client's own words like `claude/<conversation>`, it is the only command
   with that key: the terminal that had one with it loses it in the same step. So one conversation comes back once.
-- A core that knows `key`, and `keep_background` of `machine.exec`, has the feature `resume_key` in `hello`. For a
-  machine with an older one, both fail with `needs_update`, and nothing is done.
 - Without `cwd`, it starts where `pid` ran, or else in the terminal's last folder.
   If that folder is gone at recovery, no other program takes its place: the terminal waits with its
   screen and its command, and its record has `waiting: true` and `missing_folder`. Core starts the
@@ -622,7 +619,7 @@ terminal notices them, and two viewers notice them twice. With `effects: true`,
 - `effects` adds to what you hear and narrows nothing. The filters for terminals apply to it;
   naming only documents or topics does not turn it off.
 - Effects of [other machines](Machines) come too. A machine sends them only while a client here asks,
-  for the terminals it named, if it named any. An older core sends none. The limit counts for them too,
+  for the terminals it named, if it named any. The limit counts for them too,
   and core drops what is no effect of these kinds and sizes.
 - What viewers get stays the same: the raw stream still has all of it.
 - Not told: progress (OSC 9;4), Kitty notifications (OSC 99), which Ghostty's terminal library
@@ -640,8 +637,7 @@ A client that restores terminals by its own rules takes over from core:
 
 - `terminal.run` with `keep: true, recovery: "manual"`, or for a running one
   `terminal.keep {terminal, recovery: "manual"}`. The default is `"auto"`: core
-  starts the terminal again by itself, as [above](#events). A record without
-  `recovery` is of an older core: `auto`.
+  starts the terminal again by itself, as [above](#events).
 - After any loss after which `auto` would start it again, a `manual` terminal
   waits. Its record has `waiting: true`, no `pid`, and still its name, labels,
   screen and resume command. No process belongs to it. It waits on after a restart
@@ -696,19 +692,16 @@ saved: `refused`.
 A `manual` terminal keeps its resume command through a park and a `server.stop`,
 also when its program clears it because it is asked to end.
 
-Going back to v0.0.1 starts waiting terminals by itself: that version doesn't know
-them.
+All of this works for `box/t7`.
 
-All of this works for `box/t7`. If core on `box` is too old for it, the answer is
-`needs_update` and nothing happens there.
 ## Machines
 
 `machine.list` gives a record for each machine: what `machine.add` saved, how its line is
 (`state`, `since_ms`, `why`), and for a device of your network its access.
 
 `facts` says what a client must know to use the machine from elsewhere: `os`, `arch`, `user`, `home`,
-`shell` (what a terminal without a program starts) and `config_home`. They are as of the last connection,
-and missing for an older core. `hello` and `server.status` give the same for the core you talk to.
+`shell` (what a terminal without a program starts) and `config_home`. They are as of the last connection.
+`hello` and `server.status` give the same for the core you talk to.
 
 `events.subscribe {machines: true}` follows them. The snapshot, and the one in `missed`,
 get `machines`, the same records as `machine.list`. Then a `machine` event comes for each
@@ -745,7 +738,7 @@ dialed in, or a device of your network, gets `denied`.
 
 `network.status` has `login_configured`, with and without a network: whether `cloud_url` is set in this core's
 config, so that `network.login.start` works without an address. It doesn't say which address, and nothing is
-asked there. False also when the config can't be read. An older core leaves it out.
+asked there. False also when the config can't be read.
 
 ## Processes
 
@@ -839,7 +832,7 @@ documents back, and `documents` in `server.status` says how that went. When it i
 
 - A broken file is never deleted. It is put aside as `docs.json.bad`, a broken backup as
   `docs.json.bak.bad`, and `documents_why` names them. A later broken file takes their place.
-- A backup that is used becomes `docs.json` again at once, so an older core finds it too.
+- A backup that is used becomes `docs.json` again at once.
 - `recovered` and `lost` stay until core starts again after a document was saved.
 - They tell of this core's own documents. Those of another machine are in its own `server.status`, there.
 - While they are `unreadable`, `doc.get`, `doc.list` and `doc.set`, also of an ephemeral document, fail with
@@ -946,7 +939,7 @@ person's draft for example. If another program or the shell is in front by then,
 answer is `refused` and nothing more is typed.
 
 A program that never reported a status is no agent: sends reach its shell as always. Windows has
-no suspended programs, and an older core on another machine doesn't send the field: read it as false.
+no suspended programs.
 
 `terminal.report {terminal, state, id?, app?, title?, message?, kind?, progress?, source?, seq?, weak?}`
 is the same as printing that report in the terminal: turns, waits, notes to the

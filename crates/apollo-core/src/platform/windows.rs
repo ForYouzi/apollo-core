@@ -681,7 +681,7 @@ pub(crate) fn link_program(to: &Path, at: &Path) -> io::Result<()> {
 /// file is staged and checked first, then each old one is moved aside and
 /// the new one moved in; any failure moves everything back. Moved-aside
 /// files go on the next update.
-pub fn swap_in(from: &Path, dest: &Path, short_only: bool, works: impl Fn(&Path) -> bool) -> io::Result<PathBuf> {
+pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::Result<PathBuf> {
     let dir = dest.parent().ok_or_else(|| io::Error::other("no folder"))?;
     let src = from.parent().ok_or_else(|| io::Error::other("no folder"))?;
     if !from.file_name().is_some_and(|file| [NAME, SHORT].iter().any(|name| file.eq_ignore_ascii_case(file_name(name))))
@@ -722,34 +722,33 @@ pub fn swap_in(from: &Path, dest: &Path, short_only: bool, works: impl Fn(&Path)
     let tag = format!("{}-{}", std::process::id(), crate::platform::random_hex());
     let aside = |p: &Path, what: &str| PathBuf::from(format!("{}.{what}-{tag}", p.display()));
 
-    let plan = crate::names::plan(dest, short_only, crate::names::look)?;
-    // (staged, final) pairs, all staged before anything moves. Nothing staged: the old one only goes.
-    let mut staged: Vec<(Option<PathBuf>, PathBuf)> = Vec::new();
+    let plan = crate::names::plan(dest, crate::names::look)?;
+    // (staged, final) pairs, all staged before anything moves.
+    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
     let result = (|| {
         let program = aside(&plan.file, "new");
-        staged.push((Some(program.clone()), plan.file.clone()));
+        staged.push((program.clone(), plan.file.clone()));
         std::fs::copy(from, &program)?;
         if !works(&program) {
             return Err(io::Error::from(io::ErrorKind::InvalidData));
         }
         if let Some(link) = &plan.link {
-            staged.push((Some(aside(link, "new")), link.clone()));
+            staged.push((aside(link, "new"), link.clone()));
             link_program(&program, &aside(link, "new"))?;
         }
-        staged.extend(plan.remove.iter().map(|name| (None, name.clone())));
         for rel in CONPTY {
             let (from, to) = (src.join(rel), dir.join(rel));
             if !from.is_file() {
                 continue; // a bare exe (an app's own build): its ConPTY stays
             }
             std::fs::create_dir_all(to.parent().unwrap())?;
-            staged.push((Some(aside(&to, "new")), to.clone()));
+            staged.push((aside(&to, "new"), to.clone()));
             std::fs::copy(&from, aside(&to, "new"))?;
         }
         Ok(())
     })();
-    let cleanup = |staged: &[(Option<PathBuf>, PathBuf)]| {
-        staged.iter().filter_map(|(new, _)| new.as_ref()).for_each(|new| drop(std::fs::remove_file(new)));
+    let cleanup = |staged: &[(PathBuf, PathBuf)]| {
+        staged.iter().for_each(|(new, _)| drop(std::fs::remove_file(new)));
     };
     if let Err(e) = result {
         cleanup(&staged);
@@ -761,7 +760,7 @@ pub fn swap_in(from: &Path, dest: &Path, short_only: bool, works: impl Fn(&Path)
     for (new, to) in &staged {
         let old = to.exists().then(|| aside(to, "old"));
         let step = old.as_ref().map_or(Ok(()), |old| retry(|| std::fs::rename(to, old))).and_then(|_| {
-            new.as_ref().map_or(Ok(()), |new| retry(|| std::fs::rename(new, to))).inspect_err(|_| {
+            retry(|| std::fs::rename(new, to)).inspect_err(|_| {
                 if let Some(old) = &old {
                     let _ = retry(|| std::fs::rename(old, to));
                 }

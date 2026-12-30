@@ -70,13 +70,13 @@ fn files(state: &Path) -> [(PathBuf, PathBuf); 2] {
 }
 
 /// Why they were recovered. It counts while `docs.json` is as it was put back from the backup:
-/// until somebody saves, be it a core that doesn't know this file.
+/// until somebody saves.
 fn mark(state: &Path) -> PathBuf {
     state.join("docs.json.recovered")
 }
 
-/// Reads them back. A broken file is put aside, and the backup takes its place at once: an older
-/// core reads nothing else. After a loss there is no `docs.json` until somebody saves.
+/// Reads them back. A broken file is put aside, and the backup takes its place at once.
+/// After a loss there is no `docs.json` until somebody saves.
 pub fn load(state: &Path) -> (Docs, Documents) {
     let [(file, file_aside), (backup, backup_aside)] = files(state);
     let not_ok = |state, why| Documents { state, why: Some(why) };
@@ -181,7 +181,7 @@ mod tests {
     }
 
     #[test]
-    fn recovered_lasts_until_somebody_saves_whichever_core_that_is() {
+    fn recovered_lasts_until_somebody_saves() {
         let state = crate::test_tmp().join(format!("apc-documents-{}", crate::platform::random_hex()));
         std::fs::create_dir_all(&state).unwrap();
         let [(file, _), _] = files(&state);
@@ -195,7 +195,7 @@ mod tests {
             assert_eq!(load(&state).1.state, DocumentsState::Recovered, "and the next core says so");
         };
         recover();
-        std::fs::write(&file, serialized(&docs(5))).unwrap(); // v0.0.1 saves, and knows no mark
+        std::fs::write(&file, serialized(&docs(5))).unwrap(); // the mark is still there
         let (docs5, documents) = load(&state);
         assert_eq!((docs5["app"].version, documents.state), (5, DocumentsState::Ok));
         recover();

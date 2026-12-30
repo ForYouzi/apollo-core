@@ -18,9 +18,10 @@ fn update_events(c: &mut Conn) -> Vec<Value> {
 /// A machine with an apc of its own to replace.
 fn with_own_apc() -> Session {
     let mut there = Session::new();
-    there.bin = there.root.join(".local/bin/apc");
+    there.bin = there.root.join(".local/bin/apollo-core");
     std::fs::create_dir_all(there.bin.parent().unwrap()).unwrap();
     std::fs::copy(BIN, &there.bin).unwrap();
+    std::os::unix::fs::symlink("apollo-core", there.bin.with_file_name("apc")).unwrap();
     there
 }
 

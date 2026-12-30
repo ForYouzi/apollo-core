@@ -153,7 +153,7 @@ pub fn spawn(cmd: &Command, log: &Path, clean: bool) -> Option<io::Result<()>> {
     Some(started)
 }
 
-// The guard stays active across core upgrades, and keeps its name: holders of v0.0.1 are ordered by it. On shutdown, reversing the
+// The guard stays active across core upgrades, and keeps its name: running holders are ordered by it. On shutdown, reversing the
 // holder -> guard -> core start order saves the core before shells can exit.
 fn shutdown_guard(log: &Path) -> String {
     let hash = log

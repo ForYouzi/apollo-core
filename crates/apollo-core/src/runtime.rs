@@ -152,8 +152,6 @@ pub struct State {
     pub relinked: HashMap<String, Instant>,
     /// Failed relinks still own programs; explicit stop must tell them to exit.
     pub disconnected: HashMap<String, PathBuf>,
-    /// One may run that didn't answer when the core started.
-    pub unknown_holder: bool,
     /// Each connected machine's terminals as seen from here, kept current by
     /// its events: machine id -> address (`rohan/t7`) -> record.
     pub mirrors: HashMap<String, std::collections::BTreeMap<String, serde_json::Value>>,
@@ -194,7 +192,6 @@ pub struct Link {
     pub instance: String,
     /// Same build as this core: new terminals go here.
     pub current: bool,
-    pub follows_log: bool,
     bye: mpsc::Sender<()>,
     bye_rx: Option<mpsc::Receiver<()>>,
 }
@@ -237,7 +234,7 @@ impl Link {
         let (writer, frames) = mpsc::channel();
         let (bye, _) = mpsc::channel();
         let instance = instance.into();
-        (Link { writer, pid: 0, instance, current: true, follows_log: true, bye, bye_rx: None }, frames)
+        (Link { writer, pid: 0, instance, current: true, bye, bye_rx: None }, frames)
     }
 
     pub fn send(&self, frame: &[u8]) {

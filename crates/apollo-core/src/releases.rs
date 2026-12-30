@@ -100,9 +100,8 @@ pub(crate) fn succeeded(program: &str, done: std::io::Result<std::process::Outpu
 }
 
 /// Downloads `m`'s build for `target` (`linux-x86_64`) into `scratch`,
-/// checks it against the list, unpacks it: the path of the program in it, which
-/// before v0.0.2 is only called `apc`. Windows builds are a zip (the exe and
-/// its ConPTY); Windows' own tar unpacks it.
+/// checks it against the list, unpacks it: the path of the program in it.
+/// Windows builds are a zip (the exe and its ConPTY); Windows' own tar unpacks it.
 pub fn download(m: &Manifest, target: &str, scratch: &Path, bundle: bool) -> Result<PathBuf, RpcError> {
     let tar = fetch(m, target, scratch)?;
     let mut unpack = Command::new(tar_program());
@@ -112,12 +111,8 @@ pub fn download(m: &Manifest, target: &str, scratch: &Path, bundle: bool) -> Res
         RpcError::new("refused", format!("cannot unpack v{}'s download for {target}: {why}", m.version), "")
     })?;
     // macOS archives hold the signed bundle, and a bare executable for installs that take no bundle.
-    let suffix = if target.starts_with("windows") { ".exe" } else { "" };
-    let in_dir = |dir: &str| {
-        let files =
-            [crate::names::NAME, crate::names::SHORT].map(|name| scratch.join(dir).join(format!("{name}{suffix}")));
-        files.into_iter().find(|file| file.is_file())
-    };
+    let program = if target.starts_with("windows") { "apollo-core.exe" } else { "apollo-core" };
+    let in_dir = |dir: &str| Some(scratch.join(dir).join(program)).filter(|file| file.is_file());
     let bundled = (bundle && target.starts_with("macos-")).then(|| in_dir("Apollo Core.app/Contents/MacOS")).flatten();
     let Some(bin) = bundled.or_else(|| in_dir("")) else {
         return Err(RpcError::new(

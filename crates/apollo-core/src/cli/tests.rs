@@ -392,14 +392,14 @@ fn processes_are_a_tree_with_what_is_in_front_marked() {
 #[test]
 fn sessions_line_up_for_a_person() {
     let table = session_table(&[
-        json!({"session": "default", "running": true, "state": "running", "socket": "/run/default.sock", "pid": 7, "version": "0.0.1", "terminals": 12}),
+        json!({"session": "default", "running": true, "state": "running", "socket": "/run/default.sock", "pid": 7, "version": "0.1.0", "terminals": 12}),
         json!({"session": "x", "running": false, "state": "stopped", "socket": "/run/x.sock"}),
         json!({"session": "y", "running": false, "state": "unknown", "why": "no answer in time", "socket": "/run/y.sock"}),
     ]);
     assert_eq!(
         table,
         "SESSION  CORE     TERMINALS  PID  VERSION  SOCKET\n\
-         default  running  12         7    0.0.1    /run/default.sock\n\
+         default  running  12         7    0.1.0    /run/default.sock\n\
          x        stopped  -          -    -        /run/x.sock\n\
          y        unknown  -          -    -        /run/y.sock\n\
          y: no answer in time"

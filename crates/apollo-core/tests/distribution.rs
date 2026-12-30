@@ -554,7 +554,7 @@ fn installs_and_updates_come_from_our_own_releases() {
         cmd
     };
     assert_eq!(asked(install(None)), format!("{home}/latest/download/manifest.json"));
-    assert_eq!(asked(install(Some("0.0.2"))), format!("{home}/download/v0.0.2/manifest.json"));
+    assert_eq!(asked(install(Some("9.9.9"))), format!("{home}/download/v9.9.9/manifest.json"));
     let update = |args: &[&str]| {
         let mut cmd = s.cmd();
         cmd.arg("update").args(args);
@@ -616,7 +616,7 @@ fn apc_update_never_takes_a_release_of_another_generation() {
     let mut s = Session::new();
     let r = Releases::new(&s, NEWER, &[&here()]);
     let latest = r.root.join("core/latest.json");
-    let breaking = std::fs::read_to_string(&latest).unwrap().replace("\"generation\": 1", "\"generation\": 2");
+    let breaking = std::fs::read_to_string(&latest).unwrap().replace("\"generation\": 2", "\"generation\": 3");
     std::fs::write(&latest, breaking).unwrap();
     let dir = s.root.join(".local/bin");
     std::fs::create_dir_all(&dir).unwrap();

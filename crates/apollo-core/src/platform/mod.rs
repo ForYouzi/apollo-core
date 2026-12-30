@@ -77,15 +77,10 @@ pub(crate) fn resume_executable() -> std::io::Result<std::path::PathBuf> {
         use std::os::unix::ffi::OsStrExt;
         if let Some(path) = exe.as_os_str().as_bytes().strip_suffix(b" (deleted)") {
             let path = std::path::Path::new(std::ffi::OsStr::from_bytes(path));
-            let path = crate::names::present(path.to_path_buf());
             if path.is_file() {
-                return Ok(path);
+                return Ok(path.to_path_buf());
             }
         }
-    }
-    let exe = crate::names::present(exe);
-    if exe.is_file() {
-        return Ok(exe);
     }
     Err(std::io::ErrorKind::NotFound.into())
 }
@@ -348,15 +343,6 @@ pub fn core_executable(exe: &std::path::Path) -> std::path::PathBuf {
     }
     #[cfg(not(target_os = "macos"))]
     exe.to_path_buf()
-}
-
-/// The links called `apc` that lead right into the macOS bundle `exe` is in: where an install put them.
-#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-pub(crate) fn links_to(exe: &std::path::Path) -> Vec<std::path::PathBuf> {
-    #[cfg(target_os = "macos")]
-    return macos_bundle::links_to(exe, crate::names::SHORT);
-    #[cfg(not(target_os = "macos"))]
-    Vec::new()
 }
 
 pub fn prefer_release_bundle() -> bool {

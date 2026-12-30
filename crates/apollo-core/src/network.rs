@@ -42,7 +42,6 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
 pub(crate) const TARGET: &str = "net:";
-pub(crate) const FEATURE: &str = "network";
 
 /// How long a peer may take to answer a hello.
 const HELLO: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(5) };
@@ -373,7 +372,14 @@ pub(crate) fn known(err: &io::Error) -> String {
 
 /// Of a call to a device that failed: ours, or nothing but that it did.
 pub(crate) fn known_dial_failure(err: &RpcError) -> &'static str {
-    let ours = [net::KX_UPDATE, REMOVED_MSG, chain::VERSION_MISMATCH, "no answer within 10 s", "no hello within"];
+    let ours = [
+        net::KX_UPDATE,
+        REMOVED_MSG,
+        chain::VERSION_MISMATCH,
+        crate::machines::OTHER_GENERATION,
+        "no answer within 10 s",
+        "no hello within",
+    ];
     ours.into_iter()
         .find(|ours| err.message.contains(ours))
         .unwrap_or("its connection failed, apc machine ls shows why")
@@ -764,7 +770,8 @@ impl Network {
             }
             let reply: Value = serde_json::from_str(&line).map_err(|e| peer_err(&e))?;
             if let Some(e) = reply.get("error") {
-                return Err(RpcError::from_json(e));
+                let hint = crate::machines::update_hint(&m.name, true);
+                return Err(crate::machines::refused_hello(e, &m.name, hint));
             }
             if reply["result"]["framed"] != true || !peer.trusted() {
                 return Err(unavailable("network peer protocol or trust changed".into()));

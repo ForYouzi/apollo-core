@@ -111,7 +111,7 @@ fn release_archive_binaries_verify_independently() {
     let extracted = s.root.join("extracted");
     std::fs::create_dir(&extracted).unwrap();
     assert!(Command::new("tar").arg("-xzf").arg(archive).arg("-C").arg(&extracted).status().unwrap().success());
-    // v0.0.1 updates itself from what is called `apc`, in the archive and in the bundle.
+    // Both names, in the archive and in the bundle.
     for dir in [extracted.clone(), extracted.join("Apollo Core.app/Contents/MacOS")] {
         assert!(dir.join("apollo-core").symlink_metadata().unwrap().is_file());
         assert_eq!(std::fs::read_link(dir.join("apc")).unwrap(), Path::new("apollo-core"));

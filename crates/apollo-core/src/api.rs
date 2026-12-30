@@ -12,25 +12,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub const GENERATION: u32 = 1;
-pub const FEATURES: &[&str] = &[
-    "framed",
-    "attach",
-    "events",
-    "status",
-    "shell",
-    "automatic_input",
-    "size_control",
-    "restart_environment",
-    "put_chunks",
-    "read_modes",
-    "recovery",
-    "write_steps",
-    "input_id",
-    "resume_key",
-    crate::network::FEATURE,
-    crate::stream::FEATURE,
-];
+pub const GENERATION: u32 = 2;
 
 pub const FINISHED_LINES: usize = 1000;
 /// Terminal identity variables replaced by the core's defaults unless explicitly overridden.
@@ -104,7 +86,7 @@ type Ctx<'a> = &'a Call<'a>;
 
 methods! { Ctx<'_>;
     "hello" => hello, HelloParams => HelloResult,
-        "Handshake: protocol generation, core identity, methods and features. `framed: true` switches the connection to framed mode.",
+        "Handshake: protocol generation, core identity and methods. `framed: true` switches the connection to framed mode.",
         errors ["unsupported_generation", "denied"];
     "server.status" => server_status, Empty => StatusResult,
         "This core's identity, version, pid, uptime, holder and terminal counts.",
@@ -333,7 +315,6 @@ async fn hello(core: Ctx<'_>, p: HelloParams) -> Result<HelloResult, RpcError> {
         core: core.info.clone(),
         framed: p.framed,
         methods: METHOD_NAMES.iter().map(|m| m.to_string()).collect(),
-        features: FEATURES.iter().map(|m| m.to_string()).collect(),
         codec: ghostty_vt::snapshot_codec().into(),
         login_session: core.login_session,
         facts: crate::platform::facts(&core.paths.config),

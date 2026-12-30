@@ -78,9 +78,8 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
         }
         let counted = r.params["input_id"].is_string();
         let mut reply = reply.ok();
-        // Another program runs there, or an older core: neither may get what was typed for this one.
-        let other = |reply: &Value| !reply["input_received"].is_u64() || reply["terminal"]["pid"] != r.pid;
-        if let Some(reply) = reply.take_if(|reply| counted && other(reply)) {
+        // Another program there must not get what was typed for this one.
+        if let Some(reply) = reply.take_if(|reply| counted && reply["terminal"]["pid"] != r.pid) {
             close_remote_viewer(&line, &reply);
         }
         match reply.as_ref().and_then(|reply| reply["channel"].as_u64()) {
@@ -165,9 +164,6 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
     if conn.gone.load(Ordering::SeqCst) {
         return Err(gone()); // while the machine was dialed: a newer stream may have its place
     }
-    if !line.input_id.load(Ordering::Relaxed) {
-        params["input_id"] = Value::Null; // it would hand on what it can't do itself
-    }
     let here = conn.new_channel();
     conn.with(|out| out.open_paused(here));
     let deadline = deadline_for(core, "terminal.attach", &params);
@@ -175,9 +171,6 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
         Ok(mut r) => {
             let there = r["channel"].as_u64().unwrap_or_default() as u32;
             params["size_control"] = r["size_control"].clone();
-            if !r["input_received"].is_u64() {
-                params["input_id"] = Value::Null;
-            }
             // By its address from now on: a name can become another terminal's.
             if r["terminal"]["address"].is_string() {
                 params["terminal"] = r["terminal"]["address"].clone();

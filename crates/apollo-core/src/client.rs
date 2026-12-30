@@ -21,7 +21,7 @@ pub fn remember_exe() {
 
 /// The file this process was started from, as it was called then: `apollo-core` also when by its link.
 pub(crate) fn exe() -> io::Result<std::path::PathBuf> {
-    EXE.get().cloned().map_or_else(std::env::current_exe, Ok).map(crate::names::present)
+    EXE.get().cloned().map_or_else(std::env::current_exe, Ok)
 }
 
 /// The package manager this apc came from, or "system package manager" as a

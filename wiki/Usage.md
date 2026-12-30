@@ -128,7 +128,7 @@ machine_timeout = 30 # seconds another machine gets to answer before its line is
 Core writes `core.log` and its holders write `holder.log`, both in [the state folder](Security#state-and-endpoints). Each entry is one line: the time in UTC, the level, who wrote it with its process ID, and what happened. A line of `apc` in `core.log` is from the command that was starting core.
 
 ```text
-2026-12-29T17:30:12.123Z info  core[4242]: started, apollo-core 0.0.2, session default
+2026-12-29T17:30:12.123Z info  core[4242]: started, apollo-core 0.1.0, session default
 2026-12-29T17:31:40.007Z error core[4242]: cannot save terminals: No space left on device
 2026-12-29T17:31:41.950Z debug holder[4250]: core connected
 2026-12-29T17:32:08.310Z error core[4242]: holder 4250 lost with 2 live terminals: t7 (web, agent "Fix login", pane "server", space "storefront"), t9
@@ -159,7 +159,6 @@ Line breaks and control characters in an entry are escaped.
 The logs never hold what a program prints or what you type, the arguments and variables of programs, documents, clipboard text, notes, keys, or invite and login codes. Of the labels they hold only the three that name a terminal.
 What ssh, a server or a broken file says can quote such things. So the logs hold only what kind of error it was, an exit code or HTTP status, or the line and column. `apc machine ls` shows all of what ssh said.
 They do hold terminal addresses and names, machine names, paths, and the names of programs.
-A holder of v0.0.1 writes its lines without a time and a level.
 
 ## Agents run agents
 

@@ -2,7 +2,7 @@
 
 use crate::api::{
     AttachParams, Emit, ExecParams, InterruptParams, KeysParams, LabelParams, ListParams, PutParams, ReadFormat,
-    ReadParams, ReadScroll, ReportParams, RunParams, SendParams, SubscribeParams, TerminalParams, WaitParams,
+    ReadParams, ReportParams, RunParams, SendParams, SubscribeParams, TerminalParams, WaitParams,
 };
 use crate::client;
 use crate::paths::Paths;
@@ -302,18 +302,6 @@ fn call(paths: &Paths, method: &str, params: Value) -> Result<Value, RpcError> {
     client::call(&stream, method, params).map_err(|e| client::explain_closed(paths, e))
 }
 
-/// A call with something a core of v0.0.1 would leave out without a word: that one isn't asked.
-fn call_with_recovery(paths: &Paths, method: &str, params: Value) -> Result<Value, RpcError> {
-    let stream = client::connect_or_start(paths)?;
-    let ask =
-        |method: &str, params| client::call(&stream, method, params).map_err(|e| client::explain_closed(paths, e));
-    if !ask("hello", json!({}))?["features"].as_array().is_some_and(|all| all.contains(&json!("recovery"))) {
-        let message = "the running core is older than this apc and doesn't know recovery by hand";
-        return Err(RpcError::new("needs_update", message, "apc server restart; terminals keep running"));
-    }
-    ask(method, params)
-}
-
 /// The given target, else a picker in a terminal, else an error naming the
 /// candidates: live terminals, or with `finished` (for rm) finished ones.
 fn target(paths: &Paths, given: Option<String>, json: bool, finished: bool) -> Result<String, RpcError> {
@@ -495,10 +483,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                 (p.line, p.argv) = (Some(line), Vec::new());
             }
             p.wait = !p.bg;
-            let r = match p.recovery {
-                Some(_) => call_with_recovery(&paths, "terminal.run", to(&p))?,
-                None => call("terminal.run", to(&p))?,
-            };
+            let r = call("terminal.run", to(&p))?;
             if p.wait && !asked {
                 return ran(&r);
             }
@@ -562,10 +547,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
         }
         Cmd::Keep(mut p) => {
             p.keep = Some(!p.off);
-            let r = match p.recovery {
-                Some(_) => call_with_recovery(&paths, "terminal.keep", to(&p))?,
-                None => call("terminal.keep", to(&p))?,
-            };
+            let r = call("terminal.keep", to(&p))?;
             let human = describe(&r);
             Out { json: r, human }
         }
@@ -603,19 +585,6 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             p.caller = Some(caller());
             if p.ansi {
                 p.format = ReadFormat::Ansi;
-            }
-            // An older core would ignore these, and scroll all the same.
-            let stream = client::connect_or_start(&paths)?;
-            let call =
-                |method, params| client::call(&stream, method, params).map_err(|e| client::explain_closed(&paths, e));
-            if (p.rows || p.scroll != ReadScroll::Auto)
-                && !call("hello", json!({}))?["features"].as_array().is_some_and(|f| f.contains(&json!("read_modes")))
-            {
-                return Err(RpcError::new(
-                    "needs_update",
-                    "the core that runs here is older: it can't read rows, nor leave a program unscrolled",
-                    "apc server restart (programs keep running), or read without --rows and --scroll",
-                ));
             }
             let r = call("terminal.read", to(&p))?;
             let mut human = r["text"].as_str().unwrap_or_default().to_string();

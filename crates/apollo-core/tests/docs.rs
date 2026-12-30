@@ -106,7 +106,7 @@ fn a_broken_document_file_is_put_aside_and_the_one_before_it_is_used() {
         assert_eq!(std::fs::read(state(&s).join("docs.json.bad")).unwrap(), broken);
         assert_eq!(doc(&s, "app"), json!({"value": "first", "version": 1}));
         let file: Value = serde_json::from_slice(&std::fs::read(state(&s).join("docs.json")).unwrap()).unwrap();
-        assert_eq!(file["app"]["value"], "first", "for an older core, which reads no backup");
+        assert_eq!(file["app"]["value"], "first", "it is put back");
     }
     let (documents, why) = started(&s);
     assert_eq!(documents, "recovered", "until somebody has written, the next core says so too");
@@ -120,7 +120,7 @@ fn a_broken_document_file_is_put_aside_and_the_one_before_it_is_used() {
 fn documents_without_a_good_file_are_said_to_be_lost() {
     let s = Session::new();
     std::fs::create_dir_all(state(&s)).unwrap();
-    // Without a backup, as v0.0.1 leaves it, and with one that is broken too.
+    // Without a backup, and with one that is broken too.
     for (backup, names) in [(None, vec!["docs.json.bad"]), (Some("[1]"), vec!["docs.json.bad", "docs.json.bak.bad"])] {
         std::fs::write(state(&s).join("docs.json"), "{broken").unwrap();
         let _ = std::fs::remove_file(state(&s).join("docs.json.bak"));

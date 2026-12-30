@@ -20,7 +20,7 @@ powershell -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/downl
 
 There are builds for Linux on x86_64 and aarch64, for macOS on Apple silicon, and for Windows on x86_64. There are none for Intel Macs. Linux builds are static. On Windows, templates need `sh` on PATH, such as Git for Windows provides; a quoted command line runs in `cmd.exe`.
 
-You find it at `~/.local/bin/apollo-core` (Windows: `%LOCALAPPDATA%\Programs\apollo-core\apollo-core.exe`). Beside it is `apc`, a link to it. Run the installer again when the link is missing. `APC_INSTALL_DIR` picks another folder, and `APC_VERSION=0.0.1` another version.
+You find it at `~/.local/bin/apollo-core` (Windows: `%LOCALAPPDATA%\Programs\apollo-core\apollo-core.exe`). Beside it is `apc`, a link to it. Run the installer again when the link is missing. `APC_INSTALL_DIR` picks another folder, and `APC_VERSION=0.1.0` another version.
 
 Another program is never replaced. If one called `apollo-core` is there, the installer stops and changes nothing. If one called `apc` is there, it stays, and only `apollo-core` is installed.
 
@@ -34,12 +34,10 @@ Under your home folder, core is installed as `Apollo Core.app`, which is the nam
 
 ```sh
 apc update
-apc update --version 0.0.1
+apc update --version 0.1.0
 ```
 
 Running terminals keep running. The second form takes that version, and does nothing when this one is as new or newer.
-
-v0.0.1 is only called `apc`. After an update from it, both names are there. `apc update --version 0.0.1 --force` goes back to it: then only `apc` is left.
 
 ## Environment
 

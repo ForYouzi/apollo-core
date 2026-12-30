@@ -31,6 +31,7 @@ just docs-check
 - `just docs-check` compares the [command reference](Commands) and every command in the wiki with the built program, and checks the wiki's pages, languages and links. `just docs` writes the reference and the navigation.
 - After a change to a method, its params or results: `APC_UPDATE_SCHEMA=1 cargo test -p apollo-core --test m0`.
 - After a dependency change: `just notices` (Unix; needs `jq`). `apc --licenses` and every archive carry these texts.
+- `scripts/upgrade-test.sh <ref>` builds another version and checks that an update from it keeps terminals and machines. CI does it from the last release, once there is one from v0.1.0 on.
 - `python3 scripts/same-versions.py <checkout>...` compares the Rust version and the libraries used directly between checkouts of core, the Apollo app and Apollo TUI. An exception and its reason stand in the script.
 
 Tests use sessions of their own. Don't point them at a running core.
@@ -54,7 +55,7 @@ Code for one OS stays in `platform/`, behind the interface all of them share.
 
 Milestones, tags and releases are named `vX.Y.Z`, with nothing before it.
 
-1. Set the version in `crates/apollo-core/Cargo.toml` in a pull request. Copy `schema/apc.openrpc.json` over `schema/released.openrpc.json`: the API as released can only grow.
+1. Set the version in `crates/apollo-core/Cargo.toml` in a pull request. Copy `schema/apc.openrpc.json` over `schema/released.openrpc.json`: from v0.1.0 on, the API as released can only grow.
 2. Merge it, and wait until CI passes on that commit of `master`.
 3. Run `just release`. It checks the version, the branch and CI, then pushes the tag.
 
@@ -68,7 +69,7 @@ flowchart LR
   publish --> links["install through the public links"]
 ```
 
-The program is built and packed as `apollo-core`, with `apc` beside it: a link, on macOS also inside the app, and in the Windows zip a copy. v0.0.1 updates itself from what is called `apc`, so it must stay there. `scripts/try-upgrade.sh` updates the published v0.0.1 with the new packages, goes back to it, and forward again.
+The program is built and packed as `apollo-core`, with `apc` beside it: a link, on macOS also inside the app, and in the Windows zip a copy.
 
 Nothing is public before all four packages have been installed, run and updated on their own systems, and the draft holds the very same files. So an update never sees half of a release. A manual run of the workflow on a branch does all of this except publishing. Once a release is published, the workflow installs it on Linux, macOS and Windows with the commands from [Install](Install). Its notes list the issues of the milestone that were closed as completed. A tag is never moved, and a release is never replaced: a mistake is fixed in the next one.
 

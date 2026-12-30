@@ -95,9 +95,6 @@ pub struct Welcome {
     pub draining: bool,
     /// How the previous core left: "none", "handover" or "crash".
     pub previous: String,
-    /// It opens its log again after the core moved it aside.
-    #[serde(default)]
-    pub follows_log: bool,
     pub terminals: Vec<HeldTerminal>,
 }
 
@@ -136,8 +133,6 @@ pub struct Spawned {
 #[derive(Serialize, Deserialize)]
 pub struct SpawnFailed {
     pub error: String,
-    /// A holder of v0.0.1 sends none.
-    #[serde(default)]
     pub cause: Cause,
     /// No holder said so: core can't tell whether the program started.
     #[serde(skip)]
@@ -154,7 +149,7 @@ impl SpawnFailed {
 }
 
 /// Why a program could not start.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Cause {
     /// The program isn't there, or its interpreter isn't.
@@ -163,7 +158,6 @@ pub enum Cause {
     NoFolder,
     /// The program can't be run, or the folder can't be entered.
     Denied,
-    #[default]
     Unknown,
 }
 
@@ -224,17 +218,4 @@ pub fn read(r: &mut impl Read) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
 
 pub fn parse<T: serde::de::DeserializeOwned>(payload: &[u8]) -> io::Result<T> {
     serde_json::from_slice(payload).map_err(|e| crate::logs::invalid("a frame", &e))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_failed_start_from_a_holder_of_v0_0_1_has_an_unknown_cause() {
-        let old: SpawnFailed = parse(br#"{"error":"cannot start"}"#).unwrap();
-        assert_eq!((old.error.as_str(), old.cause, old.uncertain), ("cannot start", Cause::Unknown, false));
-        let now = SpawnFailed::new("x", Cause::NoProgram);
-        assert_eq!(serde_json::to_string(&now).unwrap(), r#"{"error":"x","cause":"no_program"}"#);
-    }
 }

@@ -6,11 +6,13 @@
 
 本页涵盖 OpenRPC 未描述的内容：两种连接模式、附着流以及事件通知。
 
-状态：预览版（协议代际 1，版本 0.x）。
+状态：预览版（协议代际 2，版本 0.x）。
+
+请在 `hello` 中给出 `generation: 2`。其他代际的 core 会以 `unsupported_generation` 拒绝。如果某台机器的 core 属于其他代际，该机器的状态为 `needs_update`，对它的调用也以此失败：请用 `machine.update` 更新它，你的网络中的设备则在该设备上运行 `apc update`。在同一代际内，如果那里的 core 较旧而没有所调用的方法，调用同样以 `needs_update` 失败。
 
 `hello` 和 `server.status` 会返回 core 的 `version`。
 
-API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API；任何可能破坏既有客户端的变更都会导致测试失败：移除方法、参数或结果字段，新增必填输入，收窄输入接受范围，或让响应能够携带新类型的值或丢失原有类型。每次发布时，将 `apc.openrpc.json` 复制覆盖该文件。真正的破坏性变更需要有意识地决定引入新的协议代际。
+从 v0.1.0 起，API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API；任何可能破坏既有客户端的变更都会导致测试失败：移除方法、参数或结果字段，新增必填输入，收窄输入接受范围，或让响应能够携带新类型的值或丢失原有类型。每次发布时，将 `apc.openrpc.json` 复制覆盖该文件。真正的破坏性变更需要有意识地决定引入新的协议代际。
 
 ## 连接
 
@@ -37,8 +39,6 @@ API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API�
 | `no_folder` | 启动目录不存在，或者是一个文件 |
 | `denied` | 不允许运行该程序，或不允许进入该目录 |
 | `unknown` | 其他任何情况 |
-
-v0.0.1 的 core 不发送 `cause`：请视为 `unknown`。
 
 如果 holder 没有及时应答，或者已经结束，core 无法判断程序是否已启动：此时 `data.started` 为 `"unknown"`。程序确定没有启动时不会给出该字段。带 `keep` 的终端此时可能会保留，`data.terminal` 是你可以直接使用的地址（`box/t7`）：可以用 `terminal.get` 查看它，或终止它。没有 `keep` 时什么都不会保留：如果程序之后仍然启动，core 会结束它。
 
@@ -150,7 +150,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 ### 跨重启的键入
 
-不能丢失按键的查看端在 `terminal.attach` 中给出 `input_id`：它自己的随机名称，1 到 64 个字符，每次返回时都相同。回答中的 `input_received` 是程序到目前为止收到的该查看端 DATA 的字节数。如果该终端的 core 不能计数，则为 null 或不存在。查看端保留两样东西：已发送但未确认的字节，以及 `count`，即程序已收到的在这些字节之前的数量。`count` 的初始值是 `input_received`。
+不能丢失按键的查看端在 `terminal.attach` 中给出 `input_id`：它自己的随机名称，1 到 64 个字符，每次返回时都相同。回答中的 `input_received` 是程序到目前为止收到的该查看端 DATA 的字节数。查看端保留两样东西：已发送但未确认的字节，以及 `count`，即程序已收到的在这些字节之前的数量。`count` 的初始值是 `input_received`。
 
 - 对于已转交给程序的 DATA，core 会在该流上发送 CREDIT。丢弃相应数量的字节，并把它加到 `count`。
 - 连接结束后，用相同的 `input_id` 重新 attach。R 是新的 `input_received`。
@@ -196,7 +196,6 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 - core 会在每一步之前（包括停顿之前）检查条件。如果条件不满足，或 core 无法得知前台是什么，调用会以 `refused` 失败，其余步骤不会送入。如果保留的终端在此期间换了新程序，即使没有条件也是如此。
 - 错误中的 `data.steps` 是已送入的步数，停顿也计算在内。程序或其 holder 消失时，`finished` 和 `unavailable` 也带有它。如果机器的链路中断，返回的 `unavailable` 不带它，表示无人知道送入了多少。
 - `turn` 是第一个字节送入之前终端的回合计数。`terminal.wait {terminal, after_turn: <turn>}` 会在更晚的回合结束时返回，即使它在等待开始之前就已结束；程序退出时也会返回。其他状态变化不会结束等待：如果程序在开始工作之前就处于 `blocked`，等待会继续。
-- 支持以上内容的 core 会在 `hello` 中列出特性 `write_steps`。如果终端所在机器的 core 较旧，步骤、条件和 `after_turn` 会以 `needs_update` 失败，且不会输入任何内容。
 
 `terminal.clear {terminal}` 清除回滚历史和主屏幕，只保留光标所在的行。该行连同它折行占用的所有行一起移到顶部。程序不会收到通知。每个查看端都会收到一次重绘，同时清空它自己的回滚历史（`CSI 3J`）。在备用屏幕上或在原点模式（`CSI ?6h`）下不做任何更改，回复 `{"cleared": false}`。该行中已进入回滚历史的部分会随之清除。core 绝不会把程序的序列切成两半：如果某个序列一秒后仍未结束，调用会以 `unavailable` 失败。无论是计划内的重启、断电还是 core 崩溃，已清除的文本都不会重新出现。崩溃后，屏幕会根据程序在清除之后的输出重建，因此光标所在的行会缺失，直到程序重新绘制它。在 Windows 上，以及在无法立即写入目录的文件系统上，如果清除后马上断电，文本仍可能重新出现。
 
@@ -212,7 +211,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 | `never` | 从不滚动：返回屏幕内容，并带有 `complete: false` |
 | `idle` | 仅在程序报告 `idle` 或 `done` 期间 |
 
-使用 `idle` 时，一旦状态改变，core 就会停止滚动并恢复原来的视图。此时返回屏幕内容，带有 `complete: false`，`why` 为新的状态。如果程序此时已恢复空闲，`why` 为 `changed`；如果程序没有报告状态，则为 `no_status`。支持 `rows` 和 `scroll` 的 core 会在 `hello` 中列出特性 `read_modes`。如果终端所在机器的 core 较旧，调用会以 `needs_update` 失败。
+使用 `idle` 时，一旦状态改变，core 就会停止滚动并恢复原来的视图。此时返回屏幕内容，带有 `complete: false`，`why` 为新的状态。如果程序此时已恢复空闲，`why` 为 `changed`；如果程序没有报告状态，则为 `no_status`。
 
 ## 目录与路径
 
@@ -289,7 +288,6 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 - 指定 `pid`（该终端中的一个进程）时，该进程结束 2 秒后命令即被忘记；如果此时前台已是另一个程序，则立即忘记。因此已关闭的智能体不会再次启动，下一个智能体也不会带着它的选项启动。
 - 指定 `key`（1 到 256 字节，由客户端自行定义，例如 `claude/<conversation>`）时，它是带有该键的唯一命令：原先带有该键的终端会在同一步中失去它。因此一个对话只会恢复一次。
 - 未指定 `cwd` 时，在 `pid` 所在的目录启动，否则在终端最后所在的目录启动。如果恢复时该目录已不存在，则不会用其他程序代替：终端保留屏幕和命令并等待，其记录带有 `waiting: true` 和 `missing_folder`。目录恢复后，core 会立即启动该命令。带有 `cwd` 或 `argv` 的 `terminal.recover` 可以提前启动它。
-- 支持 `key` 以及 `machine.exec` 的 `keep_background` 的 core 会在 `hello` 中列出特性 `resume_key`。如果机器的 core 较旧，两者都会以 `needs_update` 失败，且不会执行任何操作。
 - 以最后一次为准：之后的 OSC 7577 报告会替换它，它也会替换之前的报告。清除报告不会移除为另一个 `pid` 设置的命令。
 - `argv` 和 `cwd` 遵循 OSC 7577 的规则：1 到 64 个参数，合计不超过 8192 字节；程序用名称或绝对路径表示；目录为绝对路径；不含控制字符。其他情况返回 `invalid_params`。
 - 仅在恢复保留终端时使用。在 core 重启后仍存活的程序不会再次启动。恢复后 10 秒内又丢失的命令会被忘记，除非终端随后等待 `terminal.recover`。终止和退出也会忘记它。
@@ -319,7 +317,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 - 效果只在发生时告知。它们绝不会出现在快照中，不会在 `missed` 之后补发，也不会因 core 在计划重启或崩溃后重新读取输出而再次告知。
 - core 对每个终端每秒最多告知 10 个效果，其余的会被丢弃。
 - `effects` 只会增加你收到的内容，不会缩小范围。终端过滤器对它同样有效；仅指定文档或主题不会关闭它。
-- [其他机器](Machines-zh-CN)的效果也会到达。只有当本机有客户端请求时，机器才会发送它们；如果客户端指定了终端，则只发送这些终端的效果。较旧的 core 不会发送。上述上限对它们同样有效，core 会丢弃不属于这些种类和大小的内容。
+- [其他机器](Machines-zh-CN)的效果也会到达。只有当本机有客户端请求时，机器才会发送它们；如果客户端指定了终端，则只发送这些终端的效果。上述上限对它们同样有效，core 会丢弃不属于这些种类和大小的内容。
 - 查看者收到的内容不变：原始数据流中仍包含全部内容。
 - 不会告知的内容：进度（OSC 9;4）、Kitty 通知（OSC 99，Ghostty 的终端库不报告它）、读取剪贴板的请求、对 X 选区的写入，以及清空剪贴板的写入。`terminal.read` 滚动全屏程序期间的响铃也不会告知。
 
@@ -331,7 +329,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 按自己的规则恢复终端的客户端可以从 core 手中接管：
 
-- 使用带 `keep: true, recovery: "manual"` 的 `terminal.run`，或对正在运行的终端使用 `terminal.keep {terminal, recovery: "manual"}`。默认值为 `"auto"`：core 自行重新启动终端，如[上文](#事件)所述。没有 `recovery` 的记录来自较旧的 core：即 `auto`。
+- 使用带 `keep: true, recovery: "manual"` 的 `terminal.run`，或对正在运行的终端使用 `terminal.keep {terminal, recovery: "manual"}`。默认值为 `"auto"`：core 自行重新启动终端，如[上文](#事件)所述。
 - 凡是 `auto` 会重新启动的丢失，`manual` 终端都会等待。其记录带有 `waiting: true`，没有 `pid`，但名称、标签、屏幕和继续命令都还在。没有任何进程属于它。core 重启后它继续等待。只有 `terminal.recover` 会启动它。
 - 等待期间，`terminal.read` 显示它最后的屏幕。如果该屏幕是在程序运行期间保存的（例如断电之后），`complete` 为 false：最后的输出可能缺失。send、keys、attach 等调用返回 `unavailable`："waits for terminal.recover"。等待操作会立即结束。终止和 `terminal.rm` 会结束这种等待。
 - 对正在等待的终端设置 `recovery: "auto"`，core 会立即启动它，但 `terminal.park` 之后除外。
@@ -356,15 +354,13 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 `manual` 终端在暂存和 `server.stop` 之后仍保留其继续命令，即使程序因被要求结束而清除了它。
 
-退回 v0.0.1 会自动启动正在等待的终端：该版本不认识它们。
-
-以上全部适用于 `box/t7`。如果 `box` 上的 core 过旧而不支持，则返回 `needs_update`，那里不会发生任何变化。
+以上全部适用于 `box/t7`。
 
 ## 机器
 
 `machine.list` 为每台机器给出一条记录：`machine.add` 保存的内容、链路的状况（`state`、`since_ms`、`why`），以及你的网络中的设备的访问权限。
 
-`facts` 说明客户端从别处使用该机器时必须知道的内容：`os`、`arch`、`user`、`home`、`shell`（未指定程序的终端所启动的程序）和 `config_home`。它们是最近一次连接时的值，较旧的 core 没有此字段。`hello` 和 `server.status` 会给出你所连接的 core 的同样内容。
+`facts` 说明客户端从别处使用该机器时必须知道的内容：`os`、`arch`、`user`、`home`、`shell`（未指定程序的终端所启动的程序）和 `config_home`。它们是最近一次连接时的值。`hello` 和 `server.status` 会给出你所连接的 core 的同样内容。
 
 `events.subscribe {machines: true}` 可跟踪这些记录。快照以及 `missed` 中的快照会带有 `machines`，即与 `machine.list` 相同的记录。之后，每当有机器被添加、任一字段变更或被移除，就会到达一条 `machine` 事件。该事件没有 `terminal`。此选项是对其他订阅内容的补充，不会缩小范围。
 
@@ -387,7 +383,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 只有本 core 自己的客户端才能更新、暂停或取消暂停机器，以及跟踪机器。拨入的 core 或你的网络中的设备会收到 `denied`。
 
-无论是否已加入网络，`network.status` 都带有 `login_configured`：本 core 的配置中是否设置了 `cloud_url`，即 `network.login.start` 能否在不提供地址的情况下使用。它不会给出该地址，也不会向其发出请求。无法读取配置时同样为 false。较旧的 core 不带此字段。
+无论是否已加入网络，`network.status` 都带有 `login_configured`：本 core 的配置中是否设置了 `cloud_url`，即 `network.login.start` 能否在不提供地址的情况下使用。它不会给出该地址，也不会向其发出请求。无法读取配置时同样为 false。
 
 ## 进程
 
@@ -439,7 +435,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 | `unreadable` | 文件存在但读取失败，例如没有访问权限 | 在能够读取之前什么都没有 |
 
 - 损坏的文件绝不会被删除。它会被另存为 `docs.json.bad`，损坏的备份会被另存为 `docs.json.bak.bad`，`documents_why` 会列出它们。之后再出现的损坏文件会取代它们。
-- 使用的备份会立即重新成为 `docs.json`，因此较旧的 core 也能找到它。
+- 使用的备份会立即重新成为 `docs.json`。
 - `recovered` 和 `lost` 会一直保留，直到保存过文档后 core 再次启动。
 - 它们只说明本 core 自己的文档。其他机器的文档状态只在那台机器自己的 `server.status` 中。
 - 处于 `unreadable` 时，`doc.get`、`doc.list` 和 `doc.set`（包括临时文档）会以 `unavailable` 失败，core 不会更改任何文件。每次执行这些调用或 `server.status` 时，它都会重新检查。一旦能够读取，文档订阅者会收到 `missed`。
@@ -503,7 +499,7 @@ shell 回到前台时，其中的程序已经结束，状态随之消失。但�
 
 向有状态的终端发送的内容，是给调用到达时位于前台的程序的。发送可能需要等待，例如等待用户的草稿。如果到那时或在按下 Enter 之前，前台已是另一个程序或 shell，则返回 `refused`，不再输入任何内容。
 
-从未报告过状态的程序不是智能体：发送的内容照常到达其 shell。Windows 没有挂起的程序；其他机器上较旧的 core 不发送该字段：请视为 false。
+从未报告过状态的程序不是智能体：发送的内容照常到达其 shell。Windows 没有挂起的程序。
 
 `terminal.report {terminal, state, id?, app?, title?, message?, kind?, progress?, source?, seq?, weak?}` 等同于在终端中输出该报告：回合、等待、给父终端的通知和事件都由此产生。它返回 `{applied, terminal}`：是否有变更，以及终端记录。
 

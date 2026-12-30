@@ -43,7 +43,6 @@ pub struct WriteResult {
     /// Bytes handed on.
     pub written: usize,
     /// Turns that had ended before the first byte: `terminal.wait` with this as `after_turn` waits for the next one.
-    /// An older core on another machine leaves it out.
     pub turn: Option<u64>,
 }
 

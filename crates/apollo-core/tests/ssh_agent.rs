@@ -317,7 +317,7 @@ fn connect(s: &Session, env: &[(&str, &Path)]) -> (Child, BufReader<std::process
     let mut child = cmd.spawn().unwrap();
     let mut out = BufReader::new(child.stdout.take().unwrap());
     let hello = ask(&mut child, &mut out, json!({"jsonrpc": "2.0", "id": 7, "method": "hello"}));
-    assert_eq!((&hello["id"], &hello["result"]["generation"]), (&json!(7), &json!(1)), "{hello}");
+    assert_eq!((&hello["id"], &hello["result"]["generation"]), (&json!(7), &json!(2)), "{hello}");
     (child, out)
 }
 
