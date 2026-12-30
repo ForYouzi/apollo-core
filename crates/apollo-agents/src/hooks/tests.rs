@@ -75,7 +75,10 @@ fn carry_out(plan: &Plan) {
                 assert_eq!(fs::read(path).ok(), *before);
                 fs::write(path, after).unwrap();
             }
-            Step::Remove { path } => fs::remove_file(path).unwrap(),
+            Step::Remove { path, before } => {
+                assert_eq!(fs::read(path).unwrap(), *before);
+                fs::remove_file(path).unwrap();
+            }
             Step::RemoveFolder { path } => {
                 let _ = fs::remove_dir(path);
             }

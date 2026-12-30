@@ -37,7 +37,7 @@ impl Memory {
                     self.files.insert(path, bytes);
                 }
                 Step::Change { path, before, after } => assert_eq!(self.files.insert(path, after), before),
-                Step::Remove { path } => assert!(self.files.remove(&path).is_some(), "{path}"),
+                Step::Remove { path, before } => assert_eq!(self.files.remove(&path), Some(before), "{path}"),
                 Step::RemoveFolder { .. } => {}
             }
         }
@@ -64,7 +64,7 @@ fn told(plan: &Plan) -> Value {
             Step::Change { path, after, .. } => {
                 changed.insert(path, std::str::from_utf8(after).unwrap());
             }
-            Step::Remove { path } | Step::RemoveFolder { path } => removed.push(path),
+            Step::Remove { path, .. } | Step::RemoveFolder { path } => removed.push(path),
         }
     }
     json!({"put": put, "changed": changed, "removed": removed, "say": plan.say})

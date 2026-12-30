@@ -240,8 +240,14 @@ fn a_plan_looks_at_every_file_once() {
             let busy = Busy(disk.clone(), RefCell::default());
             let plan = plan(agent, &mac(), &busy).unwrap();
             for step in plan.steps {
-                if let Step::Change { path, before, .. } = step {
-                    assert_eq!(before, disk.files.get(&path).cloned(), "{agent:?}: {path}");
+                match step {
+                    Step::Change { path, before, .. } => {
+                        assert_eq!(before, disk.files.get(&path).cloned(), "{agent:?}: {path}");
+                    }
+                    Step::Remove { path, before } => {
+                        assert_eq!(Some(&before), disk.files.get(&path), "{agent:?}: {path}");
+                    }
+                    Step::Put { .. } | Step::RemoveFolder { .. } => {}
                 }
             }
             let often: Vec<_> = busy.1.into_inner().into_iter().filter(|(_, times)| *times > 1).collect();

@@ -43,26 +43,16 @@ pub trait Files {
 pub enum Step {
     /// A file that is ours. `program`: a person could start it, where files have such a mark. Agents
     /// start it with its interpreter, so it also works without.
-    Put {
-        path: String,
-        bytes: Vec<u8>,
-        program: bool,
-    },
+    Put { path: String, bytes: Vec<u8>, program: bool },
     /// A file of the person. Write it only when it still is `before`, or is not there without one:
     /// `file.write` of core does that with `replaces` or `create`. On `conflict` plan again, on what is
     /// there now. After three tries tell the person.
-    Change {
-        path: String,
-        before: Option<Vec<u8>>,
-        after: Vec<u8>,
-    },
-    Remove {
-        path: String,
-    },
+    Change { path: String, before: Option<Vec<u8>>, after: Vec<u8> },
+    /// A file without anything of a person. Read it again right before: when it is not `before` any
+    /// more, plan again as for a change. One that is gone is fine.
+    Remove { path: String, before: Vec<u8> },
     /// Only when nothing is in it.
-    RemoveFolder {
-        path: String,
-    },
+    RemoveFolder { path: String },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

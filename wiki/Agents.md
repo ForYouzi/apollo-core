@@ -77,6 +77,7 @@ Install, check and remove only make a plan: which files to write, to change and 
 What belongs to a person stays:
 
 - A file of a person is changed only when it still is what the plan was made from. `file.write` does that with `replaces`, or with `create` when there was none. On `conflict` the client makes a new plan. After three tries it tells the person.
+- A file is removed only when it still is what the plan was made from. The client reads it again right before. When it is another one, it makes a new plan.
 - The order, the form, the line ends and the comments of the file stay.
 - Settings that can't be read are not changed, and neither are those of Kimi when only one of our two marks is there. The error says which file it is.
 - A file with the name of a hook that is not ours is not replaced and not removed. Installing says so. What a person added to our file for Grok or to our block for Antigravity stays.

@@ -96,12 +96,12 @@ impl<'a> Draft<'a> {
 
     /// Removes a file with settings, when nothing of a person is in it.
     pub fn remove_settings(&mut self, path: &str) -> Result<bool, String> {
-        let there = self.exists(path)?;
-        if there {
-            self.changed.insert(path.to_owned(), None);
-            self.plan.steps.push(Step::Remove { path: path.to_owned() });
-        }
-        Ok(there)
+        let Some(before) = self.bytes(path)? else {
+            return Ok(false);
+        };
+        self.changed.insert(path.to_owned(), None);
+        self.plan.steps.push(Step::Remove { path: path.to_owned(), before });
+        Ok(true)
     }
 
     pub fn remove_folder(&mut self, path: &str) {
