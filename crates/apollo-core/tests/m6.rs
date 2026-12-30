@@ -64,7 +64,7 @@ fn invalid_config_keeps_pending_parent_notes_responsive_and_uses_the_default_hol
         let response: Value = serde_json::from_str(&response).unwrap();
         assert_eq!(response["result"]["reported"], true, "{response}");
         assert!(!text(&s, &p).contains("parent-got:"), "note submitted the draft early");
-        wait_until("note with invalid config", || text(&s, &p).contains(&format!("<apc>{kid} exited")));
+        wait_until("note with invalid config", || text(&s, &p).contains(&format!("<apc>sh ({kid}) exited")));
         assert!(start.elapsed() >= Duration::from_millis(2400), "default draft hold was skipped");
         let log = std::fs::read_to_string(s.root.join("state/apollo-core/test/core.log")).unwrap();
         assert_eq!(log.matches("the config is wrong").count(), 1, "{log}");
@@ -95,7 +95,7 @@ fn a_parent_note_waits_for_a_draft_and_survives_a_dialog_while_waiting() {
     std::thread::sleep(Duration::from_millis(400));
     assert!(!text(&s, &p).contains("<apc>"), "note answered the dialog");
     touch(&s, "free");
-    wait_until("note after the dialog", || text(&s, &p).contains(&format!("parent-got:<apc>{kid} is blocked")));
+    wait_until("note after the dialog", || text(&s, &p).contains(&format!("parent-got:<apc>sh ({kid}) is blocked")));
     let got = text(&s, &p);
     assert!(got.contains("parent-got:my draft"), "{got}");
     assert_eq!(got.matches("is blocked").count(), 1, "{got}");
@@ -170,15 +170,16 @@ fn only_a_blocked_errored_or_exited_child_is_a_note() {
     touch(&s, "b");
     wait_until("blocked note", || {
         text(&s, &p)
-            .contains(&format!("parent-got:<apc>{kid} reviewer is blocked (permission). See: apc read {kid}</apc>"))
+            .contains(&format!("parent-got:<apc>reviewer ({kid}) is blocked (permission). See: apc read {kid}</apc>"))
     });
     touch(&s, "e");
     wait_until("error note", || {
-        text(&s, &p).contains(&format!("parent-got:<apc>{kid} reviewer hit an error: boom. See: apc read {kid}</apc>"))
+        text(&s, &p)
+            .contains(&format!("parent-got:<apc>reviewer ({kid}) hit an error: boom. See: apc read {kid}</apc>"))
     });
     touch(&s, "c");
     wait_until("exit note", || {
-        text(&s, &p).contains(&format!("parent-got:<apc>{kid} reviewer exited (exit 3). Read: apc read {kid}</apc>"))
+        text(&s, &p).contains(&format!("parent-got:<apc>reviewer ({kid}) exited (exit 3). Read: apc read {kid}</apc>"))
     });
     assert_eq!(text(&s, &p).matches("is blocked").count(), 1, "each piece of news once");
 }
@@ -192,7 +193,7 @@ fn a_plain_programs_end_is_a_note_with_its_last_lines_unless_the_parent_saw_it()
     let silent = run(&s, &["--parent", &p], "w b; exit 4");
     touch(&s, "a");
     wait_until("success note", || {
-        text(&s, &p).contains(&format!("parent-got:<apc>{ok} build exited (exit 0). Last lines:"))
+        text(&s, &p).contains(&format!("parent-got:<apc>build ({ok}) exited (exit 0). Last lines:"))
             && text(&s, &p).contains(&format!("parent-got:Read: apc read {ok}</apc>"))
     });
     let got: Vec<String> = text(&s, &p).lines().map(String::from).collect();
@@ -202,7 +203,7 @@ fn a_plain_programs_end_is_a_note_with_its_last_lines_unless_the_parent_saw_it()
 
     touch(&s, "b");
     wait_until("failure note, nothing to show", || {
-        text(&s, &p).contains(&format!("parent-got:<apc>{silent} exited (exit 4). Read: apc read {silent}</apc>"))
+        text(&s, &p).contains(&format!("parent-got:<apc>sh ({silent}) exited (exit 4). Read: apc read {silent}</apc>"))
     });
     // A program it waited for is no note: it has the result already.
     apc_in(&s, &p, &["--json", "run", "sh", "-c", "echo waited-for"]);
@@ -228,7 +229,8 @@ fn notes_reach_a_working_parent_but_never_a_blocked_one() {
     touch(&s, "free");
     wait_until("both notes, while it works", || {
         let t = text(&s, &p);
-        t.contains(&format!("<apc>{a} exited (exit 0)")) && t.contains(&format!("<apc>{b} is blocked (permission)"))
+        t.contains(&format!("<apc>sh ({a}) exited (exit 0)"))
+            && t.contains(&format!("<apc>sh ({b}) is blocked (permission)"))
     });
 }
 
@@ -355,7 +357,15 @@ fn messages_between_agents_say_who_sent_them() {
     wait_until("reported", || get(&s, &sender)["reported"] == true && get(&s, &agent)["reported"] == true);
 
     apc_in(&s, &sender, &["send", &agent, "review it"]);
-    wait_until("tagged", || text(&s, &agent).contains(&format!("got:<apc from=\"{sender} boss\">review it</apc>")));
+    wait_until("tagged", || {
+        text(&s, &agent).contains(&format!("got:<apc from=\"boss\" id=\"{sender}\">review it</apc>"))
+    });
+    // A person's name for it comes first, the id stays. What could end the tag is left out.
+    s.json(&["label", &sender, "apollo.name=Fix \"登录\"> now"]);
+    apc_in(&s, &sender, &["send", &agent, "again"]);
+    wait_until("by its name", || {
+        text(&s, &agent).contains(&format!("got:<apc from=\"Fix 登录 now\" id=\"{sender}\">again</apc>"))
+    });
     s.json(&["send", &agent, "from a person"]);
     let line = |t: &str, want: &str| text(&s, t).lines().any(|l| l.trim_end() == want);
     wait_until("a person's send is untouched", || line(&agent, "got:from a person"));
@@ -519,7 +529,7 @@ fn a_note_that_waits_for_its_parent_outlasts_a_planned_restart() {
     wait_until("the child's end", || s.json(&["get", &kid])["state"] == "finished");
     s.json(&["server", "restart"]);
     touch(&s, "go");
-    let got = || text(&s, &p).matches(&format!("parent-got:<apc>{kid} exited")).count();
+    let got = || text(&s, &p).matches(&format!("parent-got:<apc>true ({kid}) exited")).count();
     wait_until("the note", || got() > 0);
     s.json(&["server", "restart"]);
     std::thread::sleep(Duration::from_millis(800));

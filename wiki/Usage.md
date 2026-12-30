@@ -208,7 +208,17 @@ apc get t7
 ```
 
 Show the agent's name only while that kind of agent runs there. Write `apollo.name` and `apollo.name-kind` in one call, and both empty to remove the name. `apc ls` prints it as `agent_name`, beside the `agent` that runs now, whatever its kind, and `apollo.pane-name` as `pane_name`.
-Core reads the three names only for [its log](#logs) and for `apc ls`. When a pane or a space gets another name, write the label again.
+Core reads the three names only for [its log](#logs), for `apc ls`, and to say who is speaking. When a pane or a space gets another name, write the label again.
+
+A message from one agent to another says who sent it:
+
+```text
+<apc from="Fix login" id="t7">tests pass</apc>
+```
+
+- `id` is the address (`box/t7` on another machine). Core never uses one twice, and it stays the same over a restart, an update and a recovery. Answer to it: `apc send t7 ...`.
+- `from` is what it is called: `apollo.name`, else its `--name`, its template, `apollo.pane-name`, or its program. It can change, and two agents can have the same. `<`, `>`, `"` and everything after 60 characters are left out.
+- What core tells an agent about its children begins the same way: `Fix login (t7) is blocked`.
 
 ## The terminal type programs see
 

@@ -71,12 +71,25 @@ pub struct AfarNote {
     pub(crate) peer: Option<crate::network::Peer>,
 }
 
-/// `t7 reviewer`: address, then name or template.
-pub fn who(t: &Terminal) -> String {
-    match t.name.as_ref().or(t.template.as_ref()) {
-        Some(name) => format!("{} {name}", t.address),
-        None => t.address.clone(),
-    }
+/// What to call an agent, from its record: the name a person gave it, one from its run, its role,
+/// its pane's, else its program's. Its address is its id; this can change, and two can have the same.
+fn speaker(t: &serde_json::Value) -> String {
+    let labels = &t["labels"];
+    let names = [&labels["apollo.name"], &t["name"], &t["template"], &labels["apollo.pane-name"]];
+    let name = names.into_iter().filter_map(|name| name.as_str()).find(|name| !name.trim().is_empty());
+    // It goes into a tag and a prompt: nothing that could end the one or act in the other.
+    let plain = |c: &char| !c.is_control() && !['<', '>', '"'].contains(c);
+    name.map_or_else(|| crate::terminals::program(t), String::from).chars().filter(plain).take(60).collect()
+}
+
+fn speaker_here(t: &Terminal) -> String {
+    speaker(&serde_json::json!({
+        "labels": t.labels, "name": t.name, "template": t.template, "argv": t.argv, "status": t.status,
+    }))
+}
+
+fn tag(name: &str, id: &str, more: &str, text: &str) -> String {
+    format!("<apc from=\"{name}\" id=\"{id}\"{more}>{text}</apc>")
 }
 
 /// Keeps the trailing lines that fit in `budget` bytes (trimming from the front
@@ -132,8 +145,7 @@ fn note(t: &Terminal, address: &str, last: &[String], max_bytes: Option<usize>) 
         };
         (format!("exited ({how})"), "Read")
     };
-    let name = t.name.as_ref().or(t.template.as_ref()).map(|n| format!(" {n}")).unwrap_or_default();
-    let head = format!("<apc>{address}{name} {what}");
+    let head = format!("<apc>{} ({address}) {what}", speaker_here(t));
     let tail = format!("{look}: apc read {address}</apc>");
     let kept: Vec<&str> = match max_bytes {
         Some(limit) => {
@@ -210,13 +222,14 @@ impl Core {
             && target.is_some_and(|t| t.status.is_some())
         {
             let afar = crate::remote::display_address(&st, afar);
-            return format!("<apc from=\"{afar}\">{text}</apc>");
+            let records = st.machines.iter().find_map(|m| st.mirrors.get(&m.id)?.get(&afar));
+            return tag(&records.map_or_else(|| afar.clone(), speaker), &afar, "", text);
         }
         match sender.filter(|s| s.reported && target.is_some_and(|t| t.reported)) {
-            Some(s) if reach => {
-                format!("<apc from=\"{}\" reach=\"apc send {} when done or stuck\">{text}</apc>", who(s), s.address)
+            Some(s) => {
+                let more = format!(" reach=\"apc send {} when done or stuck\"", s.address);
+                tag(&speaker_here(s), &s.address, if reach { &more } else { "" }, text)
             }
-            Some(s) => format!("<apc from=\"{}\">{text}</apc>", who(s)),
             None => text.to_string(),
         }
     }
@@ -448,26 +461,26 @@ mod tests {
         });
         t.status.as_mut().unwrap().state = "blocked".into();
         t.status.as_mut().unwrap().kind = Some("permission".into());
-        assert_eq!(note(t, "t1", &[], None), "<apc>t1 reviewer is blocked (permission). See: apc read t1</apc>");
+        assert_eq!(note(t, "t1", &[], None), "<apc>reviewer (t1) is blocked (permission). See: apc read t1</apc>");
         t.status.as_mut().unwrap().state = "error".into();
         t.status.as_mut().unwrap().msg = format!("rate limited\n{}", "x".repeat(500));
         assert_eq!(
             note(t, "t1", &[], None),
-            "<apc>t1 reviewer hit an error: rate limited. See: apc read t1</apc>",
+            "<apc>reviewer (t1) hit an error: rate limited. See: apc read t1</apc>",
             "its first line"
         );
         t.status.as_mut().unwrap().msg.clear();
-        assert_eq!(note(t, "t1", &[], None), "<apc>t1 reviewer hit an error. See: apc read t1</apc>");
+        assert_eq!(note(t, "t1", &[], None), "<apc>reviewer (t1) hit an error. See: apc read t1</apc>");
         r.finish(id, Some(3), None, "exited", 1);
         assert_eq!(
             note(&r.terminals[&id], "vps/t1", &[], Some(crate::remote::MAX_AFAR_NOTE_BYTES)),
-            "<apc>vps/t1 reviewer exited (exit 3). Read: apc read vps/t1</apc>"
+            "<apc>reviewer (vps/t1) exited (exit 3). Read: apc read vps/t1</apc>"
         );
         let last = last_lines("a\n\n  \nb\x1b[201~\tc\n");
         assert_eq!(last, ["a", "b[201~\tc"], "blanks and control characters dropped");
         assert_eq!(
             note(&r.terminals[&id], "t1", &last, None),
-            "<apc>t1 reviewer exited (exit 3). Last lines:\na\nb[201~\tc\nRead: apc read t1</apc>"
+            "<apc>reviewer (t1) exited (exit 3). Last lines:\na\nb[201~\tc\nRead: apc read t1</apc>"
         );
     }
 
@@ -487,7 +500,7 @@ mod tests {
         // Remote parent (`Some(MAX_AFAR_NOTE_BYTES)`): trims from the front so identity, diagnostic, and read hint fit.
         let rendered = note(&r.terminals[&id], "vps/t1", &lines, Some(crate::remote::MAX_AFAR_NOTE_BYTES));
         assert!(rendered.len() <= crate::remote::MAX_AFAR_NOTE_BYTES, "len={}", rendered.len());
-        assert!(rendered.starts_with("<apc>vps/t1 exited (exit 1). Last lines:\n"));
+        assert!(rendered.starts_with("<apc>sh (vps/t1) exited (exit 1). Last lines:\n"));
         assert!(rendered.contains("FINAL DIAGNOSTIC: build failed at main.rs:42"));
         assert!(rendered.ends_with("\nRead: apc read vps/t1</apc>"));
         assert!(!rendered.contains("early-01:"), "earliest lines should be trimmed from the front");

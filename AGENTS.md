@@ -21,7 +21,7 @@ Change only this project. Work for the Apollo app or Apollo TUI is an issue here
 - **No legacy code.** From v0.0.1 on, a planned restart must keep terminals across our own releases, and that is all the compatibility there is.
 - **Core is a runtime, not a multiplexer.** What needs a layout or a workspace doesn't belong here. Clients keep theirs with `doc.*`.
 - **Status is what a program or its hook reports**, by OSC 7501 or `terminal.report`. No screen detection, no list of agents, no code for one vendor.
-- **Labels are what apps say to each other.** Core keeps and passes them on; what they mean is not its business. It reads only its own `apc.run`, `where` for what `ls` prints, and `apollo.name`, `apollo.pane-name` and `apollo.space-name` for its log lines; `ls` prints the first two.
+- **Labels are what apps say to each other.** Core keeps and passes them on; what they mean is not its business. It reads only its own `apc.run`, `where` for what `ls` prints, and `apollo.name`, `apollo.pane-name` and `apollo.space-name` for its log lines; `ls` prints the first two, and messages between agents begin with one.
 - **Every action reports what was observed**, never what was assumed.
 
 ## How the code is written

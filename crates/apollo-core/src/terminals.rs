@@ -680,6 +680,13 @@ fn check_label_key(key: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
+/// Who runs in a terminal, from its record: the app it reports, else its program's name.
+pub(crate) fn program(t: &serde_json::Value) -> String {
+    let program = t["argv"][0].as_str().unwrap_or_default();
+    let app = t["status"]["app"].as_str().filter(|app| !app.is_empty());
+    app.unwrap_or_else(|| program.rsplit('/').next().unwrap_or_default()).into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -553,7 +553,9 @@ fn a_child_on_another_machine_reports_back_to_its_parent() {
 
     let said = rohan.cmd().env("APC_TERMINAL_ID", "t1").args(["send", &parent_there, "hi-parent"]).output().unwrap();
     assert!(said.status.success(), "{}", String::from_utf8_lossy(&said.stderr));
-    wait_until("the child's message", || text(&s, &parent).contains(&format!("<apc from=\"{child}\">hi-parent</apc>")));
+    wait_until("the child's message", || {
+        text(&s, &parent).contains(&format!("<apc from=\"sh\" id=\"{child}\">hi-parent</apc>"))
+    });
 
     let other = run(&s, &["sh", "-c", &script(&s, "r state=idle; cat")]);
     let prefix = parent_there.split('/').next().unwrap();
@@ -562,7 +564,7 @@ fn a_child_on_another_machine_reports_back_to_its_parent() {
 
     touch(&s, "go");
     wait_until("the exit note", || {
-        text(&s, &parent).contains(&format!("<apc>{child} exited (exit 3). Read: apc read {child}</apc>"))
+        text(&s, &parent).contains(&format!("<apc>sh ({child}) exited (exit 3). Read: apc read {child}</apc>"))
     });
 }
 
@@ -623,7 +625,9 @@ fn a_remote_templates_readiness_wait_leaves_its_child_able_to_report_back() {
         let parent_there = get(&rohan, local)["parent"].as_str().unwrap().to_string();
         let said = rohan.cmd().env("APC_TERMINAL_ID", local).args(["send", &parent_there, name]).output().unwrap();
         assert!(said.status.success(), "{}", String::from_utf8_lossy(&said.stderr));
-        wait_until("child reports back", || text(&s, &parent).contains(&format!("<apc from=\"{child}\">{name}</apc>")));
+        wait_until("child reports back", || {
+            text(&s, &parent).contains(&format!("<apc from=\"{name}\" id=\"{child}\">{name}</apc>"))
+        });
     }
 }
 
@@ -690,7 +694,7 @@ fn a_note_made_while_the_line_is_down_arrives_when_it_is_back() {
     wait_until("it exited there", || get(&rohan, "t1")["state"] == "finished");
     rohan.apc(&["server", "restart"]); // the note is kept across a restart there too
     std::fs::remove_file(s.root.join("down")).unwrap();
-    wait_until("the exit note", || text(&s, &parent).contains(&format!("{child} exited (exit 4)")));
+    wait_until("the exit note", || text(&s, &parent).contains(&format!("sh ({child}) exited (exit 4)")));
 }
 
 /// The next event's params for which `pick` holds.

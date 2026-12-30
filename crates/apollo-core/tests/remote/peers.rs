@@ -45,7 +45,7 @@ fn mutual_peer_names_follow_live_children() {
     let state = get(&b, "t2")["state"].clone();
     b.json(&["machine", "rm", "mbp"]);
     assert_eq!(before, "mac/t1");
-    assert!(message.contains("<apc from=\"mac/t1\">hello</apc>"));
+    assert!(message.contains("id=\"mac/t1\">hello</apc>"));
     assert_eq!(wait["children"][0]["terminal"], "linux/t2");
     assert_eq!(wait["ended"], false);
     assert_eq!(renamed, "mbp/t1");

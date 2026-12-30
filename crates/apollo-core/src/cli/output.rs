@@ -26,11 +26,7 @@ pub(super) fn status(t: &Value) -> (String, &'static str) {
     (word.into(), dot)
 }
 
-/// Who runs in a terminal: the app it reports, else its program's name.
-pub(super) fn agent(t: &Value) -> String {
-    let program = t["argv"][0].as_str().unwrap_or_default();
-    t["status"]["app"].as_str().unwrap_or_else(|| program.rsplit('/').next().unwrap_or_default()).into()
-}
+pub(super) use crate::terminals::program as agent;
 
 /// The current folder, falling back to where the terminal started.
 fn cwd(t: &Value) -> Option<&str> {
