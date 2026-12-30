@@ -8,17 +8,17 @@
 
 ## 环境准备
 
-请安装 Rust（CI 固定使用 1.95.0）、Zig 0.16.0、[just](https://just.systems/)、Python 3，以及对应操作系统的 C 工具链。在 Windows 上，请使用 MSVC 工具链和 Git for Windows 的 `sh`。
+请安装 [rustup](https://rustup.rs/)、Zig 0.16.0、[just](https://just.systems/)、Python 3，以及对应操作系统的 C 工具链。在 Windows 上，请使用 MSVC 工具链和 Git for Windows 的 `sh`。
 
 ```sh
-rustup toolchain install 1.95.0 --component rustfmt,clippy
-rustup target add --toolchain 1.95.0 x86_64-pc-windows-msvc
+rustup toolchain install
 cargo install cargo-deny --locked
 git submodule update --init --depth 1
 cargo build --locked -p apollo-core
 ```
 
-该 Windows 目标用于在 Linux 和 macOS 上检查 Windows 代码。
+`rust-toolchain.toml` 写明 Rust 版本、组件和目标平台，你、CI 和发布都以它为准。其中的 Windows 目标用于在 Linux 和 macOS 上检查 Windows 代码。
+更换 Rust 版本时，请先更新 `distribution/notices/README.md` 中列出的相应文本，再运行 `just notices`。
 
 ## 检查
 

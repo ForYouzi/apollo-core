@@ -1,106 +1,3 @@
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const TOKEN: &str = "dummy-token-replace-me";
-    const TIME: u64 = 1795543200;
-    const CLEAR: &[u8] =
-        b"pid=74877:time=1795543200:clear=1:mac=c30603369f98fef581a4098be889175b0c74f0641e49f8b25f4326cb38f97c93";
-
-    #[test]
-    fn authenticates_the_published_reports() {
-        for (body, expected) in [
-            (
-                "pid=74877:time=1795543200:argv=bnZpbQ==,LVM=,L2hvbWUvdXNlci8ubG9jYWwvc3RhdGUvbnZpbS9zZXNzaW9ucy84ZjJjMWQudmlt:mac=9dbb99bfb856749a87563839d7ce9062818d78cf25909db93f309e0cd3b1909b",
-                "nvim",
-            ),
-            (
-                "pid=74877:time=1795543200:argv=bGF6eWdpdA==:cwd=L2hvbWUvdXNlci9zcmMvcHJvamVjdA==:mac=35cb909805c380336efd3689a125acc774a9dec8422a1d21492ebec06ca758e1",
-                "lazygit",
-            ),
-            (
-                "pid=90412:time=1795543200:argv=cmVzdW1lLXdyYXA=,c3No,ZGV2Ym94:mac=e76149d0ba54a83570ffab0583867dacdfa23928ba9d18604f0badea88b62b65",
-                "resume-wrap",
-            ),
-        ] {
-            let report = authenticate(body.as_bytes(), TOKEN, TIME).unwrap();
-            if cfg!(windows) && expected == "lazygit" {
-                assert_eq!(report.action, None, "the example cwd is Unix-only");
-            } else {
-                let Some(Action::Set { argv, .. }) = report.action else { panic!("set report") };
-                assert_eq!(argv[0], expected);
-            }
-        }
-        assert_eq!(authenticate(CLEAR, TOKEN, TIME).unwrap().action, Some(Action::Clear));
-        assert!(authenticate(CLEAR, TOKEN, TIME - 60).is_some());
-        assert!(authenticate(CLEAR, TOKEN, TIME + 60).is_some());
-        assert!(authenticate(CLEAR, TOKEN, TIME - 61).is_none());
-        assert!(authenticate(CLEAR, TOKEN, TIME + 61).is_none());
-        assert!(authenticate(CLEAR, "other-token", TIME).is_none());
-    }
-
-    #[test]
-    fn frames_at_every_split_and_restarts_after_an_unterminated_string() {
-        for end in [b"\x07".as_slice(), b"\x1b\\"] {
-            let frame = [OPEN, CLEAR, end].concat();
-            for split in 0..=frame.len() {
-                let mut stream = Stream::default();
-                let mut reports = stream.feed(&frame[..split]);
-                reports.extend(stream.feed(&frame[split..]));
-                assert_eq!(reports, [(frame.len() as u64, CLEAR.to_vec())]);
-            }
-            let mut stream = Stream::default();
-            let interrupted = [b"output\x1b]0;".as_slice(), &frame].concat();
-            assert_eq!(stream.feed(&interrupted), [(interrupted.len() as u64, CLEAR.to_vec())]);
-            assert!(stream.feed(&[OPEN, CLEAR, b"\x18"].concat()).is_empty());
-            assert_eq!(stream.feed(&frame).len(), 1);
-
-            let size = LIMIT - OPEN.len() - end.len();
-            assert_eq!(stream.feed(&[OPEN, &vec![b'a'; size], end].concat()).len(), 1);
-            assert!(stream.feed(&[OPEN, &vec![b'a'; size + 1], end].concat()).is_empty());
-        }
-    }
-
-    #[test]
-    fn authenticated_malformed_reports_reject_but_untrusted_ones_are_ignored() {
-        let parse = |fields| {
-            let body = format!("pid=5:time={TIME}:{fields}");
-            let body = format!("{body}:mac={}", mac(body.as_bytes(), TOKEN));
-            authenticate(body.as_bytes(), TOKEN, TIME)
-        };
-        for bad in [
-            "argv=Yg==:argv=Yg==",
-            "argv=Yg==:clear=1",
-            "argv=Yg==:need=later",
-            "argv=Yg==:Tag=x",
-            "argv=Yg==:unknown=!",
-            "argv=Yg==:need=",
-            "argv=Yg=",
-            "argv=Yh==",
-            "argv=Yg===",
-            "argv=Yg==,wqA=,AA==",
-            "argv=Yg==,f4A=",
-            "argv=Yg==,woA=",
-            "argv=",
-            "argv=Li9h",
-            "argv=LWE=",
-            "argv=Yg==:cwd=cmVs",
-            "clear=0",
-            "clear=1:pid=5",
-        ] {
-            assert_eq!(parse(bad).unwrap().action, None, "{bad}");
-        }
-        assert_eq!(
-            parse("argv=Yg,LA==,:unused=abc").unwrap().action,
-            Some(Action::Set { argv: vec!["b".into(), ",".into(), "".into()], cwd: None })
-        );
-        assert!(parse("clear=1:pid=6").is_none());
-        assert!(parse("clear=1:time=99999999999999999999999").is_none());
-        let args = format!("argv=Yg{}", ",YQ".repeat(63));
-        assert!(parse(&args).unwrap().action.is_some());
-        assert_eq!(parse(&format!("{args},YQ")).unwrap().action, None);
-    }
-}
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::Path;
@@ -281,5 +178,109 @@ fn parse(body: &str) -> Option<Action> {
         (true, None) => Some(Action::Clear),
         (false, Some(argv)) if runnable(&argv, cwd.as_deref()) => Some(Action::Set { argv, cwd }),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOKEN: &str = "dummy-token-replace-me";
+    const TIME: u64 = 1795543200;
+    const CLEAR: &[u8] =
+        b"pid=74877:time=1795543200:clear=1:mac=c30603369f98fef581a4098be889175b0c74f0641e49f8b25f4326cb38f97c93";
+
+    #[test]
+    fn authenticates_the_published_reports() {
+        for (body, expected) in [
+            (
+                "pid=74877:time=1795543200:argv=bnZpbQ==,LVM=,L2hvbWUvdXNlci8ubG9jYWwvc3RhdGUvbnZpbS9zZXNzaW9ucy84ZjJjMWQudmlt:mac=9dbb99bfb856749a87563839d7ce9062818d78cf25909db93f309e0cd3b1909b",
+                "nvim",
+            ),
+            (
+                "pid=74877:time=1795543200:argv=bGF6eWdpdA==:cwd=L2hvbWUvdXNlci9zcmMvcHJvamVjdA==:mac=35cb909805c380336efd3689a125acc774a9dec8422a1d21492ebec06ca758e1",
+                "lazygit",
+            ),
+            (
+                "pid=90412:time=1795543200:argv=cmVzdW1lLXdyYXA=,c3No,ZGV2Ym94:mac=e76149d0ba54a83570ffab0583867dacdfa23928ba9d18604f0badea88b62b65",
+                "resume-wrap",
+            ),
+        ] {
+            let report = authenticate(body.as_bytes(), TOKEN, TIME).unwrap();
+            if cfg!(windows) && expected == "lazygit" {
+                assert_eq!(report.action, None, "the example cwd is Unix-only");
+            } else {
+                let Some(Action::Set { argv, .. }) = report.action else { panic!("set report") };
+                assert_eq!(argv[0], expected);
+            }
+        }
+        assert_eq!(authenticate(CLEAR, TOKEN, TIME).unwrap().action, Some(Action::Clear));
+        assert!(authenticate(CLEAR, TOKEN, TIME - 60).is_some());
+        assert!(authenticate(CLEAR, TOKEN, TIME + 60).is_some());
+        assert!(authenticate(CLEAR, TOKEN, TIME - 61).is_none());
+        assert!(authenticate(CLEAR, TOKEN, TIME + 61).is_none());
+        assert!(authenticate(CLEAR, "other-token", TIME).is_none());
+    }
+
+    #[test]
+    fn frames_at_every_split_and_restarts_after_an_unterminated_string() {
+        for end in [b"\x07".as_slice(), b"\x1b\\"] {
+            let frame = [OPEN, CLEAR, end].concat();
+            for split in 0..=frame.len() {
+                let mut stream = Stream::default();
+                let mut reports = stream.feed(&frame[..split]);
+                reports.extend(stream.feed(&frame[split..]));
+                assert_eq!(reports, [(frame.len() as u64, CLEAR.to_vec())]);
+            }
+            let mut stream = Stream::default();
+            let interrupted = [b"output\x1b]0;".as_slice(), &frame].concat();
+            assert_eq!(stream.feed(&interrupted), [(interrupted.len() as u64, CLEAR.to_vec())]);
+            assert!(stream.feed(&[OPEN, CLEAR, b"\x18"].concat()).is_empty());
+            assert_eq!(stream.feed(&frame).len(), 1);
+
+            let size = LIMIT - OPEN.len() - end.len();
+            assert_eq!(stream.feed(&[OPEN, &vec![b'a'; size], end].concat()).len(), 1);
+            assert!(stream.feed(&[OPEN, &vec![b'a'; size + 1], end].concat()).is_empty());
+        }
+    }
+
+    #[test]
+    fn authenticated_malformed_reports_reject_but_untrusted_ones_are_ignored() {
+        let parse = |fields| {
+            let body = format!("pid=5:time={TIME}:{fields}");
+            let body = format!("{body}:mac={}", mac(body.as_bytes(), TOKEN));
+            authenticate(body.as_bytes(), TOKEN, TIME)
+        };
+        for bad in [
+            "argv=Yg==:argv=Yg==",
+            "argv=Yg==:clear=1",
+            "argv=Yg==:need=later",
+            "argv=Yg==:Tag=x",
+            "argv=Yg==:unknown=!",
+            "argv=Yg==:need=",
+            "argv=Yg=",
+            "argv=Yh==",
+            "argv=Yg===",
+            "argv=Yg==,wqA=,AA==",
+            "argv=Yg==,f4A=",
+            "argv=Yg==,woA=",
+            "argv=",
+            "argv=Li9h",
+            "argv=LWE=",
+            "argv=Yg==:cwd=cmVs",
+            "clear=0",
+            "clear=1:pid=5",
+        ] {
+            assert_eq!(parse(bad).unwrap().action, None, "{bad}");
+        }
+        assert_eq!(
+            parse("argv=Yg,LA==,:unused=abc").unwrap().action,
+            Some(Action::Set { argv: vec!["b".into(), ",".into(), "".into()], cwd: None })
+        );
+        assert!(parse("clear=1:pid=6").is_none());
+        assert!(parse("clear=1:time=99999999999999999999999").is_none());
+        let args = format!("argv=Yg{}", ",YQ".repeat(63));
+        assert!(parse(&args).unwrap().action.is_some());
+        assert_eq!(parse(&format!("{args},YQ")).unwrap().action, None);
     }
 }

@@ -251,7 +251,10 @@ fn apc_carries_the_license_of_everything_it_includes() {
             assert!(notices.contains(&text), "{} missing or stale: run just notices", path.display());
         }
     }
-    for component in ["uucode", "Jacob Sandlund", "1991-2025 Unicode", "Rich Felker", "Rust 1.95.0"] {
+    let toolchain = include_str!("../../../rust-toolchain.toml");
+    let rust = toolchain.lines().find_map(|l| l.strip_prefix("channel = \"")?.strip_suffix('"')).unwrap();
+    let rust = format!("Rust {rust} standard library notices");
+    for component in ["uucode", "Jacob Sandlund", "1991-2025 Unicode", "Rich Felker", &rust] {
         assert!(notices.contains(component), "{component} missing: run just notices");
     }
     assert!(!notices.contains("the crate ships no license text"), "license texts must be supplied");

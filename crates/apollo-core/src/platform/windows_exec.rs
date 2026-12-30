@@ -73,24 +73,6 @@ pub fn via_command(target: &str, line: &str) -> io::Result<std::process::Command
     Ok(cmd)
 }
 
-#[cfg(test)]
-mod via_tests {
-    use super::*;
-
-    #[test]
-    fn windows_via_preserves_paths_quoted_arguments_and_the_remote_line() {
-        let line = "sh -c 'printf \"%s\\n\" \"$HOME\" | cat'";
-        let cmd = via_command(r#"  "C:\Program Files\bridge.exe" -d "Ubuntu Test" -e sh -c"#, line).unwrap();
-        assert_eq!(cmd.get_program(), r"C:\Program Files\bridge.exe");
-        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["-d", "Ubuntu Test", "-e", "sh", "-c", line]);
-        let words = via_words(r#"bridge.exe "C:\folder\\" "a\"b" """#).unwrap();
-        assert_eq!(words, ["bridge.exe", "C:\\folder\\", "a\"b", ""]);
-        assert!(check_via(r#""" arg"#).is_err());
-        assert!(check_via("bridge.exe\narg").is_err());
-        assert_eq!(via_add_hint("bridge.exe it's"), "apc machine add --via 'bridge.exe it''s' --name <name>");
-    }
-}
-
 /// This machine's own shell: PowerShell 7 if installed, else Windows PowerShell.
 /// PowerShell's `cd` never tells Windows, so apc couldn't see its folder: each
 /// prompt does, after the person's own prompt ran (it reads `$?`).
@@ -206,4 +188,22 @@ unsafe fn resume(pid: u32) -> usize {
         }
     }
     resumed
+}
+
+#[cfg(test)]
+mod via_tests {
+    use super::*;
+
+    #[test]
+    fn windows_via_preserves_paths_quoted_arguments_and_the_remote_line() {
+        let line = "sh -c 'printf \"%s\\n\" \"$HOME\" | cat'";
+        let cmd = via_command(r#"  "C:\Program Files\bridge.exe" -d "Ubuntu Test" -e sh -c"#, line).unwrap();
+        assert_eq!(cmd.get_program(), r"C:\Program Files\bridge.exe");
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["-d", "Ubuntu Test", "-e", "sh", "-c", line]);
+        let words = via_words(r#"bridge.exe "C:\folder\\" "a\"b" """#).unwrap();
+        assert_eq!(words, ["bridge.exe", "C:\\folder\\", "a\"b", ""]);
+        assert!(check_via(r#""" arg"#).is_err());
+        assert!(check_via("bridge.exe\narg").is_err());
+        assert_eq!(via_add_hint("bridge.exe it's"), "apc machine add --via 'bridge.exe it''s' --name <name>");
+    }
 }

@@ -425,12 +425,15 @@ async fn supervise(core: Arc<Core>, mut id: String) {
             attempt == 0 || (backoff >= NETWORK_RECONNECT_MAX && attempt.is_multiple_of(NETWORK_FALLBACK_INTERVAL));
         let dialed = if m.is_network() {
             match &network_before_dial {
-                Some(network) => network.dial(&core, &m, hello, allow_fallback).await.map_err(|error| {
-                    crate::machines::Unreached { known: crate::network::known_dial_failure(&error).into(), error }
-                }),
+                Some(network) => {
+                    network.dial(&core, &m, hello, allow_fallback).await.map_err(|error| crate::machines::Unreached {
+                        known: crate::network::known_dial_failure(&error).into(),
+                        error: error.into(),
+                    })
+                }
                 None => {
                     let error = RpcError::new("unavailable", "network is unavailable", "see core.log");
-                    Err(crate::machines::Unreached { known: "the network is off".into(), error })
+                    Err(crate::machines::Unreached { known: "the network is off".into(), error: error.into() })
                 }
             }
         } else {

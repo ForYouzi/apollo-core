@@ -8,17 +8,17 @@ Core is a terminal runtime that knows no agent by name. It is not a multiplexer:
 
 ## Setup
 
-Install Rust (CI pins 1.95.0), Zig 0.16.0, [just](https://just.systems/), Python 3, and a C toolchain for your OS. On Windows, use the MSVC toolchain and Git for Windows' `sh`.
+Install [rustup](https://rustup.rs/), Zig 0.16.0, [just](https://just.systems/), Python 3, and a C toolchain for your OS. On Windows, use the MSVC toolchain and Git for Windows' `sh`.
 
 ```sh
-rustup toolchain install 1.95.0 --component rustfmt,clippy
-rustup target add --toolchain 1.95.0 x86_64-pc-windows-msvc
+rustup toolchain install
 cargo install cargo-deny --locked
 git submodule update --init --depth 1
 cargo build --locked -p apollo-core
 ```
 
-The Windows target is used to check Windows code from Linux and macOS.
+`rust-toolchain.toml` names the Rust version, its components and its targets, for you, CI and releases. The Windows target is used to check Windows code from Linux and macOS.
+With a new Rust version, refresh the texts that `distribution/notices/README.md` lists for it, then run `just notices`.
 
 ## Checks
 

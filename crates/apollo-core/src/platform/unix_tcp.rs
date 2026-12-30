@@ -6,6 +6,7 @@
 //! before any RPC or holder frame flows.
 
 use crate::logs;
+use crate::network::chain::{hex_decode_32, hex_encode};
 use aws_lc_rs::hmac;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
@@ -74,27 +75,6 @@ fn verify_mac(key: &hmac::Key, tag: &[u8], nc: &[u8; 16], ns: &[u8; 16], mac: &[
     hmac::verify(key, &msg, mac).is_ok()
 }
 
-fn encode_hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
-}
-
-fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
-    if hex.len() != 64 || !hex.is_ascii() {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for (dst, pair) in out.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
-        let s = std::str::from_utf8(pair).ok()?;
-        *dst = u8::from_str_radix(s, 16).ok()?;
-    }
-    Some(out)
-}
-
 fn validate_parent_dir(path: &Path) -> io::Result<&Path> {
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let meta = std::fs::symlink_metadata(parent)?;
@@ -118,7 +98,7 @@ fn write_endpoint(path: &Path, port: u16, secret: &[u8; 32], replace: bool) -> i
     let parent = validate_parent_dir(path)?;
     let mut suffix = [0u8; 8];
     fill_random(&mut suffix)?;
-    let tmp = parent.join(format!(".apc-ep.{}.{}", std::process::id(), encode_hex(&suffix)));
+    let tmp = parent.join(format!(".apc-ep.{}.{}", std::process::id(), hex_encode(&suffix)));
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -129,7 +109,7 @@ fn write_endpoint(path: &Path, port: u16, secret: &[u8; 32], replace: bool) -> i
         if file.metadata()?.mode() & 0o7777 != 0o600 {
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
-        let line = format!("{ENDPOINT_PREFIX}{port} {}\n", encode_hex(secret));
+        let line = format!("{ENDPOINT_PREFIX}{port} {}\n", hex_encode(secret));
         file.write_all(line.as_bytes())?;
         file.flush()?;
         Ok(())
@@ -205,7 +185,7 @@ fn read_endpoint(path: &Path) -> io::Result<(u16, [u8; 32])> {
         .ok()
         .filter(|&p| p != 0)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid endpoint port"))?;
-    let secret = decode_hex_32(hex).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid secret"))?;
+    let secret = hex_decode_32(hex).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid secret"))?;
     Ok((port, secret))
 }
 
