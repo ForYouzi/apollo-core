@@ -2151,7 +2151,8 @@ fn install_qwen_writes_session_hook_and_preserves_settings() {
     let hook_asset = fs::read_to_string(&installed.hook_path).unwrap();
     assert!(hook_asset.contains("APOLLO_INTEGRATION_ID=qwen"));
     assert_eq!(version_in(&hook_asset), Some(version(Agent::Qwen)));
-    assert!(hook_asset.contains("agent=qwen"));
+    let agent = if Os::HERE == Os::Windows { "$Agent = \"qwen\"" } else { "agent=qwen" };
+    assert!(hook_asset.contains(agent));
 
     run(Agent::Qwen, install).unwrap();
     let settings: Value = serde_json::from_str(&fs::read_to_string(&installed.settings_path).unwrap()).unwrap();

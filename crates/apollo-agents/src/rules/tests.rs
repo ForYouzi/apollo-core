@@ -242,6 +242,9 @@ fn screen_regions_extract_structure_without_classifying_agent_state() {
         ("above\n───\nbody\n───\nfooter\n", "after_last_horizontal_rule", "footer\n"),
     ] {
         assert_eq!(region(DetectionInput { screen, osc_title: "", osc_progress: "" }, spec), expected, "region={spec}");
+        let crlf = [screen, expected].map(|text| text.replace('\n', "\r\n"));
+        let input = DetectionInput { screen: &crlf[0], osc_title: "", osc_progress: "" };
+        assert_eq!(region(input, spec), crlf[1], "region={spec} with CRLF");
     }
 }
 

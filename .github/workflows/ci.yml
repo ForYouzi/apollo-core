@@ -129,6 +129,15 @@ jobs:
             only+=(--lib --bins --test network)
           fi
           cargo test --locked --no-fail-fast --target ${{ matrix.target }} "${only[@]}" -- --test-threads ${{ matrix.threads }}
+      # Without a core the first run skips them; bun runs the hooks that are plugins.
+      - if: matrix.os != 'windows' && !cancelled()
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - name: The hooks of agents in a real core
+        if: matrix.os != 'windows' && !cancelled()
+        run: |
+          mkdir "$RUNNER_TEMP/core"
+          ln -s "$PWD/target/${{ matrix.target }}/debug/apollo-core" "$RUNNER_TEMP/core/apc"
+          APOLLO_TEST_CORE="$RUNNER_TEMP/core" cargo test --locked --target ${{ matrix.target }} -p apollo-agents --test core
 
   # From the last release: there is nothing to do before v0.1.0 is one.
   upgrade:
