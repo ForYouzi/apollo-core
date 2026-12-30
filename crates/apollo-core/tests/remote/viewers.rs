@@ -17,7 +17,7 @@ fn attaching_to_a_terminal_on_another_machine() {
     v.until("the relay closed", |v| v.closed.is_some());
     let mut v = Viewer::attach(&s, &t, 80, 24, json!({"size_control": true, "resumed": true}));
     v.shows("got-hi");
-    assert_eq!((v.leads, v.screen.size()), (Some(false), (100, 30)));
+    assert_eq!((v.leads, v.screen.size()), (Some(true), (80, 24)), "the one before closed its view");
     v.typed(b"bye\r");
     v.until("the end", |v| v.closed.is_some());
 }

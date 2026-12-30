@@ -16,7 +16,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// How long a core that lives has to end what it sends, once another one is there.
-const LAST_WORDS: Duration = Duration::from_secs(1);
+const LAST_WORDS: Duration = Duration::from_millis(500);
 const TAIL_BYTES: usize = 1 << 20;
 const EXIT_DRAIN: Duration = Duration::from_millis(200);
 const BYE_DEADLINE: Duration = Duration::from_secs(5);
@@ -330,8 +330,10 @@ impl Holder {
                 if st.reading.as_ref().is_none_or(|(reading, _)| *reading != generation) {
                     return Ok(());
                 }
-                if !matches!(kind, proto::INPUT | proto::TYPED) {
-                    continue; // the next core decides
+                match kind {
+                    proto::INPUT | proto::TYPED => {}
+                    proto::GOODBYE => return Ok(()),
+                    _ => continue, // the next core decides
                 }
             }
             match kind {
