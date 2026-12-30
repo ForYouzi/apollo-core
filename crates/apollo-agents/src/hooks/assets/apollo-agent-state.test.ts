@@ -80,6 +80,7 @@ function createExtensionHarness() {
 
 function startFakeApc() {
   apc = fakeApc();
+  process.env.FAKE_CORE = apc.env.FAKE_CORE;
   process.env.FAKE_AGENT = apc.env.FAKE_AGENT;
   // Tests may run inside an OMP shell; nested-session cases opt in explicitly.
   delete process.env.OMPCODE;

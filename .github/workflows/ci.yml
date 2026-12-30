@@ -136,7 +136,12 @@ jobs:
       - name: The hooks of agents
         if: ${{ !cancelled() }}
         working-directory: crates/apollo-agents/src/hooks/assets
-        run: bun test
+        shell: bash
+        run: |
+          failed=0
+          # Each alone: some put a stand-in in the place of a module.
+          for test in $(find . -name '*.test.ts'); do bun test "$test" || failed=1; done
+          exit $failed
       - name: The hooks of agents in a real core
         if: matrix.os != 'windows' && !cancelled()
         run: |
