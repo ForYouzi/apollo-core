@@ -30,6 +30,9 @@ fallbacks, and overrides. `apc connect` speaks the same protocol over
 stdin/stdout, so `ssh box apc connect` is a remote core.
 `apc connect --on box` does the same for a machine that core here has, over the sign-in it has: a client of
 the core there, with every method and the addresses used there. It ends when the line ends.
+Start with `hello`: the machine is reached with that line, and its answer comes first. When the machine can't be
+reached, or another core answers there than the one that was added, the command fails and says why on stderr.
+Nothing the client said after `hello` went there then.
 
 A connection starts in **plain mode**: JSON-RPC 2.0, one message per line.
 Any language or `socat` works.
@@ -543,6 +546,8 @@ the terminal's record, which does not show the command. Nothing starts now.
   that process ends. So an agent that was closed is not started again.
 - With `key`, 1 to 256 bytes in the client's own words like `claude/<conversation>`, it is the only command
   with that key: the terminal that had one with it loses it in the same step. So one conversation comes back once.
+- A core that knows `key`, and `keep_background` of `machine.exec`, has the feature `resume_key` in `hello`. For a
+  machine with an older one, both fail with `needs_update`, and nothing is done.
 - Without `cwd`, it starts where `pid` ran, or else in the terminal's last folder.
   If `cwd` is gone at recovery, a plain shell starts.
 - The last word wins: a later OSC 7577 report replaces it, and it replaces an

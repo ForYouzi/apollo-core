@@ -141,6 +141,8 @@ async fn what_an_older_core_would_leave_out_is_refused_before_it_is_sent() {
         ("terminal.run", json!({"argv": ["x"], "keep": true, "recovery": "manual"})),
         ("terminal.keep", json!({"terminal": "t1", "keep": true, "recovery": "manual"})),
         ("terminal.keep", json!({"terminal": "t1", "keep": true, "outlive_parent": true})),
+        ("terminal.resume", json!({"terminal": "t1", "argv": ["x"], "key": "k"})),
+        ("machine.exec", json!({"argv": ["x"], "keep_background": true})),
     ] {
         assert_eq!(call(method, params).await.unwrap_err().kind, "needs_update");
         assert!(sent.try_recv().is_err());
@@ -148,11 +150,13 @@ async fn what_an_older_core_would_leave_out_is_refused_before_it_is_sent() {
     // It has known these from the start.
     let _ = call("terminal.run", json!({"argv": ["x"], "outlive_parent": true})).await;
     let _ = call("terminal.keep", json!({"terminal": "t1", "keep": true})).await;
-    assert!(sent.try_recv().is_ok() && sent.try_recv().is_ok());
+    let _ = call("machine.exec", json!({"argv": ["x"], "keep_background": false})).await;
+    assert!((0..3).all(|_| sent.try_recv().is_ok()));
     while sent.try_recv().is_ok() {}
     line.learn(&json!({"features": crate::api::FEATURES}));
     let _ = call("terminal.keep", json!({"terminal": "t1", "recovery": "manual"})).await;
-    assert!(sent.try_recv().is_ok());
+    let _ = call("terminal.resume", json!({"terminal": "t1", "argv": ["x"], "key": "k"})).await;
+    assert!(sent.try_recv().is_ok() && sent.try_recv().is_ok());
 }
 
 #[tokio::test]

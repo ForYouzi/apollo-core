@@ -14,7 +14,7 @@ API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API�
 
 ## 连接
 
-在 Unix 上，core 监听 Unix 套接字；在 Windows 上，它使用命名管道。默认路径、回退路径和覆盖规则见[端点规则](Security-zh-CN#状态与端点)。`apc connect` 通过 stdin/stdout 使用相同协议，因此 `ssh box apc connect` 即为远端 core。对于本机 core 已添加的机器，`apc connect --on box` 效果相同，并使用已有的登录：它是那里的 core 的一个客户端，可使用所有方法，地址按那里的写法。链路结束时它也结束。
+在 Unix 上，core 监听 Unix 套接字；在 Windows 上，它使用命名管道。默认路径、回退路径和覆盖规则见[端点规则](Security-zh-CN#状态与端点)。`apc connect` 通过 stdin/stdout 使用相同协议，因此 `ssh box apc connect` 即为远端 core。对于本机 core 已添加的机器，`apc connect --on box` 效果相同，并使用已有的登录：它是那里的 core 的一个客户端，可使用所有方法，地址按那里的写法。链路结束时它也结束。请先发送 `hello`：连接机器时发送的就是这一行，其应答最先返回。如果无法连接该机器，或者在那里应答的不是当初添加的 core，命令会失败，并在 stderr 上说明原因。此时客户端在 `hello` 之后发送的内容都没有传到那里。
 
 连接以**纯文本模式**启动：JSON-RPC 2.0，每行一条消息。任何语言或 `socat` 都可以使用。
 
@@ -284,6 +284,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 - `how: "shell"`（默认）启动一个 shell 并在其中运行该命令，命令结束后 shell 仍在。`"direct"` 直接启动程序本身：程序结束，终端也随之结束。
 - 指定 `pid`（该终端中的一个进程）时，该进程结束 2 秒后命令即被忘记。因此已关闭的智能体不会再次启动。
 - 指定 `key`（1 到 256 字节，由客户端自行定义，例如 `claude/<conversation>`）时，它是带有该键的唯一命令：原先带有该键的终端会在同一步中失去它。因此一个对话只会恢复一次。
+- 支持 `key` 以及 `machine.exec` 的 `keep_background` 的 core 会在 `hello` 中列出特性 `resume_key`。如果机器的 core 较旧，两者都会以 `needs_update` 失败，且不会执行任何操作。
 - 未指定 `cwd` 时，在 `pid` 所在的目录启动，否则在终端最后所在的目录启动。如果恢复时 `cwd` 已不存在，则启动普通 shell。
 - 以最后一次为准：之后的 OSC 7577 报告会替换它，它也会替换之前的报告。清除报告不会移除为另一个 `pid` 设置的命令。
 - `argv` 和 `cwd` 遵循 OSC 7577 的规则：1 到 64 个参数，合计不超过 8192 字节；程序用名称或绝对路径表示；目录为绝对路径；不含控制字符。其他情况返回 `invalid_params`。
