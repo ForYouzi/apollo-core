@@ -737,6 +737,12 @@
             },
             "type": "array"
           },
+          "now_ms": {
+            "description": "See `doc.get`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "resume_commands": {
             "description": "See `server.status`.",
             "type": "boolean"
@@ -761,6 +767,7 @@
           "features",
           "codec",
           "facts",
+          "now_ms",
           "resume_commands"
         ],
         "type": "object"

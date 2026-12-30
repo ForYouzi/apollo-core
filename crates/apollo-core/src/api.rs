@@ -335,6 +335,7 @@ async fn hello(core: Ctx<'_>, p: HelloParams) -> Result<HelloResult, RpcError> {
         codec: ghostty_vt::snapshot_codec().into(),
         login_session: core.login_session,
         facts: crate::platform::facts(&core.paths.config),
+        now_ms: now_ms(),
         keeps_running_after_logout,
         logout_linger_user,
         resume_commands: crate::resume::available(&core.paths.state),

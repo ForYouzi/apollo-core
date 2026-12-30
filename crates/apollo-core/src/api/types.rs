@@ -205,6 +205,8 @@ pub struct HelloResult {
     pub login_session: Option<crate::platform::LoginSession>,
     /// See `server.status`.
     pub facts: crate::platform::Facts,
+    /// See `doc.get`.
+    pub now_ms: u64,
     /// True: systemd lingering is enabled; false: programs stop at last logout.
     /// Null: unsupported, not applicable or unknown.
     pub keeps_running_after_logout: Option<bool>,

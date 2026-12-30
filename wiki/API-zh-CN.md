@@ -418,7 +418,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 ## 文档
 
-`doc.get {name, on?}` 读取不透明的 JSON 及其版本号。未写入过的名称会返回 `{value: null, version: 0}`。`doc.set {name, value, version, on?}` 仅在版本号匹配时写入，并返回新版本号。过期的写入会以 `conflict` 类型失败，并在消息中附带当前版本号；重试前请重新读取。写入 null 会删除值但保留版本号，使旧的写入方无法在无人察觉的情况下重新创建它。两种回答都带有 `now_ms`，即保存该文档的 core 的时钟：文档中的时间请使用它，因为两台机器的时钟并不一致。
+`doc.get {name, on?}` 读取不透明的 JSON 及其版本号。未写入过的名称会返回 `{value: null, version: 0}`。`doc.set {name, value, version, on?}` 仅在版本号匹配时写入，并返回新版本号。过期的写入会以 `conflict` 类型失败，并在消息中附带当前版本号；重试前请重新读取。写入 null 会删除值但保留版本号，使旧的写入方无法在无人察觉的情况下重新创建它。两种回答以及 `hello` 都带有 `now_ms`，即保存该文档的 core 的时钟：文档中的时间请使用它，因为两台机器的时钟并不一致。
 
 `doc.list {prefix?, on?}` 返回 `{docs: [{name, version}]}`：名称以 `prefix` 开头的文档，按名称排序，不含已删除的文档。
 
