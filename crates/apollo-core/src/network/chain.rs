@@ -808,8 +808,8 @@ fn hex_decode<const N: usize>(s: &str) -> io::Result<[u8; N]> {
         _ => None,
     };
     let mut out = [0u8; N];
-    for (slot, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
-        let (Some(hi), Some(lo)) = (nibble(pair[0]), nibble(pair[1])) else {
+    for (slot, &[hi, lo]) in out.iter_mut().zip(bytes.as_chunks().0) {
+        let (Some(hi), Some(lo)) = (nibble(hi), nibble(lo)) else {
             return Err(invalid_data("invalid hex digit"));
         };
         *slot = (hi << 4) | lo;

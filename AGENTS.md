@@ -33,7 +33,7 @@ Change only this project. Work for the Apollo app or Apollo TUI is an issue here
 - A failing test first for every documented behavior. One good test each, and a few end to end with real PTYs. The suite runs in seconds; keep it so.
 - Source files under about 32 KB, never over 48 KB.
 - Logs go through the macros of `logs.rs`, in three levels: `error` (a person lost something or may have to act), `info` (the life of core, rare), `debug` (what helps to find a fault). What nobody needs isn't logged, and a retry is one line, not one each. Core's lines name a terminal with `logs::terminals`, never by its address alone. Never at any level: what a program prints or a person types, arguments and variables of programs, documents, labels but the three that name a terminal, clipboard text, notes, keys, tokens, invite and login codes, or text from outside, which can quote them: of an error of ssh, a server or a parser only its kind, status or place (`logs::known`).
-- `rustfmt.toml` width 120. CI uses Rust 1.95.0; a newer clippy complains about code that is fine.
+- `rustfmt.toml` width 120. The Rust version stands only in `rust-toolchain.toml`: rustup, CI and releases read it.
 - When agent-facing behavior changes, change the manual in `crates/apollo-core/src/SKILL.md`. `skills/apollo-core/SKILL.md` only says when to use core.
 
 ## Traps
@@ -41,7 +41,7 @@ Change only this project. Work for the Apollo app or Apollo TUI is an issue here
 - Tests and smokes run in their own `APC_SESSION`, with scratch XDG paths under `/var/tmp`. Never touch the machine's real core or its agents. Clean up.
 - `just install` replaces the installed core and restarts it. Never run a bare `apc server start`, or a command that starts a core, from an agent's shell when none runs: that core takes your environment.
 - Tests with real agents cost money. Ask first.
-- A dependency change needs `just notices`.
+- A dependency change needs `just notices`. Of a library that has long-term releases (tokio) take the newest long-term line, of everything else the newest stable release: the same in the Apollo app and Apollo TUI. `scripts/same-versions.py` compares the three.
 - CI and releases run on the latest images of GitHub (`ubuntu-latest`, `macos-latest`, `windows-latest`; ARM Linux has no such name, so its newest). There are no builds or tests for Intel Macs.
 - `ac` is not our name: macOS has `/usr/sbin/ac`, and PowerShell's `ac` writes files.
 

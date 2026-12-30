@@ -8,17 +8,17 @@
 
 ## 环境准备
 
-请安装 Rust（CI 固定使用 1.95.0）、Zig 0.16.0、[just](https://just.systems/)、Python 3，以及对应操作系统的 C 工具链。在 Windows 上，请使用 MSVC 工具链和 Git for Windows 的 `sh`。
+请安装 [rustup](https://rustup.rs/)、Zig 0.16.0、[just](https://just.systems/)、Python 3，以及对应操作系统的 C 工具链。在 Windows 上，请使用 MSVC 工具链和 Git for Windows 的 `sh`。
 
 ```sh
-rustup toolchain install 1.95.0 --component rustfmt,clippy
-rustup target add --toolchain 1.95.0 x86_64-pc-windows-msvc
+rustup toolchain install
 cargo install cargo-deny --locked
 git submodule update --init --depth 1
 cargo build --locked -p apollo-core
 ```
 
-该 Windows 目标用于在 Linux 和 macOS 上检查 Windows 代码。
+`rust-toolchain.toml` 写明 Rust 版本、组件和目标平台，你、CI 和发布都以它为准。其中的 Windows 目标用于在 Linux 和 macOS 上检查 Windows 代码。
+更换 Rust 版本时，请先更新 `distribution/notices/README.md` 中列出的相应文本，再运行 `just notices`。
 
 ## 检查
 
@@ -31,6 +31,7 @@ just docs-check
 - `just docs-check` 会将[命令参考](Commands-zh-CN)及 wiki 中的每条命令与构建出的程序进行比对，并检查 wiki 的页面、语言和链接。`just docs` 用于生成命令参考和导航。
 - 修改方法、参数或返回值后，运行：`APC_UPDATE_SCHEMA=1 cargo test -p apollo-core --test m0`。
 - 变更依赖后，运行：`just notices`（仅 Unix，需要 `jq`）。`apc --licenses` 和每个压缩包都会包含这些许可文本。
+- `python3 scripts/same-versions.py <checkout>...` 比较核心、Apollo 应用和 Apollo TUI 各检出目录中的 Rust 版本和直接使用的库版本。例外及其原因写在脚本里。
 
 测试使用各自的独立会话。切勿将其指向正在运行的 core。
 

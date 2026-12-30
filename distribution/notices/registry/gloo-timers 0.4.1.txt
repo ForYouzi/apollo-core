@@ -1,4 +1,4 @@
-Source: https://raw.githubusercontent.com/rustwasm/gloo/f3bb1d1a1c33dbcccaf26446aca7d0cea8e9d574/LICENSE-MIT
+Source: https://raw.githubusercontent.com/rustwasm/gloo/74e5ff6cb542a1d63200d8dea77c88926b203eb7/LICENSE-MIT
 
 Copyright (c) 2019 Rust and WebAssembly Working Group
 

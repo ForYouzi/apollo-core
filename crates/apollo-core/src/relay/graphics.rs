@@ -1,47 +1,4 @@
 //! Kitty reply framing and per-viewer correlation, independent of input scheduling.
-#[cfg(test)]
-mod tests {
-    use super::super::Asked;
-    use super::*;
-
-    fn asked(command: &[u8], number: u64) -> Asked {
-        Asked { at: 0, key: key(command).unwrap(), query: Query::new(number, false), optional: false }
-    }
-
-    #[test]
-    fn non_kitty_apcs_do_not_affect_answer_correlation() {
-        let mut answers = Answers::default();
-        answers.expect(&asked(b"\x1b_Gi=31;OK\x1b\\", 1), true, 0);
-        assert!(answers.feed(b"\x1b_;OK\x1b\\").is_empty());
-        assert!(answers.feed(b"\x1b_;ERROR:bad\x1b\\").is_empty());
-        assert_eq!(answers.feed(b"\x1b_Gi=31;OK\x1b\\"), [(12, 1)]);
-    }
-
-    #[test]
-    fn number_answers_can_include_an_allocated_id_and_silent_viewers_use_bounded_memory() {
-        assert!(!is_feature_probe(b"\x1b_Ga=T,i=31,U=1;AAAA\x1b\\"));
-        assert!(is_feature_probe(b"\x1b_Ga=q,i=31,U=1\x1b\\"));
-        assert!(is_feature_probe(b"\x1b_Gi=31,U=1,a=q\x1b\\"));
-        for (command, before, after) in [
-            ("a=T,i=1,m=1;AA", false, true),
-            ("m=1;AA", true, true),
-            ("a=p,i=2", true, true),
-            ("m=0;AA", true, false),
-            ("a=t,i=1;AA", true, false),
-            ("a=d", true, false),
-        ] {
-            assert_eq!(uploading(format!("\x1b_G{command}\x1b\\").as_bytes(), before), after, "{command}");
-        }
-        let mut answers = Answers::default();
-        answers.expect(&asked(b"\x1b_Gi=1,I=3;OK\x1b\\", 1), true, 0);
-        assert_eq!(answers.feed(b"\x1b_Gi=42,I=3;OK\x1b\\"), [(16, 1)]);
-        for query in 1..10_000 {
-            answers.expect(&asked(b"\x1b_Gi=31;OK\x1b\\", query), true, 0);
-        }
-        assert_eq!(answers.pending.len(), 4096);
-    }
-}
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,7 +19,7 @@ impl Parser {
     /// The start of the APC it is in, for whoever saw its end; then as new.
     pub(super) fn cut(&mut self) -> Option<Vec<u8>> {
         let inside = self.state == 2;
-        Some(std::mem::take(self).bytes).filter(|_| inside)
+        inside.then_some(std::mem::take(self).bytes)
     }
 
     fn partial_kitty_len(&self) -> usize {
@@ -440,4 +397,47 @@ fn answer(sequence: &[u8]) -> Option<Key> {
             || f.strip_prefix(b"r=").is_some_and(|n| !n.is_empty() && n.iter().all(u8::is_ascii_digit))
     };
     ((body == b"OK" || error) && fields(sequence).into_iter().all(names)).then(|| key(sequence))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Asked;
+    use super::*;
+
+    fn asked(command: &[u8], number: u64) -> Asked {
+        Asked { at: 0, key: key(command).unwrap(), query: Query::new(number, false), optional: false }
+    }
+
+    #[test]
+    fn non_kitty_apcs_do_not_affect_answer_correlation() {
+        let mut answers = Answers::default();
+        answers.expect(&asked(b"\x1b_Gi=31;OK\x1b\\", 1), true, 0);
+        assert!(answers.feed(b"\x1b_;OK\x1b\\").is_empty());
+        assert!(answers.feed(b"\x1b_;ERROR:bad\x1b\\").is_empty());
+        assert_eq!(answers.feed(b"\x1b_Gi=31;OK\x1b\\"), [(12, 1)]);
+    }
+
+    #[test]
+    fn number_answers_can_include_an_allocated_id_and_silent_viewers_use_bounded_memory() {
+        assert!(!is_feature_probe(b"\x1b_Ga=T,i=31,U=1;AAAA\x1b\\"));
+        assert!(is_feature_probe(b"\x1b_Ga=q,i=31,U=1\x1b\\"));
+        assert!(is_feature_probe(b"\x1b_Gi=31,U=1,a=q\x1b\\"));
+        for (command, before, after) in [
+            ("a=T,i=1,m=1;AA", false, true),
+            ("m=1;AA", true, true),
+            ("a=p,i=2", true, true),
+            ("m=0;AA", true, false),
+            ("a=t,i=1;AA", true, false),
+            ("a=d", true, false),
+        ] {
+            assert_eq!(uploading(format!("\x1b_G{command}\x1b\\").as_bytes(), before), after, "{command}");
+        }
+        let mut answers = Answers::default();
+        answers.expect(&asked(b"\x1b_Gi=1,I=3;OK\x1b\\", 1), true, 0);
+        assert_eq!(answers.feed(b"\x1b_Gi=42,I=3;OK\x1b\\"), [(16, 1)]);
+        for query in 1..10_000 {
+            answers.expect(&asked(b"\x1b_Gi=31;OK\x1b\\", query), true, 0);
+        }
+        assert_eq!(answers.pending.len(), 4096);
+    }
 }

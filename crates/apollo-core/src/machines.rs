@@ -334,7 +334,7 @@ const NOT_HERE: &str = "apollo-core is not installed here";
 /// Why a machine wasn't reached: whole, for whoever asks, and in words of ours alone, for the log.
 /// ssh, a wrapper and the shell there can say anything.
 pub struct Unreached {
-    pub error: RpcError,
+    pub error: Box<RpcError>,
     pub known: String,
 }
 
@@ -346,7 +346,7 @@ impl From<RpcError> for Unreached {
             "apc_missing" => "apc is not installed there",
             _ => "apc machine ls shows why",
         };
-        Unreached { known: known.into(), error }
+        Unreached { known: known.into(), error: error.into() }
     }
 }
 
@@ -415,7 +415,7 @@ pub(crate) type Reader = Box<dyn tokio::io::AsyncRead + Send + Unpin>;
 
 /// Dials, says hello and hangs up: the other core's hello, or why not.
 pub async fn hello(paths: &crate::paths::Paths, to: Reach<'_>, session: Option<&str>) -> Result<Value, RpcError> {
-    Ok(dial(paths, to, session, json!({})).await.map_err(|e| e.error)?.hello)
+    Ok(dial(paths, to, session, json!({})).await.map_err(|e| *e.error)?.hello)
 }
 
 /// Dials and says hello, with `hello` added to its params (`framed`, who we are).
@@ -444,7 +444,7 @@ async fn dial_once(
     probe_windows: &mut bool,
 ) -> Result<Dialed, Unreached> {
     let target = to.target;
-    let not_reached = |why: &str, known: String| Unreached { error: unreachable(to, why), known };
+    let not_reached = |why: &str, known: String| Unreached { error: unreachable(to, why).into(), known };
     let ssh = if to.via { "its command" } else { "ssh" };
     let mut child = pipe(paths, to, session, windows)?
         .spawn()
