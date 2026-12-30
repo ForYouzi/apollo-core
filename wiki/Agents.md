@@ -41,6 +41,8 @@ An agent has one word, its label. Labels, reports, documents and commands use on
 
 The processes of a terminal say which agent it has. Core gives them with `terminal.processes`. The agent is in front, behind a shell or gone. When the list is not whole, nothing is known, and a client changes nothing. An agent is its process with its start time: a later process with the same number is another agent.
 
+Windows has no process groups, and core names one program in front. A shell or the helper of core can be there only to start the agent. Then the only program that it started counts. A shell that stays when its agent has ended, as with `-NoExit` or `/k`, is no agent.
+
 Cursor is also called `agent`, like many other programs. It counts only when it runs the script of Cursor, from the folder `cursor-agent/versions`.
 
 What a screen says is read with rules, one file for each agent. A person can have rules of their own, and a client can load newer ones. Oh-my-pi and Mastra Code have none, because their hooks tell the state.

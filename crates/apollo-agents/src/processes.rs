@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::agent::Agent;
+use crate::agent::{Agent, basename, lookup_name};
 use crate::jobs::{ForegroundJob, ForegroundProcess, System, agent_in_job};
 
 /// The process that is the agent. A later one can get the same number.
@@ -24,6 +24,8 @@ struct Process {
     group: Option<u32>,
     started_ms: u64,
     in_front: bool,
+    /// On Windows: it only started the one that is in front.
+    starts: bool,
     info: ForegroundProcess,
 }
 
@@ -79,10 +81,53 @@ fn number(value: &Value) -> Option<u32> {
     value.as_u64()?.try_into().ok()
 }
 
+/// Whether this program is there only to start another one: a shell, or the helper with which core
+/// starts an agent again.
+fn starts_another(process: &ForegroundProcess) -> bool {
+    let argv = process.argv.as_deref().unwrap_or_default();
+    let program = argv.first().map_or(process.name.as_str(), String::as_str);
+    is_shell(program)
+        || matches!(lookup_name(basename(program)).as_str(), "apc" | "apollo-core")
+            && argv.get(1).is_some_and(|arg| arg == "__resume")
+}
+
+/// Windows has no process groups: core lists one program in front, which can be the one that started
+/// the agent, such as `cmd` with npm's `claude.cmd`. Then what it started is in front too.
+fn go_past_starters(list: &mut [Process], answer: &Value) {
+    let Some(mut at) = list.iter().position(|process| process.in_front && process.group.is_none()) else {
+        return;
+    };
+    let parent = |pid: u32| {
+        let mut all = answer["processes"].as_array().into_iter().flatten();
+        all.find(|process| number(&process["pid"]) == Some(pid)).and_then(|process| number(&process["parent"]))
+    };
+    // Windows starts these for programs. Nobody uses them.
+    let is_console = |name: &str| matches!(lookup_name(basename(name)).as_str(), "conhost" | "openconsole");
+    // Core's helper, the shell of a `.cmd`, and room for one more.
+    for _ in 0..4 {
+        if !starts_another(&list[at].info) {
+            return;
+        }
+        let pid = list[at].info.pid;
+        let mut children = (0..list.len()).filter(|child| {
+            let info = &list[*child].info;
+            *child != at && parent(info.pid) == Some(pid) && !is_console(&info.name)
+        });
+        let (Some(child), None) = (children.next(), children.next()) else {
+            return;
+        };
+        if list[child].in_front {
+            return;
+        }
+        (list[at].starts, list[child].in_front) = (true, true);
+        at = child;
+    }
+}
+
 impl Processes {
     pub fn read(answer: &Value) -> Self {
         let text = |value: &Value| value.as_str().map(str::to_owned);
-        let list = answer["processes"]
+        let mut list: Vec<Process> = answer["processes"]
             .as_array()
             .into_iter()
             .flatten()
@@ -92,6 +137,7 @@ impl Processes {
                     group: number(&process["group"]),
                     started_ms: process["started_ms"].as_u64().unwrap_or(0),
                     in_front: process["foreground"] == true,
+                    starts: false,
                     info: ForegroundProcess {
                         pid: number(&process["pid"])?,
                         name: text(&process["name"]).unwrap_or_default(),
@@ -102,13 +148,14 @@ impl Processes {
                 })
             })
             .collect();
+        go_past_starters(&mut list, answer);
         Self { list, complete: answer["complete"] == true }
     }
 
     /// What has the terminal: a whole process group or, on Windows, one program.
     fn job(&self) -> Option<ForegroundJob> {
         let processes: Vec<_> = self.list.iter().filter(|process| process.in_front).collect();
-        let first = processes.first()?;
+        let first = processes.iter().find(|process| !process.starts)?;
         Some(ForegroundJob {
             process_group_id: first.group.unwrap_or(first.info.pid),
             processes: processes.iter().map(|process| process.info.clone()).collect(),
@@ -140,7 +187,7 @@ impl Processes {
         if let Some((new, process)) = seen {
             // A launcher and its child are the same agent. The first one that was seen counts
             // while it lives.
-            let same = new == agent && old.is_some_and(|old| old.in_front);
+            let same = new == agent && old.is_some_and(|old| old.in_front && !old.starts);
             return Sight::InFront(new, if same { owner } else { process });
         }
         match old {
@@ -208,6 +255,58 @@ mod tests {
         ]);
         assert_eq!(seen.look_for(None, &Elsewhere), Sight::InFront(Agent::Claude, owner(21, 20)));
         assert_eq!(seen.idle_shell(SHELL), None);
+    }
+
+    /// Windows has no groups: core lists one program in front, which can have started the agent.
+    fn on_windows(list: &[(u32, u32, &[&str])], in_front: u32) -> Processes {
+        let list: Vec<Value> = list
+            .iter()
+            .map(|(pid, parent, argv)| {
+                json!({"pid": pid, "parent": parent, "foreground": *pid == in_front, "argv": argv,
+                       "name": argv[0].rsplit('\\').next(), "started_ms": u64::from(*pid) * 10})
+            })
+            .collect();
+        processes(&list)
+    }
+
+    #[test]
+    fn an_agent_is_found_behind_what_started_it_on_windows() {
+        let own = |pid| Owner { pid, started_ms: u64::from(pid) * 10, group: None };
+        let claude = |pid| Sight::InFront(Agent::Claude, own(pid));
+        let shell: (u32, u32, &[&str]) = (SHELL, 1, &["pwsh.exe"]);
+        let helper: (u32, u32, &[&str]) = (40, 10, &[r"C:\core\apollo-core.exe", "__resume", "x.json"]);
+        let cmd: (u32, u32, &[&str]) = (41, 40, &["cmd.exe", "/c", "claude.cmd"]);
+        for (list, in_front, expected) in [
+            (vec![shell, helper, (42, 40, &["claude.exe"])], 40, claude(42)),
+            (vec![shell, helper, cmd, (42, 41, &["claude.exe"])], 40, claude(42)),
+            (vec![shell, helper, cmd, (42, 41, &["claude.exe"]), (43, 41, &["conhost.exe"])], 40, claude(42)),
+            // Nobody can tell which of two it is, or what another program started.
+            (vec![shell, helper, (42, 40, &["claude.exe"]), (43, 40, &["claude.exe"])], 40, Sight::Gone),
+            (vec![shell, helper, (42, 10, &["claude.exe"])], 40, Sight::Gone),
+            (vec![shell, (20, 10, &["vim.exe"]), (21, 20, &["claude.exe"])], 20, Sight::Gone),
+            // Another core command is what the person looks at.
+            (vec![shell, (40, 10, &["apc.exe", "attach"]), (42, 40, &["claude.exe"])], 40, Sight::Gone),
+            // A shell inside of the shell, and the one that stays when its agent has ended.
+            (
+                vec![shell, (20, 10, &["pwsh", "-NoExit", "-Command", "& 'claude'"]), (21, 20, &["claude.exe"])],
+                20,
+                claude(21),
+            ),
+            (vec![shell, (20, 10, &["pwsh", "-NoExit", "-Command", "& 'claude'"])], 20, Sight::Gone),
+            (vec![(SHELL, 1, &["pwsh", "-NoExit", "-Command", "& 'claude'"])], SHELL, Sight::Gone),
+            // The program itself has no name that is known, but the one before it goes when it ends.
+            (vec![shell, (41, 10, &["cmd.exe", "/c", "claude.cmd"]), (42, 41, &["other.exe"])], 41, claude(41)),
+        ] {
+            let seen = on_windows(&list, in_front);
+            assert_eq!(seen.look_for(None, &Elsewhere), expected, "{list:?}");
+        }
+        // Seen while only the launcher was there: from then on it is the program that counts.
+        let both = on_windows(&[shell, (41, 10, &["cmd.exe", "/c", "claude.cmd"]), (42, 41, &["claude.exe"])], 41);
+        assert_eq!(both.look_for(Some((Agent::Claude, own(41))), &Elsewhere), claude(42));
+        assert_eq!(both.look_for(Some((Agent::Claude, own(42))), &Elsewhere), claude(42));
+        let ended = on_windows(&[(SHELL, 1, &["pwsh", "-NoExit", "-Command", "& 'claude'"])], SHELL);
+        assert_eq!(ended.has_agent(&Elsewhere), Some(false));
+        assert_eq!(ended.idle_shell(SHELL).as_deref(), Some("pwsh"));
     }
 
     #[test]

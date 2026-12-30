@@ -240,7 +240,9 @@ fn windows_cmd_arg_agent_name(system: &dyn System, argv: &[String]) -> Option<St
     while let Some(arg) = args.next() {
         let flag = arg.trim_matches('"').to_lowercase();
         match flag.as_str() {
-            "/c" | "/k" => {
+            // It stays when the agent has ended. While that runs, it is a process of its own.
+            "/k" => return None,
+            "/c" => {
                 return args.next().and_then(|command| command_text_agent_name(system, command));
             }
             "/d" | "/s" | "/q" | "/a" | "/u" | "/e:on" | "/e:off" | "/f:on" | "/f:off" | "/v:on" | "/v:off" => continue,
@@ -261,6 +263,8 @@ fn powershell_arg_agent_name(system: &dyn System, argv: &[String]) -> Option<Str
             "-command" | "-c" | "/command" | "/c" => {
                 return args.next().and_then(|command| command_text_agent_name(system, command));
             }
+            // The same as `/k` of cmd. Windows lists the agent beside it.
+            "-noexit" | "-noexi" | "-noex" | "-noe" | "/noexit" => return None,
             "-encodedcommand" | "-enc" | "/encodedcommand" | "/enc" => return None,
             "-configurationname" | "-executionpolicy" | "-outputformat" | "-psconsolefile" | "-version"
             | "-windowstyle" | "-workingdirectory" => {
@@ -604,6 +608,28 @@ mod tests {
             assert_eq!(identify_agent_in_job(&job, &Elsewhere), None, "{argv:?}");
         }
         assert_eq!(Agent::parse("agent"), None);
+    }
+
+    #[test]
+    fn a_shell_that_stays_after_its_agent_is_no_agent() {
+        for argv in [
+            &["pwsh.exe", "-NoExit", "-Command", "& 'claude'"][..],
+            &["powershell.exe", "-NoLogo", "-noexit", "-File", r"C:\npm\claude.ps1"],
+            &["pwsh", "-noe", "-c", "claude"],
+            &["cmd.exe", "/k", "claude.cmd"],
+            &["cmd.exe", "/d", "/K", "claude"],
+        ] {
+            let job = ForegroundJob { process_group_id: 7, processes: vec![foreground_process(7, argv[0], argv)] };
+            assert_eq!(identify_agent_in_job(&job, &Elsewhere), None, "{argv:?}");
+        }
+        for argv in [&["pwsh.exe", "-Command", "& 'claude'"][..], &["cmd.exe", "/c", "claude.cmd"]] {
+            let job = ForegroundJob { process_group_id: 7, processes: vec![foreground_process(7, argv[0], argv)] };
+            assert_eq!(
+                identify_agent_in_job(&job, &Elsewhere).map(|(agent, _)| agent),
+                Some(Agent::Claude),
+                "{argv:?}"
+            );
+        }
     }
 
     #[test]
