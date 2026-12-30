@@ -50,6 +50,8 @@ fn agents() {
             "color": agent.color().map(|color| format!("#{color:06x}")),
             "command": agent.command(Os::Linux),
             "command_on_windows": agent.command(Os::Windows),
+            "programs": agent.programs(Os::Linux),
+            "programs_on_windows": agent.programs(Os::Windows),
             "hook": hooks::AGENTS.contains(&agent),
             "hook_tells_state": hooks::tells_state(agent),
         })

@@ -1,16 +1,17 @@
-// This part is the same in every plugin. It needs only `apc`, and does nothing outside of a terminal
+// This part is the same in every plugin. It needs only core, and does nothing outside of a terminal
 // of apollo-core.
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 const terminal = process.env.APC_TERMINAL_ID;
-const programs = process.platform === "win32"
-  ? ["apc", join(process.env.LOCALAPPDATA ?? "", "Programs", "apollo-core", "apollo-core.exe")]
-  : ["apc", join(homedir(), ".local", "bin", "apc")];
+// Another program can have the short name of core, so that comes last.
+const programs = ["apollo-core", process.platform === "win32"
+  ? join(process.env.LOCALAPPDATA ?? "", "Programs", "apollo-core", "apollo-core.exe")
+  : join(homedir(), ".local", "bin", "apollo-core"), "apc"];
 const shells = ["sh", "bash", "dash", "zsh", "fish", "ksh", "mksh", "csh", "tcsh", "cmd", "powershell", "pwsh"];
 
-// Runs apc silently and on its own, so the agent never waits for it. Answers what it printed, or
+// Runs core silently and on its own, so the agent never waits for it. Answers what it printed, or
 // undefined when it did not start, failed, or did not finish in time.
 function runApc(args, input = "", timeoutMs = 5_000) {
   return new Promise((resolve) => {
@@ -113,8 +114,9 @@ async function tellConversation(agent, id) {
     const argv = resume.argv.map((word, at) => (at === place ? word.replace("{conversation}", () => id) : word));
     calls += request(2, "resume", { argv, pid: resume.pid, key: keyOf(agent, id) });
   } else if (answers[2]?.labels?.["apollo.resume"]) {
-    // What is there for the one before this must not start this one.
-    calls += request(2, "resume", { argv: null });
+    // What is there for the one before this must not start this one. Another process there can have a
+    // command of its own by now. Then this is refused.
+    calls += request(2, "resume", { argv: null, pid: process.pid });
   }
   if ((await runApc(["connect"], calls)) === undefined) return false;
   toldConversation = id;

@@ -67,7 +67,8 @@ impl Files for Disk {
 fn carry_out(plan: &Plan) {
     for step in &plan.steps {
         match step {
-            Step::Put { path, bytes, .. } => {
+            Step::Put { path, before, bytes, .. } => {
+                assert_eq!(fs::read(path).ok(), *before);
                 fs::create_dir_all(Path::new(path).parent().unwrap()).unwrap();
                 fs::write(path, bytes).unwrap();
             }
@@ -463,6 +464,21 @@ fn install_pi_errors_when_extension_dir_missing() {
     let _ = fs::remove_dir_all(base);
 }
 
+/// Each once, and without a matcher.
+fn has_the_events_after_a_message(settings: &Value) {
+    let hooks = &settings["hooks"];
+    assert_eq!(hooks.get("PostToolUse").is_some(), cfg!(not(windows)));
+    for event in ["UserPromptSubmit", "PostToolUse", "Stop"] {
+        if cfg!(windows) && event == "PostToolUse" {
+            continue;
+        }
+        let entries = hooks[event].as_array().unwrap();
+        assert_eq!(entries.len(), 1, "{event}");
+        assert!(entries[0].get("matcher").is_none());
+        assert!(entries[0]["hooks"][0]["command"].as_str().unwrap().contains(" session"));
+    }
+}
+
 #[test]
 fn install_claude_writes_hook_and_updates_settings() {
     let base = unique_base();
@@ -481,16 +497,11 @@ fn install_claude_writes_hook_and_updates_settings() {
     assert!(settings["permissions"]["allow"].is_array());
     assert_eq!(settings["hooks"]["SessionStart"][0]["matcher"], "^(startup|resume|clear|compact|fork)$");
     assert!(settings["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap().contains(" session"));
-    let message = &settings["hooks"]["UserPromptSubmit"];
-    assert_eq!(message.as_array().unwrap().len(), 1);
-    assert!(message[0].get("matcher").is_none());
-    assert!(message[0]["hooks"][0]["command"].as_str().unwrap().contains(" session"));
+    has_the_events_after_a_message(&settings);
     assert!(settings["hooks"].get("PreToolUse").is_none());
     assert!(settings["hooks"].get("PermissionRequest").is_none());
-    assert!(settings["hooks"].get("PostToolUse").is_none());
     assert!(settings["hooks"].get("PostToolUseFailure").is_none());
     assert!(settings["hooks"].get("SubagentStop").is_none());
-    assert!(settings["hooks"].get("Stop").is_none());
     assert!(settings["hooks"].get("SessionEnd").is_none());
 
     remove_var("HOME");
@@ -571,16 +582,11 @@ fn install_claude_is_idempotent_for_hook_entries() {
 
     let settings: Value = serde_json::from_str(&fs::read_to_string(claude_dir.join("settings.json")).unwrap()).unwrap();
     assert_eq!(settings["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
-    let message = &settings["hooks"]["UserPromptSubmit"];
-    assert_eq!(message.as_array().unwrap().len(), 1);
-    assert!(message[0].get("matcher").is_none());
-    assert!(message[0]["hooks"][0]["command"].as_str().unwrap().contains(" session"));
+    has_the_events_after_a_message(&settings);
     assert!(settings["hooks"].get("PreToolUse").is_none());
     assert!(settings["hooks"].get("PermissionRequest").is_none());
-    assert!(settings["hooks"].get("PostToolUse").is_none());
     assert!(settings["hooks"].get("PostToolUseFailure").is_none());
     assert!(settings["hooks"].get("SubagentStop").is_none());
-    assert!(settings["hooks"].get("Stop").is_none());
     assert!(settings["hooks"].get("SessionEnd").is_none());
 
     remove_var("HOME");

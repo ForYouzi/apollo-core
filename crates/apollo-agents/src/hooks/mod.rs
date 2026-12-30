@@ -41,9 +41,10 @@ pub trait Files {
 /// Something to do, in the order of the plan. Folders above a file are made when they are missing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
-    /// A file that is ours. `program`: a person could start it, where files have such a mark. Agents
-    /// start it with its interpreter, so it also works without.
-    Put { path: String, bytes: Vec<u8>, program: bool },
+    /// A file that is ours. Write it as a change: only when there still is `before`, or nothing without
+    /// one. So a file that a person saved there meanwhile stays. `program`: a person could start it,
+    /// where files have such a mark. Agents start it with its interpreter, so it also works without.
+    Put { path: String, before: Option<Vec<u8>>, bytes: Vec<u8>, program: bool },
     /// A file of the person. Write it only when it still is `before`, or is not there without one:
     /// `file.write` of core does that with `replaces` or `create`. On `conflict` plan again, on what is
     /// there now. After three tries tell the person.
@@ -115,6 +116,11 @@ pub fn name(agent: Agent) -> &'static str {
 /// Whether the hook of this agent tells its state too, and not only its conversation.
 pub fn tells_state(agent: Agent) -> bool {
     matches!(agent, Agent::Pi | Agent::Omp | Agent::Mastracode | Agent::OpenCode | Agent::Kilo | Agent::Kimi)
+}
+
+/// The folder with the settings of an agent that has a hook.
+pub fn folder(agent: Agent, machine: &Machine) -> String {
+    machine.folder(agent)
 }
 
 /// Every file that the functions below can ask for, and the folder of the agent, which must be

@@ -55,6 +55,19 @@ pub struct DetectionInput<'a> {
     pub osc_progress: &'a str,
 }
 
+/// Whether an agent that just started shows its first prompt, though its rules don't say yet how it
+/// is. Only Codex needs that. The prompt can stay there while it works, so later it says nothing.
+pub fn shows_first_prompt(agent: Agent, screen: &str) -> bool {
+    if agent != Agent::Codex {
+        return false;
+    }
+    // A narrow terminal breaks these words anywhere.
+    let lines: Vec<&str> = screen.lines().collect();
+    let last = &lines[lines.len().saturating_sub(12)..];
+    let last: String = last.concat().split_whitespace().collect();
+    last.contains("›AskCodextodoanything") && !last.contains("model:loading") && !last.contains("Resumingsession")
+}
+
 /// What the rules say, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Explained {

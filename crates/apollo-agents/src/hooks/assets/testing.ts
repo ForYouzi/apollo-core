@@ -83,6 +83,8 @@ export function told(args: string[], input: string): Told | undefined {
   const [agent, ...id] = labels["apollo.conversation"].split("/");
   const resume = requests.find(({ method }) => method === "terminal.resume");
   const key = resume?.params.key;
+  // Core then leaves the command of another process there alone.
+  if (resume?.params.argv === null && String(resume.params.pid) !== labels["apollo.conversation-pid"]) throw new Error("forgets without its process");
   return {
     agent, conversation: id.join("/"), pid: labels["apollo.conversation-pid"],
     ...(labels["apollo.conversation-folder"] ? { folder: labels["apollo.conversation-folder"] } : {}),
@@ -148,7 +150,7 @@ export function mockApc() {
 }
 
 const SCRIPT = `#!/bin/sh
-dir=$(dirname "$0")
+dir=$FAKE_CORE
 input=
 [ "$1" != connect ] || input=$(cat)
 { printf '%s\\037' "$@"; printf '\\035%s\\036' "$input"; } >> "$dir/calls"
@@ -179,7 +181,11 @@ printf ']}}\\n{"id":2,"jsonrpc":"2.0","result":{"foreground":{"argv":["x"],"pid"
 const PROGRAM = `
 import { appendFileSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-const dir = dirname(process.execPath);
+const dir = process.env.FAKE_CORE;
+if (dirname(process.execPath).endsWith("foreign")) {
+  appendFileSync(join(dir, "foreign-started"), "yes");
+  process.exit(0);
+}
 const args = process.argv.slice(2);
 const input = args[0] === "connect" ? await Bun.stdin.text() : "";
 appendFileSync(join(dir, "calls"), args.map((arg) => arg + "\\x1f").join("") + "\\x1d" + input + "\\x1e");
@@ -214,30 +220,45 @@ function compileProgram(): string {
   return compiled;
 }
 
-/** A program that stands in for apc and writes down each call. */
+/** A program that stands in for core and writes down each call. */
 export function fakeApc() {
   const dir = mkdtempSync(join(tmpdir(), "apollo-fake-"));
   const home = join(dir, "home");
   // Where the installer of core puts it.
   const local = windows ? join(dir, "Programs", "apollo-core") : join(home, ".local", "bin");
   mkdirSync(local, { recursive: true });
-  const path = join(dir, windows ? "apc.exe" : "apc");
+  const end = windows ? ".exe" : "";
+  const path = join(dir, `apollo-core${end}`);
+  // Another program with the short name of core. It has to stay alone.
+  const foreign = join(dir, "foreign");
+  // Core with nothing but its short name.
+  const short = join(dir, "short");
+  for (const folder of [foreign, short]) mkdirSync(folder);
   if (windows) {
-    linkSync(compileProgram(), path);
+    for (const place of [path, join(local, "apollo-core.exe"), join(foreign, "apc.exe"), join(short, "apc.exe")]) {
+      linkSync(compileProgram(), place);
+    }
   } else {
     // Written under another name first: a file open for writing cannot be run.
     writeFileSync(`${path}.new`, SCRIPT);
     chmodSync(`${path}.new`, 0o755);
     renameSync(`${path}.new`, path);
-    writeFileSync(join(local, "apc"), `#!/bin/sh\nexec '${path}' "$@"\n`, { mode: 0o755 });
+    for (const place of [join(local, "apollo-core"), join(short, "apc")]) {
+      writeFileSync(place, `#!/bin/sh\nexec '${path}' "$@"\n`, { mode: 0o755 });
+    }
+    writeFileSync(join(foreign, "apc"), '#!/bin/sh\necho yes >> "$FAKE_CORE/foreign-started"\n', { mode: 0o755 });
   }
   const read = (name: string) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : "");
+  const all = { FAKE_CORE: dir, FAKE_AGENT: String(process.pid), APC_TERMINAL_ID: "t7" };
+  const pathOf = (...folders: string[]) => [...folders, withoutCore()].join(delimiter);
   return {
     dir,
     calls: join(dir, "calls"),
-    /** Found in the PATH, and without that where it was installed. */
-    env: { PATH: `${dir}${delimiter}${process.env.PATH}`, HOME: join(dir, "empty"), APC_TERMINAL_ID: "t7", FAKE_AGENT: String(process.pid) },
-    installedEnv: { PATH: withoutApc(), HOME: home, LOCALAPPDATA: dir, APC_TERMINAL_ID: "t7", FAKE_AGENT: String(process.pid) },
+    /** Found in the PATH, and without that where it was installed, and last by its short name. */
+    env: { ...all, PATH: pathOf(foreign, dir), HOME: join(dir, "empty"), LOCALAPPDATA: "" },
+    installedEnv: { ...all, PATH: pathOf(foreign), HOME: home, LOCALAPPDATA: dir },
+    shortEnv: { ...all, PATH: pathOf(short), HOME: join(dir, "empty"), LOCALAPPDATA: "" },
+    missingEnv: { ...all, PATH: pathOf(), HOME: "/nowhere", LOCALAPPDATA: "" },
     /** Every call from now on: "hang", "fail", or only the first one: "fail-once". */
     set(mode: "hang" | "fail" | "fail-once") {
       writeFileSync(join(dir, mode), "");
@@ -249,6 +270,7 @@ export function fakeApc() {
       return read("calls").split("\x1e").length - 1;
     },
     told(): Told[] {
+      if (read("foreign-started")) throw new Error("another program with the name apc was started");
       return read("calls").split("\x1e").slice(0, -1).flatMap((call) => {
         const [args, input] = call.split("\x1d");
         const what = told(args!.split("\x1f").slice(0, -1), input!);
@@ -266,9 +288,10 @@ export function fakeApc() {
   };
 }
 
-function withoutApc(): string {
-  const name = windows ? "apc.exe" : "apc";
-  return (process.env.PATH ?? "").split(delimiter).filter((folder) => !existsSync(join(folder, name))).join(delimiter);
+function withoutCore(): string {
+  const names = ["apc", "apollo-core"].map((name) => (windows ? `${name}.exe` : name));
+  const hasCore = (folder: string) => names.some((name) => existsSync(join(folder, name)));
+  return (process.env.PATH ?? "").split(delimiter).filter((folder) => !hasCore(folder)).join(delimiter);
 }
 
 export async function waitFor(ready: () => boolean, timeoutMs = 5_000): Promise<boolean> {

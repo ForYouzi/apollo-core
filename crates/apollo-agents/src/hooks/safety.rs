@@ -101,6 +101,72 @@ fn a_block_without_its_end_takes_nothing_of_the_person_away() {
     assert_eq!(disk.text(KIMI), "a = 1\nb =\n");
 }
 
+/// The settings of a person can have an example of our lines in a text or a list.
+#[test]
+fn marks_in_a_value_are_no_marks() {
+    let begin = "# >>> apollo kimi integration";
+    let end = "# <<< apollo kimi integration";
+    let example = format!("{begin}\n[[hooks]]\nevent = \"Stop\"\ncommand = \"mine\"\n{end}\n");
+    for mine in [
+        format!("note = \"\"\"\n{example}\"\"\"\nb = 1\n"),
+        format!("note = '''\n{example}'''\nb = 1\n"),
+        // Ends that look like others: an escaped quote, two more quotes, a mark behind a text.
+        format!("note = \"\"\"\\\"\"\"\n{example}\"\"\"\"\"\nb = 1\n").replace("\\\"\"\"", "\\\"\"x"),
+        format!("a = \"# '''\" # \"\"\"\nnote = '''\n{example}''\n'''\nb = ['x', \"]\"]\n"),
+        format!("[\"a\\\"b\"]\nnote = \"\"\"x\\\\\"\"\"\nother = \"\"\"\n{example}\"\"\"\n"),
+        format!("list = [\n{begin}\n1,\n{end}\n]\nb = 1\n"),
+        // Only one of them.
+        format!("note = \"\"\"\n{begin}\n\"\"\"\n"),
+    ] {
+        let settings: toml::Table = toml::from_str(&mine).unwrap();
+        let mut disk = Memory::with(&[(KIMI, &mine)]);
+        // Installed, once more as an update, and removed.
+        for _ in 0..2 {
+            disk.carry_out(&install(Agent::Kimi, &mac(), &disk).unwrap());
+            let mut now: toml::Table = toml::from_str(disk.text(KIMI)).unwrap();
+            assert_eq!(now.remove("hooks").unwrap().as_array().unwrap().len(), 12);
+            assert_eq!(now, settings, "{mine}");
+            assert!(disk.text(KIMI).starts_with(&mine), "{mine}");
+        }
+        disk.carry_out(&remove(Agent::Kimi, &mac(), &disk).unwrap());
+        assert_eq!(disk.text(KIMI), mine);
+    }
+}
+
+#[test]
+fn what_a_person_put_between_our_marks_stays() {
+    let mut disk = Memory::with(&[(KIMI, "a = 1\n")]);
+    disk.carry_out(&install(Agent::Kimi, &mac(), &disk).unwrap());
+    let ours = disk.text(KIMI).to_owned();
+    let end = "# <<< apollo kimi integration";
+    let own_hook = "[[hooks]]\nevent = \"Stop\"\ncommand = \"say done\"\n";
+    for mine in [own_hook, "# a note\n", "[mine]\nb = 1\n", "[[hooks]]\n", "[[hooks]]\nmine = 1\n"] {
+        disk.files.insert(KIMI.to_owned(), ours.replace(end, &format!("{mine}{end}")).into());
+        for plan in [install(Agent::Kimi, &mac(), &disk), remove(Agent::Kimi, &mac(), &disk)] {
+            let why = plan.unwrap_err();
+            assert!(why.starts_with(KIMI) && why.contains("move it out"), "{why}");
+        }
+    }
+    // Another version wrote another event, for a hook in another place.
+    let old = "[[hooks]]\nevent = \"Old\"\ncommand = \"bash '/x/apollo-agent-state.sh' y\"\ntimeout = 5\n\n";
+    let old = format!("a = 1\n\n# >>> apollo kimi integration\n{old}{end}\n");
+    disk.files.insert(KIMI.to_owned(), old.into());
+    disk.carry_out(&install(Agent::Kimi, &mac(), &disk).unwrap());
+    assert_eq!(disk.text(KIMI), ours);
+}
+
+/// A person can write about our hook in a file that has its name.
+#[test]
+fn a_mark_further_down_makes_no_file_ours() {
+    let path = "/home/me/.pi/agent/extensions/apollo-agent-state.ts";
+    let far = format!("{}// APOLLO_INTEGRATION_ID=pi\n", "export {}\n".repeat(10));
+    for mine in ["export const help = 'APOLLO_INTEGRATION_ID=pi'\n", &far] {
+        let disk = Memory::with(&[(path, mine)]);
+        assert!(install(Agent::Pi, &mac(), &disk).unwrap_err().contains(path), "{mine}");
+        assert_eq!(remove(Agent::Pi, &mac(), &disk).unwrap().steps, []);
+    }
+}
+
 fn text_of(disk: &Memory, path: &str) -> Option<String> {
     disk.files.contains_key(path).then(|| disk.text(path).to_owned())
 }
@@ -241,13 +307,13 @@ fn a_plan_looks_at_every_file_once() {
             let plan = plan(agent, &mac(), &busy).unwrap();
             for step in plan.steps {
                 match step {
-                    Step::Change { path, before, .. } => {
+                    Step::Change { path, before, .. } | Step::Put { path, before, .. } => {
                         assert_eq!(before, disk.files.get(&path).cloned(), "{agent:?}: {path}");
                     }
                     Step::Remove { path, before } => {
                         assert_eq!(Some(&before), disk.files.get(&path), "{agent:?}: {path}");
                     }
-                    Step::Put { .. } | Step::RemoveFolder { .. } => {}
+                    Step::RemoveFolder { .. } => {}
                 }
             }
             let often: Vec<_> = busy.1.into_inner().into_iter().filter(|(_, times)| *times > 1).collect();

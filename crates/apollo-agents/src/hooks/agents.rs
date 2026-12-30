@@ -57,8 +57,14 @@ pub(super) fn commands(agent: Agent) -> Option<Commands> {
                 matcher: Some("^(startup|resume|clear|compact|fork)$"),
                 timeout: 10,
             },
-            // It can't open a conversation without a message, and the hook sees the first one.
-            events: &[("SessionStart", Some("session")), ("UserPromptSubmit", Some("session"))],
+            // It can't open a conversation without a message, and the hook sees the first one. The
+            // other two come after it: they help when core was away just then.
+            events: &[
+                ("SessionStart", Some("session")),
+                ("UserPromptSubmit", Some("session")),
+                ("PostToolUse", Some("session")),
+                ("Stop", Some("session")),
+            ],
         },
         Agent::Codex => Commands { called: "hooks", shape: GROUP, events: SESSION },
         Agent::GithubCopilot => {
@@ -374,10 +380,14 @@ impl Commands {
     }
 
     /// Writes ours in, each once, behind those of the person.
-    fn put_in(&self, os: Os, path: &str, events: &mut Map<String, Value>) -> Result<(), String> {
+    fn put_in(&self, agent: Agent, os: Os, path: &str, events: &mut Map<String, Value>) -> Result<(), String> {
         let before = events.clone();
         self.take_out(os, path, events)?;
         for (event, action) in self.events {
+            // PowerShell needs about half a second, and Claude Code would wait for it after each tool.
+            if (agent, os, *event) == (Agent::Claude, Os::Windows, "PostToolUse") {
+                continue;
+            }
             let entry = self.entry(os, event, &self.command(os, path, *action));
             let entries = events
                 .entry(*event)
@@ -416,7 +426,7 @@ fn install_commands(agent: Agent, commands: &Commands, draft: &mut Draft<'_>) ->
     let Some(events) = commands.events_in(agent, &mut settings, &settings_path, true)? else {
         return Ok(());
     };
-    commands.put_in(os, &path, events)?;
+    commands.put_in(agent, os, &path, events)?;
 
     draft.put(&path, &script(agent, os), true)?;
     write_json(draft, &settings_path, before, &settings)?;

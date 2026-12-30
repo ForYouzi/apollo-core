@@ -16,9 +16,9 @@ calls nothing and touches no file. The contract in words is the Wiki page `Agent
 `cargo test` runs all that needs no other program. With `UPDATE_EXAMPLES=1` it writes the examples
 again: read the difference before you commit it.
 
-- `APOLLO_TEST_CORE=<folder with apc> cargo test --test core` runs every hook in a real core, with a
+- `APOLLO_TEST_CORE=<folder with apollo-core> cargo test --test core` runs every hook in a real core, with a
   stand-in for each agent. It needs `bash`, `python3` and `bun`.
-- `bun test ./src/hooks/assets/hooks.test.ts` runs every hook against a stand-in for `apc`. The other
+- `bun test ./src/hooks/assets/hooks.test.ts` runs every hook against a stand-in for core. The other
   `*.test.ts` files there are about the plugins. Run each file alone.
 
 The program `apollo-core` does not use it, and it uses nothing of the program. Both clients take it from

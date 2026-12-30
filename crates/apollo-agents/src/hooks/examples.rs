@@ -33,10 +33,9 @@ impl Memory {
         assert_eq!(plan.trouble, Vec::<String>::new());
         for step in &plan.steps {
             match step.clone() {
-                Step::Put { path, bytes, .. } => {
-                    self.files.insert(path, bytes);
+                Step::Put { path, before, bytes: after, .. } | Step::Change { path, before, after } => {
+                    assert_eq!(self.files.insert(path, after), before);
                 }
-                Step::Change { path, before, after } => assert_eq!(self.files.insert(path, after), before),
                 Step::Remove { path, before } => assert_eq!(self.files.remove(&path), Some(before), "{path}"),
                 Step::RemoveFolder { .. } => {}
             }

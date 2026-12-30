@@ -70,8 +70,9 @@ impl<'a> Draft<'a> {
         if !self.is_ours(path)? {
             return Err(format!("{path} is not a file of apollo: move it away, then install again"));
         }
+        let before = self.bytes(path)?;
         self.changed.insert(path.to_owned(), Some(text.into()));
-        self.plan.steps.push(Step::Put { path: path.to_owned(), bytes: text.into(), program });
+        self.plan.steps.push(Step::Put { path: path.to_owned(), before, bytes: text.into(), program });
         Ok(())
     }
 

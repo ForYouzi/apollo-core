@@ -7,7 +7,13 @@
     "hook_tells_state": true,
     "icon": "U+F03FF",
     "label": "pi",
-    "name": "Pi"
+    "name": "Pi",
+    "programs": [
+      "pi"
+    ],
+    "programs_on_windows": [
+      "pi"
+    ]
   },
   {
     "color": "#d97757",
@@ -17,7 +23,13 @@
     "hook_tells_state": false,
     "icon": "U+EC82",
     "label": "claude",
-    "name": "Claude Code"
+    "name": "Claude Code",
+    "programs": [
+      "claude"
+    ],
+    "programs_on_windows": [
+      "claude"
+    ]
   },
   {
     "color": "#7a9dff",
@@ -27,7 +39,13 @@
     "hook_tells_state": false,
     "icon": "U+EC81",
     "label": "codex",
-    "name": "Codex"
+    "name": "Codex",
+    "programs": [
+      "codex"
+    ],
+    "programs_on_windows": [
+      "codex"
+    ]
   },
   {
     "color": "#3186ff",
@@ -37,7 +55,13 @@
     "hook_tells_state": false,
     "icon": "U+F0AE2",
     "label": "gemini",
-    "name": "Gemini"
+    "name": "Gemini",
+    "programs": [
+      "gemini"
+    ],
+    "programs_on_windows": [
+      "gemini"
+    ]
   },
   {
     "color": null,
@@ -47,7 +71,15 @@
     "hook_tells_state": false,
     "icon": "U+EC5C",
     "label": "cursor",
-    "name": "Cursor"
+    "name": "Cursor",
+    "programs": [
+      "cursor-agent",
+      "agent"
+    ],
+    "programs_on_windows": [
+      "cursor-agent",
+      "agent"
+    ]
   },
   {
     "color": "#3969ca",
@@ -57,7 +89,13 @@
     "hook_tells_state": false,
     "icon": "U+EC20",
     "label": "devin",
-    "name": "Devin"
+    "name": "Devin",
+    "programs": [
+      "devin"
+    ],
+    "programs_on_windows": [
+      "devin"
+    ]
   },
   {
     "color": "#3186ff",
@@ -67,7 +105,13 @@
     "hook_tells_state": false,
     "icon": "U+F0018",
     "label": "agy",
-    "name": "Antigravity"
+    "name": "Antigravity",
+    "programs": [
+      "agy"
+    ],
+    "programs_on_windows": [
+      "agy"
+    ]
   },
   {
     "color": null,
@@ -77,7 +121,13 @@
     "hook_tells_state": false,
     "icon": "U+F07B7",
     "label": "cline",
-    "name": "Cline"
+    "name": "Cline",
+    "programs": [
+      "cline"
+    ],
+    "programs_on_windows": [
+      "cline"
+    ]
   },
   {
     "color": null,
@@ -87,7 +137,13 @@
     "hook_tells_state": true,
     "icon": "U+EBD2",
     "label": "omp",
-    "name": "oh-my-pi"
+    "name": "oh-my-pi",
+    "programs": [
+      "omp"
+    ],
+    "programs_on_windows": [
+      "omp"
+    ]
   },
   {
     "color": null,
@@ -97,7 +153,13 @@
     "hook_tells_state": true,
     "icon": "U+F0628",
     "label": "mastracode",
-    "name": "Mastra Code"
+    "name": "Mastra Code",
+    "programs": [
+      "mastracode"
+    ],
+    "programs_on_windows": [
+      "mastracode"
+    ]
   },
   {
     "color": null,
@@ -107,7 +169,13 @@
     "hook_tells_state": true,
     "icon": "U+F1CB",
     "label": "opencode",
-    "name": "OpenCode"
+    "name": "OpenCode",
+    "programs": [
+      "opencode"
+    ],
+    "programs_on_windows": [
+      "opencode"
+    ]
   },
   {
     "color": "#8534f3",
@@ -117,7 +185,13 @@
     "hook_tells_state": false,
     "icon": "U+EC1E",
     "label": "copilot",
-    "name": "Copilot"
+    "name": "Copilot",
+    "programs": [
+      "copilot"
+    ],
+    "programs_on_windows": [
+      "copilot"
+    ]
   },
   {
     "color": "#1783ff",
@@ -127,7 +201,13 @@
     "hook_tells_state": true,
     "icon": "U+F0B12",
     "label": "kimi",
-    "name": "Kimi"
+    "name": "Kimi",
+    "programs": [
+      "kimi"
+    ],
+    "programs_on_windows": [
+      "kimi"
+    ]
   },
   {
     "color": "#9046ff",
@@ -137,7 +217,13 @@
     "hook_tells_state": false,
     "icon": "U+EBCF",
     "label": "kiro",
-    "name": "Kiro"
+    "name": "Kiro",
+    "programs": [
+      "kiro-cli"
+    ],
+    "programs_on_windows": [
+      "kiro-cli"
+    ]
   },
   {
     "color": null,
@@ -147,7 +233,13 @@
     "hook_tells_state": false,
     "icon": "U+F0032",
     "label": "droid",
-    "name": "Droid"
+    "name": "Droid",
+    "programs": [
+      "droid"
+    ],
+    "programs_on_windows": [
+      "droid"
+    ]
   },
   {
     "color": "#f34e3f",
@@ -157,7 +249,13 @@
     "hook_tells_state": false,
     "icon": "U+F0241",
     "label": "amp",
-    "name": "Amp"
+    "name": "Amp",
+    "programs": [
+      "amp"
+    ],
+    "programs_on_windows": [
+      "amp"
+    ]
   },
   {
     "color": null,
@@ -167,7 +265,13 @@
     "hook_tells_state": false,
     "icon": "U+EA61",
     "label": "grok",
-    "name": "Grok"
+    "name": "Grok",
+    "programs": [
+      "grok"
+    ],
+    "programs_on_windows": [
+      "grok"
+    ]
   },
   {
     "color": null,
@@ -177,7 +281,13 @@
     "hook_tells_state": false,
     "icon": "U+F06D3",
     "label": "hermes",
-    "name": "Hermes"
+    "name": "Hermes",
+    "programs": [
+      "hermes"
+    ],
+    "programs_on_windows": [
+      "hermes"
+    ]
   },
   {
     "color": "#f8f676",
@@ -187,7 +297,15 @@
     "hook_tells_state": true,
     "icon": "U+F029A",
     "label": "kilo",
-    "name": "Kilo Code"
+    "name": "Kilo Code",
+    "programs": [
+      "kilo",
+      "kilo-code"
+    ],
+    "programs_on_windows": [
+      "kilo",
+      "kilo-code"
+    ]
   },
   {
     "color": "#2adb5c",
@@ -197,7 +315,16 @@
     "hook_tells_state": false,
     "icon": "U+F0432",
     "label": "qodercli",
-    "name": "Qoder"
+    "name": "Qoder",
+    "programs": [
+      "qodercli"
+    ],
+    "programs_on_windows": [
+      "qodercli",
+      "qoder",
+      "qoderclicn",
+      "qodercn"
+    ]
   },
   {
     "color": "#082dff",
@@ -207,7 +334,13 @@
     "hook_tells_state": false,
     "icon": "U+F1B3",
     "label": "qwen",
-    "name": "Qwen Code"
+    "name": "Qwen Code",
+    "programs": [
+      "qwen"
+    ],
+    "programs_on_windows": [
+      "qwen"
+    ]
   },
   {
     "color": null,
@@ -217,7 +350,13 @@
     "hook_tells_state": false,
     "icon": "U+F01A7",
     "label": "letta",
-    "name": "Letta"
+    "name": "Letta",
+    "programs": [
+      "letta"
+    ],
+    "programs_on_windows": [
+      "letta"
+    ]
   },
   {
     "color": null,
@@ -227,7 +366,13 @@
     "hook_tells_state": false,
     "icon": "U+EBD5",
     "label": "maki",
-    "name": "Maki"
+    "name": "Maki",
+    "programs": [
+      "maki"
+    ],
+    "programs_on_windows": [
+      "maki"
+    ]
   },
   {
     "color": null,
@@ -237,6 +382,12 @@
     "hook_tells_state": false,
     "icon": "U+EC1B",
     "label": "muse",
-    "name": "Muse"
+    "name": "Muse",
+    "programs": [
+      "muse"
+    ],
+    "programs_on_windows": [
+      "muse"
+    ]
   }
 ]

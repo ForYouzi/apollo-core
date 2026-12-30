@@ -24,8 +24,9 @@ def _apc() -> str | None:
         folder = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "apollo-core")
         installed = os.path.join(folder, "apollo-core.exe")
     else:
-        installed = os.path.expanduser("~/.local/bin/apc")
-    return shutil.which("apc") or (installed if os.path.exists(installed) else None)
+        installed = os.path.expanduser("~/.local/bin/apollo-core")
+    # Another program can have the short name of core, so that comes last.
+    return shutil.which("apollo-core") or shutil.which(installed) or shutil.which("apc")
 
 
 def _ask(apc: str, *calls: tuple[str, dict]) -> dict:
@@ -81,8 +82,9 @@ def _tell(session_id: str) -> None:
         "apollo.conversation-pid": str(os.getpid()),
         "apollo.conversation-folder": "",
     }})]
-    # What is there for the one before this must not start this one.
-    again = [("resume", {"argv": None})] if labels.get("apollo.resume") else []
+    # What is there for the one before this must not start this one. Another process there can have a
+    # command of its own by now. Then this is refused.
+    again = [("resume", {"argv": None, "pid": os.getpid()})] if labels.get("apollo.resume") else []
     try:
         resume = dict(json.loads(labels.get("apollo.resume", "")))
     except (TypeError, ValueError):

@@ -1,8 +1,8 @@
-// Runs every hook with its fixture input against a stand-in for `apc`. The crate runs the same
+// Runs every hook with its fixture input against a stand-in for core. The crate runs the same
 // inputs against a real core.
 import { afterEach, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fakeApc, installed, script, type Told } from "./testing";
 import fixtures from "./hooks.fixture.json";
@@ -78,7 +78,9 @@ function runners({ target, only, action }: Fixture): Runner[] {
   if (!windows) {
     // The hook has to work in the plain shell of every system.
     for (const shell of ["bash", "dash"]) {
-      if (Bun.which(shell)) found.push({ name: shell, plugin: false, command: () => [shell, script(target, "sh"), ...args] });
+      // That of the system: the bash of macOS is from 2007, and can't read all that a newer one can.
+      const path = existsSync(`/bin/${shell}`) ? `/bin/${shell}` : Bun.which(shell);
+      if (path) found.push({ name: shell, plugin: false, command: () => [path, script(target, "sh"), ...args] });
     }
   }
   if (powershell) {
@@ -175,7 +177,7 @@ for (const testCase of cases) {
   }
 
   test(`${name} tells core`, async () => {
-    for (const where of first ? ["env", "installedEnv"] as const : ["env"] as const) {
+    for (const where of first ? ["env", "installedEnv", "shortEnv"] as const : ["env"] as const) {
       const apc = newApc();
       devin(apc, fixture);
       const env = { ...apc[where], Path: undefined };
@@ -193,7 +195,7 @@ for (const testCase of cases) {
   if (first) {
     test(`${name} does not fail when apc is missing`, async () => {
       const apc = newApc();
-      const result = await run(runner.command(), fixture, { ...apc.installedEnv, HOME: "/nowhere", LOCALAPPDATA: "" });
+      const result = await run(runner.command(), fixture, apc.missingEnv);
       await result.finished;
       expectQuiet(testCase, result);
     }, 60_000);
@@ -331,6 +333,51 @@ for (const { runner } of claude) {
       const told = await (await start(undefined, message, other)).told();
       expect(told[0]).toMatchObject({ conversation: "claude-9", resume: resumed });
     }
+  }, 60_000);
+
+  test(`claude ${runner.name} helps with a later event when core was away at the first message`, async () => {
+    const same = { "apollo.conversation": "claude/claude-9", "apollo.conversation-pid": "@PID@" };
+    const fresh = { ...same, "apollo.conversation-new": "@PID@", "apollo.resume": command("claude", words) };
+    const events = ["UserPromptSubmit", "PostToolUse", "Stop"];
+    for (const hook_event_name of events) {
+      const apc = newApc();
+      const say = async (event: string, more: object = {}) => {
+        const input = { hook_event_name: event, session_id: "claude-9", transcript_path: join(apc.dir, "x"), ...more };
+        await (await run(runner.command(), { target: "claude", input, told: [] }, apc.env)).finished;
+      };
+      apc.labels(fresh);
+      apc.set("fail");
+      await say("UserPromptSubmit");
+      expect(apc.told().filter(({ resume }) => resume)).toEqual([]);
+      rmSync(join(apc.dir, "fail"));
+      await say(hook_event_name);
+      const told = apc.told().at(-1)!;
+      expect(told).toMatchObject({ conversation: "claude-9", resume: resumed });
+      expect(told.new).toBeUndefined();
+      // Then it says nothing any more, and nothing about another conversation or for a helper.
+      const count = apc.told().length;
+      apc.labels({ ...fresh, "apollo.conversation-new": "" });
+      for (const event of events) await say(event);
+      apc.labels({ ...fresh, "apollo.conversation": "claude/claude-8" });
+      for (const event of events.slice(1)) await say(event);
+      apc.labels(fresh);
+      for (const event of events) await say(event, { agent_id: "helper" });
+      expect(apc.told()).toHaveLength(count);
+    }
+  }, 120_000);
+
+  // The one for PowerShell ends before Claude Code goes on, so it must not wait for core.
+  test.skipIf(runner.name === "powershell")(`claude ${runner.name} asks once more when core did not answer`, async () => {
+    const apc = newApc();
+    apc.labels({ "apollo.resume": command("claude", words) });
+    apc.set("fail-once");
+    const input = { hook_event_name: "UserPromptSubmit", session_id: "claude-9" };
+    const began = Date.now();
+    const { finished } = await run(runner.command(), { target: "claude", input, told: [] }, apc.env);
+    expect(Date.now() - began).toBeLessThan(900);
+    await finished;
+    expect(apc.told()).toHaveLength(1);
+    expect(apc.told()[0]).toMatchObject({ conversation: "claude-9", resume: resumed });
   }, 60_000);
 
   // `claude "fix it"`: the message comes at once, and its hook can be faster than this one. The one

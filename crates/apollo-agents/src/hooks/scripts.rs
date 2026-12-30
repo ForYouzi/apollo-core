@@ -9,24 +9,24 @@ pub(super) const HERMES_MANIFEST: &str = include_str!("assets/hermes/plugin.yaml
 /// Goes up with each change of a hook: then what is installed counts as old.
 pub(super) fn version(agent: Agent) -> u32 {
     match agent {
-        Agent::Pi => 11,
-        Agent::Omp => 12,
-        Agent::Claude => 14,
-        Agent::Codex => 12,
-        Agent::Kimi => 10,
-        Agent::GithubCopilot => 6,
-        Agent::Devin => 5,
-        Agent::Droid => 6,
-        Agent::OpenCode => 15,
-        Agent::Kilo => 6,
-        Agent::Hermes => 7,
-        Agent::Qodercli => 6,
-        Agent::Qwen => 4,
-        Agent::Letta => 4,
-        Agent::Cursor => 4,
-        Agent::Antigravity => 6,
-        Agent::Mastracode => 5,
-        Agent::Grok => 5,
+        Agent::Pi => 12,
+        Agent::Omp => 13,
+        Agent::Claude => 15,
+        Agent::Codex => 13,
+        Agent::Kimi => 11,
+        Agent::GithubCopilot => 7,
+        Agent::Devin => 6,
+        Agent::Droid => 7,
+        Agent::OpenCode => 16,
+        Agent::Kilo => 7,
+        Agent::Hermes => 8,
+        Agent::Qodercli => 7,
+        Agent::Qwen => 5,
+        Agent::Letta => 5,
+        Agent::Cursor => 5,
+        Agent::Antigravity => 7,
+        Agent::Mastracode => 6,
+        Agent::Grok => 6,
         Agent::Gemini | Agent::Cline | Agent::Kiro | Agent::Amp | Agent::Maki | Agent::Muse => 0,
     }
 }
@@ -86,11 +86,17 @@ pub(super) fn plugin(plugin: Plugin) -> String {
     text.replace("//= apc.js\n", APC).replace("@VERSION@", &version(agent).to_string())
 }
 
-/// Whether a file says that it is ours, in any version.
+/// Whether a file says at its start that it is ours, in any version. Further down, a person can have
+/// written about it.
 pub(super) fn has_our_mark(bytes: &[u8]) -> bool {
-    let has = |mark: &str| bytes.windows(mark.len()).any(|part| part == mark.as_bytes());
-    // The manifest of the plugin for Hermes has only its name.
-    has("APOLLO_INTEGRATION_ID=") || has("name: apollo-agent-state")
+    bytes.split(|byte| *byte == b'\n').take(10).any(|line| {
+        let line = String::from_utf8_lossy(line);
+        let line = line.trim();
+        let comment = line.strip_prefix("//").or_else(|| line.strip_prefix('#'));
+        // The manifest of the plugin for Hermes has only its name.
+        line == "name: apollo-agent-state"
+            || comment.is_some_and(|text| text.trim_start().starts_with("APOLLO_INTEGRATION_ID="))
+    })
 }
 
 /// The version that an installed hook says of itself.

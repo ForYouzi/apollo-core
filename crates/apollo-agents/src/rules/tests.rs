@@ -16,6 +16,17 @@ fn screen(screen: &str) -> DetectionInput<'_> {
 }
 
 #[test]
+fn the_first_prompt_of_codex_can_be_broken_into_lines() {
+    let prompt = "header\n› Ask Codex to do\nanything\nfooter";
+    let shows = |screen: &str| shows_first_prompt(Agent::Codex, screen);
+    assert!(shows(prompt));
+    assert!(!shows(&format!("model: load\ning\n{prompt}")));
+    assert!(!shows(&format!("Resuming session\n{prompt}")));
+    assert!(!shows(&format!("{prompt}{}", "\nmore".repeat(12))), "it is far up");
+    assert!(!shows_first_prompt(Agent::Claude, prompt));
+}
+
+#[test]
 fn rule_semantics_apply_gates_priority_and_line_regex() {
     let rules = Rules::read(
         Agent::Codex,

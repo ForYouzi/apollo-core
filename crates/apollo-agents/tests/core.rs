@@ -1,7 +1,7 @@
 //! The hooks in a real core: a stand-in for each agent runs what is installed, with the input that
 //! the agent gives. No agent and no program of Apollo is needed, and no variable of one is there.
 //!
-//! `APOLLO_TEST_CORE=<folder with apc>` turns it on. It needs `bash`, `python3` for Hermes and
+//! `APOLLO_TEST_CORE=<folder with apollo-core>` turns it on. It needs `bash`, `python3` for Hermes and
 //! `bun` for the agents that load a plugin.
 #![cfg(unix)]
 
@@ -36,7 +36,7 @@ impl Files for Disk {
 /// A core with a home, a session and a folder of its own.
 struct World {
     folder: PathBuf,
-    apc: PathBuf,
+    core: PathBuf,
 }
 
 impl World {
@@ -50,15 +50,19 @@ impl World {
         }
         let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
         std::fs::set_permissions(folder.join("r"), private).unwrap();
-        Some(Self { folder, apc: bin.join("apc") })
+        let world = Self { folder, core: bin.join("apollo-core") };
+        // Another program with the short name of core comes first in `PATH`. No hook may start it.
+        let other = world.write("bin/apc", &format!("#!/bin/sh\necho \"$*\" >> {}/other\n", world.folder.display()));
+        std::fs::set_permissions(other, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        Some(world)
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(&self.apc);
+        let mut command = Command::new(&self.core);
         let path = format!(
             "{}:{}:{}",
             self.folder.join("bin").display(),
-            self.apc.parent().unwrap().display(),
+            self.core.parent().unwrap().display(),
             std::env::var("PATH").unwrap()
         );
         // Only what core gives a terminal, on another machine too: nothing of a client.
@@ -313,6 +317,7 @@ fn the_hook_of_every_agent_tells_core_its_conversation() {
             assert_eq!(status["status_by"], format!("apollo.{}", agent.label()));
         }
     }
+    assert!(!world.folder.join("other").exists(), "a hook started another program");
 }
 
 fn ends(pid: u32) {
@@ -472,15 +477,17 @@ fn a_claude_without_a_message_begins_again_and_one_with_goes_on() {
             r#"say() {{ printf '{{"hook_event_name":"%s","session_id":"new-one","transcript_path":"%s","source":"%s"}}' "$1" "$PWD/new-one.jsonl" "$2" | {hook}; }}
 while [ ! -e go ]; do sleep 0.05; done
 say SessionStart startup
-while [ ! -e message ]; do sleep 0.05; done
-say UserPromptSubmit
+until [ -s message ]; do sleep 0.05; done
+say "$(cat message)"
 sleep 600
 "#
         ),
     );
     let claude = format!("exec -a claude bash {}", quoted(&script.display().to_string()));
-    for has_message in [false, true] {
+    // The later events help when nobody could reach core at the first message.
+    for message in [None, Some("UserPromptSubmit"), Some("PostToolUse"), Some("Stop")] {
         let _ = std::fs::remove_file(&args);
+        let _ = std::fs::remove_file(world.folder.join("message"));
         let _ = std::fs::remove_file(world.folder.join("go"));
         let terminal = world.start(&claude);
         write_resume(&world, &terminal, &["claude", "--model", "opus"]);
@@ -494,14 +501,14 @@ sleep 600
             std::thread::sleep(Duration::from_millis(300));
         };
         told(true);
-        if has_message {
-            world.write("message", "");
+        if let Some(event) = message {
+            world.write("message", event);
             told(false);
         }
         world.restart();
         world.call("terminal.list", json!({}));
         let started = wait_for("claude is back", || std::fs::read_to_string(&args).ok());
-        let resumed = if has_message { "--resume\nnew-one\n" } else { "" };
+        let resumed = if message.is_some() { "--resume\nnew-one\n" } else { "" };
         assert_eq!(started, format!("--model\nopus\n{resumed}"));
         world.call("terminal.kill", json!({"terminal": terminal}));
     }

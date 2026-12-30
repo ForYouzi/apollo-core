@@ -116,14 +116,87 @@ fn kimi_hook_table(event: &str, matcher: Option<&str>, os: Os, hook_path: &str, 
     )
 }
 
-/// Takes out what is between our two marks. With only one of them, nobody can tell what is ours.
+/// The lines of a text, each with whether it begins outside of every value. A text of several lines or
+/// a list can hold what looks like a line of ours.
+fn lines_and_places(content: &str) -> impl Iterator<Item = (&str, bool)> {
+    // The quotes of the text of several lines that is open, and how many lists and tables are.
+    let (mut open, mut depth) = (None::<&str>, 0_usize);
+    content.split_inclusive('\n').map(move |line| {
+        let outside = open.is_none() && depth == 0;
+        let mut rest = line;
+        while let Some(first) = rest.chars().next() {
+            let next = match (open, first) {
+                (Some(quotes), _) if rest.starts_with(quotes) => {
+                    open = None;
+                    // Up to two more belong to the text.
+                    let more = rest[quotes.len()..].chars().take(2).take_while(|ch| quotes.starts_with(*ch));
+                    quotes.len() + more.count()
+                }
+                (Some(quotes), _) => in_text(rest, first, quotes),
+                (None, '#') => break,
+                (None, '"' | '\'') => {
+                    let quotes = if first == '"' { "\"\"\"" } else { "'''" };
+                    if rest.starts_with(quotes) {
+                        open = Some(quotes);
+                        quotes.len()
+                    } else {
+                        // It ends in this line.
+                        let mut at = 1;
+                        while let Some(ch) = rest[at..].chars().next().filter(|ch| *ch != first) {
+                            at += in_text(&rest[at..], ch, quotes);
+                        }
+                        (at + 1).min(rest.len())
+                    }
+                }
+                (None, _) => {
+                    match first {
+                        '[' | '{' => depth += 1,
+                        ']' | '}' => depth = depth.saturating_sub(1),
+                        _ => {}
+                    }
+                    first.len_utf8()
+                }
+            };
+            rest = &rest[next..];
+        }
+        (line, outside)
+    })
+}
+
+/// How far to go on in a text with these quotes. Between `"`, a `\` takes the next one with it.
+fn in_text(rest: &str, first: char, quotes: &str) -> usize {
+    let escaped = rest.chars().nth(1).filter(|_| first == '\\' && quotes.starts_with('"'));
+    first.len_utf8() + escaped.map_or(0, char::len_utf8)
+}
+
+/// Whether nothing but hooks of ours is there, as any version wrote them.
+fn is_ours(block: &str) -> bool {
+    let is_known = |line: &str| {
+        let field = line.split_once('=').map_or("", |(field, _)| field.trim());
+        line.is_empty() || line == "[[hooks]]" || ["event", "matcher", "command", "timeout"].contains(&field)
+    };
+    let Ok(document) = parse(block) else {
+        return false;
+    };
+    let hooks = document.get("hooks").and_then(Item::as_array_of_tables);
+    block.lines().all(|line| is_known(line.trim()))
+        && hooks.is_none_or(|hooks| {
+            hooks.iter().all(|hook| {
+                let command = hook.get("command").and_then(Item::as_str);
+                command.is_some_and(|command| command.contains("apollo-agent-state."))
+            })
+        })
+}
+
+/// Takes out what is between our two marks. With only one of them, or with something else in between,
+/// nobody can tell what is ours.
 pub(super) fn remove_kimi_config_block(content: &str) -> Result<String, String> {
-    let (mut kept, mut inside, mut removed) = (String::with_capacity(content.len()), false, false);
-    for line in content.split_inclusive('\n') {
-        let mark = [KIMI_CONFIG_BLOCK_BEGIN, KIMI_CONFIG_BLOCK_END].iter().position(|mark| line.trim() == *mark);
-        match (mark, inside) {
-            (Some(0), false) => {
-                (inside, removed) = (true, true);
+    let (mut kept, mut block, mut removed) = (String::with_capacity(content.len()), None::<String>, false);
+    for (line, outside) in lines_and_places(content) {
+        let marks = [KIMI_CONFIG_BLOCK_BEGIN, KIMI_CONFIG_BLOCK_END];
+        match (marks.iter().position(|mark| outside && line.trim() == *mark), &mut block) {
+            (Some(0), None) => {
+                (block, removed) = (Some(String::new()), true);
                 // The empty line before it is ours too.
                 for end in ["\r\n", "\n"] {
                     if kept.ends_with(&end.repeat(2)) {
@@ -131,13 +204,18 @@ pub(super) fn remove_kimi_config_block(content: &str) -> Result<String, String> 
                     }
                 }
             }
-            (Some(1), true) => inside = false,
+            (Some(1), Some(ours)) if is_ours(ours) => block = None,
+            (Some(1), Some(_)) => {
+                return Err(format!(
+                    "something that is not of apollo is between the lines `{KIMI_CONFIG_BLOCK_BEGIN}` and `{KIMI_CONFIG_BLOCK_END}`: move it out"
+                ));
+            }
             (Some(_), _) => return Err(unpaired()),
-            (None, true) => {}
-            (None, false) => kept.push_str(line),
+            (None, Some(ours)) => ours.push_str(line),
+            (None, None) => kept.push_str(line),
         }
     }
-    if inside {
+    if block.is_some() {
         return Err(unpaired());
     }
     if !removed {

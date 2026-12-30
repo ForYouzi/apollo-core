@@ -179,6 +179,52 @@ impl Agent {
         }
     }
 
+    /// The programs in `PATH` that show that it is installed, first the one to tell a person. On
+    /// Windows they can end in `.exe`, `.cmd`, `.bat` or `.ps1`.
+    ///
+    /// Another program can be called `agent` too, so that name alone is only a hint of Cursor.
+    pub fn programs(self, os: Os) -> &'static [&'static str] {
+        match self {
+            Self::Pi => &["pi"],
+            Self::Claude => &["claude"],
+            Self::Codex => &["codex"],
+            Self::Gemini => &["gemini"],
+            Self::Cursor => &["cursor-agent", "agent"],
+            Self::Devin => &["devin"],
+            Self::Antigravity => &["agy"],
+            Self::Cline => &["cline"],
+            Self::Omp => &["omp"],
+            Self::Mastracode => &["mastracode"],
+            Self::OpenCode => &["opencode"],
+            Self::GithubCopilot => &["copilot"],
+            Self::Kimi => &["kimi"],
+            Self::Kiro => &["kiro-cli"],
+            Self::Droid => &["droid"],
+            Self::Amp => &["amp"],
+            Self::Grok => &["grok"],
+            Self::Hermes => &["hermes"],
+            Self::Kilo => &["kilo", "kilo-code"],
+            Self::Qodercli if os == Os::Windows => &["qodercli", "qoder", "qoderclicn", "qodercn"],
+            Self::Qodercli => &["qodercli"],
+            Self::Qwen => &["qwen"],
+            Self::Letta => &["letta"],
+            Self::Maki => &["maki"],
+            Self::Muse => &["muse"],
+        }
+    }
+
+    /// The programs that show it too when they are not in `PATH`: some installers keep them in the
+    /// folder of its settings, see `hooks::folder`. A `*` stands for one folder with any name, and
+    /// `/` is right on every system.
+    pub fn programs_in_folder(self, os: Os) -> &'static [&'static str] {
+        match (self, os) {
+            (Self::Codex, Os::Windows) => &["packages/standalone/releases/*/bin/codex.exe"],
+            (Self::Codex, _) => &["packages/standalone/releases/*/bin/codex"],
+            (Self::Hermes, Os::Windows) => &["hermes.exe", "bin/hermes.exe", "Scripts/hermes.exe"],
+            _ => &[],
+        }
+    }
+
     /// The agent with exactly this label.
     pub fn from_label(label: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|agent| agent.label() == label)
@@ -337,6 +383,25 @@ mod tests {
         for (agent, executable) in expected {
             assert_eq!(agent.command(Os::HERE), executable);
         }
+    }
+
+    #[test]
+    fn the_command_of_an_agent_shows_that_it_is_installed() {
+        for os in [Os::Macos, Os::Linux, Os::Windows] {
+            for agent in Agent::ALL {
+                let command = agent.command(os);
+                assert_eq!(agent.programs(os)[0], command.trim_end_matches(".cmd"), "{agent:?}");
+                for program in agent.programs(os) {
+                    // Only Cursor has a name that says nothing by itself.
+                    let known = if *program == "agent" { None } else { Some(agent) };
+                    assert_eq!(Agent::parse(program), known, "{program}");
+                }
+                for path in agent.programs_in_folder(os) {
+                    assert_eq!(Agent::parse(path), Some(agent), "{path}");
+                }
+            }
+        }
+        assert_eq!(Agent::Cursor.programs(Os::HERE), ["cursor-agent", "agent"]);
     }
 
     #[test]

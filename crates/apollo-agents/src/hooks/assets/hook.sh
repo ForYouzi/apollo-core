@@ -5,7 +5,7 @@
 # APOLLO_INTEGRATION_ID=@ID@
 # APOLLO_INTEGRATION_VERSION=@VERSION@
 
-# Tells apollo-core what this agent does and which conversation it has open. It needs only `apc`.
+# Tells apollo-core what this agent does and which conversation it has open. It needs only core.
 # It prints nothing that the agent could read, never fails, and never makes it wait for long.
 
 exec 2>/dev/null
@@ -25,8 +25,9 @@ leave() {
 
 [ -n "$terminal" ] || leave
 case "$terminal" in *[!A-Za-z0-9/_.-]*) leave ;; esac
-apc=$(command -v apc) || apc=${HOME:-}/.local/bin/apc
-[ -x "$apc" ] || leave
+# Another program can have the short name of core, so that comes last.
+apc=$(command -v apollo-core) || apc=${HOME:-}/.local/bin/apollo-core
+[ -x "$apc" ] || apc=$(command -v apc) || leave
 
 # Prints `name value` for each asked text in the JSON on stdin, and a point after each object. The
 # level is how many objects and lists it is in. Quotes split JSON into texts and what is between
@@ -72,7 +73,7 @@ field() {
   return 1
 }
 
-# Runs apc with what comes on stdin, and ends it when core doesn't answer in time.
+# Runs core with what comes on stdin, and ends it when core doesn't answer in time.
 call() {
   {
     "$apc" "$@" <&4 &
@@ -115,7 +116,9 @@ ask() {
   printf '{"jsonrpc":"2.0","id":%s,"method":"terminal.%s","params":{"terminal":"%s"%s}}\n' "$1" "$2" "$terminal" "$3"
 }
 
-# Finds the agent in what core tells: the nearest process above this one that is no shell. Then:
+# Finds the agent in what core tells: the nearest process above this one that is no shell. Without the
+# numbers above, it is the one that told this conversation, and the parents are those that core has.
+# Then:
 #   agent <pid>       unless it runs inside of another agent that has a conversation here
 #   mine now          core has this conversation of this very process already
 #   known now         and knows that it has a message
@@ -145,10 +148,11 @@ seen() {
       if (depth == 4 && n != "") {
         if (last == "pid") pid = n
         if (last == "started_ms") started = n
+        if (last == "parent") up = n
       }
       key = $0 ~ /^[ ]*:[ ]*$/ ? last : ""
       if (depth == 4 && last == "argv") first = 1
-      if (depth >= 4 && $0 ~ /}/) { name[pid] = argv; since[pid] = started; here[pid] = 1; argv = "" }
+      if (depth >= 4 && $0 ~ /}/) { name[pid] = argv; since[pid] = started; here[pid] = 1; parent[pid] = up; argv = "" }
       part = $0
       depth += gsub(/[[{]/, "", part) - gsub(/[]}]/, "", part)
       if (depth == 0) last = ""
@@ -156,6 +160,9 @@ seen() {
       value = ""
     }
     END {
+      n = 0
+      if (chain == "" && label["apollo.conversation"] == told)
+        for (pid = label["apollo.conversation-pid"]; here[pid] && n++ < 64; pid = parent[pid]) chain = chain " " pid
       count = split(chain, above, " ")
       for (i = 1; i <= count; i++) if (here[above[i]] && !shell(name[above[i]])) break
       if (i > count) exit
@@ -191,36 +198,54 @@ is_new() {
 }
 
 # Writes the conversation on the terminal, and gives core the command that opens it again: one that
-# only begins again with the same options, as long as there is nothing to open.
+# only begins again with the same options, as long as there is nothing to open. Fails when core did not
+# answer.
 conversation() {
-  case "$2" in '' | -* | *[!A-Za-z0-9._:-]*) return ;; esac
-  [ ${#2} -le 200 ] || return
-  fields=$({ ask 1 processes; ask 2 get; } | call connect | seen "$1" "$2")
-  case "$line$fields" in *"${line}inside"*) return ;; esac
+  case "$2" in '' | -* | *[!A-Za-z0-9._:-]*) return 0 ;; esac
+  [ ${#2} -le 200 ] || return 0
+  if proves_message; then
+    # Core missed the first message only when nobody could reach it then.
+    ask 1 get | call connect | grep -q '"apollo.conversation-new":"' || return 0
+  fi
+  fields=$({ ask 1 processes; ask 2 get; } | call connect)
+  [ -n "$fields" ] || return 1
+  fields=$(printf '%s\n' "$fields" | seen "$1" "$2")
+  case "$line$fields" in *"${line}inside"*) return 0 ;; esac
   case "$agent:$event$later" in
     # Each message of the person comes here, and only the first one is news.
-    claude:UserPromptSubmit) ! field known || return ;;
-    claude:SessionStartlater) field mine && ! field known || return ;;
+    claude:UserPromptSubmit*) ! field known || return 0 ;;
+    claude:SessionStartlater | claude:PostToolUse* | claude:Stop*) field mine && ! field known || return 0 ;;
+    # Another hook was faster.
+    claude:SessionStartagain) ! field known || return 0 ;;
   esac
-  field agent || return
+  field agent || return 0
+  pid=$value
   new=
-  ! is_new || new=$value
+  ! is_new || new=$pid
   folder=
   [ -z "$folder_variable" ] || eval "folder=\${$folder_variable:-}"
   folder=$(printf '%s' "$folder" | sed 's/[\\"]/\\&/g')
-  {
-    ask 1 label ',"labels":{"apollo.conversation":"'"$agent/$2"'","apollo.conversation-pid":"'"$value"'","apollo.conversation-folder":"'"$folder"'","apollo.conversation-new":"'"$new"'"}'
+  answer=$({
+    ask 1 label ',"labels":{"apollo.conversation":"'"$agent/$2"'","apollo.conversation-pid":"'"$pid"'","apollo.conversation-folder":"'"$folder"'","apollo.conversation-new":"'"$new"'"}'
     if field resume; then
       place=$2
       # Letta has one conversation without an id for each of its agents.
-      case "$agent:$2" in letta:default:*) place='default","--agent","'${2#default:} ;; esac
+      # Without the first bracket, the bash of macOS can't read this inside of `$()`.
+      case "$agent:$2" in (letta:default:*) place='default","--agent","'${2#default:} ;; esac
       [ -z "$new" ] || value=$(printf '%s' "$value" | sed 's/,"--resume","{conversation}"]$/]/')
       argv=$(printf '%s' "${value#* }" | sed 's/{conversation}/'"$place"'/')
       ask 2 resume ',"argv":'"$argv"',"pid":'"${value%% *}"',"key":"'"$agent/$2"'"'
     elif field forget; then
-      ask 2 resume ',"argv":null'
+      # Another process there can have a command of its own by now. Then this is refused.
+      ask 2 resume ',"argv":null,"pid":'"$pid"
     fi
-  } | call connect
+  } | call connect)
+  [ -n "$answer" ]
+}
+
+# These come only after a message of the person. They come often, so they have to cost little.
+proves_message() {
+  case "$agent:$event" in claude:PostToolUse | claude:Stop) ;; *) return 1 ;; esac
 }
 
 # A folder without its links, or as it is when it is not there.
@@ -266,7 +291,7 @@ case "$action" in
         case "$event" in
           SessionStart) ;;
           # Grok runs these too, and has its own.
-          UserPromptSubmit) [ -z "${GROK_SESSION_ID+set}" ] || leave ;;
+          UserPromptSubmit | PostToolUse | Stop) [ -z "${GROK_SESSION_ID+set}" ] || leave ;;
           *) leave ;;
         esac
         field source
@@ -308,12 +333,18 @@ case "$action" in
     esac
     [ -n "$id$listed" ] || leave
     # The rest goes on alone: when it asks core, this process may be gone.
-    chain=$(ancestors)
+    chain=
+    proves_message || chain=$(ancestors)
     (
       exec </dev/null >/dev/null
       trap '' HUP
       [ -z "$listed" ] || id=$(devin_lists)
-      conversation "$chain" "$id"
+      if ! conversation "$chain" "$id"; then
+        # Core can be starting again. The agent does not wait for this.
+        sleep 1
+        later=again
+        conversation "$chain" "$id"
+      fi
       # The first message can come at once, and its hook can be faster than this one.
       if [ "$agent" = claude ] && [ -n "$new" ]; then
         sleep 2

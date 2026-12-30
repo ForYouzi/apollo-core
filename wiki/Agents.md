@@ -37,6 +37,8 @@ An agent has one word, its label. Labels, reports, documents and commands use on
 
 `examples/agents.json` has the name, the icon, the color and the command of each. An agent that is not in this list keeps its own word.
 
+An agent is installed when one of its `programs` is in `PATH`. Codex, and Hermes on Windows, can also have theirs in the folder of their settings. For Cursor, `agent` counts too. Another program can have this name, so it is only a hint.
+
 ## Which agent runs
 
 The processes of a terminal say which agent it has. Core gives them with `terminal.processes`. The agent is in front, behind a shell or gone. When the list is not whole, nothing is known, and a client changes nothing. An agent is its process with its start time: a later process with the same number is another agent.
@@ -68,25 +70,27 @@ These labels are on the terminal of the agent.
 
 ## Reports
 
-A hook tells the state with `apc report <state> --app <agent> --source apollo.<agent>`. The state is `working`, `idle` or `blocked`. A text for the person comes with `--message=`. Only the agents with "yes" in the list above do this. What the others do is known from their screen and from what the program itself reports.
+A hook tells the state with `apollo-core report <state> --app <agent> --source apollo.<agent>`. The state is `working`, `idle` or `blocked`. A text for the person comes with `--message=`. Only the agents with "yes" in the list above do this. What the others do is known from their screen and from what the program itself reports.
 
 ## Hooks
 
 A hook is a small script or plugin in the folder of the agent. The settings of the agent start it.
 
-- A hook needs only `apc`, from `PATH` or from the place where core is installed. It needs no program of a client.
+- A hook needs only core and no program of a client. It takes `apollo-core` from `PATH`, then `~/.local/bin/apollo-core` (Windows: `%LOCALAPPDATA%\Programs\apollo-core\apollo-core.exe`), and `apc` from `PATH` only when neither is there. Another program can have that short name.
 - It does nothing outside of a terminal of core, that is without `APC_TERMINAL_ID`.
 - It prints nothing that the agent reads, never fails, and never keeps the agent waiting for more than a second.
+- When core does not answer, it tries once more after a second. The agent does not wait for that. On Windows there is no second try.
 - An agent inside of another agent tells no conversation: the terminal belongs to the outer one.
 
 Install, check and remove only make a plan: which files to write, to change and to remove, in this order. The client reads and writes the files, on this computer or through the core of another one. A hook with another version, or one that is only partly there, is out of date. So is one that no setting starts. Installing it again replaces it.
 
 What belongs to a person stays:
 
-- A file of a person is changed only when it still is what the plan was made from. `file.write` does that with `replaces`, or with `create` when there was none. On `conflict` the client makes a new plan. After three tries it tells the person.
+- A file of a person is changed only when it still is what the plan was made from. `file.write` does that with `replaces`, or with `create` when there was none. On `conflict` the client makes a new plan. After three tries it tells the person. The same goes for a file of ours that is written.
 - A file is removed only when it still is what the plan was made from. The client reads it again right before. When it is another one, it makes a new plan.
 - The order, the form, the line ends and the comments of the file stay.
-- Settings that can't be read are not changed, and neither are those of Kimi when only one of our two marks is there. The error says which file it is.
+- Settings that can't be read are not changed. The error says which file it is.
+- The two marks around our block for Kimi count only as comments of their own, not inside of a text. When only one is there, or something of a person is between them, the file is not changed.
 - A file with the name of a hook that is not ours is not replaced and not removed. Installing says so. What a person added to our file for Grok or to our block for Antigravity stays.
 
 Removing also takes away what is empty then: the list of events, and the folder of the hook. The line `hooks = true` in `config.toml` of Codex stays. Nobody can tell whether the person wrote it, and hooks of the person need it too.
@@ -105,8 +109,8 @@ Core starts an agent again when its terminal was lost, with the command from `te
 
 1. The first client that sees the agent looks at its options, and writes the command without the conversation. `{conversation}` is its place.
 2. The hook puts its conversation there and calls `terminal.resume`. It does so only when `agent`, `pid` and `started_ms` are those of its own process. So this works when no client is open, and also when a person opens another conversation.
-3. Claude Code can't open a conversation that has no message. Until the first one, the hook gives the same command without the conversation, and writes `apollo.conversation-new`. With the first message it gives the whole command and takes that label away.
-4. When the label is about another process, or has an empty `argv`, the hook makes core forget its command. So a new agent never starts with the options of the one before it.
+3. Claude Code can't open a conversation that has no message. Until the first one, the hook gives the same command without the conversation, and writes `apollo.conversation-new`. With the first message it gives the whole command and takes that label away. When core could not be reached then, the next message, tool or end of an answer does the same. On Windows a tool does not, because Claude Code would wait for PowerShell each time.
+4. When the label is about another process, or has an empty `argv`, the hook makes core forget its command. So a new agent never starts with the options of the one before it. The hook gives its own process with that call, so a command that another process has set by then stays. Core answers `invalid_params` then, which is no error here.
 5. A client that is open calls `terminal.resume` itself when it wrote `apollo.resume` or when `apollo.conversation` or `apollo.conversation-new` changes. It is the same command, so it does no harm twice. An agent without a hook comes back only this way.
 6. When core started an agent again, the command line of the new process has the conversation. The client that writes `apollo.resume` for it also writes `apollo.conversation-pid` and the folder for this process. So the conversation also comes back when the terminal is lost again before the hook told it. A client that writes a conversation itself, here or for a report, takes `apollo.conversation-new` away in the same call.
 

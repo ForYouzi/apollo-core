@@ -4,7 +4,7 @@
 # APOLLO_INTEGRATION_ID=@ID@
 # APOLLO_INTEGRATION_VERSION=@VERSION@
 
-# Tells apollo-core what this agent does and which conversation it has open. It needs only `apc`.
+# Tells apollo-core what this agent does and which conversation it has open. It needs only core.
 # It prints nothing that the agent could read, never fails, and never makes it wait for long.
 
 param([string]$Action = "session")
@@ -20,11 +20,14 @@ function Exit-Hook {
 }
 
 if ([string]::IsNullOrWhiteSpace($Terminal)) { Exit-Hook }
-$found = Get-Command apc -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-$Apc = if ($found) { $found.Source } else { "$env:LOCALAPPDATA\Programs\apollo-core\apollo-core.exe" }
-if (-not (Test-Path -LiteralPath $Apc)) { Exit-Hook }
+# Another program can have the short name of core, so that comes last.
+$Apc = foreach ($name in "apollo-core", "$env:LOCALAPPDATA\Programs\apollo-core\apollo-core.exe", "apc") {
+    $found = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found) { $found.Source; break }
+}
+if (-not $Apc) { Exit-Hook }
 
-# Runs apc without a window, gives it these lines, and answers what it printed. After three seconds
+# Runs core without a window, gives it these lines, and answers what it printed. After three seconds
 # it is stopped, so the agent never waits longer.
 function Invoke-Apc {
     param([string[]]$Arguments, [string[]]$Lines = @())
@@ -97,10 +100,14 @@ function Set-Conversation {
     foreach ($process in $above | Select-Object -Skip ($at + 1)) {
         if ("$($process.pid)" -eq $labels.'apollo.conversation-pid') { return }
     }
-    # Each message of the person comes here, and only the first one is news.
-    if ($Agent -ceq "claude" -and $event -ceq "UserPromptSubmit" -and $labels.'apollo.conversation' -ceq "$Agent/$Id" -and
-        $labels.'apollo.conversation-pid' -eq "$($above[$at].pid)" -and
-        $labels.'apollo.conversation-new' -ne "$($above[$at].pid)") { return }
+    # Each message of the person comes here, and only the first one is news. The end of an answer only
+    # helps when core missed that one.
+    if ($Agent -ceq "claude" -and $event -cne "SessionStart") {
+        $itself = "$($above[$at].pid)"
+        $mine = $labels.'apollo.conversation' -ceq "$Agent/$Id" -and $labels.'apollo.conversation-pid' -eq $itself
+        $isNew = $labels.'apollo.conversation-new' -eq $itself
+        if (($mine -and -not $isNew) -or ($event -cne "UserPromptSubmit" -and -not $mine)) { return }
+    }
     $new = Test-New
     $folder = if ($FolderVariable) { "$([Environment]::GetEnvironmentVariable($FolderVariable))" } else { "" }
     $calls = @(New-Call 1 "label" @{ labels = [ordered]@{
@@ -110,7 +117,8 @@ function Set-Conversation {
         "apollo.conversation-new" = if ($new) { "$($above[$at].pid)" } else { "" }
     } })
     # What is there for the one before this must not start this one.
-    $again = if ($labels.'apollo.resume') { New-Call 2 "resume" @{ argv = $null } }
+    # Another process there can have a command of its own by now. Then this is refused.
+    $again = if ($labels.'apollo.resume') { New-Call 2 "resume" @{ argv = $null; pid = $above[$at].pid } }
     try { $resume = $labels.'apollo.resume' | ConvertFrom-Json } catch { $resume = $null }
     if ($resume -and $resume.agent -ceq $Agent -and @($resume.argv).Count) {
         for ($i = $at; $i -lt $above.Count -and ($i -eq $at -or (Test-Shell $above[$i])); $i++) {
@@ -163,9 +171,9 @@ $id = Get-Field session_id sessionId
 switch ($Agent) {
     "claude" {
         # Cursor runs the hooks of Claude Code too, and has its own.
-        if ($event -cnotin "SessionStart", "UserPromptSubmit" -or (Test-Path Env:CURSOR_VERSION) -or (Get-Field cursor_version agent_id)) { Exit-Hook }
+        if ($event -cnotin "SessionStart", "UserPromptSubmit", "PostToolUse", "Stop" -or (Test-Path Env:CURSOR_VERSION) -or (Get-Field cursor_version agent_id)) { Exit-Hook }
         # Grok runs those for messages too, and has its own.
-        if ($event -ceq "UserPromptSubmit" -and (Test-Path Env:GROK_SESSION_ID)) { Exit-Hook }
+        if ($event -cne "SessionStart" -and (Test-Path Env:GROK_SESSION_ID)) { Exit-Hook }
     }
     "codex" {
         if ($event -and $event -cne "SessionStart") { Exit-Hook }
