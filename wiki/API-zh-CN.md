@@ -54,7 +54,7 @@
 | 1 | CREDIT | u32 LE：接收方已消费的字节数 |
 | 2 | CLOSE | 通道结束；由 core 发来时携带一个 JSON 原因 |
 | 3 | RESIZE | 查看端 → core：u16 LE cols、u16 LE rows |
-| 4 | FOCUS | 查看端 → core：1 获得焦点，0 失去焦点 |
+| 4 | FOCUS | 查看端 → core：1 获得焦点，0 失去焦点。只有在没有其他查看端拥有焦点时，程序才会得知失去焦点。重新附着后需再次发送 |
 | 5 | FACTS | 查看端 → core：JSON 显示信息（schema 中的 `Display`） |
 | 6 | AUTOMATIC_INPUT | 查看端 → core：终端生成的回复字节，不属于人工操作 |
 | 7 | SIZE_CONTROL | core → 查看端：u16 LE cols、u16 LE rows、u8 flags（bit 0 表示该查看端为主控） |

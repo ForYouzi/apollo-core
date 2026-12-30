@@ -87,7 +87,7 @@ most 16 MiB.
 | 1 | CREDIT | u32 LE: bytes the receiver consumed |
 | 2 | CLOSE | the channel is over; from the core, a JSON reason |
 | 3 | RESIZE | viewer → core: u16 LE cols, u16 LE rows |
-| 4 | FOCUS | viewer → core: 1 gained focus, 0 lost it |
+| 4 | FOCUS | viewer → core: 1 gained focus, 0 lost it. The program hears of a loss only when no other viewer has focus. Say it again after a new attach |
 | 5 | FACTS | viewer → core: JSON display facts (`Display` in the schema) |
 | 6 | AUTOMATIC_INPUT | viewer → core: terminal-generated reply bytes, not human activity |
 | 7 | SIZE_CONTROL | core → viewer: u16 LE cols, u16 LE rows, u8 flags (bit 0 means this viewer leads) |

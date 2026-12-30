@@ -69,6 +69,38 @@ fn automatic_replies_do_not_take_the_size() {
     wait_until("arrow key takes size", || get(&s, &t)["cols"] == 90);
 }
 
+/// Of two windows on one terminal, the one that a person leaves tells it last.
+#[test]
+fn a_program_hears_of_lost_focus_only_when_no_viewer_has_it() {
+    let s = Session::new();
+    let log = s.root.join("input");
+    let program = format!("stty raw -echo; printf '\\033[?1004hready'; exec dd bs=1 of={} 2>/dev/null", log.display());
+    let t = run(&s, &["sh", "-c", &program]);
+    let mut windows = [80, 100].map(|cols| Viewer::attach(&s, &t, cols, 24, json!({})));
+    for window in &mut windows {
+        window.shows("ready");
+    }
+    let mut focus = |window: usize, has: u8| {
+        let window = &mut windows[window];
+        window.conn.send(window.channel, wire::FOCUS, &[has]);
+        window.conn.call("terminal.get", json!({"terminal": t}));
+    };
+    focus(0, 1);
+    focus(1, 1);
+    focus(0, 0);
+    wait_until("both gains", || input(&log) == "\x1b[I\x1b[I");
+    focus(1, 0);
+    wait_until("the last one lost it", || input(&log) == "\x1b[I\x1b[I\x1b[O");
+    // One that went away has none.
+    focus(0, 1);
+    focus(1, 1);
+    let [mut first, mut second] = windows;
+    first.conn.send(first.channel, wire::CLOSE, &[]);
+    first.conn.call("terminal.get", json!({"terminal": t}));
+    second.conn.send(second.channel, wire::FOCUS, &[0]);
+    wait_until("lost", || input(&log).matches("\x1b[O").count() == 2);
+}
+
 /// Kitty's query, then DA1: how programs learn whether images work (an answer
 /// before DA1 says yes). The core answers DA1, the viewer the query.
 fn image_probe(s: &Session, log: &std::path::Path, rounds: usize) -> String {

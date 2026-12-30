@@ -61,6 +61,7 @@ pub struct Viewer {
     size_control: bool,
     snapshot: bool,
     leads: bool,
+    focused: bool,
     size: (u16, u16),
     display: Display,
     /// What its input is counted under.
@@ -261,6 +262,7 @@ impl Core {
             size_control: req.size_control,
             snapshot: req.snapshot,
             leads: false,
+            focused: false,
             size: req.size,
             display: req.display,
             input_id: req.input_id,
@@ -678,15 +680,20 @@ impl Core {
         }
     }
 
-    /// Focus changes count as activity, and reach programs that asked for them.
+    /// Focus changes count as activity, and reach programs that asked for them. A program has the
+    /// focus while any viewer has it.
     pub fn viewer_focus(&self, conn: &Arc<Conn>, channel: u32, focused: bool) {
         let mut st = self.lock();
         let id = if focused {
-            self.touch(&mut st, conn, channel, |_| {})
+            self.touch(&mut st, conn, channel, |v| v.focused = true)
         } else {
-            Self::viewer(&mut st, conn, channel).filter(|(_, _, v)| !v.observe).map(|(id, _, _)| id)
+            Self::viewer(&mut st, conn, channel).filter(|(_, _, v)| !v.observe).map(|(id, _, v)| {
+                v.focused = false;
+                id
+            })
         };
         if let Some(id) = id
+            && (focused || !st.viewers[&id].iter().any(|v| v.focused))
             && st.screens.get(&id).is_some_and(|s| s.dec_mode(1004))
             && let Some(link) = st.link(id)
         {
