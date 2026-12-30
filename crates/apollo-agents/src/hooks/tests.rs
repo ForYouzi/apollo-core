@@ -481,7 +481,10 @@ fn install_claude_writes_hook_and_updates_settings() {
     assert!(settings["permissions"]["allow"].is_array());
     assert_eq!(settings["hooks"]["SessionStart"][0]["matcher"], "^(startup|resume|clear|compact|fork)$");
     assert!(settings["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap().contains(" session"));
-    assert!(settings["hooks"].get("UserPromptSubmit").is_none());
+    let message = &settings["hooks"]["UserPromptSubmit"];
+    assert_eq!(message.as_array().unwrap().len(), 1);
+    assert!(message[0].get("matcher").is_none());
+    assert!(message[0]["hooks"][0]["command"].as_str().unwrap().contains(" session"));
     assert!(settings["hooks"].get("PreToolUse").is_none());
     assert!(settings["hooks"].get("PermissionRequest").is_none());
     assert!(settings["hooks"].get("PostToolUse").is_none());
@@ -568,7 +571,10 @@ fn install_claude_is_idempotent_for_hook_entries() {
 
     let settings: Value = serde_json::from_str(&fs::read_to_string(claude_dir.join("settings.json")).unwrap()).unwrap();
     assert_eq!(settings["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
-    assert!(settings["hooks"].get("UserPromptSubmit").is_none());
+    let message = &settings["hooks"]["UserPromptSubmit"];
+    assert_eq!(message.as_array().unwrap().len(), 1);
+    assert!(message[0].get("matcher").is_none());
+    assert!(message[0]["hooks"][0]["command"].as_str().unwrap().contains(" session"));
     assert!(settings["hooks"].get("PreToolUse").is_none());
     assert!(settings["hooks"].get("PermissionRequest").is_none());
     assert!(settings["hooks"].get("PostToolUse").is_none());

@@ -11,7 +11,7 @@ pub(super) fn version(agent: Agent) -> u32 {
     match agent {
         Agent::Pi => 11,
         Agent::Omp => 12,
-        Agent::Claude => 13,
+        Agent::Claude => 14,
         Agent::Codex => 12,
         Agent::Kimi => 10,
         Agent::GithubCopilot => 6,

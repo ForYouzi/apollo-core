@@ -17,7 +17,8 @@ pub(super) type Event = (&'static str, Option<&'static str>);
 /// How an agent writes a command in its settings.
 #[derive(Clone, Copy)]
 pub(super) enum Shape {
-    /// `{matcher?, hooks: [{type, command, timeout}]}`
+    /// `{matcher?, hooks: [{type, command, timeout}]}`. Only the start of a conversation has a
+    /// matcher.
     Group { matcher: Option<&'static str>, timeout: u64 },
     /// The same, with `quiet`: Letta puts what a hook prints into the next message.
     QuietGroup,
@@ -56,7 +57,8 @@ pub(super) fn commands(agent: Agent) -> Option<Commands> {
                 matcher: Some("^(startup|resume|clear|compact|fork)$"),
                 timeout: 10,
             },
-            events: SESSION,
+            // It can't open a conversation without a message, and the hook sees the first one.
+            events: &[("SessionStart", Some("session")), ("UserPromptSubmit", Some("session"))],
         },
         Agent::Codex => Commands { called: "hooks", shape: GROUP, events: SESSION },
         Agent::GithubCopilot => {
@@ -309,12 +311,12 @@ impl Commands {
         events.as_object_mut().map(Some).ok_or_else(|| must_be_an_object(&format!("{what} {key}"), path))
     }
 
-    fn entry(&self, os: Os, command: &str) -> Value {
+    fn entry(&self, os: Os, event: &str, command: &str) -> Value {
         let hook = |timeout: u64| json!({"type": "command", "command": command, "timeout": timeout});
         match self.shape {
             Shape::Group { matcher, timeout } => {
                 let mut entry = json!({"hooks": [hook(timeout)]});
-                if let Some(matcher) = matcher {
+                if let Some(matcher) = matcher.filter(|_| event == "SessionStart") {
                     entry["matcher"] = json!(matcher);
                 }
                 entry
@@ -376,7 +378,7 @@ impl Commands {
         let before = events.clone();
         self.take_out(os, path, events)?;
         for (event, action) in self.events {
-            let entry = self.entry(os, &self.command(os, path, *action));
+            let entry = self.entry(os, event, &self.command(os, path, *action));
             let entries = events
                 .entry(*event)
                 .or_insert_with(|| json!([]))

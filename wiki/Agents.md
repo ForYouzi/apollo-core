@@ -56,6 +56,7 @@ These labels are on the terminal of the agent.
 | `apollo.conversation` | `<agent>/<id>`, for example `claude/98eb3f24-ff28-46d9-b8ef-923a94959ad1`. Pi and oh-my-pi have the path of a file as id | The hook |
 | `apollo.conversation-pid` | The process that has it open | The hook, in the same call |
 | `apollo.conversation-folder` | What `CLAUDE_CONFIG_DIR` or `CODEX_HOME` says for this process | The hook, in the same call |
+| `apollo.conversation-new` | The process of `apollo.conversation-pid` again, as long as its conversation in Claude Code has no message of the person. Another process there says nothing | The hook, in the same call |
 | `apollo.resume` | How this process starts again | The first client that sees the agent |
 | `apollo.name` | The name that a person gave the agent | A client, from `apollo.names` |
 | `apollo.name-kind` | The agent that the name belongs to | A client, from `apollo.names` |
@@ -102,9 +103,10 @@ Core starts an agent again when its terminal was lost, with the command from `te
 
 1. The first client that sees the agent looks at its options, and writes the command without the conversation. `{conversation}` is its place.
 2. The hook puts its conversation there and calls `terminal.resume`. It does so only when `agent`, `pid` and `started_ms` are those of its own process. So this works when no client is open, and also when a person opens another conversation.
-3. When the label is about another process, or has an empty `argv`, the hook makes core forget its command. So a new agent never starts with the options of the one before it.
-4. A client that is open calls `terminal.resume` itself when it wrote `apollo.resume` or when `apollo.conversation` changes. It is the same command, so it does no harm twice. An agent without a hook comes back only this way.
-5. When core started an agent again, the command line of the new process has the conversation. The client that writes `apollo.resume` for it also writes `apollo.conversation-pid` and the folder for this process. So the conversation also comes back when the terminal is lost again before the hook told it.
+3. Claude Code can't open a conversation that has no message. Until the first one, the hook gives the same command without the conversation, and writes `apollo.conversation-new`. With the first message it gives the whole command and takes that label away.
+4. When the label is about another process, or has an empty `argv`, the hook makes core forget its command. So a new agent never starts with the options of the one before it.
+5. A client that is open calls `terminal.resume` itself when it wrote `apollo.resume` or when `apollo.conversation` or `apollo.conversation-new` changes. It is the same command, so it does no harm twice. An agent without a hook comes back only this way.
+6. When core started an agent again, the command line of the new process has the conversation. The client that writes `apollo.resume` for it also writes `apollo.conversation-pid` and the folder for this process. So the conversation also comes back when the terminal is lost again before the hook told it. A client that writes a conversation itself, here or for a report, takes `apollo.conversation-new` away in the same call.
 
 The rules about options are only in the crate:
 

@@ -1,5 +1,11 @@
 [
   {"target": "claude", "action": "session", "input": {"hook_event_name": "SessionStart", "session_id": "claude-1", "transcript_path": "/tmp/한글 \"a b\"\\", "source": "resume"}, "told": [{"conversation": "claude-1", "folder": "/tmp/a \"b\"\\c"}], "env": {"CLAUDE_CONFIG_DIR": "/tmp/a \"b\"\\c"}},
+  {"target": "claude", "case": "new", "action": "session", "input": {"hook_event_name": "SessionStart", "session_id": "claude-2", "transcript_path": "/nowhere/claude-2.jsonl", "source": "startup"}, "told": [{"conversation": "claude-2", "new": true}]},
+  {"target": "claude", "case": "after /clear", "action": "session", "input": {"hook_event_name": "SessionStart", "session_id": "claude-3", "transcript_path": "/nowhere/claude-3.jsonl", "source": "clear"}, "told": [{"conversation": "claude-3", "new": true}]},
+  {"target": "claude", "case": "compacted", "action": "session", "input": {"hook_event_name": "SessionStart", "session_id": "claude-4", "transcript_path": "/nowhere/claude-4.jsonl", "source": "compact"}, "told": [{"conversation": "claude-4"}]},
+  {"target": "claude", "case": "first message", "action": "session", "input": {"hook_event_name": "UserPromptSubmit", "session_id": "claude-2", "transcript_path": "/nowhere/claude-2.jsonl", "prompt": "fix \"it\"\nsource startup"}, "told": [{"conversation": "claude-2"}]},
+  {"target": "claude", "case": "message in Grok", "action": "session", "input": {"hook_event_name": "UserPromptSubmit", "session_id": "claude-2", "prompt": "x"}, "env": {"GROK_SESSION_ID": "grok-1"}, "told": []},
+  {"target": "claude", "case": "message in Cursor", "action": "session", "input": {"hook_event_name": "UserPromptSubmit", "session_id": "claude-2", "prompt": "x"}, "env": {"CURSOR_VERSION": "1"}, "told": []},
   {"target": "codex", "action": "session", "input": {"hook_event_name": "SessionStart", "session_id": "codex-1", "transcript_path": "/tmp/codex.jsonl", "source": "startup"}, "told": [{"conversation": "codex-1"}]},
   {"target": "copilot", "input": {"hook_event_name": "SessionStart", "session_id": "copilot-1", "source": "resume"}, "told": [{"conversation": "copilot-1"}]},
   {"target": "devin", "action": "session", "input": {"hook_event_name": "SessionStart", "session_id": "devin-1", "source": "startup"}, "told": [{"conversation": "devin-1"}]},

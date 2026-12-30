@@ -53,6 +53,8 @@ export type Told = {
   message?: string;
   conversation?: string;
   folder?: string;
+  /** It has no message yet. */
+  new?: boolean;
   /** The command that starts it again. Null: none, also not the one of the agent before. */
   resume?: string[] | null;
   /** Of the command, when it is another text than the conversation. */
@@ -84,6 +86,8 @@ export function told(args: string[], input: string): Told | undefined {
   return {
     agent, conversation: id.join("/"), pid: labels["apollo.conversation-pid"],
     ...(labels["apollo.conversation-folder"] ? { folder: labels["apollo.conversation-folder"] } : {}),
+    // It names the process, so that one of an earlier agent never counts.
+    ...(labels["apollo.conversation-new"] ? { new: labels["apollo.conversation-new"] === labels["apollo.conversation-pid"] } : {}),
     ...(resume ? { resume: resume.params.argv } : {}),
     ...(resume?.params.argv && key !== labels["apollo.conversation"] ? { key } : {}),
   };

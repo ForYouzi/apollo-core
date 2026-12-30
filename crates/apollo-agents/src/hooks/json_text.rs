@@ -301,27 +301,30 @@ mod tests {
         assert!(!after.replace("\r\n", "").contains('\n'));
     }
 
+    /// What Claude Code has for each message, without a matcher.
+    const MESSAGE: &str = r#""UserPromptSubmit":[{"hooks":[{"command":"bash '/home/me/.claude/hooks/apollo-agent-state.sh' session","timeout":10,"type":"command"}]}]"#;
+
     #[test]
     fn a_line_stays_a_line() {
         let spread =
-            "{\"hooks\":{\"SessionStart\":[{\n  \"matcher\":\"keep\",\n  \"hooks\":[{\"command\":\"echo\"}]\n}@]}}";
+            "{\"hooks\":{\"SessionStart\":[{\n  \"matcher\":\"keep\",\n  \"hooks\":[{\"command\":\"echo\"}]\n}@]#}}";
         for (before, new) in [
             (
                 "{\"zeta\":{\"escaped\":\"\\u0061\",\"n\":1e+02},\"alpha\":1@}\r\n",
-                format!(",\"hooks\":{{\"SessionStart\":[{ENTRY}]}}"),
+                format!(",\"hooks\":{{\"SessionStart\":[{ENTRY}],{MESSAGE}}}"),
             ),
             (
                 "{\"hooks\":{\"Notification\":[{\"matcher\":\"keep\",\"hooks\":[]}]@}, \"alpha\":1}",
-                format!(",\"SessionStart\":[{ENTRY}]"),
+                format!(",\"SessionStart\":[{ENTRY}],{MESSAGE}"),
             ),
-            ("{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"command\":\"echo\"}]}@]}}", format!(",{ENTRY}")),
-            ("{\"zeta\":{\n  \"x\":1\n},\"alpha\":1@}", format!(",\"hooks\":{{\"SessionStart\":[{ENTRY}]}}")),
+            ("{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"command\":\"echo\"}]}@]#}}", format!(",{ENTRY}")),
+            ("{\"zeta\":{\n  \"x\":1\n},\"alpha\":1@}", format!(",\"hooks\":{{\"SessionStart\":[{ENTRY}],{MESSAGE}}}")),
             (spread, format!(",{ENTRY}")),
-            ("{ \"alpha\" : 1@ }", format!(", \"hooks\" : {{\"SessionStart\":[{ENTRY}]}}")),
+            ("{ \"alpha\" : 1@ }", format!(", \"hooks\" : {{\"SessionStart\":[{ENTRY}],{MESSAGE}}}")),
         ] {
-            let was = before.replace('@', "");
+            let was = before.replace(['@', '#'], "");
             let installed = after(install, &was).unwrap();
-            assert_eq!(installed, before.replace('@', &new));
+            assert_eq!(installed, before.replace('@', &new).replace('#', &format!(",{MESSAGE}")));
             // Again, there is nothing to change.
             assert_eq!(after(install, &installed).unwrap(), installed);
             assert_eq!(after(remove, &installed).unwrap(), was);
@@ -345,7 +348,7 @@ mod tests {
     #[test]
     fn a_hook_that_is_right_stays_where_it_is() {
         let text = format!(
-            "{{\"hooks\":{{\"SessionStart\":[{ENTRY},{{\"hooks\":[{{\"command\":\"echo\"}}]}}]}},\"escaped\":\"\\u0061\"}}  \r\n\r\n"
+            "{{\"hooks\":{{\"SessionStart\":[{ENTRY},{{\"hooks\":[{{\"command\":\"echo\"}}]}}],{MESSAGE}}},\"escaped\":\"\\u0061\"}}  \r\n\r\n"
         );
         assert_eq!(after(install, &text).unwrap(), text);
     }

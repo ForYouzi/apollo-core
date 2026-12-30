@@ -117,10 +117,12 @@ ask() {
 
 # Finds the agent in what core tells: the nearest process above this one that is no shell. Then:
 #   agent <pid>       unless it runs inside of another agent that has a conversation here
+#   mine now          core has this conversation of this very process already
+#   known now         and knows that it has a message
 #   resume <argv>     how it starts again, when a client wrote that for this very process
 #   forget now        a client wrote it for the one before, or wrote that this one can't
 seen() {
-  LC_ALL=C awk -v RS='"' -v chain="$1" -v agent="$agent" '
+  LC_ALL=C awk -v RS='"' -v chain="$1" -v agent="$agent" -v told="$agent/$2" '
     function plain(s) { gsub(/\\"/, "\"", s); gsub(/\\\\/, "\\", s); return s }
     function number(s) { return sub(/^[ ]*:[ ]*/, "", s) && match(s, /^[0-9]+/) ? substr(s, 1, RLENGTH) : "" }
     function shell(name) {
@@ -159,6 +161,10 @@ seen() {
       if (i > count) exit
       print "agent", above[i]
       for (j = i + 1; j <= count; j++) if (above[j] == label["apollo.conversation-pid"]) { print "inside"; exit }
+      if (label["apollo.conversation"] == told && label["apollo.conversation-pid"] == above[i]) {
+        print "mine now"
+        if (label["apollo.conversation-new"] != above[i]) print "known now"
+      }
       resume = plain(label["apollo.resume"])
       if (resume == "") exit
       if (match(resume, /"argv":\["/)) {
@@ -174,22 +180,41 @@ seen() {
     }'
 }
 
-# Writes the conversation on the terminal, and gives core the command that opens it again.
+# Whether this conversation has no message of the person yet. Claude Code can't open such a one.
+is_new() {
+  [ "$agent:$event" = claude:SessionStart ] || return 1
+  case "$source" in startup | clear) ;; *) return 1 ;; esac
+  [ -e "$transcript" ] || return 0
+  # Any other end than "not there" says nothing.
+  LC_ALL=C grep -Eq '"type": ?"user"' "$transcript"
+  [ $? = 1 ]
+}
+
+# Writes the conversation on the terminal, and gives core the command that opens it again: one that
+# only begins again with the same options, as long as there is nothing to open.
 conversation() {
   case "$2" in '' | -* | *[!A-Za-z0-9._:-]*) return ;; esac
   [ ${#2} -le 200 ] || return
-  fields=$({ ask 1 processes; ask 2 get; } | call connect | seen "$1")
+  fields=$({ ask 1 processes; ask 2 get; } | call connect | seen "$1" "$2")
   case "$line$fields" in *"${line}inside"*) return ;; esac
+  case "$agent:$event$later" in
+    # Each message of the person comes here, and only the first one is news.
+    claude:UserPromptSubmit) ! field known || return ;;
+    claude:SessionStartlater) field mine && ! field known || return ;;
+  esac
   field agent || return
+  new=
+  ! is_new || new=$value
   folder=
   [ -z "$folder_variable" ] || eval "folder=\${$folder_variable:-}"
   folder=$(printf '%s' "$folder" | sed 's/[\\"]/\\&/g')
   {
-    ask 1 label ',"labels":{"apollo.conversation":"'"$agent/$2"'","apollo.conversation-pid":"'"$value"'","apollo.conversation-folder":"'"$folder"'"}'
+    ask 1 label ',"labels":{"apollo.conversation":"'"$agent/$2"'","apollo.conversation-pid":"'"$value"'","apollo.conversation-folder":"'"$folder"'","apollo.conversation-new":"'"$new"'"}'
     if field resume; then
       place=$2
       # Letta has one conversation without an id for each of its agents.
       case "$agent:$2" in letta:default:*) place='default","--agent","'${2#default:} ;; esac
+      [ -z "$new" ] || value=$(printf '%s' "$value" | sed 's/,"--resume","{conversation}"]$/]/')
       argv=$(printf '%s' "${value#* }" | sed 's/{conversation}/'"$place"'/')
       ask 2 resume ',"argv":'"$argv"',"pid":'"${value%% *}"',"key":"'"$agent/$2"'"'
     elif field forget; then
@@ -227,6 +252,8 @@ fields=$(texts 1 'hook_event_name hookEventName session_id sessionId conversatio
 field hook_event_name hookEventName
 event=$value
 listed=
+later=
+new=
 case "$action" in
   session)
     field session_id sessionId
@@ -234,8 +261,18 @@ case "$action" in
     case "$agent" in
       claude)
         # Cursor runs the hooks of Claude Code too, and has its own.
-        [ "$event" = SessionStart ] && [ -z "${CURSOR_VERSION+set}" ] || leave
-        ! field cursor_version agent_id || leave ;;
+        [ -z "${CURSOR_VERSION+set}" ] || leave
+        ! field cursor_version agent_id || leave
+        case "$event" in
+          SessionStart) ;;
+          # Grok runs these too, and has its own.
+          UserPromptSubmit) [ -z "${GROK_SESSION_ID+set}" ] || leave ;;
+          *) leave ;;
+        esac
+        field source
+        source=$value
+        field transcript_path
+        transcript=$(printf '%s' "$value" | sed 's/\\\(.\)/\1/g') ;;
       codex)
         case "$event" in '' | SessionStart) ;; *) leave ;; esac
         field transcript_path || leave
@@ -277,6 +314,12 @@ case "$action" in
       trap '' HUP
       [ -z "$listed" ] || id=$(devin_lists)
       conversation "$chain" "$id"
+      # The first message can come at once, and its hook can be faster than this one.
+      if [ "$agent" = claude ] && [ -n "$new" ]; then
+        sleep 2
+        later=later
+        is_new || conversation "$chain" "$id"
+      fi
     ) &
     ;;
   working | blocked | idle)

@@ -56,6 +56,7 @@ Cursor 也叫 `agent`，许多其他程序也使用这个名称。只有当它�
 | `apollo.conversation` | `<agent>/<id>`，例如 `claude/98eb3f24-ff28-46d9-b8ef-923a94959ad1`。Pi 和 oh-my-pi 的 id 是文件路径 | 钩子 |
 | `apollo.conversation-pid` | 打开该会话的进程 | 钩子，在同一次调用中 |
 | `apollo.conversation-folder` | 该进程的 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME` 的值 | 钩子，在同一次调用中 |
+| `apollo.conversation-new` | 只要该进程在 Claude Code 中的会话还没有用户的消息，就再次为 `apollo.conversation-pid` 的进程。其中的其他进程没有意义 | 钩子，在同一次调用中 |
 | `apollo.resume` | 该进程如何重新启动 | 最先看到该智能体的客户端 |
 | `apollo.name` | 用户给智能体起的名称 | 客户端，来自 `apollo.names` |
 | `apollo.name-kind` | 该名称所属的智能体 | 客户端，来自 `apollo.names` |
@@ -102,9 +103,10 @@ Cursor 也叫 `agent`，许多其他程序也使用这个名称。只有当它�
 
 1. 最先看到智能体的客户端检查它的选项，并写入不含会话的命令。`{conversation}` 是会话的位置。
 2. 钩子把自己的会话填入该位置，并调用 `terminal.resume`。只有当 `agent`、`pid` 和 `started_ms` 属于它自己的进程时才会这样做。因此没有客户端打开时，以及用户打开另一个会话时，也能正常工作。
-3. 如果标签属于另一个进程，或 `argv` 为空，钩子会让 core 忘记它的命令。因此新的智能体绝不会带着前一个智能体的选项启动。
-4. 已打开的客户端在写入 `apollo.resume` 之后，或在 `apollo.conversation` 变化时，自己调用 `terminal.resume`。命令相同，因此重复调用没有坏处。没有钩子的智能体只能通过这种方式恢复。
-5. core 重新启动智能体后，新进程的命令行中有该会话。为它写入 `apollo.resume` 的客户端也会为该进程写入 `apollo.conversation-pid` 和文件夹。因此即使在钩子报告之前终端再次丢失，会话也能恢复。
+3. Claude Code 无法打开没有消息的会话。在第一条消息之前，钩子给出不含会话的相同命令，并写入 `apollo.conversation-new`。有了第一条消息后，它给出完整的命令，并去掉该标签。
+4. 如果标签属于另一个进程，或 `argv` 为空，钩子会让 core 忘记它的命令。因此新的智能体绝不会带着前一个智能体的选项启动。
+5. 已打开的客户端在写入 `apollo.resume` 之后，或在 `apollo.conversation` 或 `apollo.conversation-new` 变化时，自己调用 `terminal.resume`。命令相同，因此重复调用没有坏处。没有钩子的智能体只能通过这种方式恢复。
+6. core 重新启动智能体后，新进程的命令行中有该会话。为它写入 `apollo.resume` 的客户端也会为该进程写入 `apollo.conversation-pid` 和文件夹。因此即使在钩子报告之前终端再次丢失，会话也能恢复。客户端自己写入会话时（在此处或因为一次报告），会在同一次调用中去掉 `apollo.conversation-new`。
 
 关于选项的规则只在该 crate 中：
 

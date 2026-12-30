@@ -137,6 +137,35 @@ fn cursor_comes_back_whatever_name_it_was_started_with() {
     }
 }
 
+/// The hook says it as long as the person has not written anything.
+#[test]
+fn a_new_conversation_of_claude_begins_again_with_the_same_options() {
+    let owner = Owner { pid: 20, started_ms: 5, group: None };
+    let argv = words(&["claude", "--permission-mode", "plan"]);
+    let start = start_again(Agent::Claude, Os::Linux, &argv, "").unwrap();
+    let (label, _) = resume_label(Agent::Claude, &owner, Some(&start));
+    let conversation = conversation(Agent::Claude);
+    let mut labels = BTreeMap::from([
+        (CONVERSATION_LABEL.to_owned(), format!("claude/{ID}")),
+        (PID_LABEL.to_owned(), "20".to_owned()),
+        (RESUME_LABEL.to_owned(), label),
+    ]);
+    let resumed = resume(&conversation, &start);
+    assert_eq!(from_labels(&labels, &owner, &conversation), resumed);
+    // One that another agent left when it ended says nothing about this one.
+    labels.insert(NEW_LABEL.to_owned(), "19".to_owned());
+    assert_eq!(from_labels(&labels, &owner, &conversation), resumed);
+    labels.insert(NEW_LABEL.to_owned(), "20".to_owned());
+    assert_eq!(from_labels(&labels, &owner, &conversation), Some(start));
+    // It says nothing about another conversation than the one that is told.
+    let other = Conversation::new(Agent::Claude, "other").unwrap();
+    assert!(from_labels(&labels, &owner, &other).unwrap().ends_with(&words(&["--resume", "other"])));
+    let later = Owner { started_ms: 6, ..owner };
+    assert_eq!(from_labels(&labels, &later, &conversation), None);
+    labels.remove(RESUME_LABEL);
+    assert_eq!(from_labels(&labels, &owner, &conversation), None);
+}
+
 #[test]
 fn only_what_can_go_into_a_command_is_a_conversation() {
     for (agent, id, is) in [

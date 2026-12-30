@@ -287,6 +287,67 @@ for (const [testCase, words] of [
   }, 60_000);
 }
 
+// Claude Code can't open a conversation without a message.
+for (const { runner } of claude) {
+  const words = ["claude", "--model", "opus", "--resume", "{conversation}"];
+  const fresh = words.slice(0, 3);
+  const resumed = [...fresh, "--resume", "claude-9"];
+  const start = async (transcript: string | undefined, more: object, before: Record<string, string> = {}) => {
+    const apc = newApc();
+    apc.labels({ "apollo.resume": command("claude", words), ...before });
+    const path = join(apc.dir, "claude-9.jsonl");
+    if (transcript !== undefined) writeFileSync(path, transcript);
+    const input = { hook_event_name: "SessionStart", session_id: "claude-9", transcript_path: path, source: "startup", ...more };
+    const result = await run(runner.command(), { target: "claude", input, told: [] }, apc.env);
+    return { path, told: async () => (await result.finished, apc.told()) };
+  };
+
+  test(`claude ${runner.name} begins again as long as it has no message`, async () => {
+    for (const [transcript, more, resume] of [
+      [undefined, {}, fresh],
+      ['{"type":"summary","text":"no \\"type\\":\\"user\\""}\n', {}, fresh],
+      ['{"parentUuid":null,"type":"user","message":{}}\n', {}, resumed],
+      [undefined, { source: "resume" }, resumed],
+      [undefined, { hook_event_name: "UserPromptSubmit", source: undefined, prompt: "hi" }, resumed],
+    ] as const) {
+      const told = await (await start(transcript, more)).told();
+      expect(told).toHaveLength(1);
+      expect(told[0]).toMatchObject({ conversation: "claude-9", resume });
+      expect(told[0]!.new ?? false).toBe(resume === fresh);
+    }
+  }, 60_000);
+
+  test(`claude ${runner.name} says nothing again with each message`, async () => {
+    const same = { "apollo.conversation": "claude/claude-9", "apollo.conversation-pid": "@PID@" };
+    const message = { hook_event_name: "UserPromptSubmit", source: undefined, prompt: "hi" };
+    for (const known of [same, { ...same, "apollo.conversation-new": "4242" }]) {
+      expect(await (await start(undefined, message, known)).told()).toEqual([]);
+    }
+    for (const other of [
+      { ...same, "apollo.conversation-new": "@PID@" },
+      { ...same, "apollo.conversation-pid": "4242" },
+      { ...same, "apollo.conversation": "claude/claude-8" },
+    ]) {
+      const told = await (await start(undefined, message, other)).told();
+      expect(told[0]).toMatchObject({ conversation: "claude-9", resume: resumed });
+    }
+  }, 60_000);
+
+  // `claude "fix it"`: the message comes at once, and its hook can be faster than this one. The one
+  // for PowerShell ends before Claude Code goes on.
+  test.skipIf(runner.name === "powershell")(`claude ${runner.name} looks again for a message that came at once`, async () => {
+    // What core has after the first look.
+    const { path, told } = await start(undefined, {}, {
+      "apollo.conversation": "claude/claude-9", "apollo.conversation-pid": "@PID@", "apollo.conversation-new": "@PID@",
+    });
+    await Bun.sleep(500);
+    writeFileSync(path, '{"type":"user"}\n');
+    const all = await told();
+    expect(all.map(({ resume }) => resume)).toEqual([fresh, resumed]);
+    expect(all.map((one) => one.new ?? false)).toEqual([true, false]);
+  }, 60_000);
+}
+
 // The same examples as in the crate: what the hook makes of a label is what the crate makes of it.
 const EXAMPLES = join(import.meta.dir, "../../../examples/resume");
 for (const file of readdirSync(EXAMPLES)) {

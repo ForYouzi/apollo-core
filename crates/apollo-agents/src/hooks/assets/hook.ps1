@@ -67,7 +67,17 @@ function Test-Shell {
     $name -in "cmd", "powershell", "pwsh", "sh", "bash", "dash", "zsh", "fish"
 }
 
-# Writes the conversation on the terminal, and gives core the command that opens it again.
+# Whether this conversation has no message of the person yet. Claude Code can't open such a one.
+function Test-New {
+    if ($Agent -cne "claude" -or $event -cne "SessionStart" -or (Get-Field source) -cnotin "startup", "clear") { return $false }
+    $transcript = Get-Field transcript_path
+    if (-not $transcript -or -not (Test-Path -LiteralPath $transcript)) { return $true }
+    try { return -not (Select-String -LiteralPath $transcript -Pattern '"type": ?"user"' -CaseSensitive -Quiet -ErrorAction Stop) }
+    catch { return $false }
+}
+
+# Writes the conversation on the terminal, and gives core the command that opens it again: one that
+# only begins again with the same options, as long as there is nothing to open.
 function Set-Conversation {
     param([string]$Id)
     if ($Id -cnotmatch '^[A-Za-z0-9._:][A-Za-z0-9._:-]{0,199}$') { return }
@@ -87,11 +97,17 @@ function Set-Conversation {
     foreach ($process in $above | Select-Object -Skip ($at + 1)) {
         if ("$($process.pid)" -eq $labels.'apollo.conversation-pid') { return }
     }
+    # Each message of the person comes here, and only the first one is news.
+    if ($Agent -ceq "claude" -and $event -ceq "UserPromptSubmit" -and $labels.'apollo.conversation' -ceq "$Agent/$Id" -and
+        $labels.'apollo.conversation-pid' -eq "$($above[$at].pid)" -and
+        $labels.'apollo.conversation-new' -ne "$($above[$at].pid)") { return }
+    $new = Test-New
     $folder = if ($FolderVariable) { "$([Environment]::GetEnvironmentVariable($FolderVariable))" } else { "" }
     $calls = @(New-Call 1 "label" @{ labels = [ordered]@{
         "apollo.conversation" = "$Agent/$Id"
         "apollo.conversation-pid" = "$($above[$at].pid)"
         "apollo.conversation-folder" = $folder
+        "apollo.conversation-new" = if ($new) { "$($above[$at].pid)" } else { "" }
     } })
     # What is there for the one before this must not start this one.
     $again = if ($labels.'apollo.resume') { New-Call 2 "resume" @{ argv = $null } }
@@ -101,7 +117,11 @@ function Set-Conversation {
             if ($above[$i].pid -eq $resume.pid -and $above[$i].started_ms -eq $resume.started_ms) {
                 # Only the first place: a later one is what the person wrote.
                 $done = $false
-                $argv = @(foreach ($word in $resume.argv) {
+                $words = @($resume.argv)
+                if ($new -and $words.Count -gt 2 -and $words[-2] -ceq "--resume" -and $words[-1] -ceq "{conversation}") {
+                    $words = @($words[0..($words.Count - 3)])
+                }
+                $argv = @(foreach ($word in $words) {
                     $place = "$word".IndexOf("{conversation}")
                     if ($done -or $place -lt 0) { $word; continue }
                     $done = $true
@@ -143,7 +163,9 @@ $id = Get-Field session_id sessionId
 switch ($Agent) {
     "claude" {
         # Cursor runs the hooks of Claude Code too, and has its own.
-        if ($event -cne "SessionStart" -or (Test-Path Env:CURSOR_VERSION) -or (Get-Field cursor_version agent_id)) { Exit-Hook }
+        if ($event -cnotin "SessionStart", "UserPromptSubmit" -or (Test-Path Env:CURSOR_VERSION) -or (Get-Field cursor_version agent_id)) { Exit-Hook }
+        # Grok runs those for messages too, and has its own.
+        if ($event -ceq "UserPromptSubmit" -and (Test-Path Env:GROK_SESSION_ID)) { Exit-Hook }
     }
     "codex" {
         if ($event -and $event -cne "SessionStart") { Exit-Hook }

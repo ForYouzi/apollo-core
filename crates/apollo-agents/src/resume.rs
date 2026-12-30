@@ -26,6 +26,10 @@ pub const FOLDER_LABEL: &str = "apollo.conversation-folder";
 /// How this process starts again, from the first client that sees it: see [`resume_label`].
 pub const RESUME_LABEL: &str = "apollo.resume";
 
+/// The process of [`PID_LABEL`] once more, while its conversation in Claude Code has no message of the
+/// person yet: see [`from_labels`]. With any other value it says nothing.
+pub const NEW_LABEL: &str = "apollo.conversation-new";
+
 /// Where the conversation goes. `{}` would not do: it is a real value of `--settings`.
 const PLACE: &str = "{conversation}";
 
@@ -378,8 +382,8 @@ fn filled(argv: &[String], conversation: &Conversation) -> Vec<String> {
 /// How an agent goes on with its conversation, started as [`start_again`] says. `None`: core
 /// can't keep the command.
 ///
-/// Claude Code can't open a conversation without a message of the person. Then `start` is right as
-/// it is.
+/// Claude Code can't open a conversation without a message of the person: see [`from_labels`]. Then
+/// `start` is right as it is.
 pub fn resume(conversation: &Conversation, start: &[String]) -> Option<Vec<String>> {
     let agent = conversation.agent();
     let (_, words) = known(agent)?;
@@ -424,6 +428,24 @@ pub fn from_label(label: &str, owner: &Owner, conversation: &Conversation) -> Op
     let label: Label = serde_json::from_str(label).ok()?;
     let same = label.agent == conversation.agent && (label.pid, label.started_ms) == (owner.pid, owner.started_ms);
     (same && !label.argv.is_empty()).then(|| filled(&label.argv, conversation))
+}
+
+/// The command for `terminal.resume` from the labels of a terminal, as the hooks make it too: that of
+/// [`from_label`], or a fresh start with the same options while the conversation is new. Claude Code
+/// can't open one without a message.
+pub fn from_labels(
+    labels: &BTreeMap<String, String>,
+    owner: &Owner,
+    conversation: &Conversation,
+) -> Option<Vec<String>> {
+    let label = labels.get(RESUME_LABEL)?;
+    let is_new = labels.get(NEW_LABEL).is_some_and(|new| Some(new) == labels.get(PID_LABEL))
+        && labels.get(CONVERSATION_LABEL).is_some_and(|told| *told == conversation.to_string());
+    let mut argv = from_label(label, owner, conversation)?;
+    if is_new && let Some((_, words)) = known(conversation.agent()) {
+        argv.truncate(argv.len() - words.len());
+    }
+    Some(argv)
 }
 
 /// Of the terminals that have one conversation, the newest keeps it: each with the time since when.

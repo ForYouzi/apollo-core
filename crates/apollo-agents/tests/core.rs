@@ -354,7 +354,7 @@ fn an_agent_that_ends_with_its_computer_comes_back() {
     let Some(world) = World::new("end") else {
         return;
     };
-    let (args, claude) = fake_claude(&world);
+    let (args, claude, _) = fake_claude(&world);
     let terminal = world.start(&format!("({claude} go one); exec bash"));
     let owner = write_resume(&world, &terminal, &["claude"]);
     world.write("go", "");
@@ -415,8 +415,9 @@ fn write_resume(world: &World, terminal: &str, argv: &[&str]) -> Owner {
     owner
 }
 
-/// A `claude` that writes down how it was started, and one that runs its hook when it is told to.
-fn fake_claude(world: &World) -> (PathBuf, String) {
+/// A `claude` that writes down how it was started, one that runs its hook when it is told to, and
+/// that hook.
+fn fake_claude(world: &World) -> (PathBuf, String, String) {
     let args = world.folder.join("args");
     let program = world.write(
         "bin/claude",
@@ -431,7 +432,7 @@ fn fake_claude(world: &World) -> (PathBuf, String) {
             "go=$1; id=$2\nwhile [ ! -e \"$go\" ]; do sleep 0.05; done\nprintf '{{\"hook_event_name\":\"SessionStart\",\"session_id\":\"%s\"}}' \"$id\" | {hook}\nwhile [ -e \"$go\" ]; do sleep 0.05; done\n"
         ),
     );
-    (args, format!("exec -a claude bash {}", quoted(&script.display().to_string())))
+    (args, format!("exec -a claude bash {}", quoted(&script.display().to_string())), hook)
 }
 
 #[test]
@@ -439,7 +440,7 @@ fn an_agent_comes_back_in_its_conversation_with_no_client() {
     let Some(world) = World::new("back") else {
         return;
     };
-    let (args, claude) = fake_claude(&world);
+    let (args, claude, _) = fake_claude(&world);
     let terminal = world.start(&format!("{claude} go new-one"));
     write_resume(&world, &terminal, &["claude", "--model", "opus"]);
     // The person opens another conversation, and no client is there any more.
@@ -457,11 +458,58 @@ fn an_agent_comes_back_in_its_conversation_with_no_client() {
 }
 
 #[test]
+fn a_claude_without_a_message_begins_again_and_one_with_goes_on() {
+    let Some(world) = World::new("new") else {
+        return;
+    };
+    let (args, _, hook) = fake_claude(&world);
+    let script = world.write(
+        "new.sh",
+        &format!(
+            r#"say() {{ printf '{{"hook_event_name":"%s","session_id":"new-one","transcript_path":"%s","source":"%s"}}' "$1" "$PWD/new-one.jsonl" "$2" | {hook}; }}
+while [ ! -e go ]; do sleep 0.05; done
+say SessionStart startup
+while [ ! -e message ]; do sleep 0.05; done
+say UserPromptSubmit
+sleep 600
+"#
+        ),
+    );
+    let claude = format!("exec -a claude bash {}", quoted(&script.display().to_string()));
+    for has_message in [false, true] {
+        let _ = std::fs::remove_file(&args);
+        let _ = std::fs::remove_file(world.folder.join("go"));
+        let terminal = world.start(&claude);
+        write_resume(&world, &terminal, &["claude", "--model", "opus"]);
+        world.write("go", "");
+        let told = |new: bool| {
+            wait_for("the hook told the conversation", || {
+                let labels = world.labels(&terminal);
+                (labels.contains_key(resume::CONVERSATION_LABEL) && labels.contains_key(resume::NEW_LABEL) == new)
+                    .then_some(())
+            });
+            std::thread::sleep(Duration::from_millis(300));
+        };
+        told(true);
+        if has_message {
+            world.write("message", "");
+            told(false);
+        }
+        world.restart();
+        world.call("terminal.list", json!({}));
+        let started = wait_for("claude is back", || std::fs::read_to_string(&args).ok());
+        let resumed = if has_message { "--resume\nnew-one\n" } else { "" };
+        assert_eq!(started, format!("--model\nopus\n{resumed}"));
+        world.call("terminal.kill", json!({"terminal": terminal}));
+    }
+}
+
+#[test]
 fn a_plain_claude_never_comes_back_with_the_rights_of_the_one_before_it() {
     let Some(world) = World::new("rights") else {
         return;
     };
-    let (args, claude) = fake_claude(&world);
+    let (args, claude, _) = fake_claude(&world);
     let terminal =
         world.start(&format!("({claude} go-1 first); while [ ! -e next ]; do sleep 0.05; done; {claude} go-2 second"));
     let first = write_resume(&world, &terminal, &["claude", "--dangerously-skip-permissions"]);
