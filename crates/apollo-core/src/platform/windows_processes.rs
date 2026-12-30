@@ -218,6 +218,10 @@ pub fn group_of(pid: u32) -> i32 {
     pid as i32
 }
 
+pub fn group_lives(_group: i32) -> bool {
+    true
+}
+
 /// Nothing collects lines for a program here with a limit.
 pub fn line_limit(_pid: u32) -> Option<usize> {
     None

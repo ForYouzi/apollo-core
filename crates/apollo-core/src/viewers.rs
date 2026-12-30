@@ -504,6 +504,7 @@ impl Core {
         let word = |st: &State| crate::status::state(&st.reg.terminals[&id]).map(String::from);
         let (mut applied, mut word_changed) = (false, false);
         let mut another = crate::foreground::from_another(&st.reg.terminals[&id], source);
+        crate::foreground::whose_is_open(st.reg.terminals.get_mut(&id).expect("live terminal"));
         for r in reports {
             let was = word(st);
             if another && r.state == "clear" {

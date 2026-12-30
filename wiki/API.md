@@ -931,7 +931,8 @@ Program Status Protocol (`idle`, `working`,
 `done`, `blocked`, `error`, ...), or its hook through `terminal.report`, stored as reported. apc never infers status
 from the screen. Programs that do neither have no status.
 
-When the shell is in front again, its program is over and the status goes. But a
+When the shell is in front again, its program is over and the status goes. It also goes when the
+program is gone and another one follows at once (`agent; make`). But a
 program that was only suspended (Ctrl+Z) keeps its status, its records and its
 resume command, and the terminal's record has `suspended: true`. That ends:
 

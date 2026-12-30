@@ -47,6 +47,12 @@ pub fn group_of(pid: u32) -> i32 {
     }
 }
 
+/// Whether anything of a process group is still there.
+pub fn group_lives(group: i32) -> bool {
+    let sent = unsafe { libc::killpg(group, 0) } == 0;
+    sent || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
 /// The longest line that a program on the terminal of `pid` can read, while the system collects
 /// lines for it. What is longer loses its end without a word, on macOS also its Enter.
 pub fn line_limit(pid: u32) -> Option<usize> {

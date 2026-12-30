@@ -145,6 +145,11 @@ pub struct Terminal {
     /// The process group last seen in front, unless it was a shell's own prompt (private).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) front: Option<i32>,
+    /// The process group that `status` is for, and the start of its leader (private, looked up again
+    /// after a restart).
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) status_of: Option<(i32, Option<u64>)>,
     /// What is suspended (private).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
@@ -476,6 +481,7 @@ impl Registry {
                 records: BTreeMap::new(),
                 suspended: false,
                 front: None,
+                status_of: None,
                 job: None,
                 progress: None,
                 turn: 0,

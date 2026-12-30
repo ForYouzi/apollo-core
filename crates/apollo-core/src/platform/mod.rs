@@ -31,7 +31,7 @@ mod windows_processes;
 #[cfg(windows)]
 pub(crate) use windows_processes::{environ, job_members, processes, startup};
 #[cfg(windows)]
-pub use windows_processes::{group_of, line_limit, terminal_processes};
+pub use windows_processes::{group_lives, group_of, line_limit, terminal_processes};
 
 #[cfg(unix)]
 mod unix_resume;

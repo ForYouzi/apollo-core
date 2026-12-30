@@ -224,6 +224,30 @@ pub(crate) fn still_suspended(t: &Terminal) -> bool {
     t.pid.zip(t.job.as_ref()).is_some_and(|(root, job)| job.left(root).contains(&true))
 }
 
+fn alive(pid: i32) -> Option<crate::platform::ResumeProcess> {
+    match crate::platform::resume_process(pid as u32) {
+        crate::platform::ProcessState::Alive(process) => Some(process),
+        _ => None,
+    }
+}
+
+/// Whether the program `of` that a status is for is gone, and the shell `root` started `group` after
+/// it. What else can be in front is a tool of the agent, or the agent again after one.
+fn followed(root: u32, of: (i32, Option<u64>), group: i32) -> bool {
+    let after = |now: &crate::platform::ResumeProcess| {
+        now.parent == root && of.1.is_some_and(|before| now.identity.start >= before)
+    };
+    of.0 != group
+        && !crate::platform::group_lives(of.0)
+        && alive(group).as_ref().is_some_and(after)
+        && about(root as i32, || None).as_ref().is_some_and(shell_root)
+}
+
+/// A report can be of another program than the one before, whose status is gone with it.
+pub(crate) fn whose_is_open(t: &mut Terminal) {
+    t.status_of.take_if(|(group, _)| !crate::platform::group_lives(*group));
+}
+
 /// Whether what was seen in front last doesn't tell whose a new report is.
 pub(crate) fn unsure(t: &Terminal) -> bool {
     t.suspended || t.front.is_none()
@@ -262,11 +286,12 @@ impl Core {
             })
         });
         let known = |t: &Terminal| (t.pid, t.front, t.job.clone());
-        let (root, before, was, holds) = {
+        let (root, before, was, holds, status_of) = {
             let st = self.lock();
             let Some(t) = st.reg.terminals.get(&id).filter(|t| t.is_live()) else { return };
             let (root, before, was) = known(t);
-            (root, before, was, before.is_some() || t.progress.is_some() || crate::status::stands(t))
+            let holds = before.is_some() || t.progress.is_some() || crate::status::stands(t);
+            (root, before, was, holds, t.status_of)
         };
         // A pipeline's leader can be gone, but the program of the terminal can't: that is a failed look.
         let seen = now.is_some() || (pgid > 0 && Some(pgid as u32) != root);
@@ -284,6 +309,7 @@ impl Core {
                 let job = before.filter(|group| *group != pgid).and_then(|group| suspended_job(root, group));
                 (job.clone(), job.is_none())
             }
+            (Some(root), None) if seen && status_of.is_some_and(|of| followed(root, of, pgid)) => (None, true),
             _ => (was.clone(), false),
         };
         if over && (holds || was.is_some()) && self.foreground(id).await != pgid {
@@ -306,6 +332,12 @@ impl Core {
         }
         if seen {
             t.front = (!shell).then_some(pgid);
+        }
+        whose_is_open(t);
+        if !crate::status::stands(t) {
+            t.status_of = None;
+        } else if t.status_of.is_none() && crate::platform::foreground_tracks_jobs() {
+            t.status_of = t.front.map(|group| (group, alive(group).map(|leader| leader.identity.start)));
         }
         // No program is in front, or another one than at the last look, and it sent nothing since.
         let another = seen && before.is_some() && before != t.front;
