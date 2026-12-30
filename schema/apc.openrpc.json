@@ -151,8 +151,14 @@
         },
         "type": "object"
       },
-      "DocGetResult": {
+      "DocAnswer": {
         "properties": {
+          "now_ms": {
+            "description": "The clock of the core that keeps it (ms since the epoch), for times written in documents.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "value": true,
           "version": {
             "description": "Zero when never written. Deletions retain their version.",
@@ -163,7 +169,8 @@
         },
         "required": [
           "value",
-          "version"
+          "version",
+          "now_ms"
         ],
         "type": "object"
       },
@@ -183,6 +190,12 @@
       },
       "DocSetResult": {
         "properties": {
+          "now_ms": {
+            "description": "See `doc.get`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "version": {
             "format": "uint64",
             "minimum": 0,
@@ -190,7 +203,8 @@
           }
         },
         "required": [
-          "version"
+          "version",
+          "now_ms"
         ],
         "type": "object"
       },
@@ -7427,7 +7441,7 @@
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "#/components/schemas/DocGetResult"
+          "$ref": "#/components/schemas/DocAnswer"
         }
       }
     },

@@ -792,7 +792,8 @@ returns `{value: null, version: 0}`. `doc.set {name, value, version, on?}`
 writes only if the version matches, returning the new version. A stale write
 fails with kind `conflict` and the current version in its message; read again
 before retrying. Writing null deletes the value but retains the version, so
-an old writer cannot recreate it unnoticed.
+an old writer cannot recreate it unnoticed. Both answers have `now_ms`, the clock of the core that keeps the
+document: use it for times in a document, since the clocks of two machines differ.
 
 `doc.list {prefix?, on?}` returns `{docs: [{name, version}]}`: the documents whose
 name starts with `prefix`, sorted, without deleted ones.

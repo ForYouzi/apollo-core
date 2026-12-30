@@ -341,8 +341,18 @@ pub struct DocGetResult {
 }
 
 #[derive(Serialize, JsonSchema)]
+pub struct DocAnswer {
+    #[serde(flatten)]
+    pub doc: DocGetResult,
+    /// The clock of the core that keeps it (ms since the epoch), for times written in documents.
+    pub now_ms: u64,
+}
+
+#[derive(Serialize, JsonSchema)]
 pub struct DocSetResult {
     pub version: u64,
+    /// See `doc.get`.
+    pub now_ms: u64,
 }
 
 #[derive(Deserialize, JsonSchema)]

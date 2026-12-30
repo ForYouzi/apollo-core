@@ -241,7 +241,7 @@ methods! { Ctx<'_>;
     "file.stat" => file_stat, FileAt => FileStatResult,
         "What a path is here or on a machine (`on`); one that isn't there is an answer, `exists: false`. `~` is the home folder of the machine asked. Changes nothing.",
         errors ["invalid_params", "io", "machine_unknown", "unavailable", "needs_update", "denied"];
-    "doc.get" => doc_get, DocGetParams => DocGetResult,
+    "doc.get" => doc_get, DocGetParams => DocAnswer,
         "Read an opaque JSON document and its version (zero when never written). Optional on selects another machine.",
         errors ["invalid_params", "machine_unknown", "unavailable", "needs_update", "denied"];
     "doc.set" => doc_set, DocSetParams => DocSetResult,

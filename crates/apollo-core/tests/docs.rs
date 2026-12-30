@@ -7,6 +7,14 @@ use common::*;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 
+/// What `doc.get` or `doc.set` answered, without the clock of the core, which is right.
+fn plain(mut reply: Value) -> Value {
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64;
+    let said = reply["result"].as_object_mut().unwrap().remove("now_ms").unwrap().as_i64().unwrap();
+    assert!((now - said).abs() < 60_000, "{said} at {now}");
+    reply["result"].take()
+}
+
 #[test]
 fn a_subscription_can_ask_for_documents_by_name() {
     let s = Session::new();
@@ -36,12 +44,12 @@ fn documents_are_versioned_persisted_and_evented() {
     let s = Session::new();
     s.json(&["server", "status"]);
     let mut c = s.connect();
-    assert_eq!(c.call(1, "doc.get", json!({"name": "app"}))["result"], json!({"value": null, "version": 0}));
+    assert_eq!(plain(c.call(1, "doc.get", json!({"name": "app"}))), json!({"value": null, "version": 0}));
     let mut events = s.connect();
     events.call(1, "events.subscribe", json!({}));
     let value = json!({"terminal": "t1", "nested": [1, true, null]});
     assert_eq!(
-        c.call(2, "doc.set", json!({"name": "app", "value": value, "version": 0}))["result"],
+        plain(c.call(2, "doc.set", json!({"name": "app", "value": value, "version": 0}))),
         json!({"version": 1})
     );
     let event = next_event(&mut events, |m| m["params"]["type"] == "doc");
@@ -53,12 +61,9 @@ fn documents_are_versioned_persisted_and_evented() {
     s.apc(&["server", "restart"]);
     s.json(&["server", "status"]);
     let mut c = s.connect();
-    assert_eq!(c.call(4, "doc.get", json!({"name": "app"}))["result"], json!({"value": value, "version": 1}));
-    assert_eq!(
-        c.call(5, "doc.set", json!({"name": "app", "value": null, "version": 1}))["result"],
-        json!({"version": 2})
-    );
-    assert_eq!(c.call(6, "doc.get", json!({"name": "app"}))["result"], json!({"value": null, "version": 2}));
+    assert_eq!(plain(c.call(4, "doc.get", json!({"name": "app"}))), json!({"value": value, "version": 1}));
+    assert_eq!(plain(c.call(5, "doc.set", json!({"name": "app", "value": null, "version": 1}))), json!({"version": 2}));
+    assert_eq!(plain(c.call(6, "doc.get", json!({"name": "app"}))), json!({"value": null, "version": 2}));
     s.apc(&["server", "stop"]);
     s.json(&["server", "status"]);
     assert_eq!(s.connect().call(7, "doc.get", json!({"name": "app"}))["result"]["version"], 2);
@@ -73,7 +78,7 @@ fn set(s: &Session, name: &str, value: Value, version: u64) -> Value {
 }
 
 fn doc(s: &Session, name: &str) -> Value {
-    s.connect().call(1, "doc.get", json!({"name": name}))["result"].clone()
+    plain(s.connect().call(1, "doc.get", json!({"name": name})))
 }
 
 /// How the documents of a new core came back, and what it says about them.
@@ -334,7 +339,7 @@ fn reconnecting_a_machine_tells_document_readers_to_refetch() {
     assert!(missed["params"]["seq"].is_u64());
     assert_eq!(missed["params"]["terminals"], json!([]));
     assert_eq!(
-        c.call(3, "doc.get", json!({"on": "rohan", "name": "app"}))["result"],
+        plain(c.call(3, "doc.get", json!({"on": "rohan", "name": "app"}))),
         json!({"value": "during gap", "version": 2})
     );
 }
@@ -356,7 +361,7 @@ fn documents_work_through_another_core_without_rewriting_json() {
         1
     );
     assert_eq!(
-        c.call(2, "doc.get", json!({"on": "desktop", "name": "app"}))["result"],
+        plain(c.call(2, "doc.get", json!({"on": "desktop", "name": "app"}))),
         json!({"value": value, "version": 1})
     );
     let event = next_event(&mut events, |m| m["params"]["type"] == "doc");
@@ -537,7 +542,7 @@ fn an_ephemeral_document_never_reaches_the_disk_or_another_machine() {
     // Another client of this core reads it, and can tell it is not saved.
     let mut other = remote.connect();
     assert_eq!(
-        other.call(1, "doc.get", json!({"name": "team.keys"}))["result"],
+        plain(other.call(1, "doc.get", json!({"name": "team.keys"}))),
         json!({"value": "tok-12345", "version": 1})
     );
     other.call(2, "doc.set", json!({"name": "team.names", "value": 1, "version": 0}));
@@ -566,7 +571,7 @@ fn an_ephemeral_document_never_reaches_the_disk_or_another_machine() {
 
     remote.json(&["server", "restart"]);
     let mut there = remote.connect();
-    assert_eq!(there.call(2, "doc.get", json!({"name": "team.keys"}))["result"], json!({"value": null, "version": 0}));
+    assert_eq!(plain(there.call(2, "doc.get", json!({"name": "team.keys"}))), json!({"value": null, "version": 0}));
 }
 
 #[test]

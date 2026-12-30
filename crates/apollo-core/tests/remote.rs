@@ -122,7 +122,7 @@ fn a_client_of_another_machines_core_can_do_what_one_there_can() {
     }
     assert_eq!(s.err(&["connect", "--on", "nobody"]).1["error"]["kind"], "machine_unknown");
     s.json(&["machine", "disconnect", "rohan"]);
-    assert_eq!(s.err(&["connect", "--on", "rohan"]).1["error"]["kind"], "machine_disconnected");
+    assert_eq!(s.err(&["connect", "--on", "rohan"]).1["error"]["kind"], "unavailable");
 }
 
 #[test]
