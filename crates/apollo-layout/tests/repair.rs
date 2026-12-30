@@ -55,6 +55,7 @@ fn a_layout_that_fits_stays_as_it_is() {
     others.push(live("t51", 100_000, &[("apollo.name", "x")]));
     others.push(live("t52", 100_000, &[("tui.popup", "1"), ("apollo.pane", "w1:p5")]));
     others.push(live("t53", 100_000, &[("tui.helper", "1")]));
+    others.push(live("t54", 100_000, &[("apollo.popup", "1"), ("apollo.space", "w1")]));
     let repaired = repair(&layout(), &others, NOW);
     assert_eq!(repaired.layout, layout());
     assert!(repaired.kill.is_empty());

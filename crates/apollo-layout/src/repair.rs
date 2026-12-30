@@ -24,8 +24,8 @@ pub const WHERE_LABEL: &str = "where";
 /// Whoever starts a program can ask for a workspace and a tab with these.
 pub const FOR_SPACE_LABEL: &str = "apollo.space";
 pub const FOR_TAB_LABEL: &str = "apollo.tab";
-/// Terminals of one window or program of the TUI. They never get a pane.
-pub const PRIVATE_LABELS: [&str; 2] = ["tui.popup", "tui.helper"];
+/// Terminals of one window or program of the TUI or the app. They never get a pane.
+pub const PRIVATE_LABELS: [&str; 3] = ["tui.popup", "tui.helper", "apollo.popup"];
 
 /// How long core keeps a terminal whose program ended with an error, and with it its place here.
 /// When the computer shuts down such a program can end long before core, which gives it back at its

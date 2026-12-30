@@ -623,8 +623,10 @@ fn a_holder_of_another_protocol_is_refused_and_one_of_another_build_reports_both
 const GARBAGE: [u8; 9] = [proto::OUTPUT, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff];
 
 /// A core with one live terminal on a fake holder. Each connection's hello is
-/// answered as told ("welcome", "garbage", or both), and the fake reports
+/// answered as told ("welcome", "garbage", both, or "killed": it takes the
+/// connection as the last thing it does), and the fake reports
 /// what it saw: connection number, then "hello", "no hello" or "closed".
+/// It takes further connections without a word.
 #[cfg(unix)]
 fn on_fake_holder(root: &std::path::Path, answers: &[&str]) -> (Arc<Core>, u32, mpsc::Receiver<String>) {
     let paths = Paths {
@@ -657,19 +659,24 @@ fn on_fake_holder(root: &std::path::Path, answers: &[&str]) -> (Arc<Core>, u32, 
     welcome.extend(proto::frame(proto::TAIL, id, b""));
     let socket = root.join("run/core.holder.fake.sock");
     let listener = platform::listen(&socket).unwrap();
-    let answers: Vec<Vec<u8>> = answers
+    let answers: Vec<Option<Vec<u8>>> = answers
         .iter()
         .map(|a| {
+            if *a == "killed" {
+                return None;
+            }
             let mut frames = if a.contains("welcome") { welcome.clone() } else { vec![] };
             if a.contains("garbage") {
                 frames.extend(GARBAGE);
             }
-            frames
+            Some(frames)
         })
         .collect();
     let (heard, reports) = mpsc::channel();
     std::thread::spawn(move || {
-        for (n, (stream, answer)) in listener.incoming().zip(answers).enumerate() {
+        for (n, stream) in listener.incoming().enumerate() {
+            let Some(answer) = answers.get(n).cloned() else { continue };
+            let Some(answer) = answer else { return };
             let (mut stream, heard) = (stream.unwrap(), heard.clone());
             std::thread::spawn(move || {
                 let Ok(Some(_)) = proto::read(&mut stream) else {
@@ -718,6 +725,20 @@ fn a_link_whose_reading_fails_reconnects_but_not_twice_in_a_row() {
 
 #[cfg(unix)]
 #[test]
+fn a_holder_killed_while_it_takes_the_connection_is_lost() {
+    let root = crate::test_tmp().join(format!("apc-holder-relink-{}", platform::random_hex()));
+    let (core, id, _reports) = on_fake_holder(&root, &["welcome garbage", "killed"]);
+    let start = Instant::now();
+    while still_live(&core, id) && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(core.lock().reg.terminals[&id].reason.as_deref(), Some("holder_lost"));
+    drop(core);
+    remove_root(&root);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_reconnect_the_holder_never_answers_gives_up_and_frees_holder_start() {
     let root = crate::test_tmp().join(format!("apc-holder-relink-{}", platform::random_hex()));
     let (core, id, reports) = on_fake_holder(&root, &["welcome garbage", ""]);
@@ -760,7 +781,11 @@ fn a_reconnect_that_fails_leaves_the_holders_terminals_live() {
     let root = crate::test_tmp().join(format!("apc-holder-relink-{}", platform::random_hex()));
     let (core, id, reports) = on_fake_holder(&root, &["welcome garbage", "garbage"]);
     assert_eq!(reported(&reports, 4), ["0 closed", "0 hello", "1 closed", "1 hello"]);
-    assert!(core.lock().holders.is_empty());
+    let start = Instant::now();
+    while core.lock().disconnected.is_empty() && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(core.lock().holders.is_empty() && !core.lock().disconnected.is_empty());
     assert!(still_live(&core, id), "its holder still answers: nothing ends");
     drop(core);
     remove_root(&root);

@@ -409,8 +409,10 @@ impl Core {
             // writing to us only lets go when our end is gone, not just shut down.
             drop(link);
             drop(reader);
-            if let Ok(stream) = platform::connect(&socket) {
-                return self.relink(stream, &instance, &socket, pid, &cause);
+            if let Ok(stream) = platform::connect(&socket)
+                && self.relink(stream, &instance, &socket, pid, &cause)
+            {
+                return;
             }
             st = self.lock();
         }
@@ -447,8 +449,15 @@ impl Core {
 
     /// Takes over a holder that still answers after our reading of it failed. If
     /// that fails too (a panic replaying its tails), or keeps happening, it is left
-    /// alone: its programs run on, for the next core start to adopt.
-    fn relink(self: &Arc<Self>, stream: UnixStream, instance: &str, socket: &std::path::Path, pid: u32, cause: &str) {
+    /// alone: its programs run on, for the next core start to adopt. False: it is gone.
+    fn relink(
+        self: &Arc<Self>,
+        stream: UnixStream,
+        instance: &str,
+        socket: &std::path::Path,
+        pid: u32,
+        cause: &str,
+    ) -> bool {
         let last = self.lock().relinked.insert(instance.into(), Instant::now());
         let ours = stream.try_clone();
         // A holder that doesn't answer must not keep `holder_start` (runs, stops) waiting:
@@ -474,7 +483,15 @@ impl Core {
             );
         if taken {
             info!("holder {pid} was lost for a moment and is back: {cause}");
-            return;
+            return true;
+        }
+        // One that was killed can take a connection while the system still closes what it had open.
+        let gone = |_| {
+            std::thread::sleep(Duration::from_millis(100));
+            platform::connect(socket).is_err()
+        };
+        if (0..3).any(gone) {
+            return false;
         }
         let names = {
             let st = self.lock();
@@ -489,6 +506,7 @@ impl Core {
         let mut st = self.lock();
         st.holders.retain(|l| l.instance != instance);
         st.disconnected.insert(instance.into(), socket.to_path_buf());
+        true
     }
 
     /// Handles the holder's frames until it says goodbye (true) or the link ends (false).
