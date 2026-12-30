@@ -214,7 +214,7 @@ pub(super) fn stopping() -> bool {
     let user = manager().ok().and_then(|run| ask("--user", Some(run)));
     let asked: Vec<_> = ask("--system", None).into_iter().chain(user).collect();
     let until = Instant::now() + Duration::from_secs(1);
-    let mut next = || answers.recv_timeout(until.saturating_duration_since(Instant::now()));
+    let next = || answers.recv_timeout(until.saturating_duration_since(Instant::now()));
     let stopping = (0..asked.len()).any(|_| next() == Ok(true));
     for mut child in asked {
         let _ = child.kill();
