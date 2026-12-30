@@ -7,6 +7,17 @@
   "result": {
     "is_set": true,
     "plan": [
+      {
+        "note": {
+          "value": {
+            "began": {
+              "app": true
+            },
+            "wants": []
+          },
+          "version": 0
+        }
+      },
       "leave"
     ]
   },

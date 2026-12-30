@@ -122,6 +122,13 @@ impl Hooks<'_> {
         }
     }
 
+    /// Whether this client was here since core started, though it had no hooks. When its table is empty
+    /// and [`Self::is_set`] says yes, ask this too, and call [`Self::set`] when it says no: that notes
+    /// it. Else start hooks that this client gets later take that moment for the beginning.
+    pub fn is_begun(&self) -> Result<bool, Error> {
+        Ok(self.ask("doc.get", json!({"name": DOCUMENT}))?["value"]["began"][self.client] == true)
+    }
+
     /// Makes the script run with the hooks of this client, or without them. `table` gives them: it is
     /// asked again when another process wrote meanwhile, and has to read the plugins anew for that.
     /// The hooks of other clients stay.
@@ -182,9 +189,14 @@ impl Hooks<'_> {
         // Also when only the file changes: another client that looked before it would leave out what is
         // in there, and writes over this version of the document.
         let puts = !plan.is_empty();
-        if puts || (document["wants"] != json!(wants) && !(wants.is_empty() && document.is_null())) {
+        // With hooks the script finds out whether a session begins.
+        let begins = table.is_empty() && document["began"][self.client] != true;
+        if puts || begins || (document["wants"] != json!(wants) && !(wants.is_empty() && document.is_null())) {
             let mut value = if document.is_object() { document.clone() } else { json!({}) };
             value["wants"] = json!(wants);
+            if begins {
+                value["began"][self.client] = json!(true);
+            }
             plan.push(Step::Note { version: *version, value });
         }
 
@@ -194,7 +206,12 @@ impl Hooks<'_> {
         match running(&seen.terminal) {
             None if tables.is_empty() => {}
             None => plan.push(self.begin(&seen.places, labels)),
-            Some((_, Some(0))) if patient && !tables.is_empty() => plan.push(Step::Wait),
+            // Core says a moment later what runs in it, and that can be a shell.
+            Some((_, Some(version)))
+                if patient && !tables.is_empty() && (version == 0 || seen.terminal["foreground"].is_null()) =>
+            {
+                plan.push(Step::Wait);
+            }
             Some((terminal, Some(version))) if version >= seen.places.version && !tables.is_empty() => {
                 // Only its own. The others write theirs, and what was seen of them can be old by now. One
                 // of an empty table stays, as core forgets none, and is empty too.

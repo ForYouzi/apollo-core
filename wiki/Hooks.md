@@ -41,7 +41,7 @@ command = ["sh", "-c", "echo $APOLLO_TAB_ID"]
 | `events` | Runs when `on` happens |
 | `command` | A program and its arguments. It starts in the folder of the plugin. No shell reads it. On Windows a name without a folder is looked for in the folder of the plugin first, then in `PATH` |
 
-A session begins when core starts and no program from before runs in its terminals. A restart of core that keeps the programs is no beginning. Opening a window is none either. Hooks that still wait when core itself ends are lost.
+A session begins when core starts and no program from before runs in its terminals: after the computer started, or after `apc server stop`, which ends all programs before the next core can start. A restart of core that keeps the programs is no beginning. Opening a window is none either. The start hooks of a client run when it comes to the session for the first time. Hooks that still wait when core itself ends are lost.
 
 An error names the file and the field, for example `events[0].command: it is missing`. A hook for an event that nobody knows is left out, and that is no error, as a newer version can have it.
 
@@ -86,6 +86,7 @@ Both are only in the memory of core. Clients write `apollo.hooks`:
 | Part | Content |
 | --- | --- |
 | `wants` | The events that some hook is for. A client notes nothing else. Without it, a client notes all |
+| `began` | The clients that were there without a hook. For them the session began, so start hooks that they get later wait for the next one |
 | `waiting` | What happened, by an id that is in the order of time. Each has `event`, and can have `context` and `layout` |
 | `shown` | How clients show the agent of a terminal, such as its `title`. It goes into the data of `pane.agent_status_changed` |
 
@@ -95,7 +96,7 @@ Only the script writes `apollo.hooks.told`:
 
 | Part | Content |
 | --- | --- |
-| `started` | The session began, and its start hooks are in `waiting` or ran |
+| `started`, `session`, `begun` | The session began, its id, and the clients whose start hooks are in `waiting` or ran |
 | `agents` | What hooks heard about the agent of each terminal |
 | `panes` | The pane of each terminal whose program runs. It is empty when hooks just heard of the end |
 | `waiting` | What the script found out and has not told yet |

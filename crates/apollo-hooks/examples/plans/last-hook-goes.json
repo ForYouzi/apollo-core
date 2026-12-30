@@ -22,6 +22,9 @@
       {
         "note": {
           "value": {
+            "began": {
+              "app": true
+            },
             "started": true,
             "wants": []
           },

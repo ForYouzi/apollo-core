@@ -187,7 +187,7 @@ const QUIET: Duration = Duration::from_secs(2);
 fn hooks_run_once_for_what_clients_do() {
     let Some(world) = World::new("once") else { return };
     let say = "echo $APOLLO_PLUGIN_EVENT $APOLLO_TAB_ID $APOLLO_PLUGIN_ID";
-    // The session began before there was a hook, so its start hooks run now.
+    // The first time that a client comes to this core: the session begins for it.
     world.set("tui", &[("a.One", &[("startup", say), ("tab.created", say)])]);
     assert_eq!(world.runs("startup", 1)[0].stdout.text, "startup a.One\n");
     world.set("app", &[("b", &[("tab.created", "echo \"$APOLLO_PLUGIN_EVENT_JSON\"; echo \"$APOLLO_PLUGIN_ROOT\"")])]);
@@ -626,5 +626,127 @@ fn hooks_that_were_away_for_a_moment_run_again() {
         world.hooks("tui").note("x", &[tab_created("w1:t1")], None).unwrap();
         let count = round as usize + 1;
         wait("a hook begins", || (world.hooks("tui").runs(None, 99).unwrap().len() >= count).then_some(()));
+    }
+}
+
+/// Core is stopped with programs in it that take two seconds to end, and a client comes back at once.
+/// Core ends them after one, and none counts as a program from before.
+#[test]
+fn a_session_begins_again_after_every_stop() {
+    let Some(world) = World::new("again") else { return };
+    let table = world.table("tui", &[("a", &[("startup", "echo begins"), ("tab.created", "echo $APOLLO_TAB_ID")])]);
+    let set = || world.hooks("tui").set(|| Ok(table.clone())).unwrap();
+    set();
+    world.runs("startup", 1);
+    for round in 1..=6 {
+        let slow = "trap 'sleep 2; exit' TERM HUP; echo ready; while :; do sleep 0.1; done";
+        for keep in [true, false] {
+            let run = json!({"argv": ["sh", "-c", slow], "keep": keep, "labels": {"apollo.pane": "w1:p1"}});
+            let terminal = world.ask("terminal.run", run, Duration::ZERO).unwrap()["address"].clone();
+            wait("it takes signals", || {
+                let read = world.command().args(["read", terminal.as_str().unwrap()]).output().unwrap();
+                String::from_utf8_lossy(&read.stdout).contains("ready").then_some(())
+            });
+        }
+        world.stop();
+        set();
+        world.hooks("tui").note("x", &[tab_created(&format!("w1:t{round}"))], None).unwrap();
+        world.runs("tab.created", round);
+        world.runs("startup", round + 1);
+    }
+    std::thread::sleep(QUIET);
+    assert_eq!((world.runs("startup", 7).len(), world.runs("tab.created", 6).len()), (7, 6));
+}
+
+const START: &str = "echo $APOLLO_PLUGIN_EVENT $APOLLO_PLUGIN_ID";
+
+/// The first hook of a client comes when that has been there for a while, as after an upgrade.
+#[test]
+fn a_hook_that_comes_later_begins_no_session() {
+    let Some(world) = World::new("later") else { return };
+    let tui = world.hooks("tui");
+    assert!(!tui.is_begun().unwrap());
+    world.set("tui", &[]);
+    assert!(tui.is_begun().unwrap());
+    let plugins: &[(&str, &[(&str, &str)])] = &[("a", &[("startup", START), ("tab.created", START)])];
+    for round in 1..=2 {
+        world.set("tui", plugins);
+        tui.note("x", &[tab_created("w1:t1")], None).unwrap();
+        world.runs("tab.created", round);
+        // It goes and comes again.
+        world.set("tui", &[]);
+    }
+    world.set("tui", plugins);
+    std::thread::sleep(QUIET);
+    assert_eq!(world.runs("startup", 0).len(), 0);
+    world.stop();
+    world.set("tui", plugins);
+    world.runs("startup", 1);
+    std::thread::sleep(QUIET);
+    assert_eq!(world.runs("startup", 1).len(), 1);
+}
+
+/// Somebody runs programs in core for long, and then a client comes.
+#[test]
+fn a_session_begins_with_the_first_client() {
+    let Some(world) = World::new("first") else { return };
+    let program = world.ask("terminal.run", json!({"argv": ["sleep", "100"]}), Duration::ZERO).unwrap();
+    std::thread::sleep(QUIET);
+    world.set("tui", &[("a", &[("startup", START)])]);
+    world.runs("startup", 1);
+
+    // The same hooks again, and more of them later: that begins nothing.
+    let more: &[(&str, &[(&str, &str)])] = &[("a", &[("startup", START)]), ("b", &[("startup", START)])];
+    world.set("tui", &[("a", &[("startup", START)])]);
+    world.set("tui", more);
+    std::thread::sleep(QUIET);
+    // Core dies and its programs live on, and after that only the script does.
+    for lives in [true, false] {
+        if !lives {
+            world.ask("terminal.kill", json!({"terminal": program["address"]}), Duration::ZERO).unwrap();
+        }
+        let pid = world.ask("server.status", json!({}), Duration::ZERO).unwrap()["pid"].to_string();
+        *world.line.borrow_mut() = None;
+        assert!(Command::new("kill").args(["-9", &pid]).status().unwrap().success());
+        std::thread::sleep(Duration::from_millis(300));
+        world.set("tui", more);
+        wait("the script looked", || world.told()["started"].as_bool());
+        std::thread::sleep(QUIET);
+        assert_eq!(world.runs("startup", 1).len(), 1, "with other programs: {lives}");
+    }
+}
+
+/// One has hooks and the other has none, or both have some, and two of them are the same plugin.
+#[test]
+fn start_hooks_run_once_when_clients_come_at_the_same_moment() {
+    let Some(world) = World::new("moments") else { return };
+    let mine = world.table("app", &[("a", &[("startup", START)]), ("b", &[("startup", START)])]);
+    let same = world.table("tui", &[("a", &[("startup", START)]), ("c", &[("startup", START)])]);
+    let none = world.table("tui", &[]);
+    let mut before = 0;
+    for round in 0..6 {
+        world.stop();
+        // Nothing is left of the last round, as when they never were here.
+        let _ = std::fs::remove_dir_all(world.folder.join("s/apollo.hooks/sessions/hooks/tables"));
+        world.terminal();
+        let other = if round % 2 == 0 { &none } else { &same };
+        std::thread::scope(|scope| {
+            for (client, table) in [("app", &mine), ("tui", other)] {
+                let line = World { folder: world.folder.clone(), core: world.core.clone(), line: RefCell::new(None) };
+                scope.spawn(move || {
+                    line.hooks(client).set(|| Ok(table.clone())).unwrap();
+                    *line.line.borrow_mut() = None;
+                    std::mem::forget(line);
+                });
+            }
+        });
+        let count = if round % 2 == 0 { 2 } else { 3 };
+        world.runs("startup", before + count);
+        std::thread::sleep(QUIET);
+        let runs = world.runs("startup", before + count);
+        let mut said: Vec<_> = runs[before..].iter().map(|run| run.stdout.text.as_str()).collect();
+        said.sort_unstable();
+        assert_eq!(said, ["startup a\n", "startup b\n", "startup c\n"][..count], "round {round}");
+        before += count;
     }
 }

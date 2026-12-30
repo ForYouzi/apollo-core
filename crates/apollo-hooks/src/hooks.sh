@@ -417,7 +417,7 @@ function parse(s,    q, n, i, j, m, c, t, k) {
     }
 }
 # The text at this place, without its quotes. It takes the place and not the value: gawk 5.3.2 breaks
-# when a function gets an entry that is not there.
+# when a function gets an entry that is not there. Elsewhere an empty text behind the entry does it.
 function text(at) { return (at in V) && V[at] ~ /^"/ ? substr(V[at], 2, length(V[at]) - 2) : "" }
 # What is at this place, as JSON.
 function written(at,    v, i, k, list) {
@@ -435,7 +435,10 @@ function answer(s) { parse(s); if (V["result"] != "{") { BAD = 1; exit 1 } }
 # Finds out what hooks have to hear. A line each: the ids of the hooks that ran since the last time,
 # those whose change of the layout is not known yet with the time since when, the event of core or `-`,
 # what this script told last or `-`, and the answers about the terminals of now, `apollo.hooks.told`,
-# `apollo.hooks` and the layout. `begins`: a session does so now.
+# `apollo.hooks` and the layout. `begins`: a session does so now. `clients` has those with hooks.
+#
+# A session begins for a client when that comes for the first time. All start hooks of a session have
+# the same id for their marks, so a plugin that two clients have starts once.
 #
 # Core tells everything in its order, but the terminals of now can be further than the event. So an
 # event is only about its own terminal. The snapshot with which the events begin is about all.
@@ -499,6 +502,7 @@ function waiting(all, own,    i, id, at, data) {
         IDS[++TOLD] = id; LAYOUT[id] = V[at "|layout"] + 0
         if (own) OWN[id] = 1; else NOTED[id] = 1
         AT[id] = text(at "|terminal")
+        CLIENT[id] = text(at "|client")
         if (V[at "|event"] != "{") continue
         NAME[id] = text(at "|event|event"); sub(/_/, ".", NAME[id]); EVENT[id] = written(at "|event")
         if (V[at "|context"] == "{") {
@@ -559,20 +563,27 @@ NR == 6 {
         if (n == 5 && K[3] == "agents") { ENTRY[K[4]] = 1; HEARD[K[4], K[5]] = text(at) }
         else if (n == 4 && K[3] == "panes") WAS[K[4]] = text(at)
         else if (n == 4 && K[3] == "over") OVER[text(at)] = 1
+        else if (n == 4 && K[3] == "begun") BEGUN[K[4]] = 1
     }
+    SESSION = text("result|value|session")
     waiting("result|value|waiting", 1)
+    count = split(clients, HERE, " ")
     if (!STARTED) {
-        CHANGED = 1
-        if (begins == 1) {
-            id = sprintf("%013.0f-000000-script", now)
-            IDS[++TOLD] = id; OWN[id] = 1
-        }
+        CHANGED = 1; SESSION = sprintf("%013.0f-000000-script", now)
+        if (begins == 1) split("", BEGUN); else for (i = 1; i <= count; i++) BEGUN[HERE[i]] = 1
     }
     next
 }
 NR == 7 {
     answer($0)
     waiting("result|value|waiting", 0)
+    for (i = 1; i <= count; i++) if (!(HERE[i] in BEGUN)) {
+        BEGUN[HERE[i]] = 1; CHANGED = 1
+        # A client that was here before its hooks came noted that.
+        if (V["result|value|began|" HERE[i]] == "true") continue
+        id = sprintf("%013.0f-%06d-script", now, ++COUNTED)
+        IDS[++TOLD] = id; OWN[id] = 1; CLIENT[id] = HERE[i]
+    }
     for (at in V) if (split(at, K, "|") == 4 && K[3] == "shown") SHOW[K[4]] = written(at)
     next
 }
@@ -634,6 +645,7 @@ END {
             if (id in RAN) { CHANGED = 1; continue }
             own = own (own == "" ? "" : ",") "\"" id "\":{"
             if (id in EVENT) own = own "\"terminal\":\"" AT[id] "\",\"event\":" EVENT[id] ",\"context\":" CONTEXT[id]
+            else own = own "\"client\":\"" CLIENT[id] "\""
             own = own "}"
         } else if (id in OVER) continue
         # A client says so when its change is written. When it died before that, or the line to it is
@@ -646,18 +658,19 @@ END {
             if (LAYOUT[id] > V["result|version"] + 0) { HOOKS = HOOKS "over\t" id "\n"; continue }
         }
         if (!(id in EVENT)) {
-            HOOKS = HOOKS "hook\t" id "\tstartup\t-\t-\t-\t-\t-\t{\"invocation_source\":\"startup\",\"correlation_id\":\"plugin.startup\"}\n"
+            HOOKS = HOOKS "start\t" id "\t" SESSION "\t" CLIENT[id] "\n"
             continue
         }
         SPACE = CWD = ""
-        more = about(WS[id], IN[id], ON[id])
+        more = about(WS[id] "", IN[id] "", ON[id] "")
         if (!(id in CONTEXT)) CONTEXT[id] = "{" substr(more, 2) (more == "" ? "" : ",") "\"invocation_source\":\"api\",\"correlation_id\":\"" NAME[id] "\"}"
-        HOOKS = HOOKS "hook\t" id "\t" NAME[id] "\t" or_none(AT[id] != "" ? AT[id] : TERMINAL) "\t" or_none(WS[id]) "\t" or_none(TAB) "\t" or_none(ON[id]) "\t" EVENT[id] "\t" CONTEXT[id] "\n"
+        HOOKS = HOOKS "hook\t" id "\t" NAME[id] "\t" or_none(AT[id] != "" ? AT[id] : TERMINAL) "\t" or_none(WS[id] "") "\t" or_none(TAB) "\t" or_none(ON[id] "") "\t" EVENT[id] "\t" CONTEXT[id] "\n"
     }
     if (CHANGED) {
         for (a in ENTRY) agents = agents (agents == "" ? "" : ",") "\"" a "\":{\"agent\":\"" HEARD[a, "agent"] "\",\"status\":\"" HEARD[a, "status"] "\"}"
         for (a in WAS) panes = panes (panes == "" ? "" : ",") "\"" a "\":\"" WAS[a] "\""
-        print "set\t" version "\t{\"started\":true,\"agents\":{" agents "},\"panes\":{" panes "},\"waiting\":{" own "},\"over\":[" over "]}"
+        for (k in BEGUN) begun = begun (begun == "" ? "" : ",") "\"" k "\":true"
+        print "set\t" version "\t{\"started\":true,\"session\":\"" SESSION "\",\"begun\":{" begun "},\"agents\":{" agents "},\"panes\":{" panes "},\"waiting\":{" own "},\"over\":[" over "]}"
     }
     printf "waits\t%s\n%s%s", left, LABELS, HOOKS
 }
@@ -667,9 +680,8 @@ ask() {
     printf '{"jsonrpc":"2.0","id":1,"method":"%s","params":%s}\n' "$1" "$2"
 }
 
-# Whether a session begins: no terminal but that of this script has a program that ran before this
-# core did. It is no beginning when core restarts or crashed and the programs lived on. 2: core
-# doesn't say.
+# Whether a session begins: no terminal has a program that ran before this core did. It is no beginning
+# when core restarts or crashed and a program lived on, be it only this script. 2: core doesn't say.
 begins() {
     # The time first: with it after, core would look younger than it is.
     facts=$({
@@ -681,7 +693,7 @@ begins() {
     step=0
     [ ! -r /proc/self/stat ] || step=1000
     # shellcheck disable=SC2016
-    old=$(printf '%s\n' "$facts" | awk -v own="$APC_TERMINAL_ID" "$JSON"'
+    old=$(printf '%s\n' "$facts" | awk "$JSON"'
         { answer($0) }
         NR == 1 { now = V["result|now_ms"] }
         NR == 2 {
@@ -691,7 +703,7 @@ begins() {
         NR == 3 {
             for (i = 0; (at = "result|terminals|" i) in V; i++)
                 if (V[at "|pid"] ~ /^[0-9]/ && V[at "|address"] !~ /\// && V[at "|created_ms"] + 0 < start)
-                    if (text(at "|address") != own) print text(at "|address"), V[at "|pid"]
+                    print text(at "|address"), V[at "|pid"]
         }') || return 2
     start=$(printf '%s\n' "$old" | head -n 1)
     printf '%s\n' "$old" | sed 1d | while read -r id pid; do
@@ -726,8 +738,10 @@ hear() {
             case $? in 0) begins=1 ;; 2) return 1 ;; esac
             ;;
         esac
+        clients=
+        for table in "$tables"/*; do [ ! -s "$table" ] || clients="$clients ${table##*/}"; done
         found=$(printf '%s\n' "$ran" "$waits" "$event" "$last" "$answers" |
-            awk -v begins="$begins" "$JSON$LOOK") || return
+            awk -v begins="$begins" -v clients="$clients" "$JSON$LOOK") || return
         write=$(printf '%s\n' "$found" | sed -n "s/^set$tab//p")
         if [ -n "$write" ]; then
             last=${write#*"$tab"}
@@ -741,10 +755,15 @@ hear() {
             waits) waits=$a ;;
             label) "$core" label "$a" "$b" >/dev/null 2>&1 ;;
             over) ran="$ran $a" ;;
-            hook)
+            start | hook)
+                once=$a
+                if [ "$what" = start ]; then
+                    once=$b client=$c c=- d=- e=- f=- g=- b=startup
+                    h='{"invocation_source":"startup","correlation_id":"plugin.startup"}'
+                else client=; fi
                 # Those that began have their marks, so only the others are started again.
                 tries=0
-                until tell "$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h"; do
+                until tell "$once" "$b" "$c" "$d" "$e" "$f" "$g" "$h" "$client"; do
                     tries=$((tries + 1))
                     [ "$tries" -lt 10 ] || break
                     pause
@@ -787,14 +806,14 @@ is_mine() {
     mine="$mine$1 "
 }
 
-# ID EVENT TERMINAL WORKSPACE TAB PANE JSON CONTEXT: runs the hooks for an event. Fails when one did
-# not start.
+# ID EVENT TERMINAL WORKSPACE TAB PANE JSON CONTEXT [CLIENT]: runs the hooks for an event, all or those
+# of one client. Fails when one did not start.
 tell() {
     (
         # What there is none of is not there: this has the variables of its own terminal.
         unset APC_TERMINAL_ID APOLLO_WORKSPACE_ID APOLLO_TAB_ID APOLLO_PANE_ID APOLLO_PLUGIN_EVENT_JSON
         unset APOLLO_PLUGIN_EVENT APOLLO_PLUGIN_CONTEXT_JSON
-        told=$1 APOLLO_PLUGIN_EVENT=$2 APOLLO_PLUGIN_CONTEXT_JSON=$8
+        told=$1 only=$9 APOLLO_PLUGIN_EVENT=$2 APOLLO_PLUGIN_CONTEXT_JSON=$8
         [ "$3" = - ] || APC_TERMINAL_ID=$3
         [ "$4" = - ] || APOLLO_WORKSPACE_ID=$4
         [ "$5" = - ] || APOLLO_TAB_ID=$5
@@ -804,6 +823,7 @@ tell() {
         hook() {
             # A plugin whose folder is away, as with its disk, hears nothing until it is there again.
             is_mine "$2" && [ "$1" = "$APOLLO_PLUGIN_EVENT" ] && [ -d "$4" ] || return 0
+            [ -z "$only" ] || [ "${table##*/}" = "$only" ] || return 0
             of=$2 name=$3
             shift 3
             # One that can't start ends only its own shell.

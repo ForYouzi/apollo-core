@@ -94,10 +94,13 @@ function Now { [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
 $stdout = [Console]::OpenStandardOutput()
 function Say($text) { Raw $utf8.GetBytes("$text`n") }
 function Raw([byte[]]$bytes) { $stdout.Write($bytes, 0, $bytes.Length); $stdout.Flush() }
-# The first bytes of a file that somebody can still write to.
-function Bytes($path) {
-    if (-not [System.IO.File]::Exists($path)) { return , [byte[]]@() }
-    $file = New-Object System.IO.FileStream $path, 'Open', 'Read', 'ReadWrite, Delete'
+# The first bytes of the first of these files that is there. Somebody can still write to it.
+function Bytes([string[]]$paths) {
+    $file = $null
+    foreach ($path in $paths) {
+        try { $file = New-Object System.IO.FileStream $path, 'Open', 'Read', 'ReadWrite, Delete'; break } catch {}
+    }
+    if (-not $file) { return , [byte[]]@() }
     try {
         $size = [int][Math]::Min($file.Length, $OUTPUT)
         $bytes = New-Object byte[] $size
@@ -413,7 +416,8 @@ function Logs($before, $most, $plugin) {
         $code = Line "$run\code"
         if ($code -eq '-' -and -not $goes) { $code = 'lost' }
         $out, $err = foreach ($name in 'out', 'err') {
-            , (Bytes $(if ([System.IO.File]::Exists("$run\$name")) { "$run\$name" } else { "$run\writing-$name" }))
+            # It gets its name at the end, which can be between two looks.
+            , (Bytes @("$run\$name", "$run\writing-$name", "$run\$name"))
         }
         Say "$number $(Line "$run\started") $(Line "$run\ended") $code $($out.Length) $($err.Length)"
         Say (Line "$run\about")
@@ -604,11 +608,22 @@ function Hear {
             $id = '{0:D13}-{1:D6}-script' -f $now, (++$script:counted)
             $own[$id] = Found $name $terminal $data $agent $layout.result.value
         }
+        # A session begins for a client when that comes for the first time. All start hooks of a session
+        # have the same id for their marks, so a plugin that two clients have starts once.
+        $clients = @(All-Tables | Where-Object Length | ForEach-Object Name)
+        $begun = As-Table $told.begun; $began = As-Table $client.result.value.began; $session = $told.session
         if ($forgot -or -not $told.started) {
             $begins = Begins
             if ($null -eq $begins) { return $false }
-            if ($begins) { $own['{0:D13}-000000-script' -f $now] = @{} }
+            if ($begins) { $begun = [ordered]@{} } else { foreach ($one in $clients) { $begun[$one] = $true } }
+            $session = '{0:D13}-000000-script' -f $now
             $script:changed = $true
+        }
+        foreach ($one in $clients) {
+            if ($begun.Contains($one)) { continue }
+            $begun[$one] = $true; $script:changed = $true
+            # A client that was here before its hooks came noted that.
+            if (-not $began[$one]) { $own['{0:D13}-{1:D6}-script' -f $now, (++$script:counted)] = @{ client = $one } }
         }
 
         # Core tells everything in its order, but the terminals of now can be further than the event. So
@@ -685,7 +700,7 @@ function Hear {
         if ("$over" -ne "$($told.over)") { $script:changed = $true }
         foreach ($id in $ran) { if ($own.Contains($id)) { $own.Remove($id); $script:changed = $true } }
         if ($script:changed) {
-            $value = [ordered]@{ started = $true; agents = $agents; panes = $panes; waiting = $own; over = $over }
+            $value = [ordered]@{ started = $true; session = $session; begun = $begun; agents = $agents; panes = $panes; waiting = $own; over = $over }
             $script:last = ConvertTo-Json -Compress -Depth 20 $value
             $write = [ordered]@{ name = 'apollo.hooks.told'; ephemeral = $true; version = $noted.result.version; value = $value }
             $said = @(Ask (Question 1 'doc.set' $write))
@@ -702,7 +717,7 @@ function Hear {
                 # Without its change of the layout, nothing happened.
                 if ($hook.layout -gt $layout.result.version) { $ran += $id; continue }
             }
-            Tell $id $hook $layout.result.value
+            Tell $(if ($hook.event) { $id } else { $session }) $hook $layout.result.value
             $ran += $id
         }
         $script:waits = $waits
@@ -748,9 +763,9 @@ function Tell($once, $hook, $layout) {
     $more.APOLLO_PLUGIN_EVENT = $name; $more.APOLLO_PLUGIN_CONTEXT_JSON = $context
     # A hook would end with this terminal, whose programs Windows ends together. So core runs this file
     # once more, beside it.
-    if (-not @(Every-Hook | Where-Object event -EQ $name).Count) { return }
+    if (-not @(Hooks-For $name $hook.client).Count) { return }
     $argv = @($powershell, '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', $LOAD)
-    $text = "$(ConvertTo-Json -Compress @('tell', $once, $name, $more))`n$own_text"
+    $text = "$(ConvertTo-Json -Compress @('tell', $once, $name, $more, $hook.client))`n$own_text"
     $run = @{ argv = $argv; input = [Convert]::ToBase64String($utf8.GetBytes($text)); keep_background = $true; timeout = 600 }
     $said = @(Ask (Question 1 'machine.exec' $run))[0]
     if ($null -eq $said.result.code) { throw "core did not run the hooks: $($said.error.message)" }
@@ -761,25 +776,31 @@ function Tell($once, $hook, $layout) {
 function Every-Hook {
     $read = @(foreach ($table in All-Tables | Where-Object Length) {
             # One that is not readable does not keep the others from it.
-            try { ConvertFrom-Json ([System.IO.File]::ReadAllText($table.FullName, $utf8)) }
+            try {
+                ConvertFrom-Json ([System.IO.File]::ReadAllText($table.FullName, $utf8)) |
+                    Add-Member client $table.Name -PassThru
+            }
             catch { [Console]::Error.WriteLine($_) }
         })
     $seen = @()
     foreach ($table in $read | Sort-Object { [long]$_.written_ms } -Descending) {
         $its = @($table.hooks | Where-Object { $_.id -cnotin $seen })
-        $its
+        $its | ForEach-Object { $_ | Add-Member client $table.client -PassThru -Force }
         $seen += @($its | ForEach-Object id)
     }
 }
-function Run-Hooks($once, $name, $more) {
+# Those for an event, all or of one client.
+function Hooks-For($name, $client) {
+    Every-Hook | Where-Object { $_.event -eq $name -and (-not $client -or $_.client -eq $client) }
+}
+function Run-Hooks($once, $name, $more, $client) {
     # Those that began have their marks, so only the others are started again.
     for ($try = 0; $try -lt 10; $try++) {
         if ($try) { Start-Sleep -Milliseconds 100 }
         $failed = $null
         # A plugin whose folder is away, as with its disk, hears nothing until it is there again.
         try {
-            $all = @(Every-Hook | Where-Object event -EQ $name |
-                    Where-Object { [System.IO.Directory]::Exists($_.root) })
+            $all = @(Hooks-For $name $client | Where-Object { [System.IO.Directory]::Exists($_.root) })
         } catch { $failed = $_; continue }
         foreach ($hook in $all) {
             # One that can not start does not keep the others from it.
@@ -792,8 +813,8 @@ function Run-Hooks($once, $name, $more) {
     [Console]::Error.WriteLine($failed)
 }
 
-# Whether a session begins: no terminal but that of this script has a program that ran before this core
-# did. $null: core does not say.
+# Whether a session begins: no terminal has a program that ran before this core did. $null: core does
+# not say.
 function Begins {
     # The time first: with it after, core would look younger than it is.
     $clock, $status, $list = Ask @((Question 1 'doc.get' @{ name = 'apollo.clock' }),
@@ -801,8 +822,7 @@ function Begins {
     if (-not $clock.result -or -not $status.result -or -not $list.result) { return $null }
     $start = $clock.result.now_ms - $status.result.uptime_ms
     foreach ($one in $list.result.terminals) {
-        if (-not $one.pid -or $one.address -match '/' -or $one.address -eq $env:APC_TERMINAL_ID -or
-            $one.created_ms -ge $start) { continue }
+        if (-not $one.pid -or $one.address -match '/' -or $one.created_ms -ge $start) { continue }
         $all = @(Ask (Question 1 'terminal.processes' @{ terminal = $one.address }))[0].result.processes
         if ($all | Where-Object { $_.pid -eq $one.pid -and $_.started_ms -lt $start }) { return $false }
     }
@@ -856,7 +876,7 @@ switch ($job) {
     'tell' {
         $more = @{}
         foreach ($one in $rest[2].PSObject.Properties) { $more[$one.Name] = $one.Value }
-        Run-Hooks $rest[0] $rest[1] $more
+        Run-Hooks $rest[0] $rest[1] $more $rest[3]
     }
     'follow' {
         $own_text = if ($script) { $script } else { [System.IO.File]::ReadAllText($PSCommandPath, $utf8) }
