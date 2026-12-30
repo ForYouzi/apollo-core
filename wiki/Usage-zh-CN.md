@@ -96,7 +96,7 @@ machine_timeout = 30 # seconds another machine gets to answer before its line is
 core 写入 `core.log`，它的 holder 写入 `holder.log`，两者都在[状态目录](Security-zh-CN#状态与端点)中。每条记录占一行：UTC 时间、级别、写入者及其进程 ID，以及发生的事情。`core.log` 中由 `apc` 写入的行来自当时正在启动 core 的命令。
 
 ```text
-2026-12-29T17:30:12.123Z info  core[4242]: started, apollo-core 0.0.2, session default
+2026-12-29T17:30:12.123Z info  core[4242]: started, apollo-core 0.1.0, session default
 2026-12-29T17:31:40.007Z error core[4242]: cannot save terminals: No space left on device
 2026-12-29T17:31:41.950Z debug holder[4250]: core connected
 2026-12-29T17:32:08.310Z error core[4242]: holder 4250 lost with 2 live terminals: t7 (web, agent "Fix login", pane "server", space "storefront"), t9
@@ -127,7 +127,6 @@ log = "info" # error, info or debug
 日志绝不包含程序的输出或你输入的内容、程序的参数和环境变量、文档、剪贴板文本、通知、密钥，以及邀请码和登录码。标签中只包含为终端命名的那三个。
 ssh、服务器或损坏的文件给出的信息可能引用这些内容。因此日志只记录错误的种类、退出码或 HTTP 状态，或者所在的行和列。`apc machine ls` 会显示 ssh 的完整信息。
 日志会包含终端地址和名称、机器名、路径和程序名。
-v0.0.1 的 holder 写入的行没有时间和级别。
 
 ## 智能体运行智能体
 

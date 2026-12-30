@@ -250,7 +250,6 @@ impl Holder {
                 login_session: self.login_session,
                 draining: self.draining.load(std::sync::atomic::Ordering::SeqCst),
                 previous: st.previous.into(),
-                follows_log: true,
                 terminals: ids
                     .iter()
                     .map(|id| {

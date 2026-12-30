@@ -32,7 +32,7 @@ pub struct Terminal {
     /// Recover a lost terminal in place using its resume command (OSC 7577 or `terminal.resume`) or a shell. Ordinary exits and kills are final.
     #[serde(default)]
     pub keep: bool,
-    /// Who starts it again after a loss, while it is kept. One recorded before there was a choice: auto.
+    /// Who starts it again after a loss, while it is kept.
     #[serde(default)]
     pub recovery: Recovery,
     /// It is live without a program, and stays so until `terminal.recover`. A parked one with `auto`

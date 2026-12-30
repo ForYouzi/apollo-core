@@ -920,11 +920,7 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
         "title" => set(record, &["title"]),
         "labels" => set(record, &["labels"]),
         "waiting" => set(record, &["waiting", "missing_folder"]),
-        // A core of v0.0.1 only tells `keep`.
-        "keep" => ["keep", "recovery", "waiting", "die_with_parent"]
-            .iter()
-            .filter(|k| data.get(**k).is_some())
-            .for_each(|k| record[*k] = data[*k].clone()),
+        "keep" => set(record, &["keep", "recovery", "waiting", "die_with_parent"]),
         "size" => set(record, &["cols", "rows"]),
         "foreground" => record["foreground"] = data.clone(),
         "progress" => record["progress"] = crate::progress::told(data),

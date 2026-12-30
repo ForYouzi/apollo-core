@@ -98,7 +98,7 @@ fn a_clients_own_hello_gets_the_first_answer_behind_a_banner_and_on_windows() {
     let rohan = Session::new();
     let mut s = Session::new();
     let (_, ssh) = fake_ssh(&s, &[("rohan", &rohan)]);
-    // A Windows shell can't run the usual line, and a core of v0.0.1 doesn't say what it runs on.
+    // A Windows shell can't run the usual line.
     let windows = format!(
         "case \"$1\" in windows) case \"$2\" in sh\\ *) exit 0;; esac; exec {ssh} rohan '{} connect';; esac",
         rohan.bin.display()

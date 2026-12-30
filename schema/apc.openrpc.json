@@ -1021,7 +1021,7 @@
             "type": "string"
           },
           "version": {
-            "description": "What the apc there says it is now: `apollo-core 0.0.2`.",
+            "description": "What the apc there says it is now: `apollo-core 0.1.0`.",
             "type": "string"
           }
         },
@@ -2212,7 +2212,7 @@
           "recovery": {
             "$ref": "#/components/schemas/Recovery",
             "default": "auto",
-            "description": "Who starts it again after a loss, while it is kept. One recorded before there was a choice: auto."
+            "description": "Who starts it again after a loss, while it is kept."
           },
           "reported": {
             "default": false,
@@ -2835,7 +2835,7 @@
           "recovery": {
             "$ref": "#/components/schemas/Recovery",
             "default": "auto",
-            "description": "Who starts it again after a loss, while it is kept. One recorded before there was a choice: auto."
+            "description": "Who starts it again after a loss, while it is kept."
           },
           "reported": {
             "default": false,

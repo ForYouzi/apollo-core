@@ -433,16 +433,10 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
     let Some(to) = to else { return Ok(None) };
     // Our callers travel by our id (the machine names them);
     // a peer names callers from here itself.
-    if let To::Machine(_) = &to {
-        let caller = match &params["caller"] {
-            Value::String(caller) => Some(caller.as_str()),
-            // A name that is no terminal: v0.0.1 starts only a caller's run at home.
-            Value::Null if method == "terminal.run" => Some("app"),
-            _ => None,
-        };
-        if let Some(caller) = caller {
-            params["caller"] = format!("{}/{caller}", core.info.id).into();
-        }
+    if let To::Machine(_) = &to
+        && let Some(caller) = params["caller"].as_str()
+    {
+        params["caller"] = format!("{}/{caller}", core.info.id).into();
     }
     Ok(Some((to, params)))
 }

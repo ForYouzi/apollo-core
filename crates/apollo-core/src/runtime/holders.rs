@@ -68,10 +68,7 @@ impl Core {
                 Err(err) if nobody_listens(&err) || err.kind() == io::ErrorKind::InvalidData => {
                     platform::remove_endpoint(&socket); // holder is gone or stale port reused
                 }
-                Err(err) => {
-                    error!("the holder at {at} doesn't answer: {err}");
-                    self.lock().unknown_holder = true;
-                }
+                Err(err) => error!("the holder at {at} doesn't answer: {err}"),
             }
         }
         let mut st = self.lock();
@@ -183,15 +180,8 @@ impl Core {
                 }
             }
         });
-        let link = Link {
-            writer,
-            pid: welcome.pid,
-            instance: welcome.instance.clone(),
-            current,
-            follows_log: welcome.follows_log,
-            bye,
-            bye_rx: Some(bye_rx),
-        };
+        let link =
+            Link { writer, pid: welcome.pid, instance: welcome.instance.clone(), current, bye, bye_rx: Some(bye_rx) };
         if !current {
             // Another build/login or already draining: retain its programs, take no new work.
             link.send(&proto::frame(proto::DRAIN, 0, &[]));
@@ -315,9 +305,6 @@ impl Core {
             relay.resume(&st.screens[&id]);
             st.relays.insert(id, relay);
             rec.pid = Some(h.pid);
-            // v0.0.1 saved only what `foreground` told.
-            let front = rec.foreground.as_ref().map(|f| f.pid).filter(|pid| *pid as u32 != h.pid);
-            rec.front = rec.front.or(front);
             rec.cols = h.cols;
             rec.rows = h.rows;
             rec.screen = if exact { "exact" } else { "inexact" }.into();
@@ -422,13 +409,10 @@ impl Core {
             // writing to us only lets go when our end is gone, not just shut down.
             drop(link);
             drop(reader);
-            let error = match platform::connect(&socket) {
-                Ok(stream) => return self.relink(stream, &instance, &socket, pid, &cause),
-                Err(error) => error,
-            };
+            if let Ok(stream) = platform::connect(&socket) {
+                return self.relink(stream, &instance, &socket, pid, &cause);
+            }
             st = self.lock();
-            // One that nobody listens for is gone; any other may only have been too busy.
-            st.unknown_holder |= !nobody_listens(&error);
         }
         // The holder is gone (drained, or died), and with it every program it ran.
         let theirs: Vec<u32> = st

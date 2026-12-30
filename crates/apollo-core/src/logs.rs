@@ -20,7 +20,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, TryLockError};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 pub(crate) const CORE: &str = "core.log";
@@ -382,31 +382,8 @@ impl Core {
     pub(crate) async fn limit_logs(self: Arc<Self>, own: Log) {
         loop {
             own.limit();
-            self.limit_holder_log();
-            tokio::time::sleep(every()).await;
-        }
-    }
-
-    /// A holder that can't open its log again (v0.0.1) goes on in this file: it stays until that
-    /// one is gone, and as long as there may be one we don't know.
-    fn limit_holder_log(&self) {
-        // Held by whoever starts a holder or connects to one again.
-        let _none_on_its_way = match self.holder_start.try_lock() {
-            Ok(held) => held,
-            Err(TryLockError::Poisoned(held)) => held.into_inner(),
-            Err(TryLockError::WouldBlock) => return,
-        };
-        let all_follow = {
-            let st = self.lock();
-            // On its way out, core lets go of holders that live on.
-            !st.stopping
-                && !self.restart.load(Ordering::SeqCst)
-                && !st.unknown_holder
-                && st.disconnected.is_empty()
-                && st.holders.iter().all(|holder| holder.follows_log)
-        };
-        if all_follow {
             shorten(&self.paths.state.join(HOLDER));
+            tokio::time::sleep(every()).await;
         }
     }
 }
@@ -414,7 +391,6 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::{Link, tests::test_core};
 
     #[test]
     fn an_entry_is_one_line_whatever_is_in_its_text() {
@@ -489,40 +465,5 @@ mod tests {
             assert_eq!(failed_start(&error), format!("cannot start {said}: No such file or directory (os error 2)"));
         }
         assert_eq!(failed_start("the holder exited"), "the holder exited");
-    }
-
-    #[test]
-    fn the_holders_log_moves_only_when_every_holder_is_known_to_follow() {
-        let (core, root) = test_core();
-        let log = core.paths.state.join(HOLDER);
-        std::fs::write(&log, vec![b'x'; LIMIT as usize + 1]).unwrap();
-        let stays = |why: &str| {
-            core.limit_holder_log();
-            assert!(log.exists(), "{why}");
-        };
-        let starting = core.holder_start.lock().unwrap();
-        stays("one starts, or is connected to again");
-        drop(starting);
-        core.lock().disconnected.insert("lost".into(), "socket".into());
-        stays("one is out of reach");
-        core.lock().disconnected.clear();
-        core.lock().unknown_holder = true;
-        stays("one didn't answer when the core started");
-        core.lock().unknown_holder = false;
-        let (mut old, _frames) = Link::fake("old");
-        old.follows_log = false;
-        core.lock().holders.push(old);
-        stays("one is of v0.0.1");
-        core.lock().holders[0].follows_log = true;
-        core.restart.store(true, Ordering::SeqCst);
-        stays("core lets go of its holders");
-        core.restart.store(false, Ordering::SeqCst);
-        core.lock().stopping = true;
-        stays("core stops");
-        core.lock().stopping = false;
-        core.limit_holder_log();
-        assert!(!log.exists() && older(&log).exists());
-        drop(core);
-        std::fs::remove_dir_all(root).unwrap();
     }
 }
