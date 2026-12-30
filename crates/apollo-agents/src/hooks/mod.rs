@@ -48,7 +48,9 @@ pub enum Step {
         bytes: Vec<u8>,
         program: bool,
     },
-    /// A file of the person. When it has something else than `before` now, plan again.
+    /// A file of the person. Write it only when it still is `before`, or is not there without one:
+    /// `file.write` of core does that with `replaces` or `create`. On `conflict` plan again, on what is
+    /// there now. After three tries tell the person.
     Change {
         path: String,
         before: Option<Vec<u8>>,

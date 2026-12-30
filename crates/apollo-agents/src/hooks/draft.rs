@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use super::scripts::has_our_mark;
@@ -16,22 +17,27 @@ impl Machine {
     }
 }
 
+type Found = Result<Option<Vec<u8>>, String>;
+
 /// The files of a machine as they will be when the plan is done.
 pub(super) struct Draft<'a> {
     pub machine: &'a Machine,
     files: &'a dyn Files,
+    /// Every file as it was at the one look at it. A plan of two looks could mix what somebody saved in
+    /// between.
+    seen: RefCell<BTreeMap<String, Found>>,
     changed: BTreeMap<String, Option<Vec<u8>>>,
     plan: Plan,
 }
 
 impl<'a> Draft<'a> {
     pub fn new(machine: &'a Machine, files: &'a dyn Files) -> Self {
-        Self { machine, files, changed: BTreeMap::new(), plan: Plan::default() }
+        Self { machine, files, seen: RefCell::default(), changed: BTreeMap::new(), plan: Plan::default() }
     }
 
-    /// Another plan for the same machine.
+    /// Another plan, of the same look at the machine.
     pub fn again(&self) -> Self {
-        Self::new(self.machine, self.files)
+        Self { seen: self.seen.clone(), ..Self::new(self.machine, self.files) }
     }
 
     pub fn is_folder(&self, path: &str) -> Result<bool, String> {
@@ -42,10 +48,10 @@ impl<'a> Draft<'a> {
         Ok(self.bytes(path)?.is_some())
     }
 
-    fn bytes(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
+    fn bytes(&self, path: &str) -> Found {
         match self.changed.get(path) {
             Some(bytes) => Ok(bytes.clone()),
-            None => self.files.read(path),
+            None => self.seen.borrow_mut().entry(path.to_owned()).or_insert_with(|| self.files.read(path)).clone(),
         }
     }
 

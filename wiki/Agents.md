@@ -72,7 +72,14 @@ A hook is a small script or plugin in the folder of the agent. The settings of t
 - It prints nothing that the agent reads, never fails, and never keeps the agent waiting for more than a second.
 - An agent inside of another agent tells no conversation: the terminal belongs to the outer one.
 
-Install, check and remove only make a plan: which files to write, to change and to remove, in this order. The client reads and writes the files, on this computer or through the core of another one. A file of a person is changed only when it still is what the plan was made from. Its order, its form and its comments stay. A hook with another version, or one that is only partly there, is out of date. Installing it again replaces it.
+Install, check and remove only make a plan: which files to write, to change and to remove, in this order. The client reads and writes the files, on this computer or through the core of another one. A hook with another version, or one that is only partly there, is out of date. So is one that no setting starts. Installing it again replaces it.
+
+What belongs to a person stays:
+
+- A file of a person is changed only when it still is what the plan was made from. `file.write` does that with `replaces`, or with `create` when there was none. On `conflict` the client makes a new plan. After three tries it tells the person.
+- The order, the form, the line ends and the comments of the file stay.
+- Settings that can't be read are not changed, and neither are those of Kimi when only one of our two marks is there. The error says which file it is.
+- A file with the name of a hook that is not ours is not replaced and not removed. Installing says so. What a person added to our file for Grok or to our block for Antigravity stays.
 
 `examples/hooks` has the settings of a person for each agent, and what is in them after installing and removing.
 

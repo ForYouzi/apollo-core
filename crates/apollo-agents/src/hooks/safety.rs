@@ -1,5 +1,7 @@
 //! What a hook must never do to the files of a person.
 
+use std::cell::RefCell;
+
 use serde_json::{Value, json};
 
 use super::examples::Memory;
@@ -207,4 +209,45 @@ fn a_hook_that_no_setting_starts_is_out_of_date() {
     disk.carry_out(&install(Agent::Codex, &mac(), &disk).unwrap());
     disk.files.insert(CODEX.to_owned(), "[features]\nhooks = false\n".into());
     assert_eq!(check(Agent::Codex, &mac(), &disk).unwrap().unwrap().state, HookState::Outdated);
+}
+
+/// A machine where somebody saves a file each time after it was read.
+struct Busy(Memory, RefCell<BTreeMap<String, usize>>);
+
+impl Files for Busy {
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        let mut read = self.1.borrow_mut();
+        let times = read.entry(path.to_owned()).or_default();
+        *times += 1;
+        if *times == 1 { self.0.read(path) } else { Ok(Some(b"saved meanwhile".to_vec())) }
+    }
+
+    fn is_folder(&self, path: &str) -> Result<bool, String> {
+        self.0.is_folder(path)
+    }
+}
+
+/// What a plan says was there is what it was made from. Else a client would write over what somebody
+/// saved in between.
+#[test]
+fn a_plan_looks_at_every_file_once() {
+    for agent in AGENTS {
+        let clean = Memory::with(&[(&format!("{}/x", needs(agent, &mac()).pop().unwrap()), "")]);
+        let mut done = clean.clone();
+        done.carry_out(&install(agent, &mac(), &clean).unwrap());
+        type Do = fn(Agent, &Machine, &dyn Files) -> Result<Plan, String>;
+        for (disk, plan) in [(&clean, install as Do), (&done, install), (&done, remove)] {
+            let busy = Busy(disk.clone(), RefCell::default());
+            let plan = plan(agent, &mac(), &busy).unwrap();
+            for step in plan.steps {
+                if let Step::Change { path, before, .. } = step {
+                    assert_eq!(before, disk.files.get(&path).cloned(), "{agent:?}: {path}");
+                }
+            }
+            let often: Vec<_> = busy.1.into_inner().into_iter().filter(|(_, times)| *times > 1).collect();
+            assert_eq!(often, [], "{agent:?}");
+        }
+        let busy = Busy(done, RefCell::default());
+        assert_eq!(check(agent, &mac(), &busy).unwrap().unwrap().state, HookState::Current, "{agent:?}");
+    }
 }
