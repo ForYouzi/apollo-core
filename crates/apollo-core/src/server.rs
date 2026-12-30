@@ -102,7 +102,8 @@ pub fn serve() -> io::Result<()> {
     let bound = AsyncListener::bind(&socket)?;
 
     let mut starts = None;
-    let stopped = tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let stopped = runtime.block_on(async {
         let mut listener = AsyncListener::serve(bound)?;
         crate::logs::started(&core.paths);
         platform::start_logout_linger();
@@ -172,6 +173,9 @@ pub fn serve() -> io::Result<()> {
         crate::network::stop(&core).await;
         finished
     });
+    // All that must be saved is saved. On Windows a thread may still read the pipe of a background program
+    // that an exec left running, for as long as that runs.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(1));
     if starts_next(&core) {
         drop(lock); // The pipe closed with the runtime.
         let unelevated_clients = !core.restart_fresh.load(std::sync::atomic::Ordering::SeqCst);

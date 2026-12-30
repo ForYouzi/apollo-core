@@ -716,7 +716,9 @@ impl ExecGroup {
     }
 
     /// Nothing holds it: it goes on by itself.
-    pub fn leave(&self) {}
+    pub fn leave(&self) -> io::Result<()> {
+        Ok(())
+    }
 
     pub fn kill(&self) {
         self.signal(libc::SIGKILL);

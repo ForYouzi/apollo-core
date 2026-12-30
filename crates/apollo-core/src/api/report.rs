@@ -131,8 +131,10 @@ pub(super) async fn terminal_resume(core: Ctx<'_>, p: ResumeParams) -> Result<Pu
         };
         t.resumes().flatten().for_each(|resume| resume.ask(asked.clone()));
         if let Some(key) = asked.and_then(|asked| asked.key) {
-            let others = st.reg.terminals.iter_mut().filter(|(other, _)| **other != id);
-            let theirs = others.flat_map(|(_, t)| t.resumes().flatten());
+            let st = &mut *st;
+            let others = st.reg.terminals.iter_mut().filter(|(other, _)| **other != id).map(|(_, t)| t);
+            // Also one that a shutdown may have ended, which comes back as it was before.
+            let theirs = others.chain(st.just_ended.iter_mut().map(|(_, t)| t)).flat_map(|t| t.resumes().flatten());
             for resume in theirs.filter(|r| r.asked.as_ref().is_some_and(|asked| asked.key.as_ref() == Some(&key))) {
                 resume.asked = None;
             }

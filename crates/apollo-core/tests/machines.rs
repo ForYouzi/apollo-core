@@ -335,7 +335,7 @@ fn a_failed_windows_probe_keeps_the_original_posix_error() {
 }
 
 #[test]
-fn a_machine_shows_the_version_its_line_last_saw() {
+fn a_machine_shows_and_keeps_what_its_line_last_saw() {
     // Updated there since it was added (apc machine update, or by hand).
     let rohan = Session::new();
     let mut s = Session::new();
@@ -343,11 +343,19 @@ fn a_machine_shows_the_version_its_line_last_saw() {
     s.json(&["machine", "add", "rohan"]);
     s.apc(&["server", "stop"]);
     let saved = s.root.join("state/apollo-core/test/machines.json");
-    let stale = std::fs::read_to_string(&saved).unwrap().replace(env!("CARGO_PKG_VERSION"), "0.0.1");
-    std::fs::write(&saved, stale).unwrap();
-    wait_until("version refreshed", || {
-        s.json(&["machine", "ls"])["machines"][0]["version"] == env!("CARGO_PKG_VERSION")
-    });
+    let kept = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&saved).unwrap()).unwrap()[0].clone();
+    let now = kept();
+    let mut other_shell = now["facts"].clone();
+    other_shell["shell"] = json!("/bin/dash-or-so");
+    // One of them changed, or both: a core that starts while the machine is away knows what was seen last.
+    for (field, old) in [("version", json!("0.0.1")), ("facts", json!(null)), ("facts", other_shell)] {
+        s.apc(&["server", "stop"]);
+        let mut stale = now.clone();
+        stale[field] = old;
+        std::fs::write(&saved, json!([stale]).to_string()).unwrap();
+        wait_until("refreshed", || s.json(&["machine", "ls"])["machines"][0][field] == now[field]);
+        wait_until("kept", || kept()[field] == now[field]);
+    }
 }
 
 #[test]

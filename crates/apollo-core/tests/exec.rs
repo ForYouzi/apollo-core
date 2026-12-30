@@ -129,7 +129,9 @@ fn a_command_may_leave_its_background_programs_running() {
     assert_eq!((out.stdout.as_slice(), out.status.code()), (&b"ok\n"[..], Some(0)));
     assert!(start.elapsed() < Duration::from_secs(8), "it answers though the other one holds the pipe");
     let kept = pid_in(&s, "kept");
+    let restart = Instant::now();
     s.json(&["server", "restart"]);
+    assert!(restart.elapsed() < Duration::from_secs(20), "core doesn't wait for whoever holds its pipes");
     std::thread::sleep(Duration::from_millis(500));
     assert!(running(kept), "it goes on, also when core starts again");
     unsafe { libc::kill(kept as i32, libc::SIGKILL) };

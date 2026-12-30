@@ -6704,7 +6704,7 @@
       }
     },
     {
-      "description": "Run one program here or on a machine (`on`) without a terminal; return its exit code and exactly what it wrote (base64). `argv` runs as given, `line` in that machine's shell. Everything it started ends with it: at its exit, at `timeout` (default 60 s), or when the caller goes away. A nonzero exit or a timeout is a result, not an error.",
+      "description": "Run one program here or on a machine (`on`) without a terminal; return its exit code and exactly what it wrote (base64). `argv` runs as given, `line` in that machine's shell. Everything it started ends with it: at its exit (not with `keep_background`), at `timeout` (default 60 s), or when the caller goes away. A nonzero exit or a timeout is a result, not an error.",
       "errors": [
         {
           "code": -32602,

@@ -27,6 +27,7 @@ pub const FEATURES: &[&str] = &[
     "recovery",
     "write_steps",
     "input_id",
+    "resume_key",
     crate::network::FEATURE,
     crate::stream::FEATURE,
 ];
@@ -225,7 +226,7 @@ methods! { Ctx<'_>;
         "Local plain socket after hello only. Upgrade to binary frames (32 KiB maximum). Channel 1 DATA for stdin/stdout or TCP, empty CLOSE for EOF, 2 DATA for stderr, 0 CLOSE for JSON exit status or error.",
         errors ["denied","unavailable","needs_update","spawn_failed"];
     "machine.exec" => machine_exec, ExecParams => ExecResult,
-        "Run one program here or on a machine (`on`) without a terminal; return its exit code and exactly what it wrote (base64). `argv` runs as given, `line` in that machine's shell. Everything it started ends with it: at its exit, at `timeout` (default 60 s), or when the caller goes away. A nonzero exit or a timeout is a result, not an error.",
+        "Run one program here or on a machine (`on`) without a terminal; return its exit code and exactly what it wrote (base64). `argv` runs as given, `line` in that machine's shell. Everything it started ends with it: at its exit (not with `keep_background`), at `timeout` (default 60 s), or when the caller goes away. A nonzero exit or a timeout is a result, not an error.",
         errors ["invalid_params", "spawn_failed", "machine_unknown", "unavailable", "needs_update", "denied"];
     "file.read" => file_read, FileReadParams => FileReadResult,
         "Read a text file here or on a machine (`on`): lines from `offset`, at most `limit` and 8 MB, and how many it has.",
