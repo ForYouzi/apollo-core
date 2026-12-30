@@ -10,4 +10,4 @@ nothing. The contract in words is the Wiki page `Layout`.
 - `examples` has one file for each rule. Both clients run them.
 
 The program `apollo-core` does not use it, and it uses nothing of the program. Both clients take it from
-this repository, at the commit of the core they are built for.
+crates.io, in a version of its own.

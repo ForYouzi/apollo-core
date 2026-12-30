@@ -1,0 +1,52 @@
+# The crates that the clients share, on crates.io: each whose version is not there yet is published, once
+# CI passed on that commit of master. crates.io trusts this file, so there is no token to keep.
+name: crates
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crates
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - id: new
+        run: |
+          new=
+          for crate in apollo-layout apollo-agents apollo-hooks; do
+            version=$(sed -n 's/^version = "\(.*\)"/\1/p' "crates/$crate/Cargo.toml")
+            code=$(curl -s -o /dev/null -w '%{http_code}' -A apollo-core-ci "https://crates.io/api/v1/crates/$crate/$version")
+            case $code in 200) echo "$crate $version is there" ;; 404) new="$new -p $crate" ;; *) echo "crates.io says $code"; exit 1 ;; esac
+          done
+          echo "crates=$new" >> "$GITHUB_OUTPUT"
+      - if: steps.new.outputs.crates
+        run: scripts/ci-passed "$SHA" && rustup toolchain install --no-self-update
+      - if: steps.new.outputs.crates
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - if: steps.new.outputs.crates
+        run: cargo publish --locked ${{ steps.new.outputs.crates }}
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

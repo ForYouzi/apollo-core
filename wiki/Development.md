@@ -73,6 +73,10 @@ The program is built and packed as `apollo-core`, with `apc` beside it: a link, 
 
 Nothing is public before all four packages have been installed, run and updated on their own systems, and the draft holds the very same files. So an update never sees half of a release. A manual run of the workflow on a branch does all of this except publishing. Once a release is published, the workflow installs it on Linux, macOS and Windows with the commands from [Install](Install). Its notes list the issues of the milestone that were closed as completed. A tag is never moved, and a release is never replaced: a mistake is fixed in the next one.
 
+### The shared crates
+
+`apollo-layout`, `apollo-agents` and `apollo-hooks` are on [crates.io](https://crates.io/crates/apollo-layout) with versions of their own. Raise the version in the `Cargo.toml` of the crate in the same pull request as the change. When CI has passed on `master`, the workflow `crates` publishes each version that is not there yet. No release of core is needed, and the clients take the new version when they want it. A published version can't be replaced.
+
 ## macOS signing
 
 `scripts/mac-bundle` puts together `Apollo Core.app`, and `scripts/mac-sign` signs it with the identifier `io.github.foryouzi.apollo-core`. Without a certificate it signs ad hoc, which is what releases have now. To sign with a Developer ID, add these secrets to the `release` environment, and the workflow signs and notarizes:

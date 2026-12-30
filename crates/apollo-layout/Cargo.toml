@@ -1,10 +1,13 @@
 [package]
 name = "apollo-layout"
-version = "0.1.0"
+version = "0.0.1"
 description = "The layout that Apollo TUI and the Apollo app share in apollo-core"
 edition.workspace = true
+rust-version = "1.101"
 license.workspace = true
-publish.workspace = true
+repository = "https://github.com/apollo-dev-tools/apollo-core"
+readme = "README.md"
+keywords = ["apollo", "terminal", "layout", "panes", "tabs"]
 
 [lints]
 workspace = true
