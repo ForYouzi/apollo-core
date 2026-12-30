@@ -198,7 +198,7 @@ Options:
       --on <MACHINE>       Run it on another machine (see `apc machine ls`)
       --cwd <CWD>          Working directory (default: where apc runs; through the API, the core's; with --on, that machine's home)
       --env <K=V>          Set on top of the core's environment, key=value (repeatable)
-      --timeout <TIMEOUT>  Seconds before it and everything it started are ended (default 60, at most 600)
+      --timeout <TIMEOUT>  Seconds before it and everything it started are ended (default 60, at most 3600)
   -i, --stdin              Feed what is piped into apc to its stdin
   -h, --help               Print help
 ```

@@ -218,3 +218,10 @@ fn exec_left_by_a_crashed_core_ends_at_its_next_start() {
     s.json(&["server", "status"]);
     gone(pid);
 }
+
+#[test]
+fn a_command_may_be_given_an_hour_and_no_more() {
+    let s = Session::new();
+    assert_eq!(s.apc(&["exec", "--timeout", "3600", "echo", "in time"]).stdout, b"in time\n");
+    assert_eq!(s.err(&["exec", "--timeout", "3601", "echo", "no"]).1["error"]["kind"], "invalid_params");
+}

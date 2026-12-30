@@ -6682,11 +6682,11 @@
           }
         },
         {
-          "description": "Seconds before it and everything it started are ended (default 60, at most 600).",
+          "description": "Seconds before it and everything it started are ended (default 60, at most 3600).",
           "name": "timeout",
           "required": false,
           "schema": {
-            "description": "Seconds before it and everything it started are ended (default 60, at most 600).",
+            "description": "Seconds before it and everything it started are ended (default 60, at most 3600).",
             "format": "double",
             "type": [
               "number",
