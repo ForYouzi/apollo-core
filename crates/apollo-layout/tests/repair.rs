@@ -326,6 +326,29 @@ fn a_pane_that_moves_takes_what_a_client_wrote_on_its_leaf() {
     }
 }
 
+/// Only the ratio is of the place.
+#[test]
+fn panes_that_trade_places_take_what_a_client_wrote_on_their_leaves() {
+    let one = json!({"pane": "w1:p1", "app": {"size": 200}, "of_tomorrow": 1});
+    for (other, extra) in [("w1:p3", json!({"size": 90})), ("w1:p4", json!({"size": 90})), ("w1:p3", json!(null))] {
+        let mut other = json!({"pane": other, "app": extra});
+        if extra.is_null() {
+            other.as_object_mut().unwrap().remove("app");
+        }
+        let mut doc = json!(two_workspaces());
+        for leaf in [&one, &other] {
+            set_leaf(&mut doc["workspaces"][0]["tabs"], leaf);
+        }
+        let swap = Intent::Swap { one: "w1:p1".into(), other: other["pane"].as_str().unwrap().into() };
+        let layout = json!(Layout::read(doc).unwrap().apply(&swap).unwrap().layout);
+        let main = &layout["workspaces"][0]["tabs"][0]["layout"];
+        assert_eq!((&main["first"], &main["ratio"]), (&other, &json!(0.3)));
+        for leaf in [&one, &other] {
+            assert_eq!(find_leaf(&layout, &leaf["pane"]).as_ref(), Some(leaf));
+        }
+    }
+}
+
 /// Puts `leaf` in the place of the one for the same pane.
 fn set_leaf(value: &mut Value, leaf: &Value) {
     match value {

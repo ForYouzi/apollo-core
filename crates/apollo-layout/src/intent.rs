@@ -747,17 +747,27 @@ impl Layout {
         if last && matches!(&to, Spot::NewTab { workspace, .. } if *workspace == home) {
             return Ok(());
         }
-        let leaf = self.tab_of_pane(&pane)?.layout.leaf_extra(&pane).map(std::mem::take);
+        let leaf = self.take_leaf(&pane)?;
         self.remove_pane(&pane);
         entry.cwd = cwd;
         self.put(Some(pane.clone()), entry, to, made)?;
-        // Its new leaf says the same about it.
-        if let (Some(leaf), Some(new)) = (leaf, &made.pane)
-            && let Some(extra) = self.tab_of_pane(new)?.layout.leaf_extra(new)
-        {
-            *extra = leaf;
+        if let Some(new) = &made.pane {
+            self.give_leaf(new, leaf)?;
         }
         self.note_moved(Some(pane), made.pane.clone());
+        Ok(())
+    }
+
+    /// Takes away what clients wrote on the leaf of a pane, for the leaf that it gets.
+    fn take_leaf(&mut self, pane: &str) -> Result<Extra, Refused> {
+        let leaf = self.tab_of_pane(pane)?.layout.leaf_extra(pane);
+        Ok(leaf.map(std::mem::take).unwrap_or_default())
+    }
+
+    fn give_leaf(&mut self, pane: &str, extra: Extra) -> Result<(), Refused> {
+        if let Some(leaf) = self.tab_of_pane(pane)?.layout.leaf_extra(pane) {
+            *leaf = extra;
+        }
         Ok(())
     }
 
@@ -767,6 +777,7 @@ impl Layout {
         if home != away {
             return Err(Refused::Invalid("the panes are in two workspaces".into()));
         }
+        let leaves = (self.take_leaf(&one)?, self.take_leaf(&other)?);
         let first = self.tab_of_pane(&one)?.panes.remove(&one);
         let second = self.tab_of_pane(&other)?.panes.remove(&other);
         let space = self.space_mut(&home).ok_or_else(|| not_found(&home))?;
@@ -782,7 +793,8 @@ impl Layout {
                 tab.root.clone_from(root);
             }
         }
-        Ok(())
+        self.give_leaf(&one, leaves.0)?;
+        self.give_leaf(&other, leaves.1)
     }
 
     fn name_places(&self, pane: &str, made: &mut Made) {
