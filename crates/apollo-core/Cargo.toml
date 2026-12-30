@@ -25,6 +25,7 @@ rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_r
 socket2 = "0.6"
 time = "0.3"
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs"] }
+unicode-width = "0.2"
 webpki-roots = "1"
 clap = { version = "4", features = ["derive"] }
 ghostty-vt = { path = "../ghostty-vt" }

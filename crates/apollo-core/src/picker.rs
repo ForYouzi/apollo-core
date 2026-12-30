@@ -2,6 +2,7 @@
 //! the row layout `apc ls` shares with it.
 
 use std::collections::HashSet;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::attach::{RawMode, out, read_stdin, window_size};
 
@@ -88,7 +89,7 @@ fn draw(items: &[Item], rows: &[(Row, String)], cols: usize) -> Vec<String> {
     let width = rows
         .iter()
         .filter_map(|(row, prefix)| match row {
-            Row::Item(i) => Some(head(*i, prefix).chars().count()),
+            Row::Item(i) => Some(cells(&head(*i, prefix))),
             Row::More { .. } => None,
         })
         .max()
@@ -98,7 +99,7 @@ fn draw(items: &[Item], rows: &[(Row, String)], cols: usize) -> Vec<String> {
             .map(|(row, prefix)| match row {
                 Row::Item(i) => {
                     let head = head(*i, prefix);
-                    let pad = width - head.chars().count();
+                    let pad = width - cells(&head);
                     format!("{} {head}{}  {}", items[*i].mark, " ".repeat(pad), rest(&items[*i])).trim_end().to_string()
                 }
                 Row::More { hidden, .. } => format!("  {prefix}\x1b[2m{hidden} more\x1b[22m"),
@@ -106,17 +107,17 @@ fn draw(items: &[Item], rows: &[(Row, String)], cols: usize) -> Vec<String> {
             .collect()
     };
     let wide = lines(&|item| item.rest.clone());
-    if wide.iter().all(|line| plain(line).chars().count() <= cols) {
+    if wide.iter().all(|line| cells(&plain(line)) <= cols) {
         return wide;
     }
     lines(&|item| {
-        let tail = plain(&item.tail).chars().count();
+        let tail = cells(&plain(&item.tail));
         let room = cols.saturating_sub(width + 4 + tail + 2 * usize::from(tail > 0));
-        let short = match item.short.chars().count() {
+        let short = match cells(&item.short) {
             n if n <= room => item.short.clone(),
             _ => clip(&item.short, room.saturating_sub(1)).trim_end().to_string() + "\u{2026}",
         };
-        let gap = room.saturating_sub(plain(&short).chars().count());
+        let gap = room.saturating_sub(cells(&plain(&short)));
         let sep = if tail > 0 { "  " } else { "" };
         format!("{short}{}{sep}{}", " ".repeat(gap), item.tail)
     })
@@ -160,12 +161,17 @@ pub fn plain(label: &str) -> String {
     shown_chars(label).filter(|(shown, _)| *shown).map(|(_, c)| c).collect()
 }
 
-/// The first `n` visible characters, color codes kept.
+/// How many columns a text without color codes takes: a Chinese character takes two.
+pub fn cells(text: &str) -> usize {
+    UnicodeWidthStr::width(text)
+}
+
+/// What fits into the first `n` columns, color codes kept.
 fn clip(label: &str, n: usize) -> String {
     let mut shown = 0;
     shown_chars(label)
-        .take_while(|(v, _)| {
-            shown += usize::from(*v);
+        .take_while(|(v, c)| {
+            shown += if *v { c.width().unwrap_or(0) } else { 0 };
             shown <= n
         })
         .map(|(_, c)| c)
@@ -258,14 +264,14 @@ fn screen(
     let (cols, rows) = window_size();
     let (cols, rows) = (cols as usize, rows as usize);
     let tally = format!("{sort}  {}/{}", count.0, count.1);
-    let gap = cols.saturating_sub(query.chars().count() + tally.len() + 6);
+    let gap = cols.saturating_sub(cells(query) + tally.len() + 6);
     let mut s = format!("\x1b[H\x1b[2J \x1b[1m{title}\x1b[22m\r\n");
     s.push_str(&format!(" \x1b[36m\u{203a}\x1b[39m {query}\u{258f}{}\x1b[2m{tally}\x1b[22m\r\n", " ".repeat(gap)));
     s.push_str(&format!("\x1b[2m{}\x1b[22m\r\n", "\u{2500}".repeat(cols)));
     for (i, line) in lines.iter().enumerate().skip(top).take(rows.saturating_sub(4)) {
         let line = clip(line, cols.saturating_sub(2));
         if i == selected {
-            let pad = cols.saturating_sub(plain(&line).chars().count() + 2);
+            let pad = cols.saturating_sub(cells(&plain(&line)) + 2);
             s.push_str(&format!("\x1b[48;5;237m\x1b[36m\u{203a}\x1b[39m {line}{}\x1b[0m\r\n", " ".repeat(pad)));
         } else {
             s.push_str(&format!("  {line}\r\n"));

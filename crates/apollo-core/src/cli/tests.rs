@@ -149,6 +149,13 @@ fn a_list_says_what_a_person_called_an_agent() {
     assert!(!items(&[both.clone()], false)[0].rest.contains("shop #1"), "the agent's name comes first");
     both["labels"]["apollo.name"] = json!("");
     assert!(items(&[both], false)[0].rest.contains("shop #1"));
+    // The next column starts at the same place under each name, however wide its characters are.
+    let place = |name: &str| {
+        let rows = items(&[t(name), t("a much longer name")], true);
+        let row = picker::plain(&rows[1].rest);
+        picker::cells(&row[..row.find("pi ").unwrap()])
+    };
+    assert_eq!(place("Fix login"), place("修复 登录"));
     let unnamed = json!({"address": "t1", "argv": ["pi"], "cwd": "/a"});
     assert!(!picker::plain(&items(&[unnamed], true)[0].rest).contains("CALLED"));
 }
