@@ -118,7 +118,10 @@ impl World {
 
     fn write(&self, name: &str, text: &str) -> PathBuf {
         let path = self.folder.join(name);
-        std::fs::write(&path, text).unwrap();
+        // Not again: a stand-in that is starting would read it half written.
+        if std::fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
+            std::fs::write(&path, text).unwrap();
+        }
         path
     }
 

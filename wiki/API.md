@@ -382,6 +382,7 @@ Give `steps` in place of `data` for input that must go in as one piece, like a p
 - As during a `terminal.send`, a change of focus and core's own answers to the program can still come between steps.
 - `if_front: <pid>`: only while this process is the one in front, the `pid` in the terminal's `foreground`.
   `if_not_blocked: true`: not while the status is `blocked`. Both also work with `data`.
+  `terminal.send` takes `if_front` too, and refuses without typing anything.
 - Core looks at the conditions right before each step, also before a pause. When one fails, or core can't tell
   what is in front, the call fails with `refused` and the rest stays out. So it does, also without conditions,
   when a kept terminal gets a new program meanwhile.

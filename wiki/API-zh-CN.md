@@ -192,7 +192,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 - 每一步是非空的 `data` 或 `pause_ms`。共 1 到 16 步，数据合计最多 1 MiB，停顿合计最多 2 秒。core 会先检查所有步骤，再输入第一步。
 - 步骤之间不会插入任何其他输入。智能体会等待；人在查看端中输入的内容会被暂存，在最后一步之后送入。一旦开始，即使调用方离开，步骤也会继续。
 - 与 `terminal.send` 期间一样，焦点变化以及 core 自己对程序的应答仍可能出现在步骤之间。
-- `if_front: <pid>`：仅当该进程是前台进程时才输入，即终端 `foreground` 中的 `pid`。`if_not_blocked: true`：状态为 `blocked` 时不输入。两者也可与 `data` 一起使用。
+- `if_front: <pid>`：仅当该进程是前台进程时才输入，即终端 `foreground` 中的 `pid`。`if_not_blocked: true`：状态为 `blocked` 时不输入。两者也可与 `data` 一起使用。`terminal.send` 也接受 `if_front`，不符合时拒绝且不输入任何内容。
 - core 会在每一步之前（包括停顿之前）检查条件。如果条件不满足，或 core 无法得知前台是什么，调用会以 `refused` 失败，其余步骤不会送入。如果保留的终端在此期间换了新程序，即使没有条件也是如此。
 - 错误中的 `data.steps` 是已送入的步数，停顿也计算在内。程序或其 holder 消失时，`finished` 和 `unavailable` 也带有它。如果机器的链路中断，返回的 `unavailable` 不带它，表示无人知道送入了多少。
 - `turn` 是第一个字节送入之前终端的回合计数。`terminal.wait {terminal, after_turn: <turn>}` 会在更晚的回合结束时返回，即使它在等待开始之前就已结束；程序退出时也会返回。其他状态变化不会结束等待：如果程序在开始工作之前就处于 `blocked`，等待会继续。

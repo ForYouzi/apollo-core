@@ -652,12 +652,20 @@ impl Core {
 
     /// Paste + Enter, after a person has paused typing. Refuses a suspended
     /// program and a blocked one (typing would answer its dialog) unless `force`.
-    pub async fn send(&self, id: u32, text: &str, force: bool, only_if: Option<&str>) -> Result<Sent, RpcError> {
-        self.send_message(id, text, force, only_if, false).await
+    /// `front`: only for this process.
+    pub async fn send(
+        &self,
+        id: u32,
+        text: &str,
+        force: bool,
+        only_if: Option<&str>,
+        front: Option<u32>,
+    ) -> Result<Sent, RpcError> {
+        self.send_message(id, text, force, only_if, front, false).await
     }
 
     pub(crate) async fn send_first_task(&self, id: u32, text: &str) -> Result<Sent, RpcError> {
-        self.send_message(id, text, false, None, true).await
+        self.send_message(id, text, false, None, None, true).await
     }
 
     async fn send_message(
@@ -666,13 +674,18 @@ impl Core {
         text: &str,
         force: bool,
         only_if: Option<&str>,
+        front: Option<u32>,
         first_task: bool,
     ) -> Result<Sent, RpcError> {
         if let Some(t) = self.lock().reg.terminals.get(&id) {
             t.check_program()?;
         }
-        // What is forced is for whatever is there.
-        let to = if force { To::Agent(None) } else { self.meant(id).await };
+        let to = match front {
+            Some(pid) => To::Agent(Some(pid as i32)),
+            // What is forced is for whatever is there.
+            None if force => To::Agent(None),
+            None => self.meant(id).await,
+        };
         self.settle(id).await?;
         let (status, turn, reported, to_shell) = self
             .type_in(id, quiet(), true, to, |st, t| {

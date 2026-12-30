@@ -889,6 +889,9 @@ pub struct SendParams {
     #[arg(long = "if", value_name = "STATUS")]
     #[serde(rename = "if")]
     pub only_if: Option<IdleOrWorking>,
+    /// Only while this process is in front, as in `terminal.write`.
+    #[arg(skip)]
+    pub if_front: Option<u32>,
     /// Then wait for the turn this send started.
     #[arg(long)]
     #[serde(default)]

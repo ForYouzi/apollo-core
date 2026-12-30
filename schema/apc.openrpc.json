@@ -5302,6 +5302,20 @@
           }
         },
         {
+          "description": "Only while this process is in front, as in `terminal.write`.",
+          "name": "if_front",
+          "required": false,
+          "schema": {
+            "description": "Only while this process is in front, as in `terminal.write`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
           "description": "The terminal: `t7`, a name, or `machine/t7`.",
           "name": "terminal",
           "required": true,
