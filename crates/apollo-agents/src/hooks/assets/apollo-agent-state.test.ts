@@ -28,6 +28,29 @@ const integrations = [
   { name: "Oh My Pi", modulePath: "./omp/apollo-agent-state.ts" },
 ] as const;
 
+// Core brings an agent back that ended with the computer, so it must not hear of the end.
+for (const { name, modulePath } of integrations) {
+  test(`${name} tells nothing when it ends`, async () => {
+    startFakeApc();
+    process.env.APOLLO_OMP_IDLE_DEBOUNCE_MS = "1";
+    delete process.env.OMPCODE;
+    const { default: extension } = await importFresh(modulePath);
+    const { handlers, pi } = createExtensionHarness();
+    extension(pi);
+    const context = {
+      hasUI: true, mode: "tui", isIdle: () => true,
+      sessionManager: { getSessionFile: () => "/tmp/one.jsonl", getSessionId: () => "unused" },
+    };
+    await handlers.get("session_start")!({}, context);
+    expect(await ready(() => apc!.told().some(({ conversation }) => conversation))).toBe(true);
+    await Bun.sleep(300);
+    const before = apc!.started();
+    await handlers.get("session_shutdown")?.({}, context);
+    await Bun.sleep(500);
+    expect(apc!.started()).toBe(before);
+  });
+}
+
 function importFresh(modulePath: string) {
   importCounter += 1;
   return import(`${installed(modulePath)}?test=${importCounter}`);

@@ -257,3 +257,30 @@ fn a_plan_looks_at_every_file_once() {
         assert_eq!(check(agent, &mac(), &busy).unwrap().unwrap().state, HookState::Current, "{agent:?}");
     }
 }
+
+/// Core decides whether an agent that ended comes back: when the computer stops, it has to. So no
+/// hook may say anything at an end.
+#[test]
+fn no_hook_runs_when_its_agent_ends() {
+    let is_end = |event: &str| {
+        let event = event.to_lowercase().replace(['_', '-', '.'], "");
+        ["sessionend", "sessionstop", "shutdown", "exit", "quit", "terminat", "dispose", "finalize"]
+            .iter()
+            .any(|end| event.contains(end))
+    };
+    for agent in AGENTS {
+        let events: Vec<&str> = match agent {
+            Agent::Kimi => config_edit::KIMI_HOOK_EVENTS.iter().map(|(event, ..)| *event).collect(),
+            // These listen in their own plugin, which has a test of its own.
+            Agent::Pi | Agent::Omp | Agent::OpenCode | Agent::Kilo | Agent::Hermes => continue,
+            _ => agents::commands(agent).unwrap().events.iter().map(|(event, _)| *event).collect(),
+        };
+        assert!(!events.is_empty() && !events.iter().any(|event| is_end(event)), "{agent:?}: {events:?}");
+    }
+    for plugin in [scripts::Plugin::Pi, scripts::Plugin::Kilo, scripts::Plugin::OpenCode, scripts::Plugin::Hermes] {
+        let text = scripts::plugin(plugin);
+        for end in ["shutdown", "session_end", "session_finalize", "SIGTERM", "beforeExit", "process.on("] {
+            assert!(!text.contains(end), "{plugin:?}: {end}");
+        }
+    }
+}

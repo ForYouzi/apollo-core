@@ -312,6 +312,63 @@ fn the_hook_of_every_agent_tells_core_its_conversation() {
     }
 }
 
+fn ends(pid: u32) {
+    let done = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+    assert!(done.unwrap().success());
+}
+
+/// Core asks why an agent ended before it forgets its command. What a hook would say at the end comes
+/// before that.
+#[test]
+fn an_agent_that_is_asked_to_end_leaves_its_conversation() {
+    let Some(world) = World::new("term") else {
+        return;
+    };
+    let started: Vec<_> = hooks::AGENTS
+        .into_iter()
+        .map(|agent| {
+            let (command, _) = stand_in(&world, agent);
+            (agent, world.start(&format!("({command}); exec bash")))
+        })
+        .collect();
+    let told: Vec<_> = started
+        .iter()
+        .map(|(agent, terminal)| {
+            wait_for(&format!("{agent:?} tells its conversation"), || {
+                Conversation::of_terminal(&world.labels(terminal), &world.processes(terminal))
+            });
+            let labels = world.labels(terminal);
+            ends(labels[resume::PID_LABEL].parse().unwrap());
+            labels
+        })
+        .collect();
+    std::thread::sleep(Duration::from_secs(1));
+    for ((agent, terminal), before) in started.iter().zip(told) {
+        assert_eq!(world.processes(terminal).has_agent(&Elsewhere), Some(false), "{agent:?}");
+        assert_eq!(world.labels(terminal), before, "{agent:?}");
+    }
+}
+
+#[test]
+fn an_agent_that_ends_with_its_computer_comes_back() {
+    let Some(world) = World::new("end") else {
+        return;
+    };
+    let (args, claude) = fake_claude(&world);
+    let terminal = world.start(&format!("({claude} go one); exec bash"));
+    let owner = write_resume(&world, &terminal, &["claude"]);
+    world.write("go", "");
+    wait_for("the hook told the conversation", || world.labels(&terminal).get(resume::CONVERSATION_LABEL).cloned());
+    std::thread::sleep(Duration::from_millis(300));
+    ends(owner.pid);
+    // Before the time is over after which core forgets an agent that a person closed.
+    std::thread::sleep(Duration::from_millis(500));
+    world.restart();
+    world.call("terminal.list", json!({}));
+    let started = wait_for("claude is back", || std::fs::read_to_string(&args).ok());
+    assert_eq!(started, "--resume\none\n");
+}
+
 #[test]
 fn a_hook_that_runs_for_each_event_tells_the_state() {
     let Some(world) = World::new("state") else {
