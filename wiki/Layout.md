@@ -42,7 +42,7 @@ The place of each pane is the same everywhere. Its size can differ a little, as 
 
 A change is an intent, such as "close this pane" or "move this tab to place 2". The client reads the document, applies the intent, and writes with the version that it read. When somebody else wrote meanwhile, it reads again and applies the same intent again. The last action wins. No action needs a lock.
 
-A change in one client is in the other within half a second, plus the time of the line to the machine. A client reads as soon as core tells it. It does not ask again and again, and it does not wait before it writes. While a border is dragged it writes at most every 100 ms, and once at the end.
+A change in one client is in the other within a second, plus the time of the line to the machine. A client reads as soon as core tells it. It does not ask again and again, and it does not wait before it writes. While a border is dragged it writes at most every 100 ms, and once at the end.
 
 ## Programs
 
