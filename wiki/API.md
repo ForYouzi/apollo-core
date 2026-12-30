@@ -121,7 +121,7 @@ Send only what changed: a field left out keeps its value.
 | `palette` | an object of index `"0"` to `"255"` → `#rrggbb` | OSC 4 |
 | `appearance` | `"light"` or `"dark"` | `CSI ? 996 n` |
 | `cell` | `[width, height]` in pixels | `CSI 14 t`, `CSI 16 t`, `TIOCGWINSZ` |
-| `graphics` | `true`: the viewer shows kitty images | who answers graphics commands |
+| `graphics` | `true`: the viewer shows kitty images; `false`: it can't | who answers graphics commands |
 
 A `palette` replaces the one before it. Indexes it leaves out, and a leader
 without a palette, get core's defaults. Without `appearance`, the background
@@ -141,6 +141,9 @@ one answer to each, in the order of its commands:
   left, it fell so far behind that it never got the command, or it says nothing
   for 100 ms. So a program that starts with nobody attached learns that images
   work.
+- After `graphics: false` from the leading viewer or in `terminal.run`, core
+  gives no answer, so programs don't draw images nobody sees. This stays when
+  that viewer leaves, until a leading viewer says `true`.
 - The answer comes before the reply to the `CSI c` or `CSI 5 n` that programs
   send behind the query, and before the answers to later commands.
 - A viewer answers in order. When it answers a later command first, it has

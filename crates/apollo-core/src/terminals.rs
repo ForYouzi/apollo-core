@@ -94,6 +94,9 @@ pub struct Terminal {
     /// The color scheme its program was told last, for after a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) dark: Option<bool>,
+    /// Whether images show, as the leading viewer or the launch said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) images: Option<bool>,
     /// Goes up when what was saved of its screen must never be shown any more (a clear, an unkeep).
     #[serde(default)]
     pub(crate) screen_epoch: u64,
@@ -437,6 +440,7 @@ impl Registry {
                 sized: new.sized,
                 cell: None,
                 dark: None,
+                images: None,
                 screen_epoch: 0,
                 screen_kept: false,
                 cleared_at: None,
@@ -598,6 +602,7 @@ const PRIVATE: &[&str] = &[
     "sized",
     "cell",
     "dark",
+    "images",
     "screen_epoch",
     "screen_kept",
     "cleared_at",

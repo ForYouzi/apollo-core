@@ -38,7 +38,8 @@ pub struct Display {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appearance: Option<Appearance>,
     /// It shows kitty images, and so answers the program about them. While no
-    /// viewer does, core answers.
+    /// viewer does, core answers; not after `false` from the one that leads or
+    /// from `terminal.run`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graphics: Option<bool>,
 }
@@ -336,6 +337,7 @@ impl Core {
         screen.take_effects(); // of what was replayed into it: those aren't live
         let relay = relays.entry(id).or_default();
         relay.win32_input = terminal.as_ref().is_some_and(|t| t.win32_input);
+        relay.no_images = terminal.as_ref().is_some_and(|t| t.images == Some(false));
         relay.received += bytes.len() as u64;
         let viewers_here = viewers.get(&id);
         relay.viewer_answers = !scrolling && viewers_here.into_iter().flatten().any(Viewer::answers_images);
@@ -677,7 +679,7 @@ impl Core {
         let resized = screen.size() != (cols, rows);
         let old_cell = screen.cell_size();
         viewers[leader].display.apply(screen);
-        let cell = viewers[leader].display.cell;
+        let (cell, images) = (viewers[leader].display.cell, viewers[leader].display.graphics);
         let cell_changed = old_cell != screen.cell_size();
         let dark = screen.dark();
         if resized {
@@ -700,7 +702,9 @@ impl Core {
         let cell = cell.or(rec.cell);
         let pixels_changed = cell != rec.cell && !crate::platform::CONPTY;
         rec.cell = cell;
-        if rec.dark.replace(dark) != Some(dark) || pixels_changed {
+        let images = images.or(rec.images);
+        let images_changed = std::mem::replace(&mut rec.images, images) != images;
+        if rec.dark.replace(dark) != Some(dark) || pixels_changed || images_changed {
             self.save_soon();
         }
         if resized || pixels_changed {

@@ -127,7 +127,7 @@
             ]
           },
           "graphics": {
-            "description": "It shows kitty images, and so answers the program about them. While no\nviewer does, core answers.",
+            "description": "It shows kitty images, and so answers the program about them. While no\nviewer does, core answers; not after `false` from the one that leads or\nfrom `terminal.run`.",
             "type": [
               "boolean",
               "null"
