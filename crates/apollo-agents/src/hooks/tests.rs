@@ -690,7 +690,7 @@ fn install_codex_only_migrates_top_level_feature_flags() {
     let config = fs::read_to_string(codex_dir.join("config.toml")).unwrap();
 
     assert!(config.contains("[profiles.work.features]\nhooks = false\ncodex_hooks = false"));
-    assert!(config.contains("[features]\nhooks = true\nother = true"));
+    assert!(config.contains("[features]\nother = true\nhooks = true"));
 
     remove_var("HOME");
     let _ = fs::remove_dir_all(base);

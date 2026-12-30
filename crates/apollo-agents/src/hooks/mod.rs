@@ -16,6 +16,7 @@ mod folders;
 mod json_text;
 mod opencode;
 mod scripts;
+mod toml_text;
 mod version;
 
 pub use folders::VARIABLES;
@@ -146,5 +147,7 @@ pub fn remove(agent: Agent, machine: &Machine, files: &dyn Files) -> Result<Plan
 
 #[cfg(test)]
 mod examples;
+#[cfg(test)]
+mod safety;
 #[cfg(test)]
 mod tests;

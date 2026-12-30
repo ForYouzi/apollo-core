@@ -7,6 +7,7 @@ use super::config_edit::*;
 use super::draft::Draft;
 use super::json_text::{json_file, rewrite_json};
 use super::scripts::{HERMES_MANIFEST, Plugin, plugin, script, script_name, version, version_in};
+use super::toml_text::{build_codex_config_with_hooks, build_kimi_config_with_hooks, remove_kimi_config_block};
 use super::{Files, Hook, HookState, Machine, Plan, name, opencode};
 use crate::agent::{Agent, Os};
 
@@ -479,13 +480,16 @@ pub(super) fn install(agent: Agent, mut draft: Draft<'_>) -> Result<Plan, String
         Agent::Codex => {
             let config = &settings[1];
             let before = draft.text(config)?.unwrap_or_default();
-            draft.change(config, build_codex_config_with_hooks(&before))?;
+            let after = build_codex_config_with_hooks(&before).map_err(|why| format!("{config}: {why}"))?;
+            draft.change(config, after)?;
             draft.say(format!("ensured codex config at {config}"));
         }
         Agent::Kimi => {
             let before = draft.text(&settings[0])?.unwrap_or_default();
+            let after = build_kimi_config_with_hooks(&before, os, &path);
+            let after = after.map_err(|why| format!("{}: {why}", settings[0]))?;
             draft.put(&path, &script(agent, os), true);
-            draft.change(&settings[0], build_kimi_config_with_hooks(&before, os, &path))?;
+            draft.change(&settings[0], after)?;
             draft.say(format!("installed kimi integration hook to {path}"));
             draft.say(format!("ensured kimi config at {}", settings[0]));
             if let Some(needed) = super::needed_version(agent) {
@@ -583,7 +587,8 @@ pub(super) fn remove(agent: Agent, mut draft: Draft<'_>) -> Result<Plan, String>
         Agent::Kimi | Agent::Hermes => {
             taken_out.push(match draft.text(&settings[0])? {
                 Some(before) if agent == Agent::Kimi => {
-                    draft.change(&settings[0], remove_kimi_config_block(&before))?
+                    let after = remove_kimi_config_block(&before).map_err(|why| format!("{}: {why}", settings[0]))?;
+                    draft.change(&settings[0], after)?
                 }
                 Some(before) => draft.change(&settings[0], remove_hermes_plugin_enabled(&before))?,
                 None => false,
