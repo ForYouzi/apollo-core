@@ -23,7 +23,8 @@ type Fixture = {
 };
 
 const windows = process.platform === "win32";
-const powershell = windows ? "powershell" : Bun.which("pwsh");
+// That of the system. Its hook is installed only there.
+const powershell = windows ? "powershell" : undefined;
 const python = windows ? "python" : "python3";
 const LABELS: Record<string, string> = { antigravity_cli: "agy", "opencode-tui": "opencode" };
 
@@ -101,7 +102,8 @@ async function run(command: string[], fixture: Fixture, env: Record<string, stri
   const begun = Date.now();
   // Everything a shell hook starts keeps the fifth stream open. On Windows a hook ends last.
   const child = spawn(command[0]!, command.slice(1), {
-    env: { ...base, ...fixture.env, ...env },
+    env: { ...base, FAKE_CALLER: basename(command[0]!), ...fixture.env, ...env },
+    cwd: env.FAKE_PROJECT,
     stdio: windows ? ["pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe", "ignore", "ignore", "pipe"],
   });
   let stdout = "";
@@ -198,6 +200,7 @@ for (const testCase of cases) {
       const result = await run(runner.command(), fixture, apc.missingEnv);
       await result.finished;
       expectQuiet(testCase, result);
+      expect(apc.told()).toEqual([]);
     }, 60_000);
   }
 

@@ -19,14 +19,23 @@ _told = None
 _telling = threading.Lock()
 
 
+def _which(name: str) -> str | None:
+    if os.name != "nt":
+        return shutil.which(name)
+    # There shutil looks in the current folder first, and a project can have a program of this name.
+    folders = filter(os.path.isabs, os.environ.get("PATH", "").split(os.pathsep))
+    return next(filter(os.path.isfile, (os.path.join(folder, f"{name}.exe") for folder in folders)), None)
+
+
 def _apc() -> str | None:
     if os.name == "nt":
         folder = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "apollo-core")
         installed = os.path.join(folder, "apollo-core.exe")
     else:
         installed = os.path.expanduser("~/.local/bin/apollo-core")
+    installed = installed if os.path.isabs(installed) and os.path.isfile(installed) else None
     # Another program can have the short name of core, so that comes last.
-    return shutil.which("apollo-core") or shutil.which(installed) or shutil.which("apc")
+    return _which("apollo-core") or installed or _which("apc")
 
 
 def _ask(apc: str, *calls: tuple[str, dict]) -> dict:

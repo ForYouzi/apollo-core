@@ -1,14 +1,19 @@
 // This part is the same in every plugin. It needs only core, and does nothing outside of a terminal
 // of apollo-core.
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 
 const terminal = process.env.APC_TERMINAL_ID;
+const windows = process.platform === "win32";
+// Windows looks in the current folder first, and a project can have a program of this name.
+const inPath = (name) => !windows ? name : (process.env.PATH ?? "").split(delimiter).filter(isAbsolute)
+  .map((folder) => join(folder, `${name}.exe`)).find(existsSync);
 // Another program can have the short name of core, so that comes last.
-const programs = ["apollo-core", process.platform === "win32"
-  ? join(process.env.LOCALAPPDATA ?? "", "Programs", "apollo-core", "apollo-core.exe")
-  : join(homedir(), ".local", "bin", "apollo-core"), "apc"];
+const programs = [inPath("apollo-core"), windows
+  ? join(process.env.LOCALAPPDATA || homedir(), "Programs", "apollo-core", "apollo-core.exe")
+  : join(homedir(), ".local", "bin", "apollo-core"), inPath("apc")].filter(Boolean);
 const shells = ["sh", "bash", "dash", "zsh", "fish", "ksh", "mksh", "csh", "tcsh", "cmd", "powershell", "pwsh"];
 
 // Runs core silently and on its own, so the agent never waits for it. Answers what it printed, or
@@ -29,7 +34,7 @@ function runApc(args, input = "", timeoutMs = 5_000) {
     };
     try {
       const child = spawn(programs[0], args, {
-        detached: process.platform !== "win32",
+        detached: !windows,
         stdio: ["pipe", "pipe", "ignore"],
         windowsHide: true,
       });

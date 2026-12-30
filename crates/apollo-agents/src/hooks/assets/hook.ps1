@@ -119,7 +119,8 @@ function Set-Conversation {
     # What is there for the one before this must not start this one.
     # Another process there can have a command of its own by now. Then this is refused.
     $again = if ($labels.'apollo.resume') { New-Call 2 "resume" @{ argv = $null; pid = $above[$at].pid } }
-    try { $resume = $labels.'apollo.resume' | ConvertFrom-Json } catch { $resume = $null }
+    # Nothing in the pipe is an error that `catch` does not get, and it would be printed.
+    try { $resume = if ($labels.'apollo.resume') { $labels.'apollo.resume' | ConvertFrom-Json } } catch { $resume = $null }
     if ($resume -and $resume.agent -ceq $Agent -and @($resume.argv).Count) {
         for ($i = $at; $i -lt $above.Count -and ($i -eq $at -or (Test-Shell $above[$i])); $i++) {
             if ($above[$i].pid -eq $resume.pid -and $above[$i].started_ms -eq $resume.started_ms) {

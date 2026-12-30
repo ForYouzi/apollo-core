@@ -199,9 +199,13 @@ if (existsSync(join(dir, "fail-once"))) {
 }
 if (existsSync(join(dir, "fail"))) process.exit(1);
 if (args[0] === "connect") {
-  const processes = [{ pid: process.ppid, parent: Number(process.env.FAKE_AGENT ?? 0), started_ms: 1, argv: ["powershell.exe"] },
-    { pid: Number(process.env.FAKE_AGENT ?? 0), parent: 1, started_ms: 1, argv: ["agent.exe"] }];
-  const labels = existsSync(join(dir, "labels")) ? JSON.parse(readFileSync(join(dir, "labels"), "utf8")) : {};
+  // The test, and between it and this call the script or the plugin that runs here.
+  const test = { pid: Number(process.env.FAKE_AGENT ?? 0), parent: 4, started_ms: 11, argv: ["agent.exe"] };
+  const caller = { pid: process.ppid, parent: test.pid, started_ms: 12, argv: [process.env.FAKE_CALLER ?? "agent.exe"] };
+  const processes = [...(caller.pid === test.pid ? [] : [caller]), test, { pid: 4, parent: 0, started_ms: 10, argv: ["explorer.exe"] }];
+  const agent = processes.find(({ argv }) => !/powershell/.test(argv[0]));
+  const text = existsSync(join(dir, "labels")) ? readFileSync(join(dir, "labels"), "utf8") : "{}";
+  const labels = JSON.parse(text.replaceAll("@PID@", agent.pid).replaceAll("@STARTED@", agent.started_ms).replaceAll("@ABOVE@", agent.parent));
   console.log(JSON.stringify({ id: 1, result: { processes } }) + "\\n" + JSON.stringify({ id: 2, result: { labels } }));
 }
 `;
@@ -233,9 +237,12 @@ export function fakeApc() {
   const foreign = join(dir, "foreign");
   // Core with nothing but its short name.
   const short = join(dir, "short");
-  for (const folder of [foreign, short]) mkdirSync(folder);
+  // The current folder: a project can bring programs of both names, and nobody may start them.
+  const project = join(dir, "project", "foreign");
+  for (const folder of [foreign, short, project]) mkdirSync(folder, { recursive: true });
   if (windows) {
-    for (const place of [path, join(local, "apollo-core.exe"), join(foreign, "apc.exe"), join(short, "apc.exe")]) {
+    for (const place of [path, join(local, "apollo-core.exe"), join(foreign, "apc.exe"), join(short, "apc.exe"),
+      join(project, "apollo-core.exe"), join(project, "apc.exe")]) {
       linkSync(compileProgram(), place);
     }
   } else {
@@ -246,10 +253,12 @@ export function fakeApc() {
     for (const place of [join(local, "apollo-core"), join(short, "apc")]) {
       writeFileSync(place, `#!/bin/sh\nexec '${path}' "$@"\n`, { mode: 0o755 });
     }
-    writeFileSync(join(foreign, "apc"), '#!/bin/sh\necho yes >> "$FAKE_CORE/foreign-started"\n', { mode: 0o755 });
+    for (const place of [join(foreign, "apc"), join(project, "apollo-core"), join(project, "apc")]) {
+      writeFileSync(place, '#!/bin/sh\necho yes >> "$FAKE_CORE/foreign-started"\n', { mode: 0o755 });
+    }
   }
   const read = (name: string) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : "");
-  const all = { FAKE_CORE: dir, FAKE_AGENT: String(process.pid), APC_TERMINAL_ID: "t7" };
+  const all = { FAKE_CORE: dir, FAKE_AGENT: String(process.pid), FAKE_PROJECT: project, APC_TERMINAL_ID: "t7" };
   const pathOf = (...folders: string[]) => [...folders, withoutCore()].join(delimiter);
   return {
     dir,
