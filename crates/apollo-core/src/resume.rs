@@ -148,12 +148,20 @@ impl Resume {
         let (owner, owner_cwd) = match pid {
             None => (None, None),
             Some(pid) => {
-                let (owner, _, cwd) =
-                    self.owner(pid).ok_or_else(|| format!("no process {pid} of yours runs in this terminal"))?;
+                let (owner, _, cwd) = self.runs(pid)?;
                 (Some(owner), cwd)
             }
         };
         Ok(Asked { argv, cwd, direct, owner, owner_cwd, gone_since: None, key: None })
+    }
+
+    fn runs(&self, pid: u32) -> Result<(Identity, Vec<Identity>, Option<String>), String> {
+        self.owner(pid).ok_or_else(|| format!("no process {pid} of yours runs in this terminal"))
+    }
+
+    /// Whether `pid` may take the command back: one that ended since could take that of the next one.
+    pub(crate) fn may_forget(&self, pid: u32) -> Result<(), String> {
+        self.runs(pid).map(drop)
     }
 
     /// The last word on what to start again (`None`: nothing), until a program reports a newer one.

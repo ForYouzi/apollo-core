@@ -120,7 +120,11 @@ pub(super) async fn terminal_resume(core: Ctx<'_>, p: ResumeParams) -> Result<Pu
                 asked.key = p.key;
                 Some(asked)
             }
-            (_, None) => None,
+            (Some(resume), None) => {
+                p.pid.map(|pid| resume.may_forget(pid)).transpose().map_err(RpcError::invalid_params)?;
+                None
+            }
+            (None, None) => None,
             _ => {
                 return Err(RpcError::new(
                     "unavailable",

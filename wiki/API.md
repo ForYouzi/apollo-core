@@ -570,7 +570,8 @@ outside, for an agent whose hook or client knows what to start again. It returns
 the terminal's record, which does not show the command. Nothing starts now.
 
 - `argv` is the program and its arguments, run as given. `null` forgets the
-  command, also one the program reported.
+  command, also one the program reported. With `pid` it does so only while that process still
+  runs in the terminal, else `invalid_params`: the next agent there may have set its own by then.
 - `how: "shell"` (the default) starts a shell that runs it, so the shell is there
   when it ends. `"direct"` starts the program itself: the terminal finishes with it.
 - With `pid`, a process in that terminal, the command is forgotten 2 seconds after

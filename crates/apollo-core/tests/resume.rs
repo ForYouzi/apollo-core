@@ -699,6 +699,35 @@ fn a_command_does_not_wait_out_its_grace_behind_another_program() {
     assert!(ended.elapsed() < std::time::Duration::from_millis(1900), "{:?}", ended.elapsed());
 }
 
+#[test]
+fn an_agent_that_ended_takes_no_command_back() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let s = &f.session;
+    s.json(&["server", "start"]);
+    let t = run(s, &["--keep", "--cwd", s.root.to_str().unwrap(), "--", "/bin/bash", "-i"]);
+    s.json(&["send", &t, "sleep 301; sleep 302"]);
+    let front = |seconds: &str| {
+        wait_until("it is in front", || get(s, &t)["foreground"]["argv"][1] == seconds);
+        get(s, &t)["foreground"]["pid"].as_i64().unwrap()
+    };
+    let forget = |pid: i64| {
+        let none = json!({"terminal": t, "argv": null, "pid": pid});
+        s.connect().call(1, "terminal.resume", none)["error"]["data"]["kind"].clone()
+    };
+    let stored = || !f.reg_record(&t)["resume"]["asked"].is_null();
+    let first = front("301");
+    assert_eq!(unsafe { libc::kill(first as i32, libc::SIGKILL) }, 0);
+    let second = front("302");
+    assert!(f.set(&t, json!({"pid": second}))["error"].is_null());
+    assert_eq!(forget(first), "invalid_params");
+    assert!(stored(), "the next one keeps its own");
+    assert_eq!(forget(second), Value::Null);
+    assert!(!stored());
+}
+
 /// In a shutdown an agent ends long before a shell that ignores the signal.
 #[cfg(target_os = "linux")]
 #[test]
