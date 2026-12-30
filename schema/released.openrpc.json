@@ -5605,11 +5605,11 @@
           }
         },
         {
-          "description": "Folder to start it in, absolute (default: where `pid` ran, else the terminal's last folder).\nIf it is gone at recovery, a plain shell starts.",
+          "description": "Folder to start it in, absolute (default: where `pid` ran, else the terminal's last folder).\nIf it is gone at recovery, the terminal waits until it is back.",
           "name": "cwd",
           "required": false,
           "schema": {
-            "description": "Folder to start it in, absolute (default: where `pid` ran, else the terminal's last folder).\nIf it is gone at recovery, a plain shell starts.",
+            "description": "Folder to start it in, absolute (default: where `pid` ran, else the terminal's last folder).\nIf it is gone at recovery, the terminal waits until it is back.",
             "type": [
               "string",
               "null"
