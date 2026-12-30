@@ -497,9 +497,14 @@ through OSC 7577, or set with `terminal.resume`), or else with this machine's sh
 re-run. Loss closes existing attach streams with its reason; wait for
 `restarted` and attach again. An exit with a code and explicit kill stay final.
 One exception: when the system ends everything, a shell that catches the hangup, as
-zsh does, exits with an error before core is told. If core gets SIGTERM within 5
-seconds after a kept terminal exited with an error, that terminal is lost
-(`host_shutdown`) and comes back at the next start.
+zsh does, exits with an error before core is told. While core knows of the shutdown,
+such a terminal is lost (`host_shutdown`) and comes back at the next start, however
+long core itself runs on. On Linux, core asks systemd when a kept terminal ends with an
+error or by a signal: is the system shutting down, or the user's manager that core
+runs under? This makes the `finished` or `lost` event a little later, by a second at
+most. Exit code 0 stays final there. Windows and macOS tell core by themselves.
+Where core knows of no shutdown, a clock decides: if core gets SIGTERM within 5
+seconds after a kept terminal exited with an error, that terminal is lost too.
 Death by signal without an exit code is loss (`signaled`) for kept terminals;
 non-kept behavior is unchanged. Windows reports no signals, so `signaled` never
 fires there: native termination normally reports an exit code. A replacement
@@ -507,7 +512,7 @@ killed by a shutdown signal is lost again instead of closing its record.
 Repeated failures back off by 1.5, 3, 6, 12, 30, then 60 seconds forever; a
 program that lived at least 10 seconds resets the delay. Recovery
 runs on every OS after a grace delay, but not while the core stops/restarts
-or Windows reports session shutdown. During recovery, send/keys/interrupt/attach
+or the system is known to shut down. During recovery, send/keys/interrupt/attach
 return `unavailable`: "lost, waiting for its new shell"; retry after `restarted`.
 Server stop parks kept terminals; the next core start brings them back the same way.
 A client can decide about all of this instead: see [recovery by hand](#recovery-by-hand).

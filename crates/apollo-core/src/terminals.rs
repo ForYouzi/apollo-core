@@ -73,10 +73,11 @@ pub struct Terminal {
     pub signal: Option<i32>,
     /// Why its program ended or is pending (`spawn_pending` means its initial
     /// spawn timed out, but the holder may still be starting it):
-    /// exited, killed, server_stop, host_shutdown (Windows
-    /// is ending the session, including logout), signaled (a kept program
-    /// died by signal without an exit code), holder_lost (its holder
-    /// died), stopped_by_restart (nothing ran it any more after a restart),
+    /// exited, killed, server_stop, host_shutdown (the system
+    /// is shutting down, or on Windows and Linux ends this
+    /// session), signaled (a kept program died by signal without
+    /// an exit code), holder_lost (its holder died),
+    /// stopped_by_restart (nothing ran it any more after a restart),
     /// parked (`terminal.park` ended it).
     pub reason: Option<String>,
     pub created_ms: u64,

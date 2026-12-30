@@ -110,6 +110,15 @@ impl Core {
         if self.sweeps.load(Ordering::SeqCst) != 0 || self.lock().stopping || self.restart.load(Ordering::SeqCst) {
             return;
         }
+        let due = |st: &crate::runtime::State| -> Vec<u32> {
+            let due = |t: &&Terminal| t.comes_back() && (startup || t.restart_after_ms <= now_ms());
+            st.reg.terminals.values().filter(due).map(|t| t.id()).collect()
+        };
+        // What the shutdown ended waits for the next start.
+        let some_due = !due(&self.lock()).is_empty();
+        if some_due && tokio::task::spawn_blocking(crate::platform::ask_host_shutdown).await.unwrap_or(false) {
+            return;
+        }
         let waiting = || {
             let st = self.lock();
             logs::several(st.reg.terminals.values().filter(|t| t.comes_back()).map(logs::terminal))
@@ -134,10 +143,6 @@ impl Core {
         };
         logs::ended("kept: shell");
         let base_env = self.program_env().await;
-        let due = |st: &crate::runtime::State| -> Vec<u32> {
-            let due = |t: &&Terminal| t.comes_back() && (startup || t.restart_after_ms <= now_ms());
-            st.reg.terminals.values().filter(due).map(|t| t.id()).collect()
-        };
         // Read and rebuilt without the lock: that can be a hundred megabytes.
         let (mut ids, losing) = {
             let st = self.lock();

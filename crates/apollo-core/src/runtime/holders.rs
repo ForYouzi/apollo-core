@@ -229,7 +229,7 @@ impl Core {
     /// and the terminals whose screens were rebuilt from the tail and need
     /// their program to redraw.
     pub(super) fn adopt(
-        &self,
+        self: &Arc<Self>,
         st: &mut State,
         welcome: &proto::Welcome,
         mut tails: HashMap<u32, Vec<u8>>,

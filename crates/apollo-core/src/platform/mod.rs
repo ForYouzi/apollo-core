@@ -431,7 +431,7 @@ mod windows_foreground;
 #[cfg(windows)]
 mod windows_session;
 
-/// Whether the host is shutting down (Windows also includes logout).
+/// Whether the host is shutting down (Windows also includes logout), as far as this process knows.
 pub fn host_shutdown_in_progress() -> bool {
     #[cfg(windows)]
     {
@@ -446,6 +446,22 @@ pub fn host_shutdown_in_progress() -> bool {
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         false
+    }
+}
+
+/// Whether only asking tells it: `ask_host_shutdown`.
+pub const HOST_SHUTDOWN_IS_ASKED: bool = cfg!(target_os = "linux");
+
+/// Like `host_shutdown_in_progress`, also where the system has to be asked, which can take a second:
+/// never on core's thread.
+pub fn ask_host_shutdown() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        systemd::stopping()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        host_shutdown_in_progress()
     }
 }
 

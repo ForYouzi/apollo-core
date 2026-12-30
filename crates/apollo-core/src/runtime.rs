@@ -507,8 +507,28 @@ impl Core {
     }
 
     /// A program ended: record it, keep its final screen on disk, let the holder forget it.
-    pub fn finish(&self, st: &mut State, id: u32, exit: Exit) {
-        let reason = finish_reason(st.killing.contains(&id), st.stopping, platform::host_shutdown_in_progress());
+    pub fn finish(self: &Arc<Self>, st: &mut State, id: u32, exit: Exit) {
+        // Only a kept one that didn't end well can be lost to a shutdown: the others needn't wait for the answer.
+        let asks = |t: &&crate::terminals::Terminal| t.is_live() && t.keep && exit.code != Some(0);
+        let known = !platform::HOST_SHUTDOWN_IS_ASKED || st.killing.contains(&id) || st.stopping;
+        let Some(t) = st.reg.terminals.get(&id).filter(asks).filter(|_| !known) else {
+            return self.finish_as(st, id, exit, platform::host_shutdown_in_progress());
+        };
+        let (core, scope) = (self.clone(), t.scope.clone());
+        std::thread::spawn(move || {
+            let shutdown = platform::ask_host_shutdown();
+            let mut st = core.lock();
+            // A core that was told to end meanwhile leaves it to the next one: the holder, if it is still
+            // there, says it again.
+            let ending = core.restart.load(std::sync::atomic::Ordering::SeqCst);
+            if !ending && st.reg.terminals.get(&id).is_some_and(|t| t.scope == scope) {
+                core.finish_as(&mut st, id, exit, shutdown);
+            }
+        });
+    }
+
+    fn finish_as(&self, st: &mut State, id: u32, exit: Exit, host_shutdown: bool) {
+        let reason = finish_reason(st.killing.contains(&id), st.stopping, host_shutdown);
         if let Some(link) = st.link(id) {
             link.send(&proto::frame(proto::RELEASE, id, &[]));
         }

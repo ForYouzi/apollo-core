@@ -255,6 +255,59 @@ fn what_a_shutdown_ended_just_before_core_comes_back() {
     }
 }
 
+/// However long before core: systemd says that it is shutting down, and core asks at each end.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_ends_while_systemd_shuts_down_is_lost_and_waits_for_the_next_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut s = Session::new();
+    let bin = s.root.join("fakebin");
+    std::fs::create_dir(&bin).unwrap();
+    let systemctl = |says: &str| {
+        std::fs::write(bin.join("new"), format!("#!/bin/sh\n{says}\n")).unwrap();
+        std::fs::set_permissions(bin.join("new"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(bin.join("new"), bin.join("systemctl")).unwrap();
+    };
+    systemctl("echo running");
+    s.env.push(("PATH".into(), format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())));
+    let ends = |how: &str| run(&s, &["--keep", "sh", "-c", &format!("read x; {how}")]);
+    let end = |t: &str| {
+        s.json(&["keys", t, "enter"]);
+    };
+    let [before, failed, ended, killed, hung] = ["exit 1", "exit 1", "kill -TERM $$", "sleep 300", "exit 1"].map(ends);
+    let well = ends("exit 0");
+    end(&before);
+    wait_until("its end", || get(&s, &before)["state"] == "finished");
+
+    systemctl("echo stopping; exit 1");
+    for t in [&failed, &ended, &well] {
+        end(t);
+    }
+    for t in [&failed, &ended] {
+        wait_until("its loss", || get(&s, t)["reason"] == "host_shutdown");
+    }
+    wait_until("the one closed well", || get(&s, &well)["state"] == "finished");
+    assert_eq!(s.json(&["kill", &killed])["reason"], "killed");
+    std::thread::sleep(Duration::from_millis(2500)); // a loss is made good after 1.5 s
+    for t in [&failed, &ended] {
+        let lost = get(&s, t);
+        assert_eq!((&lost["state"], lost["pid"].is_null()), (&"live".into(), true), "{lost}");
+    }
+
+    systemctl("exec sleep 30");
+    end(&hung);
+    let asked = std::time::Instant::now();
+    s.json(&["ls"]);
+    assert!(asked.elapsed() < Duration::from_millis(700), "core waited for systemd");
+    wait_until("an end without an answer", || get(&s, &hung)["state"] == "finished");
+
+    systemctl("echo running");
+    for t in [&failed, &ended] {
+        wait_until("its new shell", || get(&s, t)["pid"].is_number());
+    }
+    assert_eq!(get(&s, &before)["state"], "finished");
+}
+
 #[test]
 fn signal_death_is_lost_only_when_kept() {
     let s = Session::new();
