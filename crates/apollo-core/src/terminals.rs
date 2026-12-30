@@ -487,7 +487,7 @@ impl Registry {
         Ok(id)
     }
 
-    fn live_named(&self, name: &str) -> Option<&Terminal> {
+    pub(crate) fn live_named(&self, name: &str) -> Option<&Terminal> {
         self.terminals.values().find(|t| t.is_live() && t.name.as_deref() == Some(name))
     }
 

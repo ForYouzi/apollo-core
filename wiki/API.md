@@ -496,6 +496,10 @@ start folder, then home): with its resume command (reported by its program
 through OSC 7577, or set with `terminal.resume`), or else with this machine's shell. The original command is never
 re-run. Loss closes existing attach streams with its reason; wait for
 `restarted` and attach again. An exit with a code and explicit kill stay final.
+One exception: when the system ends everything, a shell that catches the hangup, as
+zsh does, exits with an error before core is told. If core gets SIGTERM within 5
+seconds after a kept terminal exited with an error, that terminal is lost
+(`host_shutdown`) and comes back at the next start.
 Death by signal without an exit code is loss (`signaled`) for kept terminals;
 non-kept behavior is unchanged. Windows reports no signals, so `signaled` never
 fires there: native termination normally reports an exit code. A replacement

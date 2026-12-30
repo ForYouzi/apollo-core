@@ -1,6 +1,7 @@
 #![cfg(unix)]
 mod common;
 use common::*;
+use std::time::Duration;
 
 #[test]
 fn kept_terminals_close_only_on_exit_or_kill() {
@@ -209,6 +210,47 @@ fn a_name_an_app_gave_comes_back_exactly_after_a_restart_and_a_loss() {
     assert_eq!(get(&s, &t)["labels"], serde_json::json!({"apollo.name": name, "apollo.name-kind": "claude"}));
     s.json(&["label", &t, "apollo.name=", "apollo.name-kind="]);
     assert_eq!(get(&s, &t)["labels"], serde_json::json!({}));
+}
+
+/// As zsh does on a hangup: it exits with 1, which looks like any end of its own.
+#[test]
+fn what_a_shutdown_ended_just_before_core_comes_back() {
+    let s = Session::new();
+    let ends = |code: u8, extra: &[&str]| {
+        let program =
+            script(&s, &format!("trap 'exit {code}' HUP; touch {}/up; while :; do sleep 0.05; done", s.root.display()));
+        let t = run(&s, &[extra, &["--label", "apollo.name=Fix 登录", "sh", "-c", &program]].concat());
+        wait_until("the program", || s.root.join("up").exists());
+        std::fs::remove_file(s.root.join("up")).unwrap();
+        t
+    };
+    let hangup = |t: &str| {
+        unsafe { libc::kill(get(&s, t)["pid"].as_i64().unwrap() as i32, libc::SIGHUP) };
+        wait_until("its end", || get(&s, t)["state"] == "finished");
+    };
+    let long_ago = ends(1, &["--keep"]);
+    hangup(&long_ago);
+    std::thread::sleep(Duration::from_millis(5200));
+    let [zsh, well, other] = [ends(1, &["--keep"]), ends(0, &["--keep"]), ends(1, &[])];
+    [&zsh, &well, &other].map(|t| hangup(t));
+    let taken = run(&s, &["--keep", "--name", "build", "sh", "-c", "exit 1"]);
+    wait_until("its end", || get(&s, &taken)["state"] == "finished");
+    let now = run(&s, &["--keep", "--name", "build", "sleep", "300"]);
+
+    let status = s.json(&["server", "status"]);
+    let [core, holder] = [&status["pid"], &status["holder"]["pid"]].map(|pid| pid.as_i64().unwrap() as i32);
+    unsafe { libc::kill(core, libc::SIGTERM) };
+    wait_until("core gone", || !s.connect_ok());
+    unsafe { libc::kill(holder, libc::SIGKILL) };
+
+    let back = get(&s, &zsh);
+    assert_eq!((&back["state"], &back["reason"]), (&"live".into(), &"host_shutdown".into()), "{back}");
+    assert_eq!(back["labels"]["apollo.name"], "Fix 登录");
+    wait_until("its new shell", || get(&s, &zsh)["pid"].is_number());
+    wait_until("the one that ran on", || get(&s, &now)["pid"].is_number());
+    for t in [&long_ago, &well, &other, &taken] {
+        assert_eq!(get(&s, t)["state"], "finished", "{t}");
+    }
 }
 
 #[test]

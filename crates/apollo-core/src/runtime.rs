@@ -90,6 +90,8 @@ pub struct State {
     pub waiting: HashMap<(String, u32), usize>,
     /// Kills in progress by terminal: how many, and the record it had when `--rm` removed it meanwhile.
     pub kills: HashMap<u32, (usize, Option<crate::terminals::Terminal>)>,
+    /// Kept terminals that ended with an error a moment ago, as they were before.
+    pub just_ended: Vec<(Instant, crate::terminals::Terminal)>,
     /// Waited runs holding their `--rm` terminal through output collection.
     pub waited_removals: HashSet<u32>,
     /// A message was typed into this agent while it worked (so it sits in its
@@ -291,6 +293,8 @@ impl Drop for StateGuard<'_> {
 }
 
 const SAVE_SOON: Duration = Duration::from_secs(2);
+/// How long before core programs may end when the system ends them all.
+const ENDED_WITH_US: Duration = Duration::from_secs(5);
 /// At most one reconnect per holder in this long: a failure that comes back is not retried.
 const RELINK_GAP: Duration = Duration::from_secs(5);
 /// How long a reconnect waits for the holder's welcome.
@@ -513,6 +517,25 @@ impl Core {
         self.changed.notify_waiters();
     }
 
+    /// The system ends everybody, in any order. A shell that catches the hangup, as zsh does, exits
+    /// with an error before core is told: it is lost like the others, not finished.
+    pub(crate) fn lose_just_ended(&self) {
+        let mut st = self.lock();
+        for (at, mut was) in std::mem::take(&mut st.just_ended) {
+            let id = was.id();
+            let Some(now) = st.reg.terminals.get(&id).filter(|t| !t.is_live()) else { continue };
+            let taken = was.name.as_deref().is_some_and(|name| st.reg.live_named(name).is_some());
+            if at.elapsed() >= ENDED_WITH_US || taken {
+                continue;
+            }
+            let code = now.exit_code;
+            was.screen_kept = now.screen_kept;
+            st.reg.terminals.insert(id, was);
+            st.reg.finish(id, code, None, "host_shutdown", now_ms());
+        }
+        self.save(&st);
+    }
+
     pub(crate) fn record_finish(&self, st: &mut State, id: u32, exit: Exit, reason: &str) {
         if !st.reg.terminals.get(&id).is_some_and(|t| t.is_live()) {
             return;
@@ -539,6 +562,11 @@ impl Core {
             t.first_task_turn = None;
             let change = crate::status::reset(t);
             self.status_changed(st, id, change);
+        }
+        if reason == "exited" && exit.code != Some(0) && st.reg.terminals[&id].keep {
+            st.just_ended.retain(|(at, _)| at.elapsed() < ENDED_WITH_US);
+            let was = st.reg.terminals[&id].clone();
+            st.just_ended.push((Instant::now(), was));
         }
         st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
         st.reg.terminals.get_mut(&id).expect("just finished").abandoned = abandoned;
