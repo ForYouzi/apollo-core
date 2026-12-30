@@ -40,6 +40,8 @@ export function installed(name: string): string {
 /** The hook of an agent that runs scripts. */
 export function script(target: string, extension: "sh" | "ps1"): string {
   const path = installed(`${target}.${extension}`);
+  // Another test can be running it, and Windows writes over no file that is read.
+  if (existsSync(path)) return path;
   const { agent, folder } = AGENTS[target] ?? { agent: target };
   const text = readFileSync(join(import.meta.dir, `hook.${extension}`), "utf8");
   writeFileSync(path, text.replaceAll("@AGENT@", agent).replaceAll("@FOLDER@", folder ?? "").replaceAll("@ID@", target)
