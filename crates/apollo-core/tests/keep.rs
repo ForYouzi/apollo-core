@@ -269,7 +269,8 @@ fn what_ends_while_systemd_shuts_down_is_lost_and_waits_for_the_next_start() {
         std::fs::rename(bin.join("new"), bin.join("systemctl")).unwrap();
     };
     systemctl("echo running");
-    s.env.push(("PATH".into(), format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())));
+    s.env.push(("PATH".into(), format!("{}:/usr/bin:/bin", bin.display())));
+    s.json(&["server", "start"]); // with this PATH as it is; a core that starts by itself puts the login's first
     let ends = |how: &str| run(&s, &["--keep", "sh", "-c", &format!("read x; {how}")]);
     let end = |t: &str| {
         s.json(&["keys", t, "enter"]);
