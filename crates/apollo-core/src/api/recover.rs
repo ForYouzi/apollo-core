@@ -106,6 +106,7 @@ pub(super) async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public
             t.die_with_parent = t.parent.is_some() && !outlive;
         }
         let lost = (!t.keep && t.holder.is_none()).then(|| t.reason.clone().unwrap_or_else(|| "holder_lost".into()));
+        let folder = t.missing_folder.is_some();
         match t.recovery {
             Recovery::Manual if t.is_lost() => (t.waiting, t.missing_folder) = (true, None),
             // Parked: only the next start of core brings it back.
@@ -116,6 +117,10 @@ pub(super) async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public
                 }
             }
             _ => {}
+        }
+        if folder && st.reg.terminals[&id].missing_folder.is_none() {
+            let waiting = st.reg.terminals[&id].waiting;
+            core.emit(&mut st, "waiting", id, json!({"waiting": waiting}));
         }
         let t = &st.reg.terminals[&id];
         let now =
@@ -261,7 +266,7 @@ pub(super) async fn terminal_park(core: Ctx<'_>, p: ParkParams) -> Result<ParkRe
         for id in &ids {
             st.unparking.remove(id);
             let t = st.reg.terminals.get_mut(id).expect("checked");
-            if t.waiting && t.reason.as_deref() == Some("parked") {
+            if t.waiting && t.missing_folder.is_none() && t.reason.as_deref() == Some("parked") {
                 continue;
             }
             t.parking = true;

@@ -501,11 +501,22 @@ fn what_waits_for_a_folder_follows_its_command_and_whoever_takes_over() {
     assert_eq!(unsafe { libc::kill(holder as i32, libc::SIGKILL) }, 0);
     wait_until("they wait", || all.iter().all(|t| get(s, t)["missing_folder"].is_string()));
 
+    let free = f.plain();
+    let keyed = json!({"terminal": free, "argv": ["cat"], "key": "of another conversation"});
+    assert!(s.connect().call(1, "terminal.resume", keyed)["error"].is_null());
+    assert!(all.iter().all(|t| get(s, t)["missing_folder"].is_string()), "it is none of theirs");
+
     command(&other, &s.root);
     wait_until("the new command, where that folder is", || text(s, &other).contains("HERE"));
     assert_eq!(s.json(&["keep", &taken, "--recovery", "manual"])["missing_folder"], Value::Null);
-    let park = s.connect().call(1, "terminal.park", json!({"terminals": [parked]}));
-    assert_eq!(park["result"]["terminals"][0]["reason"], "parked", "{park}");
+    for _ in 0..2 {
+        s.json(&["server", "stop"]);
+        s.json(&["server", "start"]);
+        wait_until("it looks for the folder again", || get(s, &parked)["missing_folder"].is_string());
+        let park = s.connect().call(1, "terminal.park", json!({"terminals": [parked]}));
+        assert_eq!(park["result"]["terminals"][0]["reason"], "parked", "{park}");
+        assert_eq!(get(s, &parked)["missing_folder"], Value::Null);
+    }
 
     fs::create_dir(&f.cwd).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(2500)); // twice as long as core needs to look

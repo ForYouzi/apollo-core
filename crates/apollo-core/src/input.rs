@@ -318,10 +318,9 @@ impl Gate {
         self.held_reply
     }
 
-    /// The program is gone: nothing held for it may reach the next one.
+    /// The program is gone: nothing held for it may reach the next one, which has no draft of a person either.
     pub(crate) fn forget_held(&mut self) {
-        self.held_reply = false;
-        self.held.clear();
+        *self = Gate { busy: self.busy, ..Gate::default() };
     }
 
     /// An answer about an image, DA1 or `0n`: what programs read in order.

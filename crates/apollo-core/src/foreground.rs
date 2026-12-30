@@ -81,7 +81,10 @@ pub(crate) fn process_cwd(pid: i32) -> Option<String> {
 
 #[cfg(target_os = "linux")]
 fn read_process_cwd(pid: i32) -> std::io::Result<String> {
-    std::fs::read_link(format!("/proc/{pid}/cwd")).map(|path| path.display().to_string())
+    let folder = std::fs::read_link(format!("/proc/{pid}/cwd"))?;
+    let name = folder.display().to_string();
+    // The kernel's word about one that is gone, not a part of its name.
+    Ok(name.strip_suffix(" (deleted)").filter(|_| !folder.exists()).map_or(name.clone(), str::to_owned))
 }
 
 #[cfg(windows)]
@@ -241,8 +244,8 @@ impl Core {
             tokio::time::sleep(Duration::from_millis(ms)).await;
             let live: Vec<u32> = self.lock().reg.terminals.values().filter(|t| t.is_live()).map(|t| t.id()).collect();
             for id in live {
-                self.reconcile_resume(id);
                 self.look_in_front(id).await;
+                self.reconcile_resume(id); // by what is in front now, before anybody can act on it
             }
         }
     }

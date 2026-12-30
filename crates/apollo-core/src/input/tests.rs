@@ -226,4 +226,9 @@ fn what_is_held_for_a_program_that_is_gone_never_reaches_the_next() {
     gate.forget_held();
     assert!(!gate.has_queued_reply());
     assert_eq!(gate.set_busy(false), b"");
+    assert_eq!(
+        gate.wait(Duration::from_secs(3), true, Duration::from_secs(60)),
+        Duration::ZERO,
+        "no draft of it either"
+    );
 }

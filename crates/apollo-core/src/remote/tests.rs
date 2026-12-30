@@ -233,6 +233,18 @@ async fn automatic_input_survives_a_relays_reconnect() {
         wire::encode(12, wire::DATA, b"later"),
         "what answered the first goes nowhere"
     );
+
+    // Another program has the terminal when the line is back.
+    let (frames, mut rx) = mpsc::unbounded_channel();
+    let line = Line::new(frames, None);
+    let task = tokio::spawn(reattach(core.clone(), machine.clone(), line.clone()));
+    let request = rx.recv().await.unwrap();
+    let request: Value = serde_json::from_slice(&request[wire::HEADER..]).unwrap();
+    let result = json!({"channel": 13, "input_received": 0, "terminal": {"pid": 7}});
+    line.take_reply(json!({"id": request["id"], "result": result}));
+    task.await.unwrap();
+    assert!(core.lock().relayed.is_empty());
+    assert_eq!(rx.recv().await.unwrap(), wire::encode(13, wire::CLOSE, b""));
     drop(core);
     let _ = std::fs::remove_dir_all(root);
 }

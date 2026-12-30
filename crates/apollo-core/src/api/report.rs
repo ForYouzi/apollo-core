@@ -136,12 +136,13 @@ pub(super) async fn terminal_resume(core: Ctx<'_>, p: ResumeParams) -> Result<Pu
             let others = st.reg.terminals.iter_mut().filter(|(other, _)| **other != id).map(|(_, t)| t);
             // Also one that a shutdown may have ended, which comes back as it was before.
             for t in others.chain(st.just_ended.iter_mut().map(|(_, t)| t)) {
+                let other = t.id();
                 let theirs =
                     |r: &&mut crate::resume::Resume| r.asked.as_ref().is_some_and(|a| a.key.as_ref() == Some(&key));
                 for resume in t.resumes().flatten().filter(theirs) {
                     resume.asked = None;
+                    changed.push(other);
                 }
-                changed.push(t.id());
             }
         }
         for id in changed {

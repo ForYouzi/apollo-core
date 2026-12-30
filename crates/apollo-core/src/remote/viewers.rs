@@ -76,10 +76,9 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
         if reply.is_err() && line.closed.load(Ordering::Relaxed) {
             continue; // dropped again: the next line has it
         }
-        let counted = r.params["input_id"].is_string();
         let mut reply = reply.ok();
         // Another program there must not get what was typed for this one.
-        if let Some(reply) = reply.take_if(|reply| counted && reply["terminal"]["pid"] != r.pid) {
+        if let Some(reply) = reply.take_if(|reply| reply["terminal"]["pid"] != r.pid) {
             close_remote_viewer(&line, &reply);
         }
         match reply.as_ref().and_then(|reply| reply["channel"].as_u64()) {
