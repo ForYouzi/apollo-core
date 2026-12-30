@@ -333,6 +333,7 @@ async fn hello(core: Ctx<'_>, p: HelloParams) -> Result<HelloResult, RpcError> {
         features: FEATURES.iter().map(|m| m.to_string()).collect(),
         codec: ghostty_vt::snapshot_codec().into(),
         login_session: core.login_session,
+        facts: crate::platform::facts(&core.paths.config),
         keeps_running_after_logout,
         logout_linger_user,
         resume_commands: crate::resume::available(&core.paths.state),
@@ -365,6 +366,7 @@ async fn server_status(core: Ctx<'_>, _: Empty) -> Result<StatusResult, RpcError
         version: version(),
         pid: std::process::id(),
         uptime_ms: core.started.elapsed().as_millis() as u64,
+        facts: crate::platform::facts(&core.paths.config),
         holder: holders.iter().find(|h| h.current).cloned(),
         holders,
         live,
@@ -678,6 +680,7 @@ async fn machine_add(core: Ctx<'_>, p: MachineAddParams) -> Result<crate::machin
         version: hello["version"].as_str().unwrap_or_default().into(),
         keeps_running_after_logout: hello["keeps_running_after_logout"].as_bool(),
         logout_linger_user: hello["logout_linger_user"].as_str().map(String::from),
+        facts: serde_json::from_value(hello["facts"].clone()).ok(),
     };
     if machine.id == core.info.id {
         return Err(RpcError::invalid_params(format!("{} is this core", machine.target))

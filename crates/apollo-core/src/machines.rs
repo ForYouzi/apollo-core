@@ -44,6 +44,9 @@ pub struct Machine {
     /// Remote account for loginctl enable-linger, when applicable.
     #[serde(default)]
     pub logout_linger_user: Option<String>,
+    /// That machine as of the last connection: see `server.status`. An older core doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facts: Option<crate::platform::Facts>,
 }
 
 impl Machine {

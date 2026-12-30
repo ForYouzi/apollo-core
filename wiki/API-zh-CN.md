@@ -346,6 +346,8 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 `machine.list` 为每台机器给出一条记录：`machine.add` 保存的内容、链路的状况（`state`、`since_ms`、`why`），以及你的网络中的设备的访问权限。
 
+`facts` 说明客户端从别处使用该机器时必须知道的内容：`os`、`arch`、`user`、`home`、`shell`（未指定程序的终端所启动的程序）和 `config_home`。它们是最近一次连接时的值，较旧的 core 没有此字段。`hello` 和 `server.status` 会给出你所连接的 core 的同样内容。
+
 `events.subscribe {machines: true}` 可跟踪这些记录。快照以及 `missed` 中的快照会带有 `machines`，即与 `machine.list` 相同的记录。之后，每当有机器被添加、任一字段变更或被移除，就会到达一条 `machine` 事件。该事件没有 `terminal`。此选项是对其他订阅内容的补充，不会缩小范围。
 
 `machine.disconnect {machine}` 会暂停一台机器：core 关闭到它的链路，并且不再拨号，重启后也是如此。`machine.connect` 结束暂停并拨号。

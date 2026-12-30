@@ -979,6 +979,10 @@ pub async fn termination() {
     std::future::pending::<()>().await
 }
 
+pub fn user() -> Option<String> {
+    std::env::var("USERNAME").ok().filter(|name| !name.is_empty())
+}
+
 pub fn hostname() -> String {
     std::env::var("COMPUTERNAME").unwrap_or_else(|_| "windows".into()).to_lowercase()
 }

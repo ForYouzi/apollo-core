@@ -334,6 +334,50 @@
         ],
         "type": "object"
       },
+      "Facts": {
+        "description": "What a client must know of the machine a core runs on, to use it from elsewhere.",
+        "properties": {
+          "arch": {
+            "description": "`x86_64` or `aarch64`.",
+            "type": "string"
+          },
+          "config_home": {
+            "description": "Where programs keep their settings: XDG_CONFIG_HOME, else `~/.config`, on Windows `%APPDATA%`.",
+            "type": "string"
+          },
+          "home": {
+            "description": "Its home folder.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "os": {
+            "description": "`linux`, `macos` or `windows`.",
+            "type": "string"
+          },
+          "shell": {
+            "description": "The program of a terminal started without one: `shell` in core's config, else this machine's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "user": {
+            "description": "The account core runs as.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "os",
+          "arch",
+          "config_home"
+        ],
+        "type": "object"
+      },
       "FileEntry": {
         "description": "What the system says about a path itself, not what a link leads to. What it\ndoesn't say, or doesn't let core see, is left out.",
         "properties": {
@@ -625,6 +669,10 @@
           "core": {
             "$ref": "#/components/schemas/CoreInfo"
           },
+          "facts": {
+            "$ref": "#/components/schemas/Facts",
+            "description": "See `server.status`."
+          },
           "features": {
             "items": {
               "type": "string"
@@ -693,6 +741,7 @@
           "methods",
           "features",
           "codec",
+          "facts",
           "resume_commands"
         ],
         "type": "object"
@@ -851,6 +900,17 @@
       },
       "Machine": {
         "properties": {
+          "facts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Facts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "That machine as of the last connection: see `server.status`. An older core doesn't say."
+          },
           "host": {
             "description": "What that core calls itself (its hostname).",
             "type": "string"
@@ -966,6 +1026,17 @@
               "integer",
               "null"
             ]
+          },
+          "facts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Facts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "That machine as of the last connection: see `server.status`. An older core doesn't say."
           },
           "host": {
             "description": "What that core calls itself (its hostname).",
@@ -2353,6 +2424,10 @@
               "null"
             ]
           },
+          "facts": {
+            "$ref": "#/components/schemas/Facts",
+            "description": "The machine it runs on; `machine.list` has those of the others."
+          },
           "finished": {
             "format": "uint",
             "minimum": 0,
@@ -2429,6 +2504,7 @@
           "version",
           "pid",
           "uptime_ms",
+          "facts",
           "holders",
           "live",
           "finished",

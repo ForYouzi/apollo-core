@@ -2,6 +2,8 @@
 //! surface: connections, terminals, process trees, the console, files.
 //! Everything above it is shared.
 
+mod facts;
+pub use facts::{Facts, facts};
 mod session;
 pub use session::{LoginSession, holder_current};
 

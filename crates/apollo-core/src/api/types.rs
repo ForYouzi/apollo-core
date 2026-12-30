@@ -203,6 +203,8 @@ pub struct HelloResult {
     /// OS login inherited by this core. Absent when unavailable or unsupported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub login_session: Option<crate::platform::LoginSession>,
+    /// See `server.status`.
+    pub facts: crate::platform::Facts,
     /// True: systemd lingering is enabled; false: programs stop at last logout.
     /// Null: unsupported, not applicable or unknown.
     pub keeps_running_after_logout: Option<bool>,
@@ -228,6 +230,8 @@ pub struct StatusResult {
     pub version: String,
     pub pid: u32,
     pub uptime_ms: u64,
+    /// The machine it runs on; `machine.list` has those of the others.
+    pub facts: crate::platform::Facts,
     /// The holder new terminals go to.
     pub holder: Option<HolderInfo>,
     /// Every holder: after an update, older ones run their terminals to the end.

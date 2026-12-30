@@ -41,6 +41,31 @@ fn recording_ssh(local: &Session, remote: &Session) -> (String, std::path::PathB
 }
 
 #[test]
+fn a_machine_says_what_a_client_must_know_of_it() {
+    let (rohan, s) = with_rohan();
+    let facts = |s: &Session, name: &str| {
+        let machines = s.json(&["machine", "ls"])["machines"].clone();
+        machines.as_array().unwrap().iter().find(|m| m["name"] == name).unwrap()["facts"].clone()
+    };
+    let there = facts(&s, "rohan");
+    let home = rohan.root.display().to_string();
+    assert_eq!(
+        (there["os"].as_str(), there["arch"].as_str()),
+        (Some(std::env::consts::OS), Some(std::env::consts::ARCH))
+    );
+    assert_eq!((&there["home"], &there["config_home"]), (&json!(home), &json!(format!("{home}/config"))));
+    assert!(there["user"].is_string() && there["shell"].is_string(), "{there}");
+    assert_eq!(rohan.json(&["server", "status"])["facts"], there, "the same as it says itself");
+
+    // Settings changed there are known here once it is connected again.
+    std::fs::create_dir_all(rohan.root.join("config/apollo-core")).unwrap();
+    std::fs::write(rohan.root.join("config/apollo-core/config.toml"), "shell = [\"/bin/dash-or-so\", \"-l\"]\n")
+        .unwrap();
+    rohan.json(&["server", "restart"]);
+    wait_until("the new shell", || facts(&s, "rohan")["shell"] == "/bin/dash-or-so");
+}
+
+#[test]
 fn a_helper_on_another_machine_gets_the_terminal_type_an_app_gave_its_starter() {
     let (rohan, s) = with_rohan();
     let env = json!({"TERM_PROGRAM": "kitty", "TERM_PROGRAM_VERSION": "apollo 1"});

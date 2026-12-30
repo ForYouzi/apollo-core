@@ -18,6 +18,10 @@ fn xdg(var: &str, fallback: PathBuf) -> PathBuf {
     std::env::var_os(var).filter(|v| !v.is_empty()).map_or(fallback, PathBuf::from)
 }
 
+pub(crate) fn config_home() -> PathBuf {
+    xdg("XDG_CONFIG_HOME", crate::platform::data_dirs().1)
+}
+
 pub(crate) fn config_path(config_home: PathBuf) -> PathBuf {
     xdg("XDG_CONFIG_HOME", config_home).join("apollo-core").join("config.toml")
 }

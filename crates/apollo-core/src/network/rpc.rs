@@ -737,6 +737,7 @@ impl Members {
                     version: String::new(),
                     keeps_running_after_logout: None,
                     logout_linger_user: None,
+                    facts: None,
                 },
                 network: true,
                 state: if member.blocked { "blocked" } else { "inbound_only" }.into(),

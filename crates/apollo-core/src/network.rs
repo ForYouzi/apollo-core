@@ -613,6 +613,7 @@ impl Network {
                     version: String::new(),
                     keeps_running_after_logout: None,
                     logout_linger_user: None,
+                    facts: None,
                 });
                 added.push(expected_id);
             }

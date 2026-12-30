@@ -745,6 +745,10 @@ pub async fn termination() {
     }
 }
 
+pub fn user() -> Option<String> {
+    account().map(|(name, _)| name.to_string_lossy().into_owned())
+}
+
 pub fn hostname() -> String {
     let mut buf = [0u8; 256];
     unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };

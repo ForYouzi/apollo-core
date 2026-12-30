@@ -200,6 +200,7 @@ async fn automatic_input_survives_a_relays_reconnect() {
         version: "test".into(),
         keeps_running_after_logout: None,
         logout_linger_user: None,
+        facts: None,
     };
     let conn = Arc::new(Conn::default());
     conn.with(|out| out.open(7));
@@ -378,6 +379,7 @@ async fn failed_reattach_drains_pending_data_before_close() {
         version: "test".into(),
         keeps_running_after_logout: None,
         logout_linger_user: None,
+        facts: None,
     };
     let conn = Arc::new(Conn::default());
     conn.with(|out| {
@@ -531,6 +533,7 @@ fn remote_misses_and_renames_keep_subscribers_on_the_current_machine() {
         version: "test".into(),
         keeps_running_after_logout: None,
         logout_linger_user: None,
+        facts: None,
     };
     let (tx, mut rx) = mpsc::channel(4);
     let (filtered_tx, mut filtered_rx) = mpsc::channel(4);

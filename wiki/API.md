@@ -663,6 +663,10 @@ All of this works for `box/t7`. If core on `box` is too old for it, the answer i
 `machine.list` gives a record for each machine: what `machine.add` saved, how its line is
 (`state`, `since_ms`, `why`), and for a device of your network its access.
 
+`facts` says what a client must know to use the machine from elsewhere: `os`, `arch`, `user`, `home`,
+`shell` (what a terminal without a program starts) and `config_home`. They are as of the last connection,
+and missing for an older core. `hello` and `server.status` give the same for the core you talk to.
+
 `events.subscribe {machines: true}` follows them. The snapshot, and the one in `missed`,
 get `machines`, the same records as `machine.list`. Then a `machine` event comes for each
 machine that is added, changed in any field, or removed. It has no `terminal`. This adds to

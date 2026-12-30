@@ -538,6 +538,9 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     {
         let mut st = core.lock();
         st.lines.insert(m.id.clone(), LineState::Connected(line.clone()));
+        if let Some(saved) = st.machines.iter_mut().find(|saved| saved.id == m.id) {
+            saved.facts = serde_json::from_value(d.hello["facts"].clone()).ok();
+        }
         for message in st.machine_outbox.remove(&m.id).unwrap_or_default() {
             line.message(&message);
         }
