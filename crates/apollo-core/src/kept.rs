@@ -106,6 +106,7 @@ impl Core {
                 self.kill(&unfinished).await;
             }
         }
+        self.folders_back().await;
         let pending = self.lock().reg.terminals.values().any(Terminal::comes_back);
         if !pending || crate::platform::host_shutdown_in_progress() {
             return;
@@ -171,7 +172,17 @@ impl Core {
                 if !due(&st).contains(&id) {
                     continue;
                 }
-                let resumes = st.reg.terminals[&id].resume.as_ref().is_some_and(crate::resume::Resume::has_command);
+                let resume = st.reg.terminals[&id].resume.as_ref();
+                // A shell in its place would forget the conversation.
+                if let Some(folder) = resume.and_then(|resume| resume.missing_folder()).map(str::to_owned) {
+                    let t = st.reg.terminals.get_mut(&id).expect("due");
+                    logs::info!("{} waits: the folder of its command is gone", logs::terminal(t));
+                    (t.waiting, t.missing_folder) = (true, Some(folder.clone()));
+                    self.emit(&mut st, "waiting", id, json!({"waiting": true, "missing_folder": folder}));
+                    self.save(&st);
+                    continue;
+                }
+                let resumes = resume.is_some_and(crate::resume::Resume::has_command);
                 if !self.claim(&mut st, id, &usual, lost.remove(&id), None) {
                     return;
                 }
@@ -181,6 +192,25 @@ impl Core {
             if resumes {
                 tokio::time::sleep(BETWEEN_RESUMES).await;
             }
+        }
+    }
+
+    /// What waits for its folder is due again once that is there.
+    async fn folders_back(&self) {
+        let missing = |t: &Terminal| t.missing_folder.clone().filter(|_| t.waiting && t.is_lost());
+        let all: Vec<_> = self.lock().reg.terminals.values().filter_map(|t| Some((t.id(), missing(t)?))).collect();
+        if all.is_empty() {
+            return;
+        }
+        let there = move || all.into_iter().filter(|(_, dir)| std::path::Path::new(dir).is_dir()).collect::<Vec<_>>();
+        for (id, folder) in tokio::task::spawn_blocking(there).await.unwrap_or_default() {
+            let mut st = self.lock();
+            let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| missing(t).as_ref() == Some(&folder)) else {
+                continue;
+            };
+            (t.waiting, t.missing_folder) = (false, None);
+            self.emit(&mut st, "waiting", id, json!({"waiting": false}));
+            self.save(&st);
         }
     }
 
@@ -243,7 +273,7 @@ impl Core {
         t.resume = resume;
         t.scope = Some(scope);
         t.holder = Some(instance);
-        t.waiting = false;
+        (t.waiting, t.missing_folder) = (false, None);
         t.abandoned = false;
         t.argv = command;
         t.cwd = cwd.clone();

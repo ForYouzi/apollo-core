@@ -258,7 +258,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 |---|---|---|
 | `created` | 完整的 `Terminal` 记录 | 添加该记录 |
 | `lost` | `{reason, exit_code, signal, finished_ms: null, waiting}` | 保留终端仍为 `live`；设置这些字段，清除 `pid` 和 `progress`，并移除 `foreground` |
-| `waiting` | `{waiting}`：`terminal.recover` 开始时为 false，它失败时或终端从此刻起等待时为 true | 设置 `waiting` |
+| `waiting` | `{waiting, missing_folder?}`：`terminal.recover` 开始时为 false，它失败时或终端从此刻起等待时为 true | 设置这两项 |
 | `restarted` | 完整的 `Terminal` 记录 | 替换该记录；重新附着到新的 shell |
 | `keep` | `{keep, recovery, waiting, die_with_parent}` | 设置全部四个字段 |
 | `finished` | `{reason, exit_code, signal, finished_ms, waiting: false}` | 设置 `state: "finished"` 和这些字段，清除 `progress`，并移除 `foreground`；状态会在此前刚被清除（一条 `status` 事件） |
@@ -286,7 +286,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 - `how: "shell"`（默认）启动一个 shell 并在其中运行该命令，命令结束后 shell 仍在。`"direct"` 直接启动程序本身：程序结束，终端也随之结束。
 - 指定 `pid`（该终端中的一个进程）时，该进程结束 2 秒后命令即被忘记。因此已关闭的智能体不会再次启动。
 - 指定 `key`（1 到 256 字节，由客户端自行定义，例如 `claude/<conversation>`）时，它是带有该键的唯一命令：原先带有该键的终端会在同一步中失去它。因此一个对话只会恢复一次。
-- 未指定 `cwd` 时，在 `pid` 所在的目录启动，否则在终端最后所在的目录启动。如果恢复时 `cwd` 已不存在，则启动普通 shell。
+- 未指定 `cwd` 时，在 `pid` 所在的目录启动，否则在终端最后所在的目录启动。如果恢复时该目录已不存在，则不会用其他程序代替：终端保留屏幕和命令并等待，其记录带有 `waiting: true` 和 `missing_folder`。目录恢复后，core 会立即启动该命令。带有 `cwd` 或 `argv` 的 `terminal.recover` 可以提前启动它。
 - 以最后一次为准：之后的 OSC 7577 报告会替换它，它也会替换之前的报告。清除报告不会移除为另一个 `pid` 设置的命令。
 - `argv` 和 `cwd` 遵循 OSC 7577 的规则：1 到 64 个参数，合计不超过 8192 字节；程序用名称或绝对路径表示；目录为绝对路径；不含控制字符。其他情况返回 `invalid_params`。
 - 仅在恢复保留终端时使用。在 core 重启后仍存活的程序不会再次启动。恢复后 10 秒内又丢失的命令会被忘记，除非终端随后等待 `terminal.recover`。终止和退出也会忘记它。
@@ -342,7 +342,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 | `env`：添加到运行时设置的变量之上，之后的恢复也会使用 | 运行时设置的变量 |
 | `screen`：true 将旧屏幕放在上方，false 不显示 | 配置中的 `restore_screen` |
 
-- `cwd` 不存在时，以 `spawn_failed` 和 `data.cause: "no_folder"` 失败。在此之后，以及在其他任何 `spawn_failed` 之后，终端保持不变并继续等待。
+- `cwd` 不存在时，或者未指定 `cwd` 和 `argv` 而恢复命令的目录不存在时，以 `spawn_failed` 和 `data.cause: "no_folder"` 失败。在此之后，以及在其他任何 `spawn_failed` 之后，终端保持不变并继续等待。
 - 一次只能有一个：如果终端已有程序、正在启动，或由 core 启动，调用会得到 `refused`。如果在调用期间另一个调用启动了它，即使那个程序已经再次结束，也同样如此。两次调用绝不会启动两个程序。如果中途崩溃，终端要么拥有该程序，要么重新等待。
 - holder 未及时应答时，错误带有 `data.started: "unknown"`。在 holder 说明结果之前，终端不处于等待状态。
 - 使用 `argv` 或 `line` 时，由 `terminal.resume` 设置的命令会留待下次使用。程序自己报告的命令则不会保留。

@@ -417,12 +417,12 @@ fn owner_exit_grace_and_rapid_resume_loss() {
 }
 
 #[test]
-fn long_gone_owner_missing_cwd_missing_executable_and_kill() {
+fn long_gone_owner_missing_executable_and_kill() {
     if !can_resume() {
         return;
     }
     std::thread::scope(|scope| {
-        for mode in ["long-gone", "missing-cwd", "missing-exe", "kill"] {
+        for mode in ["long-gone", "missing-exe", "kill"] {
             scope.spawn(move || {
                 let f = Fixture::new(bash());
                 let s = &f.session;
@@ -433,7 +433,6 @@ fn long_gone_owner_missing_cwd_missing_executable_and_kill() {
                         s.json(&["keys", &t, "enter"]);
                         wait_until("owner's grace expires", || !f.has_word(&t));
                     }
-                    "missing-cwd" => fs::remove_dir(&f.cwd).unwrap(),
                     "kill" => {
                         assert_eq!(s.json(&["kill", &t])["reason"], "killed");
                         assert!(f.reg_record(&t)["resume"].is_null());
@@ -447,6 +446,40 @@ fn long_gone_owner_missing_cwd_missing_executable_and_kill() {
             });
         }
     });
+}
+
+#[test]
+fn a_terminal_waits_for_the_folder_of_its_command() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let s = &f.session;
+    let (back, elsewhere) = (f.start("normal", false), f.plain());
+    f.set(&elsewhere, json!({"argv": ["sh", "-c", "pwd -P; echo HERE; read l"]}));
+    wait_until("saved command", || f.has_word(&back));
+    let mut events = s.connect();
+    events.call(1, "events.subscribe", json!({"terminal": back}));
+    fs::remove_dir(&f.cwd).unwrap();
+    let holder = s.json(&["server", "status"])["holder"]["pid"].as_i64().unwrap();
+    assert_eq!(unsafe { libc::kill(holder as i32, libc::SIGKILL) }, 0);
+    let folder = f.cwd.to_str().unwrap();
+    let told = next_event(&mut events, |e| e["params"]["type"] == "waiting");
+    assert_eq!(told["params"]["data"], json!({"waiting": true, "missing_folder": folder}));
+    wait_until("both wait", || [&back, &elsewhere].iter().all(|t| get(s, t)["missing_folder"] == folder));
+
+    // Nobody starts a shell in its place, but a person can start it elsewhere.
+    s.json(&["server", "restart"]);
+    let refused = s.connect().call(1, "terminal.recover", json!({"terminal": elsewhere}));
+    assert_eq!(refused["error"]["data"]["cause"], "no_folder", "{refused}");
+    let recovered = s.json(&["recover", &elsewhere, "--cwd", s.root.to_str().unwrap()]);
+    assert_eq!((&recovered["waiting"], &recovered["missing_folder"]), (&json!(false), &Value::Null));
+    wait_until("its command, elsewhere", || text(s, &elsewhere).contains("HERE"));
+    assert_eq!(get(s, &back)["waiting"], true);
+
+    fs::create_dir(&f.cwd).unwrap();
+    f.verify_resume(&back);
+    assert!(get(s, &back)["missing_folder"].is_null());
 }
 
 #[test]

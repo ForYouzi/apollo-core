@@ -39,6 +39,9 @@ pub struct Terminal {
     /// also comes back when core starts.
     #[serde(default)]
     pub waiting: bool,
+    /// It waits because the folder of its resume command is gone: core starts that once the folder is back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_folder: Option<String>,
     /// Its program is being ended by `terminal.park`: however it ends, the terminal waits.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) parking: bool,
@@ -295,6 +298,13 @@ impl Terminal {
     }
 
     pub fn check_program(&self) -> Result<(), RpcError> {
+        if let Some(folder) = self.missing_folder.as_ref().filter(|_| self.waiting) {
+            return Err(RpcError::new(
+                "unavailable",
+                format!("{} has no program and waits for its folder {folder:?}", self.address),
+                "bring the folder back, or start it elsewhere: apc recover --cwd",
+            ));
+        }
         if self.waiting {
             return Err(RpcError::new(
                 "unavailable",
@@ -421,6 +431,7 @@ impl Registry {
                 keep: new.keep,
                 recovery: new.recovery,
                 waiting: false,
+                missing_folder: None,
                 parking: false,
                 abandoned: false,
                 before: None,
@@ -518,7 +529,8 @@ impl Registry {
                     "holder_lost" | "stopped_by_restart" | "server_stop" | "host_shutdown" | "signaled" | "parked"
                 );
             t.state = if pending { "live" } else { "finished" }.into();
-            t.waiting = pending && (t.recovery == Recovery::Manual || reason == "parked");
+            t.missing_folder.take_if(|_| !pending);
+            t.waiting = pending && (t.recovery == Recovery::Manual || reason == "parked" || t.missing_folder.is_some());
             if let Some(f) = &t.foreground {
                 t.last_cwd = Some(f.cwd.clone());
             }

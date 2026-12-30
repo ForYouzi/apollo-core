@@ -213,6 +213,9 @@ pub(super) fn describe_wait(r: &Value) -> String {
 
 pub(super) fn summary(t: &Value) -> String {
     match t["state"].as_str() {
+        Some("live") if t["waiting"] == true && t["missing_folder"].is_string() => {
+            format!("without a program: it waits for its folder {}", t["missing_folder"])
+        }
         Some("live") if t["waiting"] == true => {
             format!("without a program ({}): apc recover starts it", t["reason"].as_str().unwrap_or("lost"))
         }

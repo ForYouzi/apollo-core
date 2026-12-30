@@ -973,7 +973,7 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
         "turn" => set(record, &["turn"]),
         "title" => set(record, &["title"]),
         "labels" => set(record, &["labels"]),
-        "waiting" => set(record, &["waiting"]),
+        "waiting" => set(record, &["waiting", "missing_folder"]),
         // A core of v0.0.1 only tells `keep`.
         "keep" => ["keep", "recovery", "waiting", "die_with_parent"]
             .iter()

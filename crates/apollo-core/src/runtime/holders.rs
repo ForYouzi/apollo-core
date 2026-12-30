@@ -104,7 +104,7 @@ impl Core {
         }
         // Before anybody can ask for something: what was parked until now comes back at this start.
         for t in st.reg.terminals.values_mut().filter(|t| t.is_lost()) {
-            t.waiting = t.recovery == crate::terminals::Recovery::Manual;
+            t.waiting = t.recovery == crate::terminals::Recovery::Manual || t.missing_folder.is_some();
         }
         st.unparking = st.reg.terminals.values().filter(|t| t.parking).map(|t| t.id()).collect();
         // Whatever lost holders left running, even if a crash cut an earlier

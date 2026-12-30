@@ -487,7 +487,7 @@ Each event's `data`, and how to apply it to a snapshot:
 |---|---|---|
 | `created` | the whole `Terminal` record | add it |
 | `lost` | `{reason, exit_code, signal, finished_ms: null, waiting}` | kept terminal remains `live`; set these, clear `pid` and `progress`, and drop `foreground` |
-| `waiting` | `{waiting}`: false when `terminal.recover` began, true when it failed or when the terminal waits from now on | set `waiting` |
+| `waiting` | `{waiting, missing_folder?}`: false when `terminal.recover` began, true when it failed or when the terminal waits from now on | set both |
 | `restarted` | the whole `Terminal` record | replace it; reattach to the new shell |
 | `keep` | `{keep, recovery, waiting, die_with_parent}` | set all four |
 | `finished` | `{reason, exit_code, signal, finished_ms, waiting: false}` | set `state: "finished"` and these, clear `progress`, and drop `foreground`; status is cleared just before (a `status` event) |
@@ -555,7 +555,9 @@ the terminal's record, which does not show the command. Nothing starts now.
 - With `key`, 1 to 256 bytes in the client's own words like `claude/<conversation>`, it is the only command
   with that key: the terminal that had one with it loses it in the same step. So one conversation comes back once.
 - Without `cwd`, it starts where `pid` ran, or else in the terminal's last folder.
-  If `cwd` is gone at recovery, a plain shell starts.
+  If that folder is gone at recovery, no other program takes its place: the terminal waits with its
+  screen and its command, and its record has `waiting: true` and `missing_folder`. Core starts the
+  command as soon as the folder is back. `terminal.recover` with `cwd` or `argv` starts it before that.
 - The last word wins: a later OSC 7577 report replaces it, and it replaces an
   earlier one. A report that clears does not remove a command set for another `pid`.
 - `argv` and `cwd` follow the rules of OSC 7577: 1 to 64 arguments of at most
@@ -652,7 +654,8 @@ terminal and returns its record once the program runs.
 | `env`: added to what its run set, also for later recoveries | what its run set |
 | `screen`: true puts the old screen above, false leaves it out | `restore_screen` in the config |
 
-- When `cwd` isn't there, it fails with `spawn_failed` and `data.cause: "no_folder"`.
+- When `cwd` isn't there, or without `cwd` and `argv` the folder of the resume command, it fails with
+  `spawn_failed` and `data.cause: "no_folder"`.
   After that and every other `spawn_failed` the terminal waits on, unchanged.
 - One at a time: a call for a terminal that has a program, is being started, or
   is started by core is `refused`, and so is one during which another call started it,

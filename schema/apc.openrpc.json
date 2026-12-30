@@ -2141,6 +2141,13 @@
             },
             "type": "object"
           },
+          "missing_folder": {
+            "description": "It waits because the folder of its resume command is gone: core starts that once the folder is back.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "name": {
             "type": [
               "string",
@@ -2763,6 +2770,13 @@
               "type": "string"
             },
             "type": "object"
+          },
+          "missing_folder": {
+            "description": "It waits because the folder of its resume command is gone: core starts that once the folder is back.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "name": {
             "type": [

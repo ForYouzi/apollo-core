@@ -786,7 +786,7 @@ mod tests {
         }
 
         // Its shell is ended while it tries the new one.
-        let waits = "#!/bin/sh\ntouch \"$HOME/tried\"\nsleep 5\n".as_bytes();
+        let waits = "#!/bin/sh\ntouch \"$HOME/tried\"\nsleep 60\n".as_bytes();
         let ended = Copy { was: "has apollo-core 9.9.9".into(), ..copy(waits, ".apc.new.2") };
         said(sh(&ended.part_line(0), waits));
         let shell = sh(&ended.swap_line(true, false), b"");

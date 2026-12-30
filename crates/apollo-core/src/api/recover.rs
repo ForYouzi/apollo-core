@@ -110,7 +110,7 @@ pub(super) async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public
             Recovery::Manual if t.is_lost() => t.waiting = true,
             // Parked: only the next start of core brings it back.
             Recovery::Auto if was == Recovery::Manual && t.reason.as_deref() != Some("parked") => {
-                t.waiting = false;
+                (t.waiting, t.missing_folder) = (false, None);
                 if let Some(before) = &mut t.before {
                     before.waiting = false; // if the recovery on its way fails
                 }
@@ -160,7 +160,12 @@ pub(super) async fn terminal_recover(core: Ctx<'_>, p: RecoverParams) -> Result<
     let scope = {
         let st = core.lock();
         waits(&st, id)?;
-        st.reg.terminals[&id].scope.clone()
+        let t = &st.reg.terminals[&id];
+        let missing = t.resume.as_ref().and_then(|resume| resume.missing_folder());
+        if let Some(folder) = missing.filter(|_| argv.is_none() && p.cwd.is_none()) {
+            return Err(no_folder(folder));
+        }
+        t.scope.clone()
     };
     if let Some(cwd) = p.cwd.clone() {
         if !std::path::Path::new(&cwd).is_absolute() {
@@ -222,8 +227,12 @@ fn folder_is_there(cwd: &str) -> Result<(), RpcError> {
     match std::fs::metadata(cwd) {
         Err(e) if !matches!(e.kind(), NotFound | NotADirectory) => Ok(()), // its start says what is wrong
         Ok(folder) if folder.is_dir() => Ok(()),
-        _ => Err(not_started(proto::SpawnFailed::new(format!("no folder {cwd:?}"), proto::Cause::NoFolder))),
+        _ => Err(no_folder(cwd)),
     }
+}
+
+fn no_folder(folder: &str) -> RpcError {
+    not_started(proto::SpawnFailed::new(format!("no folder {folder:?}"), proto::Cause::NoFolder))
 }
 
 pub(super) async fn terminal_park(core: Ctx<'_>, p: ParkParams) -> Result<ParkResult, RpcError> {
