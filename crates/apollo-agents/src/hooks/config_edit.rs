@@ -1,5 +1,8 @@
 //! Edits of the settings of agents. They leave everything of the person as it is.
 
+use super::toml_text::with_line_ends;
+use super::yaml_text::{self, Node};
+
 const HERMES_PLUGIN_INSTALL_NAME: &str = "apollo-agent-state";
 pub(super) const KIMI_CONFIG_BLOCK_BEGIN: &str = "# >>> apollo kimi integration";
 pub(super) const KIMI_CONFIG_BLOCK_END: &str = "# <<< apollo kimi integration";
@@ -20,18 +23,76 @@ pub(super) const KIMI_HOOK_EVENTS: [(&str, Option<&str>, &str); 12] = [
     ("Interrupt", None, "idle"),
 ];
 
-pub(super) fn ensure_hermes_plugin_enabled(content: &str) -> String {
-    update_hermes_enabled_plugin(content, true)
+/// The settings of Hermes with our plugin in the list of those that it starts, or without it.
+///
+/// The edit is one of text, so that the rest keeps its form. What comes out is read back: everything else
+/// has to say what it said. The error names the line where that can't be done.
+pub(super) fn with_hermes_plugin(content: &str, enabled: bool) -> Result<String, String> {
+    if !enabled && !content.contains(HERMES_PLUGIN_INSTALL_NAME) {
+        return Ok(content.to_owned());
+    }
+    let before = yaml_text::read(content)?;
+    let wanted = change_plugins(before.clone(), enabled);
+    if wanted.as_ref() == Some(&before) {
+        return Ok(content.to_owned());
+    }
+    let after = with_line_ends(content, &update_hermes_enabled_plugin(content, enabled));
+    if wanted.is_some_and(|wanted| yaml_text::read(&after).is_ok_and(|after| after == wanted)) {
+        return Ok(after);
+    }
+    let lines: Vec<String> = content.lines().map(str::to_owned).collect();
+    let line = top_level_yaml_key_index(&lines, "plugins").map_or(1, |index| index + 1);
+    let what = if enabled { "add" } else { "take out" };
+    Err(format!(
+        "line {line}: `plugins` has a form that can't be changed safely: \
+         {what} `{HERMES_PLUGIN_INSTALL_NAME}` in the list `enabled` there by hand"
+    ))
 }
 
-pub(super) fn remove_hermes_plugin_enabled(content: &str) -> String {
-    update_hermes_enabled_plugin(content, false)
+/// What the settings have to say afterwards. `None`: that is for a person to decide.
+fn change_plugins(root: Option<Node>, enabled: bool) -> Option<Option<Node>> {
+    let ours = || Node::word(HERMES_PLUGIN_INSTALL_NAME);
+    let new_list = || Node::list(vec![ours()]);
+    let change_list = |nodes: &mut Vec<Node>| {
+        let has_ours = nodes.iter().any(|node| node.is(HERMES_PLUGIN_INSTALL_NAME));
+        if enabled && !has_ours {
+            nodes.insert(0, ours());
+        } else if !enabled {
+            nodes.retain(|node| !node.is(HERMES_PLUGIN_INSTALL_NAME));
+        }
+    };
+    let mut root = match root {
+        Some(Node::Table(start, pairs)) => (start, pairs),
+        None if enabled => {
+            let plugins = Node::table(vec![(Node::word("enabled"), new_list())]);
+            return Some(Some(Node::table(vec![(Node::word("plugins"), plugins)])));
+        }
+        other => return (!enabled).then_some(other),
+    };
+    let new_table = || Node::table(vec![(Node::word("enabled"), new_list())]);
+    match root.1.iter_mut().find(|(key, _)| key.is("plugins")).map(|(_, plugins)| plugins) {
+        None if enabled => root.1.push((Node::word("plugins"), new_table())),
+        Some(Node::List(_, nodes)) => change_list(nodes),
+        Some(Node::Table(_, pairs)) => {
+            match pairs.iter_mut().find(|(key, _)| key.is("enabled")).map(|(_, list)| list) {
+                Some(Node::List(_, nodes)) => change_list(nodes),
+                Some(list) if enabled && list.is_empty() => *list = new_list(),
+                None if enabled => pairs.insert(0, (Node::word("enabled"), new_list())),
+                Some(_) if enabled => return None,
+                _ => {}
+            }
+        }
+        Some(plugins) if enabled && plugins.is_empty() => *plugins = new_table(),
+        Some(_) if enabled => return None,
+        _ => {}
+    }
+    Some(Some(Node::Table(root.0, root.1)))
 }
 
 /// Edits supported flat `plugins` and mapped `plugins.enabled` sequences.
 /// Unrelated sibling entries and comments are retained, and repeating the same
 /// enable or disable operation leaves the result unchanged.
-pub(super) fn update_hermes_enabled_plugin(content: &str, enabled: bool) -> String {
+fn update_hermes_enabled_plugin(content: &str, enabled: bool) -> String {
     let trailing_newline = content.ends_with('\n');
     let mut lines: Vec<String> = content.lines().map(str::to_string).collect();
     let Some(plugins_index) = top_level_yaml_key_index(&lines, "plugins") else {

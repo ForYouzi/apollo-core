@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
-use super::command::{encoded_hook_command, hook_command, plain_shell_command};
+use super::command::{hook_command, is_hook_command, plain_shell_command};
 use super::config_edit::*;
 use super::draft::Draft;
 use super::json_text::{json_file, rewrite_json};
@@ -278,7 +278,6 @@ fn must_be_an_object(what: &str, path: &str) -> String {
 impl Commands {
     fn command(&self, machine: &Machine, path: &str, action: Option<&str>) -> String {
         match (self.shape, action) {
-            (Shape::Flat | Shape::Named, Some(action)) => encoded_hook_command(machine, path, action),
             (Shape::OwnFile, Some(action)) => plain_shell_command(machine, path, action),
             _ => hook_command(machine, path, action),
         }
@@ -356,7 +355,10 @@ impl Commands {
             };
             let entries = entries.as_array_mut().ok_or_else(|| format!("hook entries for {event} must be an array"))?;
             let command = self.command(machine, path, *action);
-            let is_ours = |entry: &Value| ["command", "bash", "powershell"].iter().any(|field| entry[field] == command);
+            let is_ours = |entry: &Value| {
+                let mut words = ["command", "bash", "powershell"].iter().filter_map(|field| entry[field].as_str());
+                words.any(|own| own == command || machine.os == Os::Windows && is_hook_command(own, path))
+            };
             let mut found = false;
             entries.retain_mut(|entry| {
                 if is_ours(entry) {
@@ -550,7 +552,8 @@ pub(super) fn install(agent: Agent, mut draft: Draft<'_>) -> Result<Plan, String
             let before = draft.text(&settings[0])?.unwrap_or_default();
             draft.put(&machine.join(&plugin_folder, "plugin.yaml"), HERMES_MANIFEST, false)?;
             draft.put(&path, &plugin(Plugin::Hermes), false)?;
-            draft.change(&settings[0], ensure_hermes_plugin_enabled(&before))?;
+            let after = with_hermes_plugin(&before, true).map_err(|why| format!("{}: {why}", settings[0]))?;
+            draft.change(&settings[0], after)?;
             draft.say(format!("installed hermes integration plugin to {plugin_folder}"));
             draft.say(format!("enabled hermes plugin in {}", settings[0]));
         }
@@ -618,7 +621,10 @@ pub(super) fn remove(agent: Agent, mut draft: Draft<'_>) -> Result<Plan, String>
                     let after = remove_kimi_config_block(&before).map_err(|why| format!("{}: {why}", settings[0]))?;
                     draft.change(&settings[0], after)?
                 }
-                Some(before) => draft.change(&settings[0], remove_hermes_plugin_enabled(&before))?,
+                Some(before) => {
+                    let after = with_hermes_plugin(&before, false).map_err(|why| format!("{}: {why}", settings[0]))?;
+                    draft.change(&settings[0], after)?
+                }
                 None => false,
             });
         }

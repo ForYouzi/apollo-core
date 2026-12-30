@@ -18,6 +18,7 @@ mod opencode;
 mod scripts;
 mod toml_text;
 mod version;
+mod yaml_text;
 
 pub use folders::VARIABLES;
 pub use version::{NeededVersion, needed_version};

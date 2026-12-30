@@ -80,6 +80,7 @@ A hook is a small script or plugin in the folder of the agent. The settings of t
 
 - A hook needs only core and no program of a client. It takes `apollo-core` from `PATH`, then `~/.local/bin/apollo-core` (Windows: `%LOCALAPPDATA%\Programs\apollo-core\apollo-core.exe`), and `apc` from `PATH` only when neither is there. Another program can have that short name.
 - It does nothing outside of a terminal of core, that is without `APC_TERMINAL_ID`.
+- On Windows the settings start PowerShell by its full path, and give it its line as base64. So every shell reads the same, whatever a folder is called.
 - It prints nothing that the agent reads, never fails, and never keeps the agent waiting for more than a second.
 - When core does not answer, it tries once more after a second. The agent does not wait for that. On Windows there is no second try.
 - An agent inside of another agent tells no conversation: the terminal belongs to the outer one.
@@ -93,6 +94,7 @@ What belongs to a person stays:
 - The order, the form, the line ends and the comments of the file stay.
 - Settings that can't be read are not changed. The error says which file it is.
 - The two marks around our block for Kimi count only as comments of their own, not inside of a text. When only one is there, or something of a person is between them, the file is not changed.
+- The settings of Hermes are read again before they are written. When the edit would change anything else, or `plugins` has a form that the edit does not know, the file is not changed.
 - A file with the name of a hook that is not ours is not replaced and not removed. Installing says so. What a person added to our file for Grok or to our block for Antigravity stays.
 
 Removing also takes away what is empty then: the list of events, and the folder of the hook. The line `hooks = true` in `config.toml` of Codex stays. Nobody can tell whether the person wrote it, and hooks of the person need it too.

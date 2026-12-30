@@ -3,7 +3,7 @@
 use toml_edit::{DocumentMut, Item, Value, value};
 
 use super::Machine;
-use super::command::hook_command;
+use super::command::{hook_command, words_of};
 use super::config_edit::{KIMI_CONFIG_BLOCK_BEGIN, KIMI_CONFIG_BLOCK_END, KIMI_HOOK_EVENTS};
 
 const MARK: char = '\u{feff}';
@@ -25,7 +25,7 @@ fn line_end(text: &str) -> &'static str {
 }
 
 /// `after` with the line ends that `before` has. The parser has only one kind.
-fn with_line_ends(before: &str, after: &str) -> String {
+pub(super) fn with_line_ends(before: &str, after: &str) -> String {
     fn parts(line: &str) -> (&str, &str) {
         let text = line.trim_end_matches('\n').trim_end_matches('\r');
         (text, &line[text.len()..])
@@ -187,7 +187,7 @@ fn is_ours(block: &str) -> bool {
         && hooks.is_none_or(|hooks| {
             hooks.iter().all(|hook| {
                 let command = hook.get("command").and_then(Item::as_str);
-                command.is_some_and(|command| command.contains("apollo-agent-state."))
+                command.is_some_and(|command| words_of(command).contains("apollo-agent-state."))
             })
         })
 }

@@ -184,6 +184,11 @@ fn hook_command(path: &Path, action: Option<&str>) -> String {
     command::hook_command(&machine(), path.to_str().unwrap(), action)
 }
 
+/// The settings of Hermes after an edit that has to be possible.
+fn update_hermes_enabled_plugin(content: &str, enabled: bool) -> String {
+    with_hermes_plugin(content, enabled).unwrap_or_else(|why| panic!("{why}: {content}"))
+}
+
 /// The events that the hook of an agent has.
 fn events(agent: Agent) -> Vec<(&'static str, &'static str)> {
     let commands = agents::commands(agent).unwrap();
@@ -191,7 +196,7 @@ fn events(agent: Agent) -> Vec<(&'static str, &'static str)> {
 }
 
 fn encoded(path: &Path, action: &str) -> String {
-    command::encoded_hook_command(&machine(), path.to_str().unwrap(), action)
+    hook_command(path, Some(action))
 }
 
 fn grok_config(path: &Path) -> Value {
@@ -1780,6 +1785,54 @@ fn uninstall_hermes_preserves_empty_sequence_node_properties() {
                 format!("{header} {properties} # keep\n{indent}- other-plugin\n{alias}")
             );
         }
+    }
+}
+
+/// Forms that the edit of the text does not know, or that a person has to decide about.
+#[test]
+fn settings_of_hermes_in_another_form_are_not_changed() {
+    for (input, line) in [
+        ("plugins: {}\n", 1),
+        ("model: x\nplugins: null\n", 2),
+        ("plugins: { enabled: [a] }\n", 1),
+        ("plugins:\n  enabled: null\n", 1),
+        ("plugins:\n  enabled: [\n    a,\n    b\n  ]\n", 1),
+        ("model: x\nplugins: [\n  a,\n]\n", 2),
+        ("plugins:\n  enabled: [a, [b, c]]\n", 1),
+        ("plugins:\n  enabled: a\n", 1),
+        ("\"plugins\":\n  enabled: [a]\n", 1),
+        ("base: &b [a]\nplugins: *b\n", 2),
+    ] {
+        let why = with_hermes_plugin(input, true).unwrap_err();
+        assert!(why.starts_with(&format!("line {line}: ")) && why.contains("by hand"), "{input}: {why}");
+        // Nothing of ours is there.
+        assert_eq!(with_hermes_plugin(input, false).unwrap(), input);
+    }
+    for input in ["- a\n- b\n", "just a text\n", "a: 1\n---\nb: 2\n"] {
+        assert!(with_hermes_plugin(input, true).is_err(), "{input}");
+    }
+    assert!(with_hermes_plugin("a: 1\nb: [1\nc: 2\n", true).unwrap_err().starts_with("line "));
+    // It is there already, in whatever form.
+    for input in
+        ["plugins: {enabled: [apollo-agent-state]}\n", "plugins:\n  enabled: [\n    apollo-agent-state,\n    b\n  ]\n"]
+    {
+        assert_eq!(with_hermes_plugin(input, true).unwrap(), input);
+        assert!(with_hermes_plugin(input, false).unwrap_err().contains("take out"), "{input}");
+    }
+    // Something else that has its name is no reason.
+    let other = "note: apollo-agent-state\nplugins: {}\n";
+    assert_eq!(with_hermes_plugin(other, false).unwrap(), other);
+    for (input, expected) in [
+        ("", "plugins:\n  enabled:\n    - apollo-agent-state\n"),
+        ("# mine\n", "# mine\nplugins:\n  enabled:\n    - apollo-agent-state\n"),
+        ("plugins:\nmodel: x\n", "plugins:\n  enabled:\n    - apollo-agent-state\nmodel: x\n"),
+        (
+            "a: 1\r\nplugins:\r\n  enabled:\r\n    - b\r\n",
+            "a: 1\r\nplugins:\r\n  enabled:\r\n    - apollo-agent-state\r\n    - b\r\n",
+        ),
+        ("a: |\n  plugins: {}\nb: 1\n", "a: |\n  plugins: {}\nb: 1\nplugins:\n  enabled:\n    - apollo-agent-state\n"),
+    ] {
+        assert_eq!(with_hermes_plugin(input, true).unwrap(), expected);
     }
 }
 
