@@ -31,7 +31,14 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
             st.reg.create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
         st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
         st.screens.insert(id, Screen::new(80, 24, 1 << 20));
-        st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
+        st.holders.push(Link {
+            writer: writes_to(writer),
+            pid: 0,
+            instance: "fake".into(),
+            current: true,
+            bye,
+            bye_rx: None,
+        });
         id
     };
     let viewer = Arc::new(crate::wire::Conn::default());
@@ -169,7 +176,7 @@ async fn handover_carries_held_replies_and_answers_including_final_holder_output
         st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
         st.screens.insert(id, Screen::new(80, 24, 1 << 20));
         st.holders.push(Link {
-            writer,
+            writer: writes_to(writer),
             pid: 0,
             instance: "fake".into(),
             current: true,
@@ -220,11 +227,10 @@ async fn handover_carries_held_replies_and_answers_including_final_holder_output
         st.relays.clear();
         st.screens.clear();
     }
-    let (writer, frames) = mpsc::channel();
-    let (bye, _) = mpsc::channel();
+    let (link, frames) = Link::fake("fake");
     {
         let mut st = successor.lock();
-        st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
+        st.holders.push(link);
         let welcome = proto::Welcome {
             version: proto::VERSION,
             instance: "fake".into(),
@@ -241,17 +247,15 @@ async fn handover_carries_held_replies_and_answers_including_final_holder_output
                 exit: None,
                 raw_offset: 0,
                 saved_offset: 0,
+                typed: vec![],
             }],
         };
         successor.adopt(&mut st, &welcome, HashMap::new());
         assert!(st.reg.replies.is_empty());
         assert!(st.reg.drafts.is_empty());
     }
-    assert_eq!(
-        frames.try_recv().unwrap(),
-        proto::frame(proto::INPUT, id, b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c\x1b_Gi=32;OK\x1b\\\x1b[?62;22c")
-    );
-    assert!(frames.try_recv().is_err(), "carried replies are delivered once");
+    let given: Vec<u8> = frames.try_iter().flat_map(|frame| frame[9..].to_vec()).collect();
+    assert_eq!(given, b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c\x1b_Gi=32;OK\x1b\\\x1b[?62;22c", "once, in this order");
     drop(successor);
     remove_root(&root);
 }
@@ -270,7 +274,14 @@ async fn plain_status_reply_precedes_the_rest_of_a_key_batch() {
             st.reg.create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
         st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
         st.screens.insert(id, Screen::new(80, 24, 1 << 20));
-        st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
+        st.holders.push(Link {
+            writer: writes_to(writer),
+            pid: 0,
+            instance: "fake".into(),
+            current: true,
+            bye,
+            bye_rx: None,
+        });
         id
     };
     {
@@ -307,7 +318,14 @@ async fn keys_pressed_during_a_paste_follow_its_submit() {
             st.reg.create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
         st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
         st.screens.insert(id, Screen::new(80, 24, 1 << 20));
-        st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
+        st.holders.push(Link {
+            writer: writes_to(writer),
+            pid: 0,
+            instance: "fake".into(),
+            current: true,
+            bye,
+            bye_rx: None,
+        });
         id
     };
     let person = Arc::new(crate::wire::Conn::default());
@@ -644,7 +662,16 @@ fn on_fake_holder(root: &std::path::Path, answers: &[&str]) -> (Arc<Core>, u32, 
         st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
         id
     };
-    let held = proto::HeldTerminal { id, pid: 0, cols: 80, rows: 24, exit: None, raw_offset: 0, saved_offset: 0 };
+    let held = proto::HeldTerminal {
+        id,
+        pid: 0,
+        cols: 80,
+        rows: 24,
+        exit: None,
+        raw_offset: 0,
+        saved_offset: 0,
+        typed: vec![],
+    };
     let welcome = proto::Welcome {
         version: proto::VERSION,
         instance: "fake".into(),
@@ -937,6 +964,7 @@ fn crashed_with(id: u32) -> proto::Welcome {
             exit: None,
             raw_offset: 0,
             saved_offset: 0,
+            typed: vec![],
         }],
     }
 }
@@ -1011,7 +1039,14 @@ async fn cancelled_stitch_restores_viewport_before_releasing_busy_gate() {
     let (bye, bye_rx) = mpsc::channel::<()>();
     let id = {
         let mut st = core.lock();
-        st.holders.push(Link { writer, pid: 1, instance: "fake".into(), current: true, bye, bye_rx: Some(bye_rx) });
+        st.holders.push(Link {
+            writer: writes_to(writer),
+            pid: 1,
+            instance: "fake".into(),
+            current: true,
+            bye,
+            bye_rx: Some(bye_rx),
+        });
         let id = st
             .reg
             .create(
@@ -1118,7 +1153,14 @@ async fn an_answer_as_a_run_gives_up_counts_or_its_program_is_ended() {
             let new = crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
             let id = st.reg.create(new, 0).unwrap();
             st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
-            st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
+            st.holders.push(Link {
+                writer: writes_to(writer),
+                pid: 0,
+                instance: "fake".into(),
+                current: true,
+                bye,
+                bye_rx: None,
+            });
             st.pending.insert(id, tx);
             id
         };

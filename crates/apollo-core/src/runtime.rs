@@ -191,7 +191,7 @@ pub struct Link {
     /// Frames for the holder, written by their own thread: the core never
     /// blocks on the socket while holding its lock (the holder writes to us
     /// under its own lock; both waiting would freeze the session).
-    writer: mpsc::Sender<Vec<u8>>,
+    writer: Writer,
     pub pid: u32,
     pub instance: String,
     /// Same build as this core: new terminals go here.
@@ -200,7 +200,61 @@ pub struct Link {
     bye_rx: Option<mpsc::Receiver<()>>,
 }
 
+type Writer = Box<dyn Fn(Vec<u8>, Vec<Receipt>) + Send + Sync>;
+
+/// A holder that has everything at once.
+#[cfg(test)]
+fn writes_to(sent: mpsc::Sender<Vec<u8>>) -> Writer {
+    Box::new(move |frame, of| {
+        let _ = sent.send(frame);
+        of.iter().for_each(Receipt::confirm);
+    })
+}
+
+/// What a viewer typed. It hears of it (CREDIT) once the holder has it.
+pub(crate) struct Receipt {
+    /// What its input is counted under.
+    pub input: Option<String>,
+    pub bytes: u64,
+    pub conn: std::sync::Weak<crate::wire::Conn>,
+    pub channel: u32,
+}
+
+impl Receipt {
+    /// Of a viewer that isn't there any more, as an earlier core noted it.
+    pub(crate) fn counted(input: String, bytes: u64) -> Receipt {
+        Receipt { input: Some(input), bytes, conn: std::sync::Weak::new(), channel: 0 }
+    }
+
+    pub(crate) fn confirm(&self) {
+        if let Some(conn) = self.conn.upgrade() {
+            conn.with(|out| out.took(self.channel, self.bytes as usize));
+        }
+    }
+}
+
 impl State {
+    /// Gives a program what viewers typed, and counts it. False: its holder is gone.
+    pub(crate) fn pass_on(&mut self, id: u32, bytes: &[u8], of: Vec<Receipt>) -> bool {
+        let counts: Vec<_> = of.iter().filter_map(|of| Some((of.input.clone()?, of.bytes))).collect();
+        let Some(link) = self.link(id) else { return false };
+        if !bytes.is_empty() || !of.is_empty() {
+            link.typed(id, bytes, &counts, of);
+        }
+        if let Some(t) = self.reg.terminals.get_mut(&id) {
+            counts.iter().for_each(|(input, n)| proto::count(&mut t.typed, input, *n));
+        }
+        true
+    }
+
+    /// An agent's input is in: what viewers typed meanwhile follows.
+    pub(crate) fn release(&mut self, id: u32) -> Vec<u8> {
+        let gate = self.gates.entry(id).or_default();
+        let (held, of) = (gate.set_busy(false), std::mem::take(&mut gate.held_of));
+        self.pass_on(id, &held, of);
+        held
+    }
+
     /// Whether a machine's record may differ from when this was last asked.
     pub(crate) fn machines_touched(&mut self) -> bool {
         let marks = [
@@ -235,20 +289,29 @@ impl Link {
     /// A holder whose frames a test reads.
     #[cfg(test)]
     pub(crate) fn fake(instance: &str) -> (Link, mpsc::Receiver<Vec<u8>>) {
-        let (writer, frames) = mpsc::channel();
+        let (sent, frames) = mpsc::channel();
         let (bye, _) = mpsc::channel();
         let instance = instance.into();
-        (Link { writer, pid: 0, instance, current: true, bye, bye_rx: None }, frames)
+        (Link { writer: writes_to(sent), pid: 0, instance, current: true, bye, bye_rx: None }, frames)
     }
 
     pub fn send(&self, frame: &[u8]) {
-        let _ = self.writer.send(frame.to_vec());
+        (self.writer)(frame.to_vec(), Vec::new());
     }
 
     pub fn input(&self, id: u32, bytes: &[u8]) {
         for bytes in bytes.chunks(1 << 20) {
             self.send(&proto::frame(proto::INPUT, id, bytes)); // far below what a frame holds
         }
+    }
+
+    /// Input of viewers: counted with its last piece, and then confirmed.
+    fn typed(&self, id: u32, bytes: &[u8], counts: &[(String, u64)], of: Vec<Receipt>) {
+        let (before, last) = bytes.split_at(bytes.len().saturating_sub(1) >> 20 << 20);
+        self.input(id, before);
+        let frame =
+            if counts.is_empty() { proto::frame(proto::INPUT, id, last) } else { proto::typed(id, counts, last) };
+        (self.writer)(frame, of);
     }
 }
 

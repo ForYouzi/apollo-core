@@ -643,8 +643,8 @@ async fn read_frames(
                 });
             }
             (0, _) => {}
-            (ch, wire::DATA) if core.viewer_input(conn, ch, &payload, false) => {
-                conn.with(|out| out.took(ch, payload.len()));
+            (ch, wire::DATA) => {
+                core.viewer_input(conn, ch, &payload, false);
             }
             (ch, wire::AUTOMATIC_INPUT) => {
                 core.viewer_input(conn, ch, &payload, true);

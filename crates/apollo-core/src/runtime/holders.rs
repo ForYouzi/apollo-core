@@ -171,15 +171,17 @@ impl Core {
             let why = format!("holder {pid} of build {theirs} takes no terminals of this core, of build {build}");
             return Err(io::Error::other(why));
         }
-        let (writer, frames) = mpsc::channel::<Vec<u8>>();
+        let (sent, frames) = mpsc::channel::<(Vec<u8>, Vec<Receipt>)>();
         let mut socket = reader.get_ref().try_clone()?;
         std::thread::spawn(move || {
-            for frame in frames {
+            for (frame, of) in frames {
                 if io::Write::write_all(&mut socket, &frame).is_err() {
                     break;
                 }
+                of.iter().for_each(Receipt::confirm);
             }
         });
+        let writer = Box::new(move |frame, of| drop(sent.send((frame, of))));
         let link =
             Link { writer, pid: welcome.pid, instance: welcome.instance.clone(), current, bye, bye_rx: Some(bye_rx) };
         if !current {
@@ -241,6 +243,8 @@ impl Core {
             }
             adopted.push(id);
             st.foreground.remove(&id); // asked over a link that is gone
+            // The holder's count is right, also after a crash.
+            st.reg.terminals.get_mut(&id).expect("adopted").typed = h.typed.clone();
             if let Some(saved) = st.reg.drafts.remove(&id)
                 && handover
             {
@@ -248,10 +252,9 @@ impl Core {
             }
             let replies = st.reg.replies.remove(&id).unwrap_or_default();
             if handover {
-                let mut held = st.gates.entry(id).or_default().set_busy(false);
-                held.extend(replies);
-                if let Some(link) = st.link(id) {
-                    link.input(id, &held);
+                st.release(id);
+                if let Some(link) = st.link(id).filter(|_| !replies.is_empty()) {
+                    link.input(id, &replies);
                 }
             }
             let tail = tails.remove(&id).unwrap_or_default();

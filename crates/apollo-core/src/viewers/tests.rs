@@ -664,6 +664,44 @@ fn replies_keep_their_order_while_an_agent_types() {
 }
 
 #[test]
+fn typing_that_waits_for_an_agents_input_is_confirmed_when_it_goes_in() {
+    let rig = Rig::new();
+    let conn = Arc::new(Conn::default());
+    let attach = || {
+        let request = AttachRequest {
+            caller: None,
+            observe: false,
+            size_control: false,
+            snapshot: false,
+            history: 0,
+            size: (80, 24),
+            display: Display::default(),
+            resumed: false,
+            input_id: Some("a view".into()),
+        };
+        rig.core.attach(&conn, rig.id, request).unwrap()
+    };
+    let confirmed = || {
+        let frames = std::iter::from_fn(|| conn.outbox().next_frame());
+        let credits = frames.filter(|frame| frame[4] == wire::CREDIT);
+        credits.map(|frame| u32::from_le_bytes(frame[wire::HEADER..].try_into().unwrap())).sum::<u32>()
+    };
+    let (channel, received) = attach();
+    assert_eq!(received, Some(0));
+    rig.core.viewer_input(&conn, channel, b"ab", false);
+    assert_eq!(confirmed(), 2);
+    rig.core.lock().gates.entry(rig.id).or_default().set_busy(true);
+    rig.core.viewer_input(&conn, channel, b"cde", false);
+    assert_eq!(confirmed(), 0, "a crash now would lose it");
+    assert_eq!(attach().1, Some(5), "who comes back must not send it again");
+    assert_eq!(rig.core.lock().release(rig.id), b"cde");
+    let given: Vec<_> = rig.holder.try_iter().filter(|frame| frame[0] == proto::TYPED).collect();
+    let given: Vec<_> = given.iter().map(|frame| proto::read_typed(&frame[9..]).unwrap()).collect();
+    assert_eq!(given, [(vec![("a view".into(), 2)], &b"ab"[..]), (vec![("a view".into(), 3)], &b"cde"[..])]);
+    assert_eq!(attach().1, Some(5));
+}
+
+#[test]
 fn an_image_without_a_place_can_still_get_one_on_a_later_viewer() {
     for snapshot in [false, true] {
         let rig = Rig::new();

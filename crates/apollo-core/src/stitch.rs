@@ -346,10 +346,7 @@ impl StitchGuard {
     fn cleanup(&self) -> (Vec<u8>, u64) {
         let mut st = self.core.lock();
         st.stitching.remove(&self.id);
-        let held = st.gates.entry(self.id).or_default().set_busy(false);
-        if let Some(link) = st.link(self.id) {
-            link.input(self.id, &held);
-        }
+        let held = st.release(self.id);
         if st.screens.contains_key(&self.id) {
             self.core.repaint(&mut st, self.id, b"");
         }

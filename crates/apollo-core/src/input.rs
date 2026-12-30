@@ -41,6 +41,8 @@ pub struct Gate {
     /// An agent's input is going in right now: viewer input waits.
     busy: bool,
     held: Vec<u8>,
+    /// Whose that is, by how much.
+    pub(crate) held_of: Vec<crate::runtime::Receipt>,
     held_human: bool,
     held_reply: bool,
     draft: usize,
@@ -61,6 +63,8 @@ pub struct SavedGate {
     #[serde(default)]
     held: Vec<u8>,
     #[serde(default)]
+    held_of: Vec<(String, u64)>,
+    #[serde(default)]
     held_human: bool,
     draft: usize,
     pasting: bool,
@@ -79,6 +83,7 @@ impl Gate {
                 crate::runtime::now_ms().saturating_sub(elapsed)
             }),
             held: self.held.clone(),
+            held_of: self.held_of.iter().filter_map(|of| Some((of.input.clone()?, of.bytes))).collect(),
             held_human: self.held_human,
             draft: self.draft,
             pasting: self.pasting,
@@ -92,6 +97,11 @@ impl Gate {
         Self {
             last_human: Instant::now().checked_sub(elapsed),
             held: saved.held,
+            held_of: saved
+                .held_of
+                .into_iter()
+                .map(|(input, bytes)| crate::runtime::Receipt::counted(input, bytes))
+                .collect(),
             held_human: saved.held_human,
             draft: saved.draft,
             pasting: saved.pasting,
@@ -284,6 +294,19 @@ impl Gate {
         }
     }
     /// A person pressed keys while an agent's input was going in.
+    /// Whether viewer input waits now; then `of` tells whose it is.
+    pub(crate) fn holds(&mut self, of: &mut Vec<crate::runtime::Receipt>) -> bool {
+        if self.busy {
+            self.held_of.append(of);
+        }
+        self.busy
+    }
+
+    /// How much of what waits here a viewer typed.
+    pub(crate) fn held_for(&self, input: &str) -> u64 {
+        self.held_of.iter().filter(|of| of.input.as_deref() == Some(input)).map(|of| of.bytes).sum()
+    }
+
     pub fn has_held(&self) -> bool {
         self.held_human
     }
@@ -491,10 +514,7 @@ struct BusyGuard<'a> {
 impl Drop for BusyGuard<'_> {
     fn drop(&mut self) {
         let mut st = self.core.lock();
-        let held = st.gates.entry(self.id).or_default().set_busy(false);
-        if let Some(link) = st.link(self.id) {
-            link.input(self.id, &held);
-        }
+        st.release(self.id);
     }
 }
 

@@ -243,7 +243,8 @@ impl Core {
                 typed.remove(oldest);
             }
             typed.push(last);
-            typed.last().expect("just added").1
+            // What waits for an agent's input to end is on its way too.
+            typed.last().expect("just added").1 + st.gates.get(&id).map_or(0, |gate| gate.held_for(input))
         });
         let channel = conn.new_channel();
         let recovering = st.screens[&id].continuation().is_none();
@@ -601,10 +602,17 @@ impl Core {
             return false; // the count is written down: the next core gets it
         }
         let Some((id, index, viewer)) = Self::viewer(&mut st, conn, channel) else { return false };
+        let of = crate::runtime::Receipt {
+            input: viewer.input_id.clone(),
+            bytes: bytes.len() as u64,
+            conn: Arc::downgrade(conn),
+            channel,
+        };
         if viewer.observe || bytes.is_empty() {
+            of.confirm(); // nobody gets it
             return true;
         }
-        let counted = viewer.input_id.clone().filter(|_| !automatic).map(|input| (input, bytes.len() as u64));
+        let mut of = if automatic { Vec::new() } else { vec![of] };
         let (sent, _) = conn.outbox().position(channel);
         let (bytes, answered) = viewer.answers.input(bytes, automatic, sent);
         if !automatic {
@@ -631,15 +639,8 @@ impl Core {
         now.extend(pass(gate, &bytes[from..]));
         // One that didn't count can still show that the viewer won't answer those before it.
         now.extend(gate.reply(&settled(relay, viewers.get(&id))));
-        let Some(link) = st.link(id) else { return false };
-        link.input(id, &now);
-        if let Some((input, bytes)) = counted
-            && let Some((_, got)) =
-                (st.reg.terminals.get_mut(&id)).and_then(|t| t.typed.iter_mut().rfind(|(of, _)| *of == input))
-        {
-            *got += bytes;
-        }
-        true
+        gate.holds(&mut of);
+        st.pass_on(id, &now, of)
     }
 
     pub fn viewer_resize(&self, conn: &Arc<Conn>, channel: u32, cols: u16, rows: u16) {

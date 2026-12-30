@@ -162,6 +162,25 @@ fn nothing_typed_is_lost_or_doubled_when_core_restarts() {
     typed_across(&s, &t, &s, || drop(s.json(&["server", "restart"])));
 }
 
+/// Its holder stands still for a moment before, as on a busy machine, so that it has much to read
+/// from a core that is gone, and can write it nothing.
+#[test]
+fn nothing_typed_is_lost_or_doubled_when_core_is_killed() {
+    let s = Session::new();
+    let noise = "(while :; do echo noise; sleep 0.01; done) & ";
+    let t = run(&s, &["--keep", "sh", "-c", &format!("{noise}{}", catcher(&s))]);
+    wait_until("the program", || text(&s, &t).contains("ready"));
+    typed_across(&s, &t, &s, || {
+        let status = s.json(&["server", "status"]);
+        let [core, holder] = [&status["pid"], &status["holder"]["pid"]].map(|pid| pid.as_i64().unwrap() as i32);
+        for (pid, signal) in [(holder, libc::SIGSTOP), (core, libc::SIGKILL), (holder, libc::SIGCONT)] {
+            unsafe { libc::kill(pid, signal) };
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        wait_until("the next core", || s.json(&["server", "status"])["pid"] != core);
+    });
+}
+
 #[test]
 fn nothing_typed_is_lost_or_doubled_when_either_core_of_two_restarts() {
     let rohan = Session::new();

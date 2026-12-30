@@ -330,9 +330,9 @@ starts as `input_received`.
 - An attach with the same `input_id` closes the older stream, so nothing can still arrive from it.
 - AUTOMATIC_INPUT is not counted. Never send it again.
 
-So nothing is lost or comes twice, also when several machines are in between and when lines drop again and
-again. When core is killed, a key it was passing on at that moment can come twice, and what it held back while
-an agent's message went in is lost.
+So nothing is lost or comes twice, also when several machines are in between, when lines drop again and
+again, and when core is killed. The holder counts what each viewer typed, and has read what a killed core left
+before the next one asks. What core holds back while an agent's message goes in is confirmed when it follows.
 
 When another program runs in the terminal once a line is back, core closes the stream in place of REATTACHED.
 
