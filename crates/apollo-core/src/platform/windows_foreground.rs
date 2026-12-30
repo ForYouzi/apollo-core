@@ -22,11 +22,16 @@ struct Proc {
 /// The pid in front of terminal `root`, whose job holds everything it started.
 pub(super) fn in_front(job: HANDLE, root: u32) -> u32 {
     let argv = |pid| super::windows_processes::startup(pid).and_then(|s| s.argv()).unwrap_or_default();
-    past_starters(root, &job_processes(job), argv)
+    past_starters(root, &job_processes(job), argv, newest_orphan)
 }
 
 /// From `root` down to the first program that is not only there to start the next one.
-fn past_starters(root: u32, procs: &[Proc], argv: impl Fn(u32) -> Vec<String>) -> u32 {
+fn past_starters(
+    root: u32,
+    procs: &[Proc],
+    argv: impl Fn(u32) -> Vec<String>,
+    orphan: impl Fn(u32) -> Option<u32>,
+) -> u32 {
     let mut at = root;
     // Shells in shells: more than a few are none that a person started.
     for _ in 0..8 {
@@ -36,8 +41,7 @@ fn past_starters(root: u32, procs: &[Proc], argv: impl Fn(u32) -> Vec<String>) -
             shell if !is_shell(shell) => false,
             shell => at == root || !runs_a_file(shell, &argv(at)),
         };
-        let next =
-            newest_child(at, procs).or_else(|| newest_orphan(at, procs).filter(|_| runs_a_line(&name, &argv(at))));
+        let next = newest_child(at, procs).or_else(|| runs_a_line(&name, &argv(at)).then(|| orphan(at)).flatten());
         match next.filter(|_| starts) {
             Some(next) => at = next,
             None => return at,
@@ -66,8 +70,8 @@ fn runs_a_file(shell: &str, argv: &[String]) -> bool {
     }
 }
 
-/// Git's sh forks to start a program that is none of its own, and that fork is gone once the program runs.
-/// One that has a line waits for that program, so what lost its parent there is it.
+/// Git's sh starts a program that is none of its own outside the job, from a fork that is gone once the
+/// program runs. A shell that has a line waits for that program, so what lost its parent there is it.
 fn runs_a_line(shell: &str, argv: &[String]) -> bool {
     matches!(shell, "sh" | "bash" | "dash" | "zsh" | "ksh")
         && argv.get(1..).unwrap_or_default().iter().take_while(|arg| arg.starts_with('-')).any(|arg| arg.ends_with('c'))
@@ -99,10 +103,21 @@ fn newest_child(parent: u32, procs: &[Proc]) -> Option<u32> {
     newest(procs, |p| p.parent == parent && p.pid != parent)
 }
 
-/// What began after `shell` and has no parent here any more.
-fn newest_orphan(shell: u32, procs: &[Proc]) -> Option<u32> {
-    let since = procs.iter().find(|p| p.pid == shell)?.started;
-    newest(procs, |p| p.started > since && !procs.iter().any(|other| other.pid == p.parent))
+/// What began last after `shell`, belongs to its terminal and has no parent any more.
+fn newest_orphan(shell: u32) -> Option<u32> {
+    let scope = |pid| {
+        let env = super::windows_processes::environ(pid as i32)?;
+        let value =
+            |entry: &[u8]| entry.strip_prefix(crate::sweep::VAR.as_bytes())?.strip_prefix(b"=").map(<[u8]>::to_vec);
+        env.split(|byte| *byte == 0).find_map(value)
+    };
+    let (its, since) = (scope(shell)?, unsafe { about(shell) }?.started);
+    let all = super::windows_processes::snapshot();
+    let live: std::collections::HashSet<u32> = all.iter().map(|p| p.th32ProcessID).collect();
+    // Only few of a whole system have lost their parent.
+    let orphans = all.iter().filter(|p| !live.contains(&p.th32ParentProcessID));
+    let orphans: Vec<Proc> = orphans.filter_map(|p| unsafe { about(p.th32ProcessID) }).collect();
+    newest(&orphans, |p| p.started > since && scope(p.pid).as_ref() == Some(&its))
 }
 
 /// Console hosts aside: Windows starts them for console programs, and they are never what a person is using.
@@ -186,7 +201,8 @@ mod tests {
             let of = procs.iter().find(|p| p.0 == pid).unwrap();
             [of.2].into_iter().chain(of.3.split_whitespace()).map(String::from).collect()
         };
-        past_starters(10, &list, argv)
+        // Those outside the job, which the shell with the pid 12 started.
+        past_starters(10, &list, argv, |shell| (shell == 12).then_some(20))
     }
 
     #[test]
@@ -239,12 +255,11 @@ mod tests {
 
     #[test]
     fn what_gits_sh_runs_has_lost_its_parent() {
-        let shells = [(10, 1, "sh.exe", "-c x"), (11, 10, "bash.exe", "-c x"), (12, 11, "bash.exe", "-lic x")];
-        let with = |more: (u32, u32, &'static str, &'static str)| [&shells[..], &[more]].concat();
-        assert_eq!(front(&with((20, 19, "node.exe", "codex.js"))), 20);
-        assert_eq!(front(&with((13, 19, "conhost.exe", ""))), 12);
+        let shells = |line| [(10, 1, "sh.exe", "-c x"), (11, 10, "bash.exe", "-c x"), (12, 11, "bash.exe", line)];
+        assert_eq!(front(&shells("-lic x")), 20);
         // One at its prompt waits for nobody: what lost its parent there runs in the background.
-        assert_eq!(front(&[(10, 1, "bash.exe", "-li"), (20, 19, "node.exe", "")]), 10);
-        assert_eq!(front(&[(10, 1, "pwsh.exe", ""), (20, 19, "node.exe", "")]), 10);
+        assert_eq!(front(&shells("-li")), 12);
+        let child = (13, 12, "ping.exe", "");
+        assert_eq!(front(&[&shells("-lic x")[..], &[child]].concat()), 13);
     }
 }
