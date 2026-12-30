@@ -205,7 +205,7 @@ impl Resume {
             if p.identity.pid == root.pid || p.parent == 0 || ancestors.len() == 128 {
                 return None;
             }
-            let ProcessState::Alive(next) = platform::resume_parent(p, root) else { return None };
+            let ProcessState::Alive(next) = platform::resume_parent(p, pid, root) else { return None };
             if next.identity.start > p.identity.start || next.identity.pid == p.identity.pid {
                 return None;
             }

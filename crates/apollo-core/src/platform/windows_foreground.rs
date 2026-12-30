@@ -113,11 +113,11 @@ fn scope(pid: u32) -> Option<Vec<u8>> {
     env.split(|byte| *byte == 0).find_map(value)
 }
 
-/// What counts as the parent of a process that has lost its own, as what Git's sh starts does: the newest
-/// shell before it in the terminal of `root`, or else `root`. None when it is not from that terminal.
-pub(super) fn adopter(pid: u32, root: u32) -> Option<u32> {
+/// What counts as the parent where the parents of a process lead nowhere, as with what Git's sh starts:
+/// the newest shell in the terminal of `root` that is older than `began`, or else `root`. None when the
+/// process is not from that terminal.
+pub(super) fn adopter(pid: u32, began: u64, root: u32) -> Option<u32> {
     let its = scope(root).filter(|its| scope(pid).as_ref() == Some(its))?;
-    let began = unsafe { about(pid) }?.started;
     let all = super::windows_processes::snapshot();
     let parents: std::collections::HashMap<u32, u32> =
         all.iter().map(|p| (p.th32ProcessID, p.th32ParentProcessID)).collect();
@@ -331,13 +331,18 @@ mod tests {
             if at.identity == top {
                 break;
             }
-            let ProcessState::Alive(parent) = resume_parent(&at, top) else {
+            let ProcessState::Alive(parent) = resume_parent(&at, own.pid, top) else {
                 panic!("{} has no parent", at.identity.pid)
             };
             at = parent;
         }
         assert_eq!(at.identity, top);
-        assert_eq!(adopter(foreign.pid, root.id()), None, "it is of another terminal");
+        // One in between can live on without the mark, and have lost its parent.
+        let mut between = alive(foreign.pid);
+        between.parent = u32::MAX - 3;
+        let ProcessState::Alive(shell) = resume_parent(&between, own.pid, top) else { panic!("no shell") };
+        assert!(shell.identity == top || is_shell(&stem(&unsafe { about(shell.identity.pid) }.unwrap().name)));
+        assert!(!matches!(resume_parent(&between, foreign.pid, top), ProcessState::Alive(_)), "of another terminal");
         for (ping, shell) in [(own, &mut root), (foreign, &mut other)] {
             let _ = std::process::Command::new("taskkill").args(["/f", "/pid", &ping.pid.to_string()]).output();
             let _ = (shell.kill(), shell.wait());

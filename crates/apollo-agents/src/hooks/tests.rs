@@ -184,6 +184,11 @@ fn hook_command(path: &Path, action: Option<&str>) -> String {
     command::hook_command(&machine(), path.to_str().unwrap(), action)
 }
 
+/// What a hook command in the settings does, in words.
+fn words_at(command: &Value) -> String {
+    super::command::words_of(command.as_str().unwrap()).into_owned()
+}
+
 /// The settings of Hermes after an edit that has to be possible.
 fn update_hermes_enabled_plugin(content: &str, enabled: bool) -> String {
     with_hermes_plugin(content, enabled).unwrap_or_else(|why| panic!("{why}: {content}"))
@@ -480,7 +485,7 @@ fn has_the_events_after_a_message(settings: &Value) {
         let entries = hooks[event].as_array().unwrap();
         assert_eq!(entries.len(), 1, "{event}");
         assert!(entries[0].get("matcher").is_none());
-        assert!(entries[0]["hooks"][0]["command"].as_str().unwrap().contains(" session"));
+        assert!(words_at(&entries[0]["hooks"][0]["command"]).contains(" session"));
     }
 }
 
@@ -501,7 +506,7 @@ fn install_claude_writes_hook_and_updates_settings() {
     assert_eq!(hook_content, script(Agent::Claude, Os::HERE));
     assert!(settings["permissions"]["allow"].is_array());
     assert_eq!(settings["hooks"]["SessionStart"][0]["matcher"], "^(startup|resume|clear|compact|fork)$");
-    assert!(settings["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap().contains(" session"));
+    assert!(words_at(&settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]).contains(" session"));
     has_the_events_after_a_message(&settings);
     assert!(settings["hooks"].get("PreToolUse").is_none());
     assert!(settings["hooks"].get("PermissionRequest").is_none());
@@ -631,7 +636,7 @@ fn install_codex_writes_hook_and_updates_hooks_and_config() {
     assert_eq!(installed.hooks_path, codex_dir.join("hooks.json"));
     assert_eq!(installed.config_path, codex_dir.join("config.toml"));
     assert_eq!(hook_content, script(Agent::Codex, Os::HERE));
-    assert!(hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str().unwrap().contains(" session"));
+    assert!(words_at(&hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"]).contains(" session"));
     assert!(hooks["hooks"].get("UserPromptSubmit").is_none());
     assert!(hooks["hooks"].get("PreToolUse").is_none());
     assert!(hooks["hooks"].get("PermissionRequest").is_none());
@@ -887,9 +892,7 @@ fn install_copilot_writes_hook_and_updates_settings() {
     assert_eq!(settings["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
     assert_eq!(settings["hooks"]["PreToolUse"][0]["command"], "echo keep");
     assert!(
-        settings["hooks"]["SessionStart"][0][if cfg!(windows) { "powershell" } else { "bash" }]
-            .as_str()
-            .unwrap()
+        words_at(&settings["hooks"]["SessionStart"][0][if cfg!(windows) { "powershell" } else { "bash" }])
             .contains(script_name(Agent::GithubCopilot, Os::HERE))
     );
 
@@ -951,7 +954,7 @@ fn install_devin_writes_hook_and_updates_settings() {
     assert_eq!(hook_content, script(Agent::Devin, Os::HERE));
     assert_eq!(settings["theme_mode"], "dark");
     for (event, action) in events(Agent::Devin) {
-        let command = settings["hooks"][event][0]["hooks"][0]["command"].as_str().unwrap();
+        let command = words_at(&settings["hooks"][event][0]["hooks"][0]["command"]);
         assert!(
             command.contains(script_name(Agent::Devin, Os::HERE)) && command.ends_with(action),
             "expected devin {event} hook command to end with {action}, got {command}"
@@ -1062,14 +1065,12 @@ fn install_droid_writes_hook_to_settings() {
     assert_eq!(hook_content, script(Agent::Droid, Os::HERE));
     assert_eq!(settings["theme"], "factory-dark");
     assert!(
-        settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-            .as_str()
-            .unwrap()
+        words_at(&settings["hooks"]["SessionStart"][0]["hooks"][0]["command"])
             .contains(script_name(Agent::Droid, Os::HERE))
     );
     assert!(settings["hooks"]["SessionStart"][0].get("matcher").is_none());
     for (event, action) in events(Agent::Droid) {
-        let command = settings["hooks"][event][0]["hooks"][0]["command"].as_str().unwrap();
+        let command = words_at(&settings["hooks"][event][0]["hooks"][0]["command"]);
         assert!(
             command.contains(script_name(Agent::Droid, Os::HERE)) && command.ends_with(action),
             "expected droid {event} hook command to end with {action}, got {command}"
@@ -2115,7 +2116,7 @@ fn install_qodercli_writes_hook_and_updates_settings() {
     let hooks = settings.get("hooks").and_then(Value::as_object).expect("hooks should be present");
     for (event, action) in events(Agent::Qodercli) {
         assert!(hooks.contains_key(event), "expected hooks.{event} to be registered");
-        let command = hooks[event][0]["hooks"][0]["command"].as_str().unwrap();
+        let command = words_at(&hooks[event][0]["hooks"][0]["command"]);
         assert!(
             command.contains(script_name(Agent::Qodercli, Os::HERE)) && command.ends_with(action),
             "expected qodercli {event} hook command to end with {action}, got {command}"
@@ -2213,7 +2214,7 @@ fn install_qwen_writes_session_hook_and_preserves_settings() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["matcher"], "*");
     assert_eq!(entries[0]["hooks"][0]["timeout"], 10_000);
-    let command = entries[0]["hooks"][0]["command"].as_str().unwrap();
+    let command = words_at(&entries[0]["hooks"][0]["command"]);
     assert!(command.contains(script_name(Agent::Qwen, Os::HERE)));
     assert!(command.ends_with("session"));
     assert!(settings.get("permissions").is_some());
@@ -2298,7 +2299,7 @@ fn install_and_uninstall_letta_preserve_unrelated_settings_and_hooks() {
     assert!(entries[1].get("matcher").is_none());
     assert_eq!(entries[1]["hooks"][0]["timeout"], 10_000);
     assert_eq!(entries[1]["hooks"][0]["quiet"], true);
-    assert!(entries[1]["hooks"][0]["command"].as_str().unwrap().ends_with("session"));
+    assert!(words_at(&entries[1]["hooks"][0]["command"]).ends_with("session"));
     assert_eq!(settings["theme"], "dark");
 
     run(Agent::Letta, install).unwrap();

@@ -676,12 +676,16 @@ fn another_program_called_apc_is_never_taken_for_core() {
     alone.set(&[alone.plugin("a", "config", &["startup"], &does("true", "exit 0"))]);
     let asked = |most: Duration| {
         let _ = std::fs::remove_file(alone.path("asked"));
-        let follow = alone.follows();
+        let mut follow = alone.follows();
         let started = std::time::Instant::now();
         let found = loop {
             let found = read(alone.path("asked")).and_then(|text| Some(text.lines().next()?.trim().to_owned()));
             if found.is_some() || started.elapsed() > most {
                 break found;
+            }
+            // As core does.
+            if follow.0.try_wait().unwrap().is_some() {
+                follow = alone.follows();
             }
             std::thread::sleep(Duration::from_millis(50));
         };
