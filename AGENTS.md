@@ -19,7 +19,7 @@ Change only this project. Work for the Apollo app or Apollo TUI is an issue here
 - **The Apollo app and Apollo TUI can do everything they do today on core.** When one of them needs something every client would need, core gets it; what is about layout, looks or one agent stays in the client.
 - **One name, and one short for it.** The project, the program and its process are `apollo-core`. `apc` is a link to it, does the same, and is what examples use. Variables are `APC_*`, labels `apollo.*`. What finds the program looks for `apollo-core`, then `apc`. Another program called `apc` is never replaced. No third name; no `herdr`, no `hc`, no alias, no fallback for either. The exceptions are thanks, the license, and the protocol of herdr's relay and cloud servers, marked in `network/client.rs` and `network/chain.rs`.
 - **No legacy code.** From v0.0.1 on, a planned restart must keep terminals across our own releases, and that is all the compatibility there is.
-- **Core is a runtime, not a multiplexer.** What needs a layout or a workspace doesn't belong here. Clients keep theirs with `doc.*`.
+- **Core is a runtime, not a multiplexer.** The program knows no layout and no workspace: clients keep theirs with `doc.*`. What both clients share beyond that lives beside it, as `crates/apollo-layout`: the program never uses these crates, and they use nothing of it.
 - **Status is what a program or its hook reports**, by OSC 7501 or `terminal.report`. No screen detection, no list of agents, no code for one vendor.
 - **Labels are what apps say to each other.** Core keeps and passes them on; what they mean is not its business. It reads only its own `apc.run`, `where` for what `ls` prints, and `apollo.name`, `apollo.pane-name` and `apollo.space-name` for its log lines; `ls` prints the first two, and messages between agents begin with one.
 - **Every action reports what was observed**, never what was assumed.
@@ -41,7 +41,7 @@ Change only this project. Work for the Apollo app or Apollo TUI is an issue here
 - Tests and smokes run in their own `APC_SESSION`, with scratch XDG paths under `/var/tmp`. Never touch the machine's real core or its agents. Clean up.
 - `just install` replaces the installed core and restarts it. Never run a bare `apc server start`, or a command that starts a core, from an agent's shell when none runs: that core takes your environment.
 - Tests with real agents cost money. Ask first.
-- A dependency change needs `just notices`. Of a library that has long-term releases (tokio) take the newest long-term line, of everything else the newest stable release: the same in the Apollo app and Apollo TUI. `scripts/same-versions.py` compares the three.
+- A dependency change needs `just notices`. Rust and every library are always the newest stable release, the same in the Apollo app and Apollo TUI, and one Rust version is enough. `scripts/same-versions.py` compares the three.
 - CI and releases run on the latest images of GitHub (`ubuntu-latest`, `macos-latest`, `windows-latest`; ARM Linux has no such name, so its newest). There are no builds or tests for Intel Macs.
 - `ac` is not our name: macOS has `/usr/sbin/ac`, and PowerShell's `ac` writes files.
 
