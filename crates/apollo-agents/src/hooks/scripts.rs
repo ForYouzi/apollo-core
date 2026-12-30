@@ -86,6 +86,13 @@ pub(super) fn plugin(plugin: Plugin) -> String {
     text.replace("//= apc.js\n", APC).replace("@VERSION@", &version(agent).to_string())
 }
 
+/// Whether a file says that it is ours, in any version.
+pub(super) fn has_our_mark(bytes: &[u8]) -> bool {
+    let has = |mark: &str| bytes.windows(mark.len()).any(|part| part == mark.as_bytes());
+    // The manifest of the plugin for Hermes has only its name.
+    has("APOLLO_INTEGRATION_ID=") || has("name: apollo-agent-state")
+}
+
 /// The version that an installed hook says of itself.
 pub(super) fn version_in(text: &str) -> Option<u32> {
     text.lines().find_map(|line| {
@@ -108,6 +115,7 @@ mod tests {
         for agent in super::super::AGENTS {
             for os in [Os::Macos, Os::Windows] {
                 let text = script(agent, os);
+                assert!(has_our_mark(text.as_bytes()));
                 assert_eq!(version_in(&text), Some(version(agent)));
                 let id = super::super::name(agent).replace('-', "_");
                 assert!(text.contains(&format!("APOLLO_INTEGRATION_ID={id}\n")));
@@ -124,6 +132,7 @@ mod tests {
             (Plugin::Hermes, Agent::Hermes),
         ] {
             let text = plugin(which);
+            assert!(has_our_mark(text.as_bytes()), "{which:?}");
             assert_eq!(version_in(&text), Some(version(agent)), "{which:?}");
             assert!(!text.contains("//= apc.js"), "{which:?}");
         }

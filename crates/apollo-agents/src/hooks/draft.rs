@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use super::scripts::has_our_mark;
 use super::{Files, Machine, Plan, Step};
 use crate::agent::Os;
 
@@ -47,10 +48,20 @@ impl<'a> Draft<'a> {
         self.bytes(path)?.map(String::from_utf8).transpose().map_err(|_| format!("{path} is not UTF-8"))
     }
 
-    /// Writes a file that is ours.
-    pub fn put(&mut self, path: &str, text: &str, program: bool) {
+    /// Whether the file at a path of ours is ours too, or there is none. An empty one has nothing to
+    /// lose.
+    pub fn is_ours(&self, path: &str) -> Result<bool, String> {
+        Ok(self.bytes(path)?.is_none_or(|bytes| bytes.is_empty() || has_our_mark(&bytes)))
+    }
+
+    /// Writes a file that is ours, unless a person has another one there.
+    pub fn put(&mut self, path: &str, text: &str, program: bool) -> Result<(), String> {
+        if !self.is_ours(path)? {
+            return Err(format!("{path} is not a file of apollo: move it away, then install again"));
+        }
         self.changed.insert(path.to_owned(), Some(text.into()));
         self.plan.steps.push(Step::Put { path: path.to_owned(), bytes: text.into(), program });
+        Ok(())
     }
 
     /// Changes a file of the person, unless it has this text already.
@@ -64,8 +75,16 @@ impl<'a> Draft<'a> {
         Ok(true)
     }
 
-    /// Whether there was one.
+    /// Removes a file that is ours. Whether there was one.
     pub fn remove(&mut self, path: &str) -> Result<bool, String> {
+        if !self.is_ours(path)? {
+            return Ok(false);
+        }
+        self.remove_settings(path)
+    }
+
+    /// Removes a file with settings, when nothing of a person is in it.
+    pub fn remove_settings(&mut self, path: &str) -> Result<bool, String> {
         let there = self.exists(path)?;
         if there {
             self.changed.insert(path.to_owned(), None);

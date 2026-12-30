@@ -182,9 +182,6 @@ fn hook_command(path: &Path, action: Option<&str>) -> String {
 
 /// The events that the hook of an agent has.
 fn events(agent: Agent) -> Vec<(&'static str, &'static str)> {
-    if agent == Agent::Antigravity {
-        return vec![("PreInvocation", "session")];
-    }
     let commands = agents::commands(agent).unwrap();
     commands.events.iter().map(|(event, action)| (*event, action.unwrap_or_default())).collect()
 }
@@ -194,7 +191,11 @@ fn encoded(path: &Path, action: &str) -> String {
 }
 
 fn grok_config(path: &Path) -> Value {
-    agents::grok_settings(Os::HERE, path.to_str().unwrap())
+    json!({"hooks": {"SessionStart": [{"hooks": [{
+        "type": "command",
+        "command": command::plain_shell_command(Os::HERE, path.to_str().unwrap(), "session"),
+        "timeout": 10,
+    }]}]}})
 }
 
 /// Takes the plugins out as a person would.

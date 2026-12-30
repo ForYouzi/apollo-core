@@ -27,7 +27,14 @@ pub(super) enum Shape {
     Simple,
     /// `{type, command, timeout, description}`, and the events are not below `hooks`.
     Flat,
+    /// `{hooks: [{type, command, timeout}]}` in a file of its own: Grok reads every one in its folder.
+    OwnFile,
+    /// `{type, command, timeout}` below our name. Antigravity knows its hooks by names. With `matcher`
+    /// and `hooks` in the list it would refuse the whole file.
+    Named,
 }
+
+const OUR_NAME: &str = "apollo";
 
 /// An agent whose settings name a command for each event.
 pub(super) struct Commands {
@@ -97,6 +104,11 @@ pub(super) fn commands(agent: Agent) -> Option<Commands> {
                 ("Stop", Some("idle")),
             ],
         },
+        Agent::Grok => Commands { called: "hooks", shape: Shape::OwnFile, events: SESSION },
+        // Only this event carries the conversation.
+        Agent::Antigravity => {
+            Commands { called: "hooks", shape: Shape::Named, events: &[("PreInvocation", Some("session"))] }
+        }
         _ => return None,
     })
 }
@@ -193,8 +205,8 @@ pub(super) fn check(agent: Agent, machine: &Machine, files: &dyn Files) -> Resul
     let path = hook_path(agent, machine);
     let expected = version(agent);
     let text = draft.text(&path);
-    // A hook that can't be read is there, and has to be written again.
-    let there = !matches!(text, Ok(None));
+    // A hook that can't be read is there, and has to be written again. One of a person is none.
+    let there = !matches!(text, Ok(None)) && draft.is_ours(&path).unwrap_or(true);
     let installed = text.ok().flatten().and_then(|text| version_in(&text));
     let state = if !there {
         HookState::NotInstalled
@@ -211,9 +223,15 @@ fn is_registered(agent: Agent, draft: &Draft<'_>) -> Result<bool, String> {
     let machine = draft.machine;
     match agent {
         Agent::Grok => {
-            let settings = draft.text(&settings_paths(agent, machine)[0])?;
-            let settings: Option<Value> = settings.and_then(|settings| serde_json::from_str(&settings).ok());
-            Ok(settings == Some(grok_settings(machine.os, &hook_path(agent, machine))))
+            let path = &settings_paths(agent, machine)[0];
+            let Some((commands, (_, settings))) = commands(agent).zip(read_json(draft, path).ok().flatten()) else {
+                return Ok(false);
+            };
+            let mut right = settings.clone();
+            let events = commands.events_in(agent, &mut right, path, false).ok().flatten();
+            let hook = hook_path(agent, machine);
+            let put = events.is_some_and(|events| commands.put_in(machine.os, &hook, events).is_ok());
+            Ok(put && right == settings)
         }
         Agent::OpenCode => {
             let folder = machine.folder(agent);
@@ -256,9 +274,15 @@ fn must_be_an_object(what: &str, path: &str) -> String {
 impl Commands {
     fn command(&self, os: Os, path: &str, action: Option<&str>) -> String {
         match (self.shape, action) {
-            (Shape::Flat, Some(action)) => encoded_hook_command(os, path, action),
+            (Shape::Flat | Shape::Named, Some(action)) => encoded_hook_command(os, path, action),
+            (Shape::OwnFile, Some(action)) => plain_shell_command(os, path, action),
             _ => hook_command(os, path, action),
         }
+    }
+
+    /// What the events are below.
+    fn key(&self) -> &'static str {
+        if matches!(self.shape, Shape::Named) { OUR_NAME } else { "hooks" }
     }
 
     /// The object with the events. `None`: there is none yet.
@@ -275,13 +299,18 @@ impl Commands {
         if matches!(self.shape, Shape::Flat) {
             return Ok(Some(root));
         }
-        if make && !root.contains_key("hooks") {
-            root.insert("hooks".to_owned(), json!({}));
+        let key = self.key();
+        if make && !root.contains_key(key) {
+            root.insert(key.to_owned(), json!({}));
         }
-        let Some(events) = root.get_mut("hooks") else {
+        let Some(events) = root.get_mut(key) else {
             return Ok(None);
         };
-        events.as_object_mut().map(Some).ok_or_else(|| must_be_an_object(&format!("{what} hooks"), path))
+        // A person can have something else below our name, and then nothing of ours is there.
+        if !make && key == OUR_NAME && !events.is_object() {
+            return Ok(None);
+        }
+        events.as_object_mut().map(Some).ok_or_else(|| must_be_an_object(&format!("{what} {key}"), path))
     }
 
     fn entry(&self, os: Os, command: &str) -> Value {
@@ -304,6 +333,8 @@ impl Commands {
                 json!({"type": "command", shell: command, "timeoutSec": 10})
             }
             Shape::Simple => json!({"command": command}),
+            Shape::OwnFile => json!({"hooks": [hook(10)]}),
+            Shape::Named => hook(10),
             Shape::Flat => {
                 let mut hook = hook(10_000);
                 hook["description"] = json!("Report MastraCode agent state to Apollo");
@@ -355,6 +386,10 @@ impl Commands {
                 .or_insert_with(|| json!([]))
                 .as_array_mut()
                 .ok_or_else(|| format!("hook entries for {event} must be an array"))?;
+            if matches!(self.shape, Shape::OwnFile) {
+                // Grok would refuse the whole event.
+                entries.retain(|entry| *entry != json!({}));
+            }
             entries.push(entry);
             // When all was right, it stays in the order that the person gave it.
             let old = before.get(*event).and_then(Value::as_array);
@@ -385,7 +420,7 @@ fn install_commands(agent: Agent, commands: &Commands, draft: &mut Draft<'_>) ->
     };
     commands.put_in(os, &path, events)?;
 
-    draft.put(&path, &script(agent, os), true);
+    draft.put(&path, &script(agent, os), true)?;
     write_json(draft, &settings_path, before, &settings)?;
     let name = name(agent);
     draft.say(format!("installed {name} integration hook to {path}"));
@@ -408,6 +443,13 @@ fn take_out_of(agent: Agent, commands: &Commands, draft: &mut Draft<'_>, setting
         return Ok(false);
     };
     let removed = commands.take_out(os, &path, events)?;
+    let is_empty = events.is_empty();
+    if removed && is_empty && matches!(commands.shape, Shape::Named) {
+        settings.as_object_mut().into_iter().for_each(|root| drop(root.remove(OUR_NAME)));
+    }
+    if removed && matches!(commands.shape, Shape::OwnFile) && settings == json!({"hooks": {}}) {
+        return draft.remove_settings(settings_path);
+    }
     if removed {
         write_json(draft, settings_path, Some((text, Value::Null)), &settings)?;
     }
@@ -428,25 +470,6 @@ fn write_json(
         None => json_file(settings),
     };
     draft.change(path, after)
-}
-
-pub(super) fn grok_settings(os: Os, path: &str) -> Value {
-    json!({"hooks": {"SessionStart": [{"hooks": [{
-        "type": "command",
-        "command": plain_shell_command(os, path, "session"),
-        "timeout": 10,
-    }]}]}})
-}
-
-/// Antigravity knows its hooks by name, so all of ours is one block. Only `PreInvocation` carries
-/// the conversation, and it takes a list without `matcher` and `hooks`: with one, Antigravity would
-/// refuse the whole file.
-fn antigravity_block(os: Os, path: &str) -> Value {
-    json!({"PreInvocation": [{
-        "type": "command",
-        "command": encoded_hook_command(os, path, "session"),
-        "timeout": 10,
-    }]})
 }
 
 pub(super) fn install(agent: Agent, mut draft: Draft<'_>) -> Result<Plan, String> {
@@ -488,7 +511,7 @@ pub(super) fn install(agent: Agent, mut draft: Draft<'_>) -> Result<Plan, String
             let before = draft.text(&settings[0])?.unwrap_or_default();
             let after = build_kimi_config_with_hooks(&before, os, &path);
             let after = after.map_err(|why| format!("{}: {why}", settings[0]))?;
-            draft.put(&path, &script(agent, os), true);
+            draft.put(&path, &script(agent, os), true)?;
             draft.change(&settings[0], after)?;
             draft.say(format!("installed kimi integration hook to {path}"));
             draft.say(format!("ensured kimi config at {}", settings[0]));
@@ -496,41 +519,23 @@ pub(super) fn install(agent: Agent, mut draft: Draft<'_>) -> Result<Plan, String
                 draft.say(format!("requires kimi code {} or newer", needed.at_least));
             }
         }
-        Agent::Antigravity => {
-            let before = read_json(&draft, &settings[0])?;
-            let mut hooks = before.as_ref().map_or_else(|| json!({}), |(_, hooks)| hooks.clone());
-            hooks
-                .as_object_mut()
-                .ok_or_else(|| must_be_an_object("antigravity cli hooks file", &settings[0]))?
-                .insert("apollo".to_owned(), antigravity_block(os, &path));
-            draft.put(&path, &script(agent, os), true);
-            write_json(&mut draft, &settings[0], before, &hooks)?;
-            draft.say(format!("installed {name} integration hook to {path}"));
-            draft.say(format!("ensured {name} hooks at {}", settings[0]));
-        }
-        Agent::Grok => {
-            draft.put(&path, &script(agent, os), true);
-            draft.put(&settings[0], &json_file(&grok_settings(os, &path)), false);
-            draft.say(format!("installed grok integration hook to {path}"));
-            draft.say(format!("registered grok hook config at {}", settings[0]));
-        }
         Agent::Pi => {
-            draft.put(&path, &plugin(Plugin::Pi), false);
+            draft.put(&path, &plugin(Plugin::Pi), false)?;
             draft.say(format!("installed pi integration to {path}"));
         }
         Agent::Omp => {
-            draft.put(&path, &plugin(Plugin::Omp), false);
+            draft.put(&path, &plugin(Plugin::Omp), false)?;
             draft.say(format!("installed omp integration to {path}"));
         }
         Agent::Kilo => {
-            draft.put(&path, &plugin(Plugin::Kilo), false);
+            draft.put(&path, &plugin(Plugin::Kilo), false)?;
             draft.say(format!("installed kilo integration plugin to {path}"));
         }
         Agent::Hermes => {
             let plugin_folder = machine.join(&folder, HERMES_PLUGIN);
             let before = draft.text(&settings[0])?.unwrap_or_default();
-            draft.put(&machine.join(&plugin_folder, "plugin.yaml"), HERMES_MANIFEST, false);
-            draft.put(&path, &plugin(Plugin::Hermes), false);
+            draft.put(&machine.join(&plugin_folder, "plugin.yaml"), HERMES_MANIFEST, false)?;
+            draft.put(&path, &plugin(Plugin::Hermes), false)?;
             draft.change(&settings[0], ensure_hermes_plugin_enabled(&before))?;
             draft.say(format!("installed hermes integration plugin to {plugin_folder}"));
             draft.say(format!("enabled hermes plugin in {}", settings[0]));
@@ -539,10 +544,10 @@ pub(super) fn install(agent: Agent, mut draft: Draft<'_>) -> Result<Plan, String
             opencode::validate_tui_plugin_config(&draft, &folder)?;
             let tui = machine.join(&folder, OPENCODE_TUI);
             let tui2 = machine.join(&folder, &format!("{OPENCODE_TUI2}/tui.js"));
-            draft.put(&path, &plugin(Plugin::OpenCode), false);
-            draft.put(&tui, &plugin(Plugin::OpenCodeTui), false);
+            draft.put(&path, &plugin(Plugin::OpenCode), false)?;
+            draft.put(&tui, &plugin(Plugin::OpenCodeTui), false)?;
             let config = opencode::add_tui_plugin(&mut draft, &folder, &tui_plugin())?;
-            draft.put(&tui2, &plugin(Plugin::OpenCodeTui2), false);
+            draft.put(&tui2, &plugin(Plugin::OpenCodeTui2), false)?;
             let state = machine.opencode_state();
             let cli = opencode::add_cli_plugin(&mut draft, &folder, &state, &tui2_plugin())?;
             draft.say(format!("installed opencode integration plugin to {path}"));
@@ -594,22 +599,6 @@ pub(super) fn remove(agent: Agent, mut draft: Draft<'_>) -> Result<Plan, String>
                 None => false,
             });
         }
-        Agent::Antigravity => {
-            let before = read_json(&draft, &settings[0])?;
-            let mut removed = false;
-            if let Some((text, mut hooks)) = before {
-                removed = hooks
-                    .as_object_mut()
-                    .ok_or_else(|| must_be_an_object("antigravity cli hooks file", &settings[0]))?
-                    .remove("apollo")
-                    .is_some();
-                if removed {
-                    write_json(&mut draft, &settings[0], Some((text, Value::Null)), &hooks)?;
-                }
-            }
-            taken_out.push(removed);
-        }
-        Agent::Grok => taken_out.push(draft.remove(&settings[0])?),
         Agent::OpenCode => return remove_opencode(draft),
         _ => {}
     }

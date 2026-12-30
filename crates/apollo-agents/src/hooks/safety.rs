@@ -1,5 +1,7 @@
 //! What a hook must never do to the files of a person.
 
+use serde_json::{Value, json};
+
 use super::examples::Memory;
 use super::*;
 
@@ -95,4 +97,81 @@ fn a_block_without_its_end_takes_nothing_of_the_person_away() {
     disk.files.insert(KIMI.to_owned(), broken.into());
     disk.carry_out(&remove(Agent::Kimi, &mac(), &disk).unwrap());
     assert_eq!(disk.text(KIMI), "a = 1\nb =\n");
+}
+
+fn text_of(disk: &Memory, path: &str) -> Option<String> {
+    disk.files.contains_key(path).then(|| disk.text(path).to_owned())
+}
+
+#[test]
+fn a_file_that_is_not_ours_is_never_replaced_or_removed() {
+    let mine = "#!/bin/sh\necho mine\n";
+    for agent in AGENTS {
+        let hook = check(agent, &mac(), &Memory::default()).unwrap().unwrap().path;
+        let others: Vec<String> = match agent {
+            Agent::Hermes => vec!["/home/me/.hermes/plugins/apollo-agent-state/plugin.yaml".into()],
+            Agent::OpenCode => ["apollo-tui-session.js", "apollo-opencode/tui.js"]
+                .map(|name| format!("/home/me/.config/opencode/{name}"))
+                .into(),
+            _ => vec![],
+        };
+        for path in others.into_iter().chain([hook]) {
+            let mut disk = Memory::with(&[(&path, mine), (&format!("{}/x", needs(agent, &mac()).pop().unwrap()), "")]);
+            let why = install(agent, &mac(), &disk).unwrap_err();
+            assert!(why.contains(&path), "{agent:?}: {why}");
+            disk.carry_out(&remove(agent, &mac(), &disk).unwrap());
+            assert_eq!(disk.text(&path), mine, "{agent:?}");
+            assert_eq!(check(agent, &mac(), &disk).unwrap().unwrap().state, HookState::NotInstalled, "{agent:?}");
+            // An empty one has nothing to lose, and one of another version is ours.
+            for ours in ["", "# APOLLO_INTEGRATION_ID=x\n# APOLLO_INTEGRATION_VERSION=1\n"] {
+                disk.files.insert(path.clone(), ours.into());
+                assert!(install(agent, &mac(), &disk).is_ok(), "{agent:?}");
+            }
+        }
+    }
+}
+
+/// Grok reads every file in its folder, so a person can have put something into ours.
+#[test]
+fn what_a_person_wrote_into_the_file_for_grok_stays() {
+    let path = "/home/me/.grok/hooks/apollo.json";
+    let mine = r#"{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo mine"}]}], "Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}}"#;
+    let mut disk = Memory::with(&[(path, mine)]);
+    disk.carry_out(&install(Agent::Grok, &mac(), &disk).unwrap());
+    let state = |disk: &Memory| check(Agent::Grok, &mac(), disk).unwrap().unwrap().state;
+    assert_eq!(state(&disk), HookState::Current);
+    let settings: Value = serde_json::from_str(disk.text(path)).unwrap();
+    assert_eq!(settings["hooks"]["SessionStart"].as_array().unwrap().len(), 2);
+    assert_eq!(settings["hooks"]["Stop"][0]["hooks"][0]["command"], "say done");
+    disk.carry_out(&remove(Agent::Grok, &mac(), &disk).unwrap());
+    assert_eq!(disk.text(path), mine);
+    // Without anything of a person the file goes.
+    let mut disk = Memory::with(&[("/home/me/.grok/x", "")]);
+    disk.carry_out(&install(Agent::Grok, &mac(), &disk).unwrap());
+    assert!(text_of(&disk, path).is_some());
+    disk.carry_out(&remove(Agent::Grok, &mac(), &disk).unwrap());
+    assert_eq!(text_of(&disk, path), None);
+    // What nobody can read is not thrown away.
+    let broken = Memory::with(&[(path, "{not json")]);
+    assert!(install(Agent::Grok, &mac(), &broken).unwrap_err().contains(path));
+}
+
+#[test]
+fn a_block_of_antigravity_that_has_our_name_keeps_what_a_person_wrote() {
+    let path = "/home/me/.gemini/config/hooks.json";
+    let mine = json!({"apollo": {
+        "PreInvocation": [{"type": "command", "command": "echo mine"}],
+        "Stop": [{"type": "command", "command": "say done"}],
+    }});
+    let mut disk = Memory::with(&[(path, &mine.to_string())]);
+    disk.carry_out(&install(Agent::Antigravity, &mac(), &disk).unwrap());
+    let settings: Value = serde_json::from_str(disk.text(path)).unwrap();
+    assert_eq!(settings["apollo"]["PreInvocation"].as_array().unwrap().len(), 2);
+    assert_eq!(settings["apollo"]["Stop"], mine["apollo"]["Stop"]);
+    disk.carry_out(&remove(Agent::Antigravity, &mac(), &disk).unwrap());
+    assert_eq!(serde_json::from_str::<Value>(disk.text(path)).unwrap(), mine);
+    // One that is no block at all.
+    let other = Memory::with(&[(path, r#"{"apollo": "11"}"#)]);
+    assert!(install(Agent::Antigravity, &mac(), &other).unwrap_err().contains(path));
+    assert_eq!(remove(Agent::Antigravity, &mac(), &other).unwrap().steps, []);
 }
