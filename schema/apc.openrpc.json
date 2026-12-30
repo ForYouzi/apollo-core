@@ -20,6 +20,10 @@
             "minimum": 0,
             "type": "integer"
           },
+          "confirms_input": {
+            "description": "It does `confirm_input`: asked for, and the terminal's core can.",
+            "type": "boolean"
+          },
           "paint": {
             "$ref": "#/components/schemas/PaintFormat",
             "description": "The paint it gets: `ansi` when `codec` isn't the one of the terminal's core."
@@ -37,6 +41,7 @@
           "terminal",
           "automatic_input",
           "size_control",
+          "confirms_input",
           "paint"
         ],
         "type": "object"
@@ -5049,6 +5054,16 @@
           }
         },
         {
+          "description": "Tell it with CREDIT on the stream how much of its DATA was passed on, and with REATTACHED\nwhen a line to another machine came back. For a viewer that sends the rest again.",
+          "name": "confirm_input",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Tell it with CREDIT on the stream how much of its DATA was passed on, and with REATTACHED\nwhen a line to another machine came back. For a viewer that sends the rest again.",
+            "type": "boolean"
+          }
+        },
+        {
           "description": "The viewer's own colors and cell size, used to answer display queries.",
           "name": "display",
           "required": false,
@@ -5584,6 +5599,18 @@
           "required": false,
           "schema": {
             "$ref": "#/components/schemas/ResumeHow"
+          }
+        },
+        {
+          "description": "What it brings back, at most 256 bytes, in a client's own words (`claude/<conversation>`): one\nterminal at most has a command with this key. Setting it takes it from the one that had it.",
+          "name": "key",
+          "required": false,
+          "schema": {
+            "description": "What it brings back, at most 256 bytes, in a client's own words (`claude/<conversation>`): one\nterminal at most has a command with this key. Setting it takes it from the one that had it.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         {

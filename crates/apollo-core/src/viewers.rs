@@ -555,11 +555,12 @@ impl Core {
         Some(id)
     }
 
-    pub fn viewer_input(&self, conn: &Arc<Conn>, channel: u32, bytes: &[u8], automatic: bool) {
+    /// False: it went nowhere, its holder is gone.
+    pub fn viewer_input(&self, conn: &Arc<Conn>, channel: u32, bytes: &[u8], automatic: bool) -> bool {
         let mut st = self.lock();
-        let Some((id, index, viewer)) = Self::viewer(&mut st, conn, channel) else { return };
+        let Some((id, index, viewer)) = Self::viewer(&mut st, conn, channel) else { return false };
         if viewer.observe || bytes.is_empty() {
-            return;
+            return true;
         }
         let (sent, _) = conn.outbox().position(channel);
         let (bytes, answered) = viewer.answers.input(bytes, automatic, sent);
@@ -587,9 +588,9 @@ impl Core {
         now.extend(pass(gate, &bytes[from..]));
         // One that didn't count can still show that the viewer won't answer those before it.
         now.extend(gate.reply(&settled(relay, viewers.get(&id))));
-        if let Some(link) = st.link(id) {
-            link.input(id, &now);
-        }
+        let Some(link) = st.link(id) else { return false };
+        link.input(id, &now);
+        true
     }
 
     pub fn viewer_resize(&self, conn: &Arc<Conn>, channel: u32, cols: u16, rows: u16) {

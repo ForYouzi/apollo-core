@@ -70,6 +70,42 @@ fn reach_of(m: &Value) -> crate::machines::Reach<'_> {
     crate::machines::Reach { target: m["target"].as_str().unwrap_or_default(), via: m["via"] == true }
 }
 
+/// Copies bytes between stdin/stdout and the core of a machine this core has. Returns only when it can't.
+pub(super) fn connect_on(
+    paths: &Paths,
+    on: &str,
+    json: bool,
+    call: impl Fn(&str, Value) -> Result<Value, RpcError>,
+) -> RpcError {
+    let machines = match call("machine.list", json!({})) {
+        Ok(list) => list["machines"].as_array().cloned().unwrap_or_default(),
+        Err(e) => return e,
+    };
+    let Some(m) = machines.iter().find(|m| m["name"] == on).or_else(|| machines.iter().find(|m| m["id"] == on)) else {
+        return RpcError::new("machine_unknown", format!("unknown machine {on:?}"), "see `apc machine ls`");
+    };
+    let name = m["name"].as_str().unwrap_or_default();
+    if m["state"] == "disconnected" {
+        return crate::remote::disconnected(name);
+    }
+    let (session, windows) = (m["session"].as_str(), m["facts"]["os"] == "windows");
+    if m["network"] == true {
+        let line = vec![crate::machines::connect_line(session, windows)];
+        match Paths::from_env() {
+            Ok(paths) => super::streams::run(json, super::streams::command(paths, name.into(), None, line)),
+            Err(e) => return e,
+        }
+    }
+    let mut command = match crate::machines::connect_command(paths, reach_of(m), session, windows) {
+        Ok(command) => command,
+        Err(e) => return e,
+    };
+    match command.status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(e) => RpcError::internal(format!("cannot run {}: {e}", command.get_program().display())),
+    }
+}
+
 pub(super) fn machine(
     paths: &Paths,
     action: MachineCmd,
@@ -257,7 +293,8 @@ mod tests {
             let remote = json!({"name":"cloud", "target":"user@cloud", "version":"test",
                 "keeps_running_after_logout":state, "logout_linger_user":"-remote-user"});
             let params = serde_json::from_value(json!({"via":"ssh user@cloud", "name":"cloud"})).unwrap();
-            let added = machine(&paths, MachineCmd::Add(params), |_, _| Ok(remote.clone())).unwrap();
+            let add = MachineCmd::Add { machine: params, ask: Ask { askpass: None } };
+            let added = machine(&paths, add, |_, _| Ok(remote.clone())).unwrap();
             assert_eq!(added.json, remote);
             assert_eq!(added.human.contains("warning:"), state == false);
             if state == false {

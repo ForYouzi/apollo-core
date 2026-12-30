@@ -41,8 +41,8 @@ pub use route::*;
 use route::{deadline_for, line, line_lost, localize_error, localize_in, map_addresses};
 use run::forward_once;
 pub(crate) use run::grant_key;
-use viewers::reattach;
-pub use viewers::{Relayed, attach, conn_gone, relay_in};
+pub use viewers::{Relayed, attach, conn_gone, relay_in, unconfirmed};
+use viewers::{confirmed, reattach};
 
 #[cfg(test)]
 mod tests;
@@ -678,6 +678,9 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
                     let (conn, here) = &stream.sink;
                     conn.with(|out| out.size_marker(*here, &payload));
                 }
+            }
+            (there, wire::CREDIT) if payload.len() == 4 => {
+                confirmed(core, &line, there, u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize);
             }
             (there, wire::CLOSE) => {
                 let mut st = core.lock();

@@ -14,6 +14,10 @@ pub struct Relayed {
     pub terminal: String,
     pub params: Value,
     pub active_at: Instant,
+    /// Input sent there that its core has not confirmed.
+    pub unconfirmed: usize,
+    /// The viewer has not answered REATTACHED yet: what it sends was meant for the lost line.
+    pub stale: bool,
 }
 
 /// Viewers left waiting by a dropped line to `m` get their terminal back.
@@ -63,6 +67,11 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
                 current.line = line.clone();
                 current.there = there;
                 current.terminal = terminal;
+                current.unconfirmed = 0;
+                if current.params["confirm_input"] == true {
+                    current.stale = true;
+                    current.conn.with(|out| out.control(wire::encode(here, wire::REATTACHED, b"")));
+                }
                 report_consumed(current, here);
                 let changed_size =
                     current.params["cols"] != r.params["cols"] || current.params["rows"] != r.params["rows"];
@@ -135,6 +144,8 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
                     .into(),
                 params,
                 active_at: Instant::now(),
+                unconfirmed: 0,
+                stale: false,
             };
             let mut st = core.lock();
             if viewer.line.over.load(Ordering::Relaxed) || route::paused(&st, &m.id) {
@@ -142,6 +153,9 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
                 return Err(disconnected(&m.name));
             }
             conn.outbox().set_relayed(here);
+            if r["confirms_input"] == true {
+                conn.outbox().confirm_input(here);
+            }
             st.relayed.insert((conn_key(conn), here), viewer);
             drop(st);
             r["channel"] = here.into();
@@ -209,7 +223,20 @@ pub fn relay_in(core: &Core, conn: &Arc<Conn>, here: u32, kind: u8, payload: &[u
         }
         return true;
     }
-    // While the line is down this goes nowhere: typing into a gap is lost, not queued.
+    if kind == wire::REATTACHED {
+        r.stale = false;
+        return true;
+    }
+    if matches!(kind, wire::DATA | wire::AUTOMATIC_INPUT)
+        && (r.stale || (r.params["confirm_input"] == true && *core.leaving.borrow()))
+    {
+        return true; // not confirmed: the viewer sends it again
+    }
+    if kind == wire::DATA {
+        r.unconfirmed += payload.len();
+    }
+    // While the line is down this goes nowhere: typing into a gap is lost, not queued, unless the
+    // viewer keeps what is not confirmed.
     let _ = r.line.frames.send(wire::encode(r.there, kind, payload));
     true
 }
@@ -229,4 +256,21 @@ pub fn conn_gone(core: &Core, conn: &Arc<Conn>) {
         lock(&line.streams).remove(&there);
         let _ = line.frames.send(wire::encode(there, wire::CLOSE, b""));
     }
+}
+
+/// The core there passed on input of a viewer here.
+pub(super) fn confirmed(core: &Core, line: &Arc<Line>, there: u32, bytes: usize) {
+    let mut st = core.lock();
+    if let Some(((_, here), r)) = st.relayed.iter_mut().find(|(_, r)| r.there == there && Arc::ptr_eq(&r.line, line)) {
+        r.unconfirmed = r.unconfirmed.saturating_sub(bytes);
+        r.conn.with(|out| out.took(*here, bytes));
+    }
+}
+
+/// Whether input of this connection's viewers is still on its way to another machine.
+pub fn unconfirmed(core: &Core, conn: &Arc<Conn>) -> bool {
+    let key = conn_key(conn);
+    core.lock().relayed.iter().any(|((of, _), r)| {
+        *of == key && r.params["confirm_input"] == true && r.unconfirmed > 0 && !r.line.closed.load(Ordering::Relaxed)
+    })
 }

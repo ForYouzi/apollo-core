@@ -160,8 +160,12 @@ enum Cmd {
     Connect {
         /// The apc session to reach, like APC_SESSION (one command that reads
         /// the same in sh, cmd and PowerShell).
-        #[arg(long)]
+        #[arg(long, conflicts_with = "on")]
         session: Option<String>,
+        /// Reach the core of this machine (its name or id) instead, as a client there does: every
+        /// method works, with addresses as they are there. It ends when the line there does.
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
     },
     #[command(hide = true)]
     Serve {
@@ -676,7 +680,8 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             }
             Out { json: r, human: String::new() }
         }
-        Cmd::Connect { session } => {
+        Cmd::Connect { on: Some(on), .. } => return Err(machine::connect_on(&paths, &on, json, call)),
+        Cmd::Connect { session, on: None } => {
             let paths = match session {
                 Some(s) => {
                     // SAFETY: no other thread runs yet; a core this starts inherits it.

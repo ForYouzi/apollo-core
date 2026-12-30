@@ -59,6 +59,7 @@ pub use put::{begin_read, forget_puts};
 mod waiting;
 pub use recover::{KeepParams, ParkParams, ParkResult, RecoverParams};
 use recover::{terminal_keep, terminal_park, terminal_recover};
+use report::ResumeParams;
 use report::*;
 #[cfg(test)]
 pub(crate) use run::conclude;
@@ -572,10 +573,14 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
         resumed: p.resumed,
     };
     let channel = core.attach(conn, id, req)?;
+    if p.confirm_input {
+        conn.with(|out| out.confirm_input(channel));
+    }
     Ok(AttachResult {
         channel,
         terminal: Public(record(core, id)?),
         size_control,
+        confirms_input: p.confirm_input,
         automatic_input: true,
         paint: if snapshot { PaintFormat::Snapshot } else { PaintFormat::Ansi },
     })

@@ -191,6 +191,10 @@ fn starts_next(core: &Core) -> bool {
 /// Finish queued registry work before the runtime cancels its tasks (which still own Core).
 pub(crate) async fn finish(core: &Core) -> io::Result<()> {
     if core.restart.load(std::sync::atomic::Ordering::SeqCst) {
+        // What clients typed goes on to the programs before the holders are let go, and nothing more is
+        // taken: a client sees its connection end at once, and keeps what comes after for the next core.
+        core.leaving.send_replace(true);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), core.leaving.closed()).await;
         core.handover().await.inspect_err(|e| error!("the last changes are not saved: {e}"))?;
     }
     if let Err(e) = core.flush_saved().await {
@@ -414,10 +418,11 @@ pub(crate) async fn framed_connection(
         return Ok(());
     }
     let mut writer = tokio::spawn(write_frames(conn.clone(), write));
+    let mut leaving = core.leaving.subscribe();
     // It ends when it closes, can't be written to, or stopped reading so long
     // that its replies passed `MAX_CONTROL`.
     let result = tokio::select! {
-        result = read_frames(&core, &conn, &mut read, network) => result,
+        result = read_frames(&core, &conn, &mut read, network, &mut leaving) => result,
         () = crate::network::peer_closed(network) => Ok(()),
         _ = &mut writer => Ok(()),
         () = conn.end.notified() => Ok(()),
@@ -426,6 +431,21 @@ pub(crate) async fn framed_connection(
             Ok(())
         }
     };
+    if *leaving.borrow() {
+        // The next core has its terminals: here nothing changes any more. What a viewer typed to another
+        // machine is confirmed by the core there, and must be, or it would be sent twice.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+        while crate::remote::unconfirmed(&core, &conn) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        conn.last.store(true, std::sync::atomic::Ordering::SeqCst);
+        conn.wake.notify_one();
+        if tokio::time::timeout(std::time::Duration::from_millis(500), &mut writer).await.is_err() {
+            writer.abort();
+            let _ = writer.await;
+        }
+        return result;
+    }
     core.detach(&conn, None);
     crate::remote::conn_gone(&core, &conn);
     crate::remote::peer_left(&core, &conn);
@@ -535,7 +555,33 @@ async fn write_frames(conn: Arc<Conn>, mut write: impl tokio::io::AsyncWrite + U
                 None => break,
             }
         }
+        if conn.last.load(std::sync::atomic::Ordering::SeqCst) {
+            return write.flush().await;
+        }
     }
+}
+
+/// The next frame; none once the client is gone, or core leaves and what came in was read: all of it,
+/// unless the client goes on sending. What it isn't told of (`confirm_input`), it sends again.
+async fn next_frame(
+    read: &mut (impl tokio::io::AsyncRead + Unpin),
+    leaving: &mut tokio::sync::watch::Receiver<bool>,
+    until: &mut Option<tokio::time::Instant>,
+) -> io::Result<Option<Result<wire::Frame, Vec<u8>>>> {
+    let next = wire::read_frame_or_start(read);
+    tokio::pin!(next);
+    tokio::select! {
+        biased;
+        frame = &mut next, if until.is_none() => return frame,
+        _ = leaving.wait_for(|leaving| *leaving) => {}
+    }
+    let now = tokio::time::Instant::now();
+    let until = *until.get_or_insert(now + std::time::Duration::from_millis(20));
+    let quiet = now + std::time::Duration::from_millis(1);
+    if now >= until {
+        return Ok(None);
+    }
+    tokio::time::timeout_at(quiet, next).await.unwrap_or(Ok(None))
 }
 
 async fn read_frames(
@@ -543,10 +589,12 @@ async fn read_frames(
     conn: &Arc<Conn>,
     read: &mut (impl tokio::io::AsyncRead + Unpin),
     network: Option<&crate::network::Peer>,
+    leaving: &mut tokio::sync::watch::Receiver<bool>,
 ) -> io::Result<()> {
     let u16_at = |p: &[u8], i: usize| u16::from_le_bytes([p[i], p[i + 1]]);
     let mut inflight = Inflight::default();
-    while let Some(frame) = wire::read_frame_or_start(read).await? {
+    let mut until = None;
+    while let Some(frame) = next_frame(read, leaving, &mut until).await? {
         let (channel, kind, payload) = match frame {
             Ok(frame) => frame,
             Err(start) => {
@@ -621,8 +669,12 @@ async fn read_frames(
                 });
             }
             (0, _) => {}
-            (ch, wire::DATA) => core.viewer_input(conn, ch, &payload, false),
-            (ch, wire::AUTOMATIC_INPUT) => core.viewer_input(conn, ch, &payload, true),
+            (ch, wire::DATA) if core.viewer_input(conn, ch, &payload, false) => {
+                conn.with(|out| out.took(ch, payload.len()));
+            }
+            (ch, wire::AUTOMATIC_INPUT) => {
+                core.viewer_input(conn, ch, &payload, true);
+            }
             (ch, wire::CREDIT) if payload.len() == 4 => {
                 let n = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
                 conn.with(|out| out.credit(ch, n));
@@ -642,6 +694,9 @@ async fn read_frames(
             }
             _ => {}
         }
+    }
+    if *leaving.borrow() {
+        std::mem::forget(inflight); // nobody cancelled them: they end with this core
     }
     Ok(())
 }

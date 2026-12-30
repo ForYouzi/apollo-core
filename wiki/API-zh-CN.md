@@ -14,7 +14,7 @@ API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API�
 
 ## 连接
 
-在 Unix 上，core 监听 Unix 套接字；在 Windows 上，它使用命名管道。默认路径、回退路径和覆盖规则见[端点规则](Security-zh-CN#状态与端点)。`apc connect` 通过 stdin/stdout 使用相同协议，因此 `ssh box apc connect` 即为远端 core。
+在 Unix 上，core 监听 Unix 套接字；在 Windows 上，它使用命名管道。默认路径、回退路径和覆盖规则见[端点规则](Security-zh-CN#状态与端点)。`apc connect` 通过 stdin/stdout 使用相同协议，因此 `ssh box apc connect` 即为远端 core。对于本机 core 已添加的机器，`apc connect --on box` 效果相同，并使用已有的登录：它是那里的 core 的一个客户端，可使用所有方法，地址按那里的写法。链路结束时它也结束。
 
 连接以**纯文本模式**启动：JSON-RPC 2.0，每行一条消息。任何语言或 `socat` 都可以使用。
 
@@ -59,6 +59,7 @@ v0.0.1 的 core 不发送 `cause`：请视为 `unknown`。
 | 6 | AUTOMATIC_INPUT | 查看端 → core：终端生成的回复字节，不属于人工操作 |
 | 7 | SIZE_CONTROL | core → 查看端：u16 LE cols、u16 LE rows、u8 flags（bit 0 表示该查看端为主控） |
 | 8 | SNAPSHOT | core → 查看端：终端快照的下一段；所有分段连接起来，就是其长度（u32 LE）加上快照字节 |
+| 9 | REATTACHED | 双向，载荷为空：见[跨重启的键入](#跨重启的键入) |
 
 通道 0 双向承载 JSON-RPC。其上的调用并发执行。
 
@@ -146,6 +147,17 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 流初始拥有 256 KiB 信用额度。查看端针对已写出的字节发送 CREDIT。落后超过 4 MiB 的查看端会收到一次全新重绘，而非积压数据。只计算实时字节：重绘内容无论多大都会完整到达，已发送一部分的重绘内容会先发完，再发送新的重绘。其大小受回滚设置限制。阻塞的流绝不会阻塞通道 0 或其他流。
 
 查看端通过发送 CLOSE 分离。core 会丢弃排队中的输出并回复一个空的 CLOSE，在中继流上同样如此。程序结束时，core 会发送 CLOSE，载荷为 `{"reason":"exited","exit_code":0,"signal":null}`（`reason` 同终端记录中的取值：exited、killed、server_stop 等）。当其所在机器被暂停时，载荷为 `{"reason":"disconnected"}`；程序会继续运行。
+
+### 跨重启的键入
+
+不能丢失按键的查看端在 `terminal.attach` 中请求 `confirm_input: true`。如果该终端的 core 不支持，回答中的 `confirms_input` 为 false 或不存在。之后：
+
+- 对于已转交给程序的 DATA，core 会在该流上发送 CREDIT。在此之前请保留每个字节。
+- 连接结束后，重新 attach。如果终端的 `pid` 未变，则把未确认的内容发送一次，然后发送此后键入的内容。否则丢弃：它会进入另一个程序。
+- 对于其他机器上的终端，可能只有通往那里的链路中断。链路恢复后，core 会发送 REATTACHED。请回复 REATTACHED，并在同样的检查之后发送未确认的内容。在收到该回复之前，core 不接收 DATA。
+- AUTOMATIC_INPUT 不会被确认。切勿再次发送。
+
+在计划内重启之前，core 会确认它已接收的所有内容并关闭连接，因此不会丢失或重复。如果 core 被强制终止，它当时正在转交的按键可能会出现两次。
 
 ## 运行选项
 
@@ -266,11 +278,12 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 `run --keep` 或 `terminal.keep {terminal, keep: true}` 会让丢失的终端在没有程序的情况下保持存活，直到它能在最后观测到的目录中恢复（随后依次回退到启动目录、主目录）：优先使用其继续命令（由程序通过 OSC 7577 报告，或通过 `terminal.resume` 设置），否则使用本机的 shell。原始命令绝不会被重新运行。丢失会以对应的原因关闭现有的附着流；等待 `restarted` 后再重新附着。带退出码的退出与显式终止仍为终态。唯一的例外：系统结束所有程序时，像 zsh 这样会捕获挂断信号的 shell 会在 core 得到通知之前以错误码退出。如果保留终端以错误码退出后 5 秒内 core 收到 SIGTERM，该终端即为丢失（`host_shutdown`），并在下次启动时恢复。对于保留终端，无退出码的信号终止属于丢失（`signaled`）；非保留终端的行为不变。Windows 不报告信号，因此 `signaled` 在该平台从不触发：原生终止通常会报告退出码。若替代程序被关机信号终止，它会再次进入丢失状态，而不会关闭其记录。连续失败会按 1.5、3、6、12、30 秒退避，之后永久保持 60 秒；存活至少 10 秒的程序会重置该延迟。恢复会在每个操作系统上经过一段宽限延迟后执行，但在 core 停止/重启期间，或 Windows 报告会话关机时不会执行。恢复期间，send/keys/interrupt/attach 会返回 `unavailable`："lost, waiting for its new shell"；请在 `restarted` 后重试。服务器停止会暂存保留终端；下次 core 启动时会以同样的方式恢复它们。客户端也可以自己决定这一切：参阅[手动恢复](#手动恢复)。等待操作在 `lost` 时会像在 `finished` 时一样结束：它们跟踪的是程序，而不是保留记录。
 
-`terminal.resume {terminal, argv, cwd?, how?, pid?}` 从外部设置继续命令，适用于由钩子或客户端得知应重新启动什么的智能体。它返回终端记录，其中不显示该命令。此时不会启动任何程序。
+`terminal.resume {terminal, argv, cwd?, how?, pid?, key?}` 从外部设置继续命令，适用于由钩子或客户端得知应重新启动什么的智能体。它返回终端记录，其中不显示该命令。此时不会启动任何程序。
 
 - `argv` 是程序及其参数，按原样运行。`null` 会忘记该命令，包括程序自己报告的命令。
 - `how: "shell"`（默认）启动一个 shell 并在其中运行该命令，命令结束后 shell 仍在。`"direct"` 直接启动程序本身：程序结束，终端也随之结束。
 - 指定 `pid`（该终端中的一个进程）时，该进程结束 2 秒后命令即被忘记。因此已关闭的智能体不会再次启动。
+- 指定 `key`（1 到 256 字节，由客户端自行定义，例如 `claude/<conversation>`）时，它是带有该键的唯一命令：原先带有该键的终端会在同一步中失去它。因此一个对话只会恢复一次。
 - 未指定 `cwd` 时，在 `pid` 所在的目录启动，否则在终端最后所在的目录启动。如果恢复时 `cwd` 已不存在，则启动普通 shell。
 - 以最后一次为准：之后的 OSC 7577 报告会替换它，它也会替换之前的报告。清除报告不会移除为另一个 `pid` 设置的命令。
 - `argv` 和 `cwd` 遵循 OSC 7577 的规则：1 到 64 个参数，合计不超过 8192 字节；程序用名称或绝对路径表示；目录为绝对路径；不含控制字符。其他情况返回 `invalid_params`。

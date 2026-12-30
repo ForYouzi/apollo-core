@@ -145,6 +145,7 @@ Usage: apc connect [OPTIONS]
 Options:
       --json               JSON output even in a terminal
       --session <SESSION>  The apc session to reach, like APC_SESSION (one command that reads the same in sh, cmd and PowerShell)
+      --on <MACHINE>       Reach the core of this machine (its name or id) instead, as a client there does: every method works, with addresses as they are there. It ends when the line there does
   -h, --help               Print help
 ```
 

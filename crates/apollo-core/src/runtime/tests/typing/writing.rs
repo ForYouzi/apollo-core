@@ -41,7 +41,7 @@ fn viewer(rig: &Rig) -> impl Fn(&[u8]) + use<> {
     };
     let channel = rig.core.attach(&conn, rig.id, request).unwrap();
     let core = rig.core.clone();
-    move |bytes| core.viewer_input(&conn, channel, bytes, false)
+    move |bytes| assert!(core.viewer_input(&conn, channel, bytes, false))
 }
 
 fn says(rig: &Rig, state: &str) {

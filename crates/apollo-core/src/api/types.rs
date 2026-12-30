@@ -600,34 +600,6 @@ pub struct ReportResult {
     pub terminal: Public,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum ResumeHow {
-    /// A shell runs it, and is there when it ends.
-    #[default]
-    Shell,
-    /// The program itself: the terminal finishes with it.
-    Direct,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[schemars(extend("required" = ["terminal", "argv"]))] // a null argv must be said
-pub struct ResumeParams {
-    /// The terminal: `t7`, a name, or `machine/t7`.
-    pub terminal: String,
-    /// Program and arguments, run as given; null forgets what was set or reported.
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub argv: Option<Vec<String>>,
-    /// Folder to start it in, absolute (default: where `pid` ran, else the terminal's last folder).
-    /// If it is gone at recovery, a plain shell starts.
-    pub cwd: Option<String>,
-    #[serde(default)]
-    pub how: ResumeHow,
-    /// The process it is for, running in this terminal: once that has ended, the command is
-    /// forgotten, so a program that was closed isn't started again.
-    pub pid: Option<u32>,
-}
-
 #[derive(Deserialize, JsonSchema)]
 pub struct SshAgentParams {
     /// The agent's socket: an absolute path, owned by core's user.
@@ -811,6 +783,11 @@ pub struct AttachParams {
     #[arg(skip)]
     #[serde(default)]
     pub resumed: bool,
+    /// Tell it with CREDIT on the stream how much of its DATA was passed on, and with REATTACHED
+    /// when a line to another machine came back. For a viewer that sends the rest again.
+    #[arg(skip)]
+    #[serde(default)]
+    pub confirm_input: bool,
     /// Who is calling (`APC_TERMINAL_ID` inside a terminal): never itself.
     #[arg(skip)]
     #[serde(default)]
@@ -827,6 +804,8 @@ pub struct AttachResult {
     pub automatic_input: bool,
     /// SIZE_CONTROL (kind 7) announces the grid, in order with DATA.
     pub size_control: bool,
+    /// It does `confirm_input`: asked for, and the terminal's core can.
+    pub confirms_input: bool,
     /// The paint it gets: `ansi` when `codec` isn't the one of the terminal's core.
     pub paint: PaintFormat,
 }

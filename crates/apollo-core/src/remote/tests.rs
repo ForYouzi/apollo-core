@@ -216,6 +216,8 @@ async fn automatic_input_survives_a_relays_reconnect() {
             machine: machine.id.clone(),
             terminal: "t1".into(),
             params: json!({"terminal": "t1"}),
+            unconfirmed: 0,
+            stale: false,
         },
     );
     assert!(relay_in(&core, &conn, 7, wire::AUTOMATIC_INPUT, b"\x1b"));
@@ -266,6 +268,8 @@ async fn detaching_a_relay_drops_output_waiting_for_credit() {
             terminal: "t1".into(),
             params: json!({}),
             active_at: std::time::Instant::now(),
+            unconfirmed: 0,
+            stale: false,
         },
     );
 
@@ -317,6 +321,8 @@ async fn reattach_applies_missed_sizes_without_replaying_delivered_activity() {
                 machine: machine.id.clone(),
                 terminal: target.into(),
                 params: json!({"terminal": target, "cols": 80, "rows": 24}),
+                unconfirmed: 0,
+                stale: false,
             },
         );
     }
@@ -401,6 +407,8 @@ async fn failed_reattach_drains_pending_data_before_close() {
             machine: machine.id.clone(),
             terminal: "t1".into(),
             params: json!({"terminal": "t1"}),
+            unconfirmed: 0,
+            stale: false,
         },
     );
     drop(old_rx); // The viewer survives its old line.
@@ -464,6 +472,8 @@ async fn a_new_attachment_replaces_what_the_old_one_left_queued() {
             machine: machine.id.clone(),
             terminal: "t1".into(),
             params: json!({"terminal": "t1"}),
+            unconfirmed: 0,
+            stale: false,
         },
     );
     let credit = |n: usize| relay_in(&core, &conn, 7, wire::CREDIT, &(n as u32).to_le_bytes());

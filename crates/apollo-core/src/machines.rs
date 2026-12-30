@@ -46,7 +46,7 @@ pub struct Machine {
     pub logout_linger_user: Option<String>,
     /// That machine as of the last connection: see `server.status`. An older core doesn't say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub facts: Option<crate::platform::Facts>,
+    pub facts: Option<Box<crate::platform::Facts>>,
 }
 
 impl Machine {
@@ -290,8 +290,26 @@ fn pipe(
     session: Option<&str>,
     windows: bool,
 ) -> Result<tokio::process::Command, RpcError> {
+    let mut cmd = tokio::process::Command::from(to.command(paths, &OPTIONS, &connect_line(session, windows))?);
+    cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    cmd.kill_on_drop(true);
+    Ok(cmd)
+}
+
+/// The same pipe for a client of its own: a connection to the core there as a program there has one.
+pub fn connect_command(
+    paths: &crate::paths::Paths,
+    to: Reach,
+    session: Option<&str>,
+    windows: bool,
+) -> Result<std::process::Command, RpcError> {
+    to.command(paths, &OPTIONS, &connect_line(session, windows))
+}
+
+/// What runs there for `pipe`.
+pub fn connect_line(session: Option<&str>, windows: bool) -> String {
     let scope = crate::sweep::VAR;
-    let remote = if windows {
+    if windows {
         let session = session.map(|s| format!(" --session {s}")).unwrap_or_default();
         format!(
             "cmd /d /c \"if exist {WINDOWS_EXE} (set {scope}={REMOTE_SCOPE}& {WINDOWS_EXE} connect{session}) else if exist {WINDOWS_APC} (set {scope}={REMOTE_SCOPE}& {WINDOWS_APC} connect{session}) else (echo {NOT_HERE} 1>&2 & exit /b 127)\""
@@ -304,11 +322,7 @@ fn pipe(
              case \"$p\" in */apc) case \"$(\"$p\" --version 2> /dev/null < /dev/null)\" in \"apollo-core \"*) ;; *) continue;; esac;; esac; \
              {session}{scope}={REMOTE_SCOPE} exec \"$p\" connect; done; echo \"{NOT_HERE}\" >&2; exit 127'"
         )
-    };
-    let mut cmd = tokio::process::Command::from(to.command(paths, &OPTIONS, &remote)?);
-    cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-    cmd.kill_on_drop(true);
-    Ok(cmd)
+    }
 }
 
 /// Never asks a person, and notices a connection that died.
