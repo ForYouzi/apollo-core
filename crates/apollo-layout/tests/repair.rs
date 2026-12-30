@@ -347,6 +347,12 @@ fn panes_that_trade_places_take_what_a_client_wrote_on_their_leaves() {
             assert_eq!(find_leaf(&layout, &leaf["pane"]).as_ref(), Some(leaf));
         }
     }
+    // With itself: nothing changes.
+    let mut doc = json!(two_workspaces());
+    set_leaf(&mut doc["workspaces"][0]["tabs"], &one);
+    let layout = Layout::read(doc).unwrap();
+    let swap = Intent::Swap { one: "w1:p1".into(), other: "w1:p1".into() };
+    assert_eq!(layout.apply(&swap).unwrap().layout, layout);
 }
 
 /// Puts `leaf` in the place of the one for the same pane.

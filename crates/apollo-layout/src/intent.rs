@@ -777,6 +777,9 @@ impl Layout {
         if home != away {
             return Err(Refused::Invalid("the panes are in two workspaces".into()));
         }
+        if one == other {
+            return Ok(());
+        }
         let leaves = (self.take_leaf(&one)?, self.take_leaf(&other)?);
         let first = self.tab_of_pane(&one)?.panes.remove(&one);
         let second = self.tab_of_pane(&other)?.panes.remove(&other);
