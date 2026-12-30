@@ -857,7 +857,11 @@ fn what_a_shell_runs_is_in_front_until_it_ends() {
     if Path::new(sh).exists() {
         let t = s.bg(&[sh, "-c", "bash -c 'ping -n 60 127.0.0.1; true'; true"]);
         let front = || s.json(&["get", &t])["foreground"]["name"].as_str().unwrap_or_default().to_lowercase();
-        wait_until("ping in front of Git's sh", || front() == "ping.exe");
+        let start = Instant::now();
+        while front() != "ping.exe" {
+            assert!(start.elapsed() < Duration::from_secs(20), "{}", s.json(&["ps", &t]));
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 }
 
