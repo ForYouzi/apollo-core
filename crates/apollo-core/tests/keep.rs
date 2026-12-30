@@ -147,6 +147,23 @@ fn an_rm_child_goes_when_the_wait_that_held_it_gives_up() {
 }
 
 #[test]
+fn an_rm_child_stays_for_a_wait_that_still_needs_it() {
+    let s = Session::new();
+    let parent = run(&s, &["sleep", "100"]);
+    let child = |args: &[&str]| as_parent(&s, &parent, args)["address"].as_str().unwrap().to_owned();
+    let first = child(&["run", "--bg", "--rm", "sh", "-c", "sleep 0.8; exit 3"]);
+    let last = child(&["run", "--bg", "sleep", "2"]);
+    let all = std::thread::scope(|scope| {
+        let all = scope.spawn(|| as_parent(&s, &parent, &["wait", "--children", "all"]));
+        assert_eq!(as_parent(&s, &parent, &["wait", &first])["exit_code"], 3);
+        all.join().unwrap()
+    });
+    let ended = |t: &str| all["children"].as_array().unwrap().iter().any(|c| c["terminal"] == t);
+    assert!(ended(&first) && ended(&last), "{all:#}");
+    assert_eq!(s.err(&["get", &first]).1["error"]["kind"], "not_found", "gone when nobody waits any more");
+}
+
+#[test]
 fn recovery_saves_only_client_overrides_and_refreshes_the_core_environment() {
     let mut s = Session::new();
     s.env.push(("APC_KEEP_BASE".into(), "old-secret".into()));

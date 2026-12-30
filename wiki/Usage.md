@@ -216,8 +216,8 @@ A message from one agent to another says who sent it:
 <apc from="Fix login" id="t7">tests pass</apc>
 ```
 
-- `id` is the address (`box/t7` on another machine). Core never uses one twice, and it stays the same over a restart, an update and a recovery. Answer to it: `apc send t7 ...`.
-- `from` is what it is called: `apollo.name`, else its `--name`, its template, `apollo.pane-name`, or its program. It can change, and two agents can have the same. `<`, `>`, `"` and everything after 60 characters are left out.
+- `id` is the address (`box/t7` on another machine). Core never uses one twice, and it stays the same over a restart, an update and a recovery. Only the `box/` in front is your name for that machine: it follows when you rename the machine. Answer to the id: `apc send t7 ...`.
+- `from` is what it is called: `apollo.name`, else its `--name`, its template, `apollo.pane-name`, or its program. It can change, and two agents can have the same. `<`, `>`, `"`, invisible characters and everything after 60 characters are left out.
 - What core tells an agent about its children begins the same way: `Fix login (t7) is blocked`.
 
 ## The terminal type programs see

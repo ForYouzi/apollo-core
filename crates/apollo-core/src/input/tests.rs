@@ -195,15 +195,7 @@ fn pastes_are_bracketed_only_when_asked_and_cannot_end_early() {
 
 #[test]
 fn busy_guard_clears_busy_on_drop() {
-    let dir = crate::test_tmp().join(format!("apc-busy-guard-{}", crate::platform::random_hex()));
-    let paths = crate::paths::Paths {
-        socket: dir.join("core.sock"),
-        holder_socket: dir.join("holder.sock"),
-        state: dir.join("state"),
-        config: dir.join("config.toml"),
-    };
-    paths.create_dirs().unwrap();
-    let core = Core::start(paths, crate::api::CoreInfo { id: "0".repeat(32), name: "test".into() }).unwrap();
+    let (core, root) = crate::runtime::tests::test_core();
     {
         let mut st = core.lock();
         let gate = st.gates.entry(1).or_default();
@@ -219,7 +211,8 @@ fn busy_guard_clears_busy_on_drop() {
         let gate = st.gates.entry(1).or_default();
         assert_eq!(gate.viewer(b"live-keys", true), b"live-keys");
     }
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(core);
+    crate::runtime::tests::remove_root(&root);
 }
 
 #[test]

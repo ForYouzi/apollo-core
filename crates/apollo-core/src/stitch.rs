@@ -1049,15 +1049,7 @@ mod tests {
 
     #[test]
     fn stitch_guard_clears_stitching_and_busy_gate_on_drop() {
-        let dir = crate::test_tmp().join(format!("apc-stitch-guard-{}", crate::platform::random_hex()));
-        let paths = crate::paths::Paths {
-            socket: dir.join("core.sock"),
-            holder_socket: dir.join("holder.sock"),
-            state: dir.join("state"),
-            config: dir.join("config.toml"),
-        };
-        paths.create_dirs().unwrap();
-        let core = Core::start(paths, crate::api::CoreInfo { id: "0".repeat(32), name: "test".into() }).unwrap();
+        let (core, root) = crate::runtime::tests::test_core();
         {
             let mut st = core.lock();
             st.gates.entry(1).or_default().set_busy(true);
@@ -1070,20 +1062,14 @@ mod tests {
         let mut st = core.lock();
         assert!(!st.stitching.contains(&1), "cancelled stitch must clear st.stitching");
         assert_eq!(st.gates.entry(1).or_default().viewer(b"ok", true), b"ok");
-        let _ = std::fs::remove_dir_all(&dir);
+        drop(st);
+        drop(core);
+        crate::runtime::tests::remove_root(&root);
     }
 
     #[test]
     fn cache_capture_skips_stale_sequence() {
-        let dir = crate::test_tmp().join(format!("apc-stitch-cache-{}", crate::platform::random_hex()));
-        let paths = crate::paths::Paths {
-            socket: dir.join("core.sock"),
-            holder_socket: dir.join("holder.sock"),
-            state: dir.join("state"),
-            config: dir.join("config.toml"),
-        };
-        paths.create_dirs().unwrap();
-        let core = Core::start(paths, crate::api::CoreInfo { id: "0".repeat(32), name: "test".into() }).unwrap();
+        let (core, root) = crate::runtime::tests::test_core();
         let mut st = core.lock();
         st.output_seq.insert(1, 5);
         // Output advanced to 5 after capture took seq 4: must not cache stale text.
@@ -1103,6 +1089,7 @@ mod tests {
         );
         assert_eq!(st.stitched.get(&1).map(|(seq, _)| *seq), Some(5));
         drop(st);
-        let _ = std::fs::remove_dir_all(&dir);
+        drop(core);
+        crate::runtime::tests::remove_root(&root);
     }
 }

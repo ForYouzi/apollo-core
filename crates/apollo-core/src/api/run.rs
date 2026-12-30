@@ -142,9 +142,7 @@ impl Drop for RemoveAfterRun<'_> {
     fn drop(&mut self) {
         let mut st = self.core.lock();
         st.waited_removals.remove(&self.id);
-        if st.reg.terminals.get(&self.id).is_some_and(|t| !t.is_live()) {
-            self.core.remove(&mut st, self.id);
-        }
+        self.core.remove_unawaited(&mut st, self.id);
     }
 }
 

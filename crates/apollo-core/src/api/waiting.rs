@@ -92,10 +92,8 @@ pub(super) fn has_seen(core: &Core, caller: Option<&str>, id: u32) {
     core.saw(caller, id);
     let mut st = core.lock();
     let caller = caller.map(|c| crate::remote::display_address(&st, c));
-    if !st.waited_removals.contains(&id)
-        && st.reg.terminals.get(&id).is_some_and(|t| !t.is_live() && t.rm && t.parent == caller)
-    {
-        core.remove(&mut st, id);
+    if st.reg.terminals.get(&id).is_some_and(|t| t.parent == caller) {
+        core.remove_unawaited(&mut st, id);
     }
 }
 
