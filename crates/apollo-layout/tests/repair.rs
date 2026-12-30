@@ -1,7 +1,7 @@
 //! What a repair does. The tests are those that Apollo TUI had for its own layout.
 
 use apollo_layout::ids::split_pane_id;
-use apollo_layout::{Closing, Layout, LiveTerminal, Pane, Repaired, Seen, Tree, missing_labels};
+use apollo_layout::{Closing, Intent, Layout, LiveTerminal, Pane, Repaired, Seen, Split, Spot, Tree, missing_labels};
 use serde_json::json;
 
 fn repair(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Repaired {
@@ -269,6 +269,26 @@ fn a_pane_comes_back_beside_what_changed_since() {
     panes.sort_unstable();
     assert_eq!(panes, ["w1:p1", "w1:p2", "w1:p3", "w1:p5"]);
     assert_eq!(Layout::read(serde_json::to_value(&back).unwrap()), Ok(back));
+}
+
+#[test]
+fn an_agent_that_lost_its_pane_gets_it_back_with_every_field() {
+    let mut layout = layout();
+    let full = json!({
+        "terminal": "t2", "app": {"mod": "chat"}, "number": 2, "label": "bot", "right_click": "pane",
+        "plugin": {"plugin_id": "review", "entrypoint": "main", "since": 3}, "cwd": "/there",
+        "argv": ["claude"], "resume": {"argv": ["claude", "--resume"]}, "of_tomorrow": [1]
+    });
+    let pane = layout.pane_mut("w1:p2").unwrap();
+    *pane = serde_json::from_value(full.clone()).unwrap();
+    let detach = Intent::Detach { pane: "w1:p2".into(), now_ms: NOW };
+    let away = layout.apply(&detach).unwrap().layout;
+    // It is written and read again in between.
+    let away = Layout::read(json!(away)).unwrap();
+    let to = Spot::Beside { pane: "w1:p1".into(), split: Split::Right, ratio: 0.5, before: false };
+    let attach = Intent::Attach { terminal: "t2".into(), to, now_ms: NOW };
+    let mut back = away.apply(&attach).unwrap().layout;
+    assert_eq!(json!(back.pane_mut("w1:p2").unwrap()), full);
 }
 
 #[test]

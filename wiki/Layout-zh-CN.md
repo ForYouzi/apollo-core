@@ -27,6 +27,7 @@ Apollo TUI 和 Apollo app 使用同一个 apollo-core 时，显示相同的工�
 | 标签页 | `id`、`name`、`automatic`、`root`、`layout`、`panes`、`asked_for` |
 | 分屏 | `split`（`right` 或 `down`）、`ratio`、`first`、`second` |
 | 窗格 | `terminal`、`number`、`label`、`cwd`、`argv`、`resume`、`plugin`、`right_click`、`app` |
+| 没有窗格的智能体 | 其窗格除 `number` 外的字段，以及 `pane`、`workspace`、`tab_name`、`since_ms` |
 
 - 工作区的 id 是 `w1`，标签页是 `w1:t2`，窗格是 `w1:p3`。文档负责计数，任何 id 都不会用两次。移到另一个工作区的窗格会得到新的 id，`moved` 可以用旧 id 找到它。
 - `ratio` 是第一侧所占的部分，从 0.001 到 0.999，最多六位小数。一行中超过两个窗格时，就是分屏中的分屏。

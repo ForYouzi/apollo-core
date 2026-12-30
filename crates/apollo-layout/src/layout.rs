@@ -142,6 +142,10 @@ fn right_click_default() -> String {
     "apollo".into()
 }
 
+fn is_right_click_default(right_click: &str) -> bool {
+    right_click == right_click_default()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pane {
     /// The program. A pane without one is something that only one client knows, in `app`.
@@ -189,7 +193,8 @@ pub struct Plugin {
     pub extra: Extra,
 }
 
-/// An agent that runs on without a pane.
+/// An agent that runs on without a pane. It has every field of its pane but the number, which is
+/// free then, so that it gets back what it was.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Detached {
     pub terminal: String,
@@ -203,7 +208,13 @@ pub struct Detached {
     #[serde(default)]
     pub since_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    #[serde(default = "right_click_default", skip_serializing_if = "is_right_click_default")]
+    pub right_click: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<Plugin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

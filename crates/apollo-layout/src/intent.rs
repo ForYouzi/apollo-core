@@ -622,7 +622,10 @@ impl Layout {
             workspace: Some(space.id.clone()),
             tab_name: tab.name.clone(),
             since_ms: now_ms,
+            app: entry.app.clone(),
             label: entry.label.clone(),
+            right_click: entry.right_click.clone(),
+            plugin: entry.plugin.clone(),
             cwd: Some(space.pane_cwd(entry).to_owned()),
             argv: entry.argv.clone(),
             resume: entry.resume.clone(),
@@ -638,12 +641,18 @@ impl Layout {
         let at = self.detached.iter().position(|one| one.terminal == terminal);
         let one = self.detached.remove(at.ok_or_else(|| not_found(terminal))?);
         let old = one.pane.clone();
-        let mut content = Pane::new(one.terminal);
-        content.label = one.label;
-        content.cwd = one.cwd;
-        content.argv = one.argv;
-        content.resume = one.resume;
-        content.extra = one.extra;
+        let content = Pane {
+            terminal: Some(one.terminal),
+            app: one.app,
+            number: 0,
+            label: one.label,
+            right_click: one.right_click,
+            plugin: one.plugin,
+            cwd: one.cwd,
+            argv: one.argv,
+            resume: one.resume,
+            extra: one.extra,
+        };
         self.put(old.clone(), content, to, made)?;
         self.note_moved(old, made.pane.clone());
         Ok(())

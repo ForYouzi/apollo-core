@@ -27,6 +27,7 @@ The place of each pane is the same everywhere. Its size can differ a little, as 
 | Tab | `id`, `name`, `automatic`, `root`, `layout`, `panes`, `asked_for` |
 | Split | `split` (`right` or `down`), `ratio`, `first`, `second` |
 | Pane | `terminal`, `number`, `label`, `cwd`, `argv`, `resume`, `plugin`, `right_click`, `app` |
+| Agent without a pane | The fields of its pane but `number`, and `pane`, `workspace`, `tab_name`, `since_ms` |
 
 - An id is `w1` for a workspace, `w1:t2` for a tab and `w1:p3` for a pane. The document counts them, and none is used twice. A pane that moves to another workspace gets a new id. `moved` finds it by the old one.
 - `ratio` is the part of the first side, from 0.001 to 0.999, with up to six digits. More than two panes in a row are splits inside splits.
