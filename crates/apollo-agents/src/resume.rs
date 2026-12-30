@@ -13,7 +13,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{Agent, Os, basename, lookup_name};
-use crate::jobs::cursor_script;
+use crate::jobs::{agent_of_package, cursor_script};
 use crate::processes::{Owner, Processes};
 
 /// `<agent>/<id>`, from the hook.
@@ -258,14 +258,7 @@ pub fn told_folder(labels: &BTreeMap<String, String>, pid: u32) -> Option<&str> 
 /// Where the arguments of this agent begin in `argv`, if that is what it runs. Installs of npm run as
 /// `node <script>`, and those of Python as `python3 <script>`.
 fn arguments_of(agent: Agent, argv: &[String]) -> Option<usize> {
-    let is_agent = |path: &str| {
-        let path = path.replace('\\', "/");
-        Agent::parse(&path) == Some(agent)
-            || match agent {
-                Agent::Claude => path.ends_with("/@anthropic-ai/claude-code/cli.js"),
-                _ => false,
-            }
-    };
+    let is_agent = |path: &str| Agent::parse(path) == Some(agent) || agent_of_package(path) == Some(agent);
     if agent == Agent::Cursor
         && let Some(script) = cursor_script(argv)
     {

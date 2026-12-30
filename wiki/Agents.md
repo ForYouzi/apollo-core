@@ -45,6 +45,8 @@ Windows has no process groups, and core names one program in front. A shell or t
 
 Cursor is also called `agent`, like many other programs. It counts only when it runs the script of Cursor, from the folder `cursor-agent/versions`.
 
+An agent from npm can run as `node <script>`, with a script that is only called `cli.js` or `index.js`. Then the package after the last `node_modules` in the path says which agent it is. Other scripts of the package, such as `install.cjs`, are no agent. The same list of packages says where the options of the agent begin when it comes back.
+
 What a screen says is read with rules, one file for each agent. A person can have rules of their own, and a client can load newer ones. Oh-my-pi and Mastra Code have none, because their hooks tell the state.
 
 ## Labels

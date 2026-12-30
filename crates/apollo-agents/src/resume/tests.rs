@@ -1,6 +1,8 @@
 use serde_json::{Value, json};
 
 use super::*;
+use crate::jobs::Elsewhere;
+use crate::processes::Sight;
 
 const ID: &str = "98eb3f24-ff28-46d9-b8ef-923a94959ad1";
 
@@ -55,12 +57,43 @@ fn claude_comes_back_with_its_options_and_without_its_first_message() {
     ];
     for (args, options) in table {
         let expected = [&["claude"], *options, &["--resume", ID]].concat();
-        for program in
-            [&["claude"][..], &["/opt/bin/claude"], &["node", "--no-warnings", "/lib/@anthropic-ai/claude-code/cli.js"]]
-        {
+        for program in [
+            &["claude"][..],
+            &["/opt/bin/claude"],
+            &["node", "--no-warnings", "/lib/node_modules/@anthropic-ai/claude-code/cli.js"],
+        ] {
             let argv = [program, *args].concat();
             assert_eq!(back(&argv), Some(words(&expected)), "{argv:?}");
         }
+    }
+}
+
+/// Core lists what npm's `.cmd` starts, with both slashes in one path and no group.
+#[test]
+fn an_agent_of_npm_comes_back_on_windows_with_its_options() {
+    let node = r"C:\Program Files\nodejs/node.exe";
+    for (agent, script, args, again) in [
+        (
+            Agent::Claude,
+            r"C:\npm\prefix/node_modules/@anthropic-ai/claude-code/cli.js",
+            &["--model", "opus", "fix it"][..],
+            Some(&["claude", "--model", "opus"][..]),
+        ),
+        (Agent::Claude, r"C:\npm\node_modules\@anthropic-ai\claude-code\cli-wrapper.cjs", &["--new-option"], None),
+        (Agent::Codex, r"C:\npm\node_modules\@openai\codex\bin\codex.js", &["--yolo"], Some(&["codex", "--yolo"])),
+        (Agent::GithubCopilot, r"C:\npm/node_modules/@github/copilot/npm-loader.js", &[], Some(&["copilot"])),
+        (Agent::Qwen, r"C:\npm/node_modules/@qwen-code/qwen-code/cli-entry.js", &["--resume", "x"], Some(&["qwen"])),
+    ] {
+        let argv = [&[node, script], args].concat();
+        let answer = json!({"complete": true, "processes": [
+            {"pid": 10, "parent": 1, "started_ms": 1, "name": "cmd.exe", "argv": ["cmd.exe"], "foreground": false, "group": null},
+            {"pid": 20, "parent": 10, "started_ms": 2, "name": "node.exe", "argv": argv, "foreground": true, "group": null},
+        ]});
+        let Sight::InFront(seen, owner) = Processes::read(&answer).look_for(None, &Elsewhere) else {
+            panic!("{script}");
+        };
+        assert_eq!((seen, owner.pid), (agent, 20));
+        assert_eq!(start_again(agent, Os::Windows, &words(&argv), ""), again.map(words), "{script}");
     }
 }
 

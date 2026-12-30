@@ -115,7 +115,6 @@ fn normalized_process_name(system: &dyn System, process: &ForegroundProcess) -> 
         let runtime_name = lookup_name(basename(runtime));
         if matches!(runtime_name.as_str(), "node" | "bun")
             && let Some(wrapped_agent) = wrapped_agent_name_from_runtime_argv(system, runtime, process.argv.as_deref())
-            && matches!(Agent::parse(&wrapped_agent), Some(Agent::Qwen | Agent::Cline | Agent::Letta))
         {
             return wrapped_agent;
         }
@@ -378,46 +377,61 @@ fn agent_name_from_path_token(system: &dyn System, token: &str) -> Option<String
     }
 
     agent_name_from_basename(basename(trimmed))
-        .or_else(|| agent_name_from_known_package_path(trimmed))
+        .or_else(|| agent_of_package(trimmed).map(|agent| agent.label().to_owned()))
         .or_else(|| resolved_agent_name_from_path_token(system, trimmed))
 }
 
-fn agent_name_from_known_package_path(path: &str) -> Option<String> {
-    let raw_components: Vec<&str> = path.split(['/', '\\']).filter(|component| !component.is_empty()).collect();
-    let ends_with = |suffix: &[&str]| {
-        raw_components.len() >= suffix.len()
-            && raw_components[raw_components.len() - suffix.len()..]
-                .iter()
-                .zip(suffix)
-                .all(|(actual, expected)| actual.eq_ignore_ascii_case(expected))
-    };
-    if ends_with(&["node_modules", "@earendil-works", "pi-coding-agent", "dist", "cli.js"])
-        || ends_with(&["node_modules", "@earendil-works", "pi-coding-agent", "dist", "bundle", "cli.js"])
-    {
-        return Some(Agent::Pi.label().to_string());
-    }
-    if ends_with(&["node_modules", "@oh-my-pi", "pi-coding-agent", "dist", "cli.js"]) {
-        return Some(Agent::Omp.label().to_string());
-    }
-    if ends_with(&["node_modules", "@moonshot-ai", "kimi-code", "dist", "main.mjs"]) {
-        return Some(Agent::Kimi.label().to_string());
-    }
+/// The packages of npm that agents come in, under every name they had.
+const PACKAGES: &[(&str, Agent)] = &[
+    ("@anthropic-ai/claude-code", Agent::Claude),
+    ("@openai/codex", Agent::Codex),
+    ("@google/gemini-cli", Agent::Gemini),
+    ("@github/copilot", Agent::GithubCopilot),
+    ("@earendil-works/pi-coding-agent", Agent::Pi),
+    ("@mariozechner/pi-coding-agent", Agent::Pi),
+    ("@oh-my-pi/pi-coding-agent", Agent::Omp),
+    ("opencode-ai", Agent::OpenCode),
+    ("@kilocode/cli", Agent::Kilo),
+    ("@qwen-code/qwen-code", Agent::Qwen),
+    ("@qoder-ai/qodercli", Agent::Qodercli),
+    ("@qodercn-ai/qoderclicn", Agent::Qodercli),
+    ("@letta-ai/letta-code", Agent::Letta),
+    ("@moonshot-ai/kimi-code", Agent::Kimi),
+    ("@sourcegraph/amp", Agent::Amp),
+    ("@ampcode/cli", Agent::Amp),
+    ("@factory/cli", Agent::Droid),
+    ("@xai-official/grok", Agent::Grok),
+    ("droid", Agent::Droid),
+    ("cline", Agent::Cline),
+    ("mastracode", Agent::Mastracode),
+];
 
-    let components: Vec<String> = raw_components.into_iter().map(lookup_name).collect();
-    for window in components.windows(5) {
-        if window == ["node_modules", "@qwen-code", "qwen-code", "dist", "index"] {
-            return Some(Agent::Qwen.label().to_string());
-        }
-    }
-    for window in components.windows(4) {
-        if window == ["node_modules", "mastracode", "dist", "cli"] {
-            return Some(Agent::Mastracode.label().to_string());
-        }
-        if window == ["node_modules", "@letta-ai", "letta-code", "letta"] {
-            return Some(Agent::Letta.label().to_string());
-        }
-    }
-    None
+/// The names that their first scripts have, when that is not the agent's own. Others in the package
+/// are not the agent: npm runs `install.cjs` and `postinstall.cjs`, for example.
+const FIRST_SCRIPTS: &[&str] = &[
+    "cli",
+    "cli-entry",
+    "cli-wrapper",
+    "index",
+    "main",
+    "npm-loader",
+    "qoder-npm-dispatcher",
+    "qodercn-npm-dispatcher",
+];
+
+/// The agent whose package of npm this script starts, wherever in the package it is. Windows mixes both
+/// slashes in such a path.
+pub(crate) fn agent_of_package(script: &str) -> Option<Agent> {
+    let path = script.replace('\\', "/").to_lowercase();
+    // A package can have others in it: the last one counts.
+    let (_, inside) = path.rsplit_once("/node_modules/")?;
+    let (agent, file) = PACKAGES.iter().find_map(|(package, agent)| {
+        let file = inside.strip_prefix(package)?.strip_prefix('/')?;
+        Some((*agent, basename(file)))
+    })?;
+    let (name, end) = file.rsplit_once('.')?;
+    let is_script = matches!(end, "js" | "cjs" | "mjs" | "ts");
+    (is_script && (FIRST_SCRIPTS.contains(&name) || Agent::parse(name) == Some(agent))).then_some(agent)
 }
 
 fn letta_entrypoint_index(system: &dyn System, argv: &[String]) -> Option<usize> {
@@ -608,6 +622,91 @@ mod tests {
             assert_eq!(identify_agent_in_job(&job, &Elsewhere), None, "{argv:?}");
         }
         assert_eq!(Agent::parse("agent"), None);
+    }
+
+    /// Every script that a package of npm had as its program, as of the end of 2026.
+    #[test]
+    fn an_agent_of_npm_is_found_by_its_package() {
+        let table: &[(Agent, &str, &[&str])] = &[
+            (Agent::Claude, "@anthropic-ai/claude-code", &["cli.mjs", "cli.js", "cli-wrapper.cjs", "dist/cli.js"]),
+            (Agent::Codex, "@openai/codex", &["dist/cli.js", "bin/codex.js"]),
+            (Agent::Gemini, "@google/gemini-cli", &["bundle/gemini.js", "dist/index.js", "gemini.js"]),
+            (Agent::GithubCopilot, "@github/copilot", &["index.js", "npm-loader.js"]),
+            (Agent::Pi, "@earendil-works/pi-coding-agent", &["dist/cli.js", "dist/bundle/cli.js"]),
+            (Agent::Pi, "@mariozechner/pi-coding-agent", &["dist/cli.js"]),
+            (Agent::Omp, "@oh-my-pi/pi-coding-agent", &["src/cli.ts", "dist/cli.js"]),
+            (Agent::OpenCode, "opencode-ai", &["bin/opencode", "bin/opencode.mjs"]),
+            (Agent::Kilo, "@kilocode/cli", &["index.js", "bin/kilo"]),
+            (Agent::Qwen, "@qwen-code/qwen-code", &["dist/index.js", "cli.js", "cli-entry.js", "scripts/cli-entry.js"]),
+            (
+                Agent::Qodercli,
+                "@qoder-ai/qodercli",
+                &["bin/qodercli.cjs", "bundle/qodercli.js", "bundle/qoder-npm-dispatcher.cjs"],
+            ),
+            (Agent::Qodercli, "@qodercn-ai/qoderclicn", &["bundle/qoderclicn.js", "bundle/qodercn-npm-dispatcher.cjs"]),
+            (Agent::Letta, "@letta-ai/letta-code", &["letta.js", "dist/letta.js"]),
+            (Agent::Kimi, "@moonshot-ai/kimi-code", &["dist/main.mjs"]),
+            (Agent::Amp, "@sourcegraph/amp", &["dist/amp.js", "dist/main.js"]),
+            (Agent::Mastracode, "mastracode", &["dist/cli.js"]),
+            (Agent::Droid, "droid", &["bin/droid"]),
+            (Agent::Droid, "@factory/cli", &["bundle/droid.js", "bin/droid"]),
+            (Agent::Cline, "cline", &["dist/cli.mjs", "bin/cline"]),
+            (Agent::Grok, "@xai-official/grok", &["bin/grok"]),
+        ];
+        // Newer versions of Node.js give their process another name.
+        let nodes = [
+            ("node", "node", "/usr/local/lib/node_modules/"),
+            ("MainThread", "/usr/bin/node", "/home/me/.pnpm/x@1/node_modules/"),
+            ("node.exe", r"C:\Program Files\nodejs/node.exe", r"C:\npm\prefix/node_modules/"),
+            ("node.exe", r"C:\Program Files\nodejs\node.exe", r"C:\Users\me\AppData\Roaming\npm\node_modules\"),
+        ];
+        for (agent, package, scripts) in table {
+            for (name, node, modules) in nodes {
+                for script in *scripts {
+                    let mut path = format!("{package}/{script}");
+                    if modules.ends_with('\\') {
+                        path = path.replace('/', r"\");
+                    }
+                    let path = format!("{modules}{path}");
+                    let argv = [node, "--max-old-space-size=8192", &path];
+                    let job =
+                        ForegroundJob { process_group_id: 7, processes: vec![foreground_process(7, name, &argv)] };
+                    let found = agent_in_job(&job, &Elsewhere);
+                    assert_eq!(found, Some((*agent, 7)), "{argv:?}");
+                    // Its options begin behind the script.
+                    let argv: Vec<String> = argv.iter().map(|word| (*word).to_owned()).collect();
+                    assert!(crate::resume::runs(*agent, &argv), "{argv:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_else_is_in_the_packages_of_npm_is_no_agent() {
+        for script in [
+            "/lib/node_modules/@anthropic-ai/claude-code/install.cjs",
+            "/lib/node_modules/@anthropic-ai/claude-code/cli",
+            "/lib/node_modules/@anthropic-ai/claude-code/cli.js.map",
+            "/lib/node_modules/@anthropic-ai/claude-code/node_modules/other/cli.js",
+            "/lib/node_modules/@anthropic-ai/claude-code-extras/cli.js",
+            "/lib/node_modules/@anthropic-ai/sdk/cli.js",
+            "/lib/node_modules/other/@anthropic-ai/claude-code/cli.js",
+            "/lib/node_modules/typescript/dist/cli.js",
+            "/lib/node_modules/@qoder-ai/qodercli/postinstall.cjs",
+            "/lib/node_modules/index.js",
+            "/work/@anthropic-ai/claude-code/cli.js",
+            "/work/claude-code/cli.js",
+            r"C:\npm\prefix/node_modules/npm/bin/npm-cli.js",
+            r"C:\npm\prefix/node_modules/@google/other\dist\index.js",
+        ] {
+            let job = ForegroundJob {
+                process_group_id: 7,
+                processes: vec![foreground_process(7, "node", &["node", script, "claude"])],
+            };
+            assert_eq!(agent_in_job(&job, &Elsewhere), None, "{script}");
+            let argv = ["node".to_owned(), script.to_owned()];
+            assert!(Agent::ALL.into_iter().all(|agent| !crate::resume::runs(agent, &argv)), "{script}");
+        }
     }
 
     #[test]
