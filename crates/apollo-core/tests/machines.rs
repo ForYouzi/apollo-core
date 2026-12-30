@@ -776,17 +776,17 @@ fn events_shows_what_came_with_the_snapshot() {
 
 #[test]
 fn a_machine_gets_a_new_address_in_one_step() {
-    let (rohan, gondor, mut s) = (Session::new(), Session::new(), Session::new());
-    s.env.push(fake_ssh(&s, &[("rohan", &rohan), ("edoras", &rohan), ("gondor", &gondor)]));
+    let (rohan, gondor, shire, mut s) = (Session::new(), Session::new(), Session::new(), Session::new());
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan), ("edoras", &rohan), ("gondor", &gondor), ("shire", &shire)]));
     s.json(&["machine", "add", "gondor"]);
     s.json(&["machine", "add", "rohan", "--name", "box"]);
-    s.json(&["machine", "add", "rc-gondor", "--session", "other", "--name", "last"]);
+    s.json(&["machine", "add", "shire", "--name", "last"]);
     let list = || {
         let machines = s.json(&["machine", "ls"])["machines"].clone();
         let of = |m: &serde_json::Value| format!("{} {}", m["name"].as_str().unwrap(), m["target"].as_str().unwrap());
         machines.as_array().unwrap().iter().map(of).collect::<Vec<_>>()
     };
-    let before = ["gondor gondor", "box rohan", "last rc-gondor"];
+    let before = ["gondor gondor", "box rohan", "last shire"];
     assert_eq!(list(), before);
     let t = run(&s, &["--on", "box", "cat"]);
 
@@ -804,7 +804,7 @@ fn a_machine_gets_a_new_address_in_one_step() {
     let added = s.json(&["machine", "add", "edoras", "--replace", "box"]);
     assert_eq!(added["id"], rohan.json(&["server", "status"])["core"]["id"]);
     s.json(&["machine", "add", "rohan", "--replace", "box", "--name", "crate"]);
-    let after = ["gondor gondor", "crate rohan", "last rc-gondor"];
+    let after = ["gondor gondor", "crate rohan", "last shire"];
     assert_eq!(list(), after);
     let there = t.replace("box/", "crate/");
     wait_until("the line to its new address", || s.json(&["ls"]).to_string().contains(&there));
