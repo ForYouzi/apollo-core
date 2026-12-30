@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs apollo-core, or updates it:
 #
-#   curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/apollo-dev-tools/apollo-core/releases/latest/download/install.sh | sh
 #
 # Into ~/.local/bin/apollo-core, with apc beside it, a link to it. One that is
 # already there is swapped the planned way (apc update --from): running
@@ -10,7 +10,7 @@
 # picks a version; APC_RELEASES_URL points at another server (tests, mirrors).
 set -eu
 
-releases=https://github.com/ForYouzi/apollo-core/releases
+releases=https://github.com/apollo-dev-tools/apollo-core/releases
 bin=${APC_INSTALL_DIR:-$HOME/.local/bin}
 
 say() { printf '%s\n' "$*"; }

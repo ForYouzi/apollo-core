@@ -8,7 +8,7 @@
 # Clients of several versions can use one computer at the same time. So what is in the folder
 # `apollo.hooks` and in the documents `apollo.hooks` and `apollo.hooks.told`, and what a table of
 # hooks looks like, stays as it is or gets another name. Every change here needs a new number.
-VERSION=1
+VERSION=2
 
 job=$1
 shift
@@ -69,7 +69,10 @@ settle() {
     [ -n "$text" ] || return 0
     now=$(newest)
     [ "${now:-0}" -lt "$VERSION" ] || return 0
-    (
+    # Another client that leaves can remove the folder at this moment, so it is made again.
+    tries=1
+    until why=$(
+        exec 2>&1
         umask 077
         mkdir -p "$base" && printf '%s\n' "$text" >"$base/new.$$" &&
             mv -f "$base/new.$$" "$base/hooks-$VERSION.sh" &&
@@ -77,7 +80,11 @@ settle() {
                 "echo 'apollo is not on this computer: plugins here use apc' >&2" \
                 'exit 127' >"$base/new.$$" && chmod 700 "$base/new.$$" &&
             mv -f "$base/new.$$" "$base/apollo"
-    ) || fail "cannot write to $base"
+    ); do
+        [ "$tries" -lt 10 ] || fail "cannot write to $base: $why"
+        tries=$((tries + 1))
+        pause
+    done
     for old in "$base"/hooks-*.sh; do
         number=${old##*/hooks-}
         [ "${number%.sh}" -ge "$VERSION" ] 2>/dev/null || rm -f "$old"

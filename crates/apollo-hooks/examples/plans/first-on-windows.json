@@ -34,11 +34,11 @@
             "-ExecutionPolicy",
             "Bypass",
             "-File",
-            "C:\\Users\\me\\AppData\\Local\\apollo.hooks\\hooks-1.ps1",
+            "C:\\Users\\me\\AppData\\Local\\apollo.hooks\\hooks-2.ps1",
             "follow"
           ],
           "labels": {
-            "apollo.hooks": "1",
+            "apollo.hooks": "2",
             "apollo.hooks.app": "d445517a7a7bbc06"
           },
           "run": {
@@ -50,7 +50,7 @@
               "-ExecutionPolicy",
               "Bypass",
               "-File",
-              "C:\\Users\\me\\AppData\\Local\\apollo.hooks\\hooks-1.ps1",
+              "C:\\Users\\me\\AppData\\Local\\apollo.hooks\\hooks-2.ps1",
               "follow"
             ],
             "history_mb": 0.1,

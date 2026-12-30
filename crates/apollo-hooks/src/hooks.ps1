@@ -2,7 +2,7 @@
 # The job and its arguments come as arguments, or as JSON in APOLLO_ARGS, where every text is safe.
 # This text itself comes in a variable of whoever runs it, or from its file. The number is that of
 # hooks.sh.
-$VERSION = 1
+$VERSION = 2
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $utf8 = New-Object System.Text.UTF8Encoding $false
@@ -124,6 +124,16 @@ function Newest-Or-This { $now = Newest; if ($now) { $now } else { $VERSION } }
 function Script-File { Join-Path $base "hooks-$(Newest-Or-This).ps1" }
 function Settle {
     if (-not $script -or (Newest) -ge $VERSION) { return }
+    # Another client that leaves can remove the folder at this moment, so it is made again.
+    for ($try = 1; $true; $try++) {
+        try { Settle-Once; break } catch { if ($try -ge 10) { throw } }
+        Start-Sleep -Milliseconds 100
+    }
+    foreach ($file in Files $base) {
+        if ($file.Name -match '^hooks-(\d+)\.ps1$' -and [int]$Matches[1] -lt $VERSION) { Drop $file.FullName }
+    }
+}
+function Settle-Once {
     Folder $base
     $stand = "@echo apollo is not on this computer: plugins here use apc 1>&2`r`n@exit /b 127`r`n"
     foreach ($file in @('apollo.cmd', $stand), @("hooks-$VERSION.ps1", $script)) {
@@ -140,9 +150,6 @@ function Settle {
             Drop "$base\new.$PID"
             if (-not [System.IO.File]::Exists($to)) { throw }
         }
-    }
-    foreach ($file in Files $base) {
-        if ($file.Name -match '^hooks-(\d+)\.ps1$' -and [int]$Matches[1] -lt $VERSION) { Drop $file.FullName }
     }
 }
 

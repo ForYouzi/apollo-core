@@ -105,7 +105,7 @@ apc machine add --via 'wsl.exe -d Ubuntu -e sh -c' --name wsl
 ### Vercel Sandbox
 
 The `sandbox` CLI does not carry stdin as a plain pipe, so it needs a small helper:
-[`scripts/via/vercel-sandbox.py`](https://github.com/ForYouzi/apollo-core/blob/master/scripts/via/vercel-sandbox.py) (Python 3, macOS or Linux).
+[`scripts/via/vercel-sandbox.py`](https://github.com/apollo-dev-tools/apollo-core/blob/master/scripts/via/vercel-sandbox.py) (Python 3, macOS or Linux).
 Log in with `sandbox login` first, and give the sandbox a timeout long enough for the work:
 when it stops, its terminals stop with it.
 

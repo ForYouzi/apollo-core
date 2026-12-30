@@ -100,7 +100,7 @@ apc machine add --via 'wsl.exe -d Ubuntu -e sh -c' --name wsl
 ### Vercel Sandbox
 
 `sandbox` CLI 不以普通管道传递 stdin，因此需要一个小型辅助脚本：
-[`scripts/via/vercel-sandbox.py`](https://github.com/ForYouzi/apollo-core/blob/master/scripts/via/vercel-sandbox.py)（Python 3，支持 macOS 或 Linux）。
+[`scripts/via/vercel-sandbox.py`](https://github.com/apollo-dev-tools/apollo-core/blob/master/scripts/via/vercel-sandbox.py)（Python 3，支持 macOS 或 Linux）。
 请先使用 `sandbox login` 登录，并为沙箱设置足够长的超时时间：
 沙箱停止时，其中的终端也会随之停止。
 

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use super::{LOAD, OUTPUT_MAX_BYTES};
+use super::{LOAD, OUTPUT_MAX_BYTES, VERSION};
 use crate::manifest::Hook;
 use crate::table::{Plugin, Table};
 
@@ -230,9 +230,8 @@ while ($null -ne ($ask = [Console]::In.ReadLine())) {{
     fn follows(&self) -> Follows {
         let mut follow = self.command(&["follow"]);
         follow.env_remove("APOLLO_SCRIPT");
-        // Any job puts it there.
-        self.says(&["tables"]);
-        let script = self.path(&format!("s/apollo.hooks/hooks-1.{EXTENSION}"));
+        self.says(&["tables"]); // puts it there
+        let script = self.path(&format!("s/apollo.hooks/hooks-{VERSION}.{EXTENSION}"));
         let mut own = if cfg!(windows) {
             self.powershell(&["-File"])
         } else {

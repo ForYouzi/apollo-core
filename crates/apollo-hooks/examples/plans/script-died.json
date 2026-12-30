@@ -15,7 +15,7 @@
       {
         "end": {
           "terminal": "t9",
-          "version": "1"
+          "version": "2"
         }
       }
     ]
@@ -32,7 +32,7 @@
       "pid": 501
     },
     "labels": {
-      "apollo.hooks": "1",
+      "apollo.hooks": "2",
       "apollo.hooks.app": "72c5fdac710d8f41"
     },
     "pid": 501,

@@ -154,7 +154,7 @@ apc update --version 0.1.0
 即使已安装的二进制文件已是最新，更新也可能会重启正在运行的旧版 core。
 
 发布安装程序和更新器会下载清单文件，并对照其中的 SHA-256 校验压缩包。
-默认发布服务为通过 HTTPS 访问的 `ForYouzi/apollo-core` GitHub Releases。
+默认发布服务为通过 HTTPS 访问的 `apollo-dev-tools/apollo-core` GitHub Releases。
 这一机制信任发布服务和 HTTPS；校验和并不等同于独立签名的发布清单。
 清单本身不会使用单独的签名密钥验证。
 
@@ -172,7 +172,7 @@ Windows 构建未经签名，Windows 可能会发出警告或阻止运行。
 
 ## 报告漏洞
 
-请通过 GitHub 的 [Report a vulnerability](https://github.com/ForYouzi/apollo-core/security/advisories/new) 私下报告安全漏洞。不要在公开 Issue 中附带漏洞利用细节。
+请通过 GitHub 的 [Report a vulnerability](https://github.com/apollo-dev-tools/apollo-core/security/advisories/new) 私下报告安全漏洞。不要在公开 Issue 中附带漏洞利用细节。
 
 请在报告中附上 `apc --version`、操作系统、问题是本地还是远端、复现步骤以及预期影响。请先从日志和示例中移除机密信息。
 

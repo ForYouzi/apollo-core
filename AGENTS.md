@@ -2,7 +2,7 @@
 
 `apollo-core` is a terminal runtime for coding agents: it runs programs in terminals, keeps them alive, relays raw bytes to any viewer, keeps the status programs report, and lets agents start, talk to, read, wait on and get notified by other agents. It draws nothing. It is the server for the Apollo app and Apollo TUI.
 
-`ForYouzi/apollo-core`, a fork of [herdr-core](https://github.com/herdrdev/herdr-core): README.md thanks it, NOTICE and LICENSE stay. This file holds the rules and the traps; the code is authoritative. [CLAUDE.md](CLAUDE.md) imports it. If AGENTS.local.md exists, read it too.
+`apollo-dev-tools/apollo-core`, a fork of [herdr-core](https://github.com/herdrdev/herdr-core): README.md thanks it, NOTICE and LICENSE stay. This file holds the rules and the traps; the code is authoritative. [CLAUDE.md](CLAUDE.md) imports it. If AGENTS.local.md exists, read it too.
 
 ## Who decides
 
@@ -43,6 +43,7 @@ Change only this project. Work for the Apollo app or Apollo TUI is an issue here
 - Tests with real agents cost money. Ask first.
 - A dependency change needs `just notices`. Rust and every library are always the newest stable release, the same in the Apollo app and Apollo TUI, and one Rust version is enough. `scripts/same-versions.py` compares the three.
 - CI and releases run on the latest images of GitHub (`ubuntu-latest`, `macos-latest`, `windows-latest`; ARM Linux has no such name, so its newest). There are no builds or tests for Intel Macs.
+- The repositories were at `ForYouzi` until v0.1.0. Two things stay from then: the identifier `io.github.foryouzi.apollo-core`, as the updater of v0.1.0 takes no other, and the redirects of GitHub, which end when somebody uses the old names.
 - `ac` is not our name: macOS has `/usr/sbin/ac`, and PowerShell's `ac` writes files.
 
 ## Delivering work

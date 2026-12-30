@@ -9,13 +9,13 @@
 Linux 和 macOS：
 
 ```sh
-curl -fsSL https://github.com/ForYouzi/apollo-core/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/apollo-dev-tools/apollo-core/releases/latest/download/install.sh | sh
 ```
 
 Windows（PowerShell）：
 
 ```powershell
-powershell -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex"
+powershell -c "irm https://github.com/apollo-dev-tools/apollo-core/releases/latest/download/install.ps1 | iex"
 ```
 
 提供 Linux 的 x86_64 与 aarch64 构建版本、面向 Apple 芯片的 macOS 构建版本，以及 Windows 的 x86_64 构建版本。没有面向 Intel Mac 的构建版本。Linux 构建为静态链接。在 Windows 上，模板需要 PATH 中存在 `sh`，例如 Git for Windows 提供的版本；带引号的命令行由 `cmd.exe` 运行。

@@ -16,7 +16,7 @@ version = re.search(r'^version = "(.+)"', cargo, re.M).group(1)
 api = (root / "crates/apollo-core/src/api.rs").read_text()
 generation = int(re.search(r"pub const GENERATION: u32 = (\d+);", api).group(1))
 server = os.environ.get("RELEASES_URL", "").rstrip("/")
-base = f"{server}/core/{version}" if server else f"https://github.com/ForYouzi/apollo-core/releases/download/v{version}"
+base = f"{server}/core/{version}" if server else f"https://github.com/apollo-dev-tools/apollo-core/releases/download/v{version}"
 
 targets = {}
 for f in sorted([*pathlib.Path(sys.argv[1]).glob("apollo-core-*.tar.gz"), *pathlib.Path(sys.argv[1]).glob("apollo-core-*.zip")]):

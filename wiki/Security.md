@@ -154,7 +154,7 @@ Updates restart the core while holders keep the terminals running.
 An update may also restart an older running core when the installed binary is already current.
 
 Release installers and updates download a manifest and check the archive's SHA-256 against it.
-The default release service is GitHub Releases of `ForYouzi/apollo-core`, over HTTPS.
+The default release service is GitHub Releases of `apollo-dev-tools/apollo-core`, over HTTPS.
 This trusts the release service and HTTPS; a checksum is not an independently signed release manifest.
 The manifest is not verified with a separate signing key.
 
@@ -171,7 +171,7 @@ As root or outside your home folder, the plain `apollo-core` executable is insta
 
 ## Report a vulnerability
 
-Please report security bugs privately through GitHub's [Report a vulnerability](https://github.com/ForYouzi/apollo-core/security/advisories/new). Don't open a public issue with exploit details.
+Please report security bugs privately through GitHub's [Report a vulnerability](https://github.com/apollo-dev-tools/apollo-core/security/advisories/new). Don't open a public issue with exploit details.
 
 Include `apc --version`, your OS, whether the problem is local or remote, steps to reproduce, and the impact you expect. Remove secrets from logs and examples.
 

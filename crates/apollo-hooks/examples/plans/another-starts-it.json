@@ -23,7 +23,7 @@
     "foreground": {
       "argv": [
         "/bin/sh",
-        "/home/me/.local/state/apollo.hooks/hooks-1.sh",
+        "/home/me/.local/state/apollo.hooks/hooks-2.sh",
         "follow"
       ],
       "pid": 501

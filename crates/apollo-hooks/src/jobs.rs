@@ -15,7 +15,7 @@ pub(crate) const SCRIPT: &str = include_str!("hooks.sh");
 /// The same for Windows.
 pub(crate) const WINDOWS_SCRIPT: &str = include_str!("hooks.ps1");
 /// The version of the scripts. One that is newer on a computer stays there.
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 2;
 /// PowerShell reads its arguments and the script from its input: a variable of Windows has at most
 /// 32,767 characters, and the script is longer.
 pub(crate) const LOAD: &str = "$APOLLO_ARGS, $APOLLO_SCRIPT = (New-Object System.IO.StreamReader(\
@@ -418,3 +418,5 @@ mod tests {
 
 #[cfg(test)]
 mod script_tests;
+#[cfg(all(test, unix))]
+mod settle_tests;

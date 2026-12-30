@@ -1,6 +1,6 @@
 # Installs apollo-core on Windows, or updates it:
 #
-#   powershell -c "irm https://github.com/ForYouzi/apollo-core/releases/latest/download/install.ps1 | iex"
+#   powershell -c "irm https://github.com/apollo-dev-tools/apollo-core/releases/latest/download/install.ps1 | iex"
 #
 # Into %LOCALAPPDATA%\Programs\apollo-core (apollo-core.exe, apc.exe, which is a
 # link to it, and Microsoft's ConPTY), added to your PATH. One that is already
@@ -24,7 +24,7 @@ $ProgressPreference = "SilentlyContinue"
 # throw, not exit: under `irm | iex`, exit would close the person's window.
 function Fail($why) { throw "apollo-core: $why" }
 
-$releases = "https://github.com/ForYouzi/apollo-core/releases"
+$releases = "https://github.com/apollo-dev-tools/apollo-core/releases"
 $dir = if ($env:APC_INSTALL_DIR) { $env:APC_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\apollo-core" }
 $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
 if ($arch -ne "AMD64") { Fail "no build for $arch Windows yet (x64 only)" }
