@@ -14,12 +14,12 @@ docker build -q -t "$box" - << 'END'
 FROM ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends \
       dbus dbus-user-session libpam-systemd login systemd systemd-sysv zsh \
- && useradd --create-home --shell /bin/bash tester && touch /home/tester/.zshrc
+ && useradd --uid 1500 --create-home --shell /bin/bash tester && touch /home/tester/.zshrc
 CMD ["/sbin/init"]
 END
 
 root() { docker exec "$box" "$@"; }
-user() { docker exec -u tester -w /home/tester -e HOME=/home/tester -e XDG_RUNTIME_DIR=/run/user/1000 "$box" "$@"; }
+user() { docker exec -u tester -w /home/tester -e HOME=/home/tester -e XDG_RUNTIME_DIR=/run/user/1500 "$box" "$@"; }
 soon() { # <seconds> <what> <command>
   local until=$((SECONDS + $1)) what=$2
   shift 2
@@ -30,7 +30,7 @@ soon() { # <seconds> <what> <command>
 }
 show() {
   user "$apc" --json ls --all | jq -r '.terminals[] | [.name, .state, .reason, .exit_code, .pid, (.argv | join(" "))] | map(tostring) | join("\t")' || :
-  user sh -c 'cat ~/.local/state/apollo-core/*/core.log' || :
+  user sh -c 'cat ~/.local/state/apollo-core/*/core.log' || root journalctl --no-pager -n 50 || :
 }
 wrong() { echo "$way: WRONG: $*"; bad=1; }
 is() { user "$apc" --json get "$1" | jq -e "$2" > /dev/null; }
@@ -46,7 +46,7 @@ boot() {
   else
     root loginctl enable-linger tester
   fi
-  soon 30 "the user's manager" root test -S /run/user/1000/systemd/private
+  soon 30 "the user's manager" root test -S /run/user/1500/systemd/private
 }
 
 keep() { # <name> <program>
@@ -95,9 +95,9 @@ for way in linger login exit; do
   began=$SECONDS
   if [ "$way" = exit ]; then
     user systemctl --user exit
-    soon 120 "the end of the user's manager" root sh -c '! systemctl is-active --quiet user@1000'
+    soon 120 "the end of the user's manager" root sh -c '! systemctl is-active --quiet user@1500'
     echo "$way: the user's manager ended in $((SECONDS - began)) s"
-    root systemctl start user@1000
+    root systemctl start user@1500
   else
     root systemctl poweroff || : # it may take this command along
     code=$(timeout 120 docker wait "$box")

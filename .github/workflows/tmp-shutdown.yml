@@ -30,6 +30,8 @@ jobs:
         with:
           key: tmp-shutdown
           cache-bin: false
+          cache-on-failure: true
+          cache-workspace-crates: true
       - run: git checkout -q 23e82e1 -- crates
       - run: cargo build --locked --target x86_64-unknown-linux-musl --bin apollo-core
       - run: scripts/shutdown-test.sh target/x86_64-unknown-linux-musl/debug/apollo-core
