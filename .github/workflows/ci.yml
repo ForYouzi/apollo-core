@@ -139,9 +139,14 @@ jobs:
           fi
           cargo test --locked --no-fail-fast --target ${{ matrix.target }} "${only[@]}" -- --test-threads ${{ matrix.threads }}
 
+  # From the last release, and from the first: it is still out there, and knows least.
   upgrade:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        from: [last, v0.0.1]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -161,10 +166,12 @@ jobs:
           cache-workspace-crates: true
           cache-bin: false
           save-if: ${{ env.SAVE_CACHES }}
-      - name: The last release
+      - name: The release to start from
         id: last
+        env:
+          FROM: ${{ matrix.from }}
         run: |
-          tag=$(git describe --tags --abbrev=0 --match 'v*')
+          tag=$FROM; [ "$tag" != last ] || tag=$(git describe --tags --abbrev=0 --match 'v*')
           sha=$(git rev-parse --short "$tag")
           printf 'tag=%s\nsha=%s\n' "$tag" "$sha" >> "$GITHUB_OUTPUT"
       # A release's binary never changes: built once, kept by its tag.
@@ -172,7 +179,7 @@ jobs:
         with:
           path: /var/tmp/apc-upgrade/${{ steps.last.outputs.sha }}
           key: upgrade-from-${{ steps.last.outputs.tag }}-${{ steps.last.outputs.sha }}
-      - name: Upgrade from the last release
+      - name: Upgrade
         env:
           TAG: ${{ steps.last.outputs.tag }}
         run: scripts/upgrade-test.sh "$TAG"

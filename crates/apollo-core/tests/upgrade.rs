@@ -75,6 +75,11 @@ fn done(cmd: &mut std::process::Command) -> std::process::Output {
     out
 }
 
+/// It is v0.0.1, which knows neither the name `apollo-core` nor recovery by hand.
+fn is_first(old: &Path) -> bool {
+    done(std::process::Command::new(old).arg("--version")).stdout == b"apollo-core 0.0.1\n"
+}
+
 /// The macOS bundle of `exe` as its own version packs it: v0.0.1 knows only `apc`.
 fn bundle(s: &Session, exe: &Path, name: &str) -> PathBuf {
     let app = s.root.join(format!("{name} app/Apollo Core.app"));
@@ -132,7 +137,7 @@ fn releases(s: &mut Session, old: &Path, old_app: Option<&Path>, new_app: Option
 #[ignore = "needs another build: scripts/upgrade-test.sh"]
 fn a_version_only_called_apc_becomes_apollo_core_and_can_come_back() {
     let old = old_build();
-    if done(std::process::Command::new(&old).arg("--version")).stdout != b"apollo-core 0.0.1\n" {
+    if !is_first(&old) {
         println!("skipped: only v0.0.1 has no other name");
         return;
     }
@@ -310,6 +315,10 @@ fn an_update_keeps_terminals_and_machines_running() {
 #[ignore = "needs another build: scripts/upgrade-test.sh"]
 fn recovery_by_hand_works_for_what_an_older_build_started_and_is_refused_by_an_older_machine() {
     let (old, new) = (old_build(), std::path::PathBuf::from(BIN));
+    if !is_first(&old) {
+        println!("skipped: only v0.0.1 knows no recovery by hand");
+        return;
+    }
     let mut rohan = Session::new();
     let mut s = Session::new();
     install(&mut rohan, &old);
