@@ -31,6 +31,7 @@ just docs-check
 - `just docs-check` compares the [command reference](Commands) and every command in the wiki with the built program, and checks the wiki's pages, languages and links. `just docs` writes the reference and the navigation.
 - After a change to a method, its params or results: `APC_UPDATE_SCHEMA=1 cargo test -p apollo-core --test m0`.
 - After a dependency change: `just notices` (Unix; needs `jq`). `apc --licenses` and every archive carry these texts.
+- `python3 scripts/same-versions.py <checkout>...` compares the Rust version and the libraries used directly between checkouts of core, the Apollo app and Apollo TUI. An exception and its reason stand in the script.
 
 Tests use sessions of their own. Don't point them at a running core.
 

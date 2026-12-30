@@ -31,6 +31,7 @@ just docs-check
 - `just docs-check` 会将[命令参考](Commands-zh-CN)及 wiki 中的每条命令与构建出的程序进行比对，并检查 wiki 的页面、语言和链接。`just docs` 用于生成命令参考和导航。
 - 修改方法、参数或返回值后，运行：`APC_UPDATE_SCHEMA=1 cargo test -p apollo-core --test m0`。
 - 变更依赖后，运行：`just notices`（仅 Unix，需要 `jq`）。`apc --licenses` 和每个压缩包都会包含这些许可文本。
+- `python3 scripts/same-versions.py <checkout>...` 比较核心、Apollo 应用和 Apollo TUI 各检出目录中的 Rust 版本和直接使用的库版本。例外及其原因写在脚本里。
 
 测试使用各自的独立会话。切勿将其指向正在运行的 core。
 
