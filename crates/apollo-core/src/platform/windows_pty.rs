@@ -143,7 +143,9 @@ fn command_line(argv: &[String], env: &BTreeMap<String, String>) -> io::Result<V
 /// defused, so a prompt arrives as one literal argument (the scheme Rust's
 /// std uses since BatBadBut). cmd can't carry a line break in an argument.
 fn batch_line(script: &Path, args: &[String]) -> io::Result<String> {
-    let mut line = format!("cmd.exe /e:ON /v:OFF /d /c \"\"{}\"", script.display());
+    // By its path: Windows would look in the current folder before its own.
+    let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let mut line = format!("\"{system}\\System32\\cmd.exe\" /e:ON /v:OFF /d /c \"\"{}\"", script.display());
     for arg in args {
         if arg.contains(['\r', '\n', '\0']) {
             return Err(io::Error::new(
@@ -190,7 +192,8 @@ pub(super) fn resolve(program: &str, path: &str, exts: &str) -> Option<PathBuf> 
     if is_path(program) {
         return there(Path::new(program));
     }
-    std::env::split_paths(path).find_map(|dir| there(&dir.join(program)))
+    // An empty one would be the current folder, and a project can have a program of any name.
+    std::env::split_paths(path).filter(|dir| dir.is_absolute()).find_map(|dir| there(&dir.join(program)))
 }
 
 fn is_path(program: &str) -> bool {
@@ -394,5 +397,24 @@ pub fn wait(child: &mut Process) -> io::Result<(Option<i32>, Option<i32>)> {
         check(GetExitCodeProcess(child.handle.as_raw_handle() as HANDLE, &mut code))?;
         child.console.close();
         Ok((Some(code as i32), None))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bare_name_is_never_a_program_of_the_current_folder() {
+        let here = std::env::current_exe().unwrap();
+        let folder = std::path::absolute(here.parent().unwrap()).unwrap();
+        // `cargo test` runs in the folder of the crate, which has this file.
+        assert!(Path::new("Cargo.toml").is_file());
+        assert_eq!(resolve("Cargo.toml", r";.;C:\nowhere", ".EXE"), None);
+        let name = here.file_name().unwrap().to_str().unwrap();
+        assert_eq!(resolve(name, &format!(";{}", folder.display()), ".EXE"), Some(folder.join(name)));
+        let line = batch_line(Path::new(r"C:\a b\x.cmd"), &[]).unwrap().to_lowercase();
+        assert!(line.contains(r#"\system32\cmd.exe" /e:on /v:off /d /c ""c:\a b\x.cmd""#), "{line}");
+        assert!(line.starts_with('"') && line[1..].starts_with(|c: char| c.is_ascii_alphabetic()), "{line}");
     }
 }
