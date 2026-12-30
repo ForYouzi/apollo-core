@@ -1,5 +1,6 @@
 #!/bin/sh
-# Checks that an update keeps every terminal and machine running: tests/upgrade.rs.
+# Checks that an update keeps every terminal and machine running: tests/upgrade.rs, and that a device
+# still on <ref> and one of this build reach each other: tests/network.
 # Usage: scripts/upgrade-test.sh <ref>
 # It updates from a build of <ref> (CI: the last release tag).
 set -eu
@@ -26,3 +27,4 @@ if [ ! -x "$bin" ]; then
     git worktree remove --force "$src"
 fi
 APC_OLD_BIN="$bin" cargo test --locked -q --test upgrade -- --include-ignored --nocapture
+APC_OLD_BIN="$bin" cargo test --locked -q --test network -- --ignored --nocapture

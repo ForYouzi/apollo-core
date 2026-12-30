@@ -92,7 +92,7 @@ fn mac(body: &[u8], token: &str) -> String {
     hash.update(body);
     hash.update(b":");
     hash.update(token);
-    format!("{:x}", hash.finalize())
+    crate::network::chain::hex_encode(&hash.finalize())
 }
 
 fn number<T: std::str::FromStr>(s: &[u8]) -> Option<T> {

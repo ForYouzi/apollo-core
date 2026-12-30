@@ -163,3 +163,21 @@ fn streams_share_a_live_terminal_line() {
     wait_until("listener exits on revoke", || forward.try_wait().unwrap().is_some());
     assert!(TcpStream::connect(addr).is_err());
 }
+
+/// A device stays on its version for as long as its person likes.
+#[test]
+#[ignore = "needs another build: scripts/upgrade-test.sh"]
+fn a_device_of_an_older_build_is_reached_and_reaches_this_one() {
+    let rt = TestRuntime::new();
+    let relay = SelfHostedRelay::start(&rt.handle());
+    let (new, mut old) = (Session::new(), Session::new());
+    old.bin = std::env::var_os("APC_OLD_BIN").expect("APC_OLD_BIN: run scripts/upgrade-test.sh").into();
+    let (url, ca, claim) = (&relay.url, &relay.ca_sha256, &relay.claim_token);
+    new.json(&["network", "new", "--relay", url, "--ca-sha256", ca, "--claim", claim, "--name", "new"]);
+    let invite = new.json(&["invite", "--no-admin"]);
+    join_via_stdin(&old, invite["token"].as_str().unwrap(), "old");
+    for (here, there) in [(&new, "old"), (&old, "new")] {
+        wait_connected(here, there);
+        assert_eq!(exec_stdout(here, there, &["echo", "hello"]).trim(), "hello");
+    }
+}
