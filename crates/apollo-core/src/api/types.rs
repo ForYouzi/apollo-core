@@ -1105,6 +1105,11 @@ pub struct ExecParams {
     #[arg(long, value_parser = cli_seconds)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<f64>,
+    /// What it started in the background goes on when it ends by itself. The answer has what was
+    /// written until then. A timeout still ends everything.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_background: bool,
     /// Bytes for its stdin, base64, at most 8 MB raw (without: stdin is closed).
     #[arg(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]

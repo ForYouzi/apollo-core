@@ -1,5 +1,5 @@
 //! `machine.exec`: one program without a terminal, and exactly what it wrote.
-//! Nothing it started outlives it: its own process group (a job on Windows)
+//! Nothing it started outlives it, unless asked (`keep_background`): its own process group (a job on Windows)
 //! and scope token, swept whenever it ends. The token is kept in the state dir
 //! until swept, so a core that crashed mid-exec sweeps it at its next start.
 
@@ -24,6 +24,8 @@ const MAX_RUNNING: usize = 16;
 /// How long output may still come after everything was ended (a process that
 /// escaped the sweep may hold a pipe).
 const DRAIN: Duration = Duration::from_secs(2);
+/// The same when a program in the background was left running: it holds the pipe for as long as it likes.
+const DRAIN_KEPT: Duration = Duration::from_millis(100);
 
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
 
@@ -164,7 +166,7 @@ pub async fn run(core: &Arc<Core>, p: ExecParams, from_afar: bool) -> Result<Exe
     let child = tree.child();
     let (out, err) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
     let stdin = child.stdin.take();
-    let (ended, ended_rx) = watch::channel(false);
+    let (ended, ended_rx) = watch::channel(None);
     let main = async {
         let stop = stopping(core);
         // Not reaped yet: its group stays its own until everything is ended.
@@ -173,8 +175,13 @@ pub async fn run(core: &Arc<Core>, p: ExecParams, from_afar: bool) -> Result<Exe
             _ = tokio::time::sleep(limit) => true,
             _ = stop => true,
         };
-        tree.end().await;
-        let _ = ended.send(true);
+        let kept = p.keep_background && !timed_out;
+        if kept {
+            tree.leave();
+        } else {
+            tree.end().await;
+        }
+        let _ = ended.send(Some(if kept { DRAIN_KEPT } else { DRAIN }));
         (tree.child().wait().await.ok(), timed_out)
     };
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
@@ -225,13 +232,13 @@ async fn capture(
     mut pipe: impl AsyncRead + Unpin,
     keep: &mut Vec<u8>,
     max: usize,
-    mut ended: watch::Receiver<bool>,
+    mut ended: watch::Receiver<Option<Duration>>,
 ) -> bool {
     let mut buf = vec![0u8; 64 << 10];
     let mut cut = false;
     let give_up = async move {
-        let _ = ended.wait_for(|e| *e).await;
-        tokio::time::sleep(DRAIN).await;
+        let drain = ended.wait_for(Option::is_some).await.map_or(DRAIN, |drain| drain.unwrap_or(DRAIN));
+        tokio::time::sleep(drain).await;
     };
     tokio::pin!(give_up);
     loop {
@@ -250,11 +257,11 @@ async fn capture(
 
 /// Writes `input` to its stdin, then closes it; gives up once everything was
 /// ended (or it stopped reading).
-async fn feed(stdin: Option<tokio::process::ChildStdin>, input: Vec<u8>, mut ended: watch::Receiver<bool>) {
+async fn feed(stdin: Option<tokio::process::ChildStdin>, input: Vec<u8>, mut ended: watch::Receiver<Option<Duration>>) {
     let Some(mut stdin) = stdin else { return };
     tokio::select! {
         _ = tokio::io::AsyncWriteExt::write_all(&mut stdin, &input) => {}
-        _ = ended.wait_for(|e| *e) => {}
+        _ = ended.wait_for(Option::is_some) => {}
     }
 }
 
@@ -286,6 +293,14 @@ impl Tree {
             let _ = std::fs::remove_file(file);
             drop(slot);
         })
+    }
+
+    /// Its program ended; what that started goes on, and is nobody's to end any more.
+    fn leave(&mut self) {
+        if self.slot.take().is_some() {
+            self.group.leave();
+            let _ = std::fs::remove_file(&self.file);
+        }
     }
 
     pub(crate) async fn end(&mut self) {

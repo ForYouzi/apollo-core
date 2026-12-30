@@ -722,6 +722,9 @@ impl ExecGroup {
         self.signal(libc::SIGTERM);
     }
 
+    /// Nothing holds it: it goes on by itself.
+    pub fn leave(&self) {}
+
     pub fn kill(&self) {
         self.signal(libc::SIGKILL);
     }

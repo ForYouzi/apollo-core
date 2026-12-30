@@ -6775,6 +6775,15 @@
           }
         },
         {
+          "description": "What it started in the background goes on when it ends by itself. The answer has what was\nwritten until then. A timeout still ends everything.",
+          "name": "keep_background",
+          "required": false,
+          "schema": {
+            "description": "What it started in the background goes on when it ends by itself. The answer has what was\nwritten until then. A timeout still ends everything.",
+            "type": "boolean"
+          }
+        },
+        {
           "description": "A shell line instead of argv, run by that machine's shell (`sh -c`;\nWindows `%COMSPEC% /d /s /c`). The CLI sends one string with spaces or\nshell signs as a line.",
           "name": "line",
           "required": false,
