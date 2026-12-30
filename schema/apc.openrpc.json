@@ -6046,7 +6046,7 @@
       }
     },
     {
-      "description": "Press the stop key (esc if it reports status, else ctrl+c), then report what was observed. Never escalates. Refuses a suspended program: its shell would get the key.",
+      "description": "Press the stop key, then report what was observed. Never escalates. Refuses a suspended program: its shell would get the key.",
       "errors": [
         {
           "code": -32000,
