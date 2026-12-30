@@ -211,14 +211,16 @@ fn an_agent_keeps_its_status_while_one_tool_after_the_other_is_in_front() {
     let mut s = Session::new();
     s.env.push(("APC_FOREGROUND_MS".into(), "20".into()));
     let t = run(&s, &["sh", "-i"]);
-    let tools = "r state=working; while :; do sleep 0.05; done";
-    let agent = executable(&s, &format!("#!/bin/bash\nset -m\n{}", script(&s, tools)));
+    // It waits with one `sleep` after the other, each in a group of its own.
+    let agent = executable(&s, &format!("#!/bin/bash\nset -m\n{}", script(&s, "r state=working; w end")));
     s.json(&["send", &t, &agent]);
     wait_until("agent status", || get(&s, &t)["status"]["state"] == "working");
     for _ in 0..20 {
         std::thread::sleep(std::time::Duration::from_millis(40));
         assert_eq!(get(&s, &t)["status"]["state"], "working");
     }
+    touch(&s, "end"); // a plain shell passes no hangup on to it
+    wait_until("it ended", || get(&s, &t)["status"].is_null());
 }
 
 #[test]
