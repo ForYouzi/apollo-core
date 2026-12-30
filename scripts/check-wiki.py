@@ -7,7 +7,7 @@ the reader's language, and a navigation that lists every page once.
 import pathlib, re, sys
 
 ZH = "-zh-CN"
-ORDER = ["Home", "Install", "Usage", "Commands", "Machines", "Templates", "Security", "API", "Layout", "Development"]
+ORDER = ["Home", "Install", "Usage", "Commands", "Machines", "Templates", "Security", "API", "Layout", "Agents", "Development"]
 root = pathlib.Path(__file__).resolve().parent.parent / "wiki"
 pages = {p.stem: p.read_text(encoding="utf-8") for p in root.glob("*.md") if p.stem != "_Sidebar"}
 errors = []
