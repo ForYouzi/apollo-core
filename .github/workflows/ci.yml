@@ -1,5 +1,5 @@
 # Every master push and PR: native Linux x86_64, macOS and Windows
-# clippy/tests, plus upgrade from the last release. Updates must keep terminals.
+# clippy/tests, plus upgrade from the last release and a real shutdown of a Linux. Both must keep terminals.
 #
 # Rust caches use one pinned toolchain and only master runs save, so PR
 # caches can't evict the ones everybody restores. Zig and old-release binary
@@ -184,11 +184,38 @@ jobs:
           TAG: ${{ steps.last.outputs.tag }}
         run: scripts/upgrade-test.sh "$TAG"
 
-  # Keep the required check name stable; every platform and upgrade must pass.
+  # A Linux with systemd that is really shut down and started again keeps every kept terminal.
+  shutdown:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CC_x86_64_unknown_linux_musl: ${{ github.workspace }}/scripts/zig-cc-cross.sh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: x86_64-unknown-linux-musl
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.16.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: shutdown-dev
+          cache-workspace-crates: true
+          cache-bin: false
+          save-if: ${{ env.SAVE_CACHES }}
+      - run: cargo build --locked --target x86_64-unknown-linux-musl --bin apollo-core
+      - run: scripts/shutdown-test.sh target/x86_64-unknown-linux-musl/debug/apollo-core
+
+  # Keep the required check name stable; every platform, upgrade and shutdown must pass.
   ci-ok:
-    needs: [lint, test, upgrade]
+    needs: [lint, test, upgrade, shutdown]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: '[ "${{ needs.lint.result }}" = success ] && [ "${{ needs.test.result }}" = success ] && [ "${{ needs.upgrade.result }}" = success ]'
+      - run: '[ "${{ needs.lint.result }}" = success ] && [ "${{ needs.test.result }}" = success ] && [ "${{ needs.upgrade.result }}" = success ] && [ "${{ needs.shutdown.result }}" = success ]'

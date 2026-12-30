@@ -29,7 +29,7 @@ soon() { # <seconds> <what> <command>
   done
 }
 show() {
-  user "$apc" --json ls --all | jq -r '.terminals[] | [.name, .state, .reason, .exit_code, .pid, (.argv | join(" "))] | map(tostring) | join("\t")' || :
+  user "$apc" --json ls --all | jq -r '.terminals[] | [.name, .state, .reason, .exit_code, .pid, .cwd] | map(tostring) | join("\t")' || :
   user sh -c 'cat ~/.local/state/apollo-core/*/core.log' || root journalctl --no-pager -n 50 || :
 }
 wrong() { echo "$way: WRONG: $*"; bad=1; }
