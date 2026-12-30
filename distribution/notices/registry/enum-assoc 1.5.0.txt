@@ -1,4 +1,4 @@
-License declaration: https://docs.rs/crate/enum-assoc/1.4.2/source/Cargo.toml.orig
+License declaration: https://docs.rs/crate/enum-assoc/1.5.0/source/Cargo.toml.orig
 Published author: Griffin O’Neill
 
 Source: https://raw.githubusercontent.com/spdx/license-list-data/v3.26.0/text/MIT.txt

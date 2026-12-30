@@ -1,8 +1,6 @@
-Source: https://raw.githubusercontent.com/jni-rs/jni-rs/5ae9458a4ec44c5318f37ddc7569c1d4ae8a69e7/LICENSE-MIT
+Source: https://raw.githubusercontent.com/ebarnard/rust-plist/7ad5514e5d033394ae796395e498ad45a14e3752/LICENCE
 
-The MIT License (MIT)
-
-Copyright (c) 2016 Prevoty, Inc. and jni-rs contributors
+Copyright (c) 2015 Edward Barnard
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
