@@ -359,6 +359,7 @@ Arguments:
 
 Options:
       --json               JSON output even in a terminal
+      --key <KEY>          The key, if you know the program (default: its template's, else esc if it has a status, else ctrl+c)
       --timeout <TIMEOUT>  Seconds to watch for an effect (default 10)
   -h, --help               Print help
 ```

@@ -813,38 +813,45 @@ impl Core {
         .await
     }
 
-    /// Esc for programs that report status, else ctrl+c; then watch what happens.
-    pub async fn interrupt(&self, id: u32, timeout: Duration) -> Result<(Interrupted, String), RpcError> {
-        let (reported, pid) = {
+    /// Presses `key`, or esc for a program with a status, else ctrl+c; then watches what happens.
+    pub async fn interrupt(
+        &self,
+        id: u32,
+        key: Option<String>,
+        timeout: Duration,
+    ) -> Result<(Interrupted, String), RpcError> {
+        let pid = {
             let st = self.lock();
             let t = st.reg.terminals.get(&id).ok_or_else(|| RpcError::new("not_found", "terminal removed", ""))?;
             t.check_program()?;
-            (t.reported, t.pid.unwrap_or(0) as i32)
+            t.pid.unwrap_or(0) as i32
         };
-        let before = if reported { -1 } else { self.foreground(id).await };
-        let key = self
+        let before = self.foreground(id).await;
+        let (key, has_status, was_working) = self
             .type_in(id, Duration::ZERO, false, To::Agent(None), |st, t| {
                 check_running(t)?;
-                let default = if reported { "esc" } else { "ctrl+c" };
-                let key = t.stop.clone().unwrap_or_else(|| default.into());
+                let has_status = crate::status::stands(t);
+                let default = if has_status { "esc" } else { "ctrl+c" };
+                let key = key.or_else(|| t.stop.clone()).unwrap_or_else(|| default.into());
                 let screen = st.screens.get(&id).expect("live terminal has a screen");
                 let bytes = crate::keys::encode(screen, &key)?;
-                Ok((key, vec![Step::Write(bytes)]))
+                Ok(((key, has_status, working(t)), vec![Step::Write(bytes)]))
             })
             .await?;
         let live = |st: &State| st.reg.terminals.get(&id).is_some_and(|t| t.is_live());
-        if reported {
+        if has_status {
             let settled = |st: &State| st.reg.terminals.get(&id).is_none_or(|t| !t.is_live() || !working(t));
             self.wait_for(timeout, settled).await;
             let st = self.lock();
             let outcome = match st.reg.terminals.get(&id) {
                 Some(t) if !t.is_live() => Interrupted::Exited,
                 Some(t) if working(t) => Interrupted::StillWorking,
-                _ => Interrupted::Stopped,
+                _ if was_working => Interrupted::Stopped,
+                _ => Interrupted::Unknown,
             };
             return Ok((outcome, key));
         }
-        // No status reports: a shell that gets the terminal back has stopped its job.
+        // No status: a shell that gets the terminal back has stopped its job.
         let deadline = Instant::now() + timeout;
         loop {
             if !live(&self.lock()) {

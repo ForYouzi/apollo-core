@@ -976,6 +976,9 @@ pub struct InterruptParams {
     /// The terminal: `t7`, a name, or `machine/t7`.
     #[arg(default_value = "", hide_default_value = true)]
     pub terminal: String,
+    /// The key, if you know the program (default: its template's, else esc if it has a status, else ctrl+c).
+    #[arg(long)]
+    pub key: Option<String>,
     /// Seconds to watch for an effect (default 10).
     #[arg(long, value_parser = cli_seconds)]
     pub timeout: Option<f64>,
@@ -984,9 +987,9 @@ pub struct InterruptParams {
 #[derive(Serialize, JsonSchema)]
 pub struct InterruptResult {
     /// stopped (left working, or a shell got its prompt back), exited,
-    /// still_working (no change in time), or unknown (it doesn't report status).
+    /// still_working (no change in time), or unknown (nobody said it was working).
     pub outcome: String,
-    /// The key sent: esc for programs that report status, else ctrl+c.
+    /// The key sent.
     pub key: String,
 }
 

@@ -831,11 +831,11 @@
       "InterruptResult": {
         "properties": {
           "key": {
-            "description": "The key sent: esc for programs that report status, else ctrl+c.",
+            "description": "The key sent.",
             "type": "string"
           },
           "outcome": {
-            "description": "stopped (left working, or a shell got its prompt back), exited,\nstill_working (no change in time), or unknown (it doesn't report status).",
+            "description": "stopped (left working, or a shell got its prompt back), exited,\nstill_working (no change in time), or unknown (nobody said it was working).",
             "type": "string"
           }
         },
@@ -6101,6 +6101,18 @@
       "name": "terminal.interrupt",
       "paramStructure": "by-name",
       "params": [
+        {
+          "description": "The key, if you know the program (default: its template's, else esc if it has a status, else ctrl+c).",
+          "name": "key",
+          "required": false,
+          "schema": {
+            "description": "The key, if you know the program (default: its template's, else esc if it has a status, else ctrl+c).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         {
           "description": "The terminal: `t7`, a name, or `machine/t7`.",
           "name": "terminal",

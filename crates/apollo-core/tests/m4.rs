@@ -444,6 +444,21 @@ fn interrupt_reports_what_it_observed() {
     shows(&s, &deaf, "deaf"); // the trap is in place
     assert_eq!(interrupt(&deaf)["outcome"], "unknown");
 
+    // Nothing was seen to stop where nothing was seen to work, and what an agent said before it
+    // ended says nothing about the job after it.
+    let idle = run(&s, "stty raw -echo; r state=idle; sleep 100");
+    wait_until("idle", || status(&s, &idle) == "idle");
+    let r = interrupt(&idle);
+    assert_eq!((r["outcome"].as_str(), r["key"].as_str()), (Some("unknown"), Some("esc")));
+    let after = run(&s, "r state=idle; r state=clear; echo cleared; sleep 100");
+    shows(&s, &after, "cleared");
+    assert_eq!(interrupt(&after)["key"], "ctrl+c");
+    // Who knows the program says the key, whatever was reported by then.
+    let known = run(&s, "stty raw -echo; echo ready; dd bs=1 count=1 2>/dev/null | od -An -tx1; sleep 100");
+    shows(&s, &known, "ready");
+    assert_eq!(s.json(&["interrupt", &known, "--timeout", "0.1", "--key", "esc"])["key"], "esc");
+    shows(&s, &known, "1b");
+
     let (code, err) = s.err(&["send", &quits, "x"]);
     assert_eq!((code, err["error"]["kind"].as_str()), (11, Some("finished")));
 }
