@@ -52,7 +52,7 @@ Always milestone → issue → pull request:
 1. Every change has an issue, and every issue a milestone. A milestone is called `vX.Y.Z` and nothing else. Search first; open what is missing before the work.
 2. Work on a branch from `origin/master`, in a worktree when something else is running. Every pull request links its issues, each with `Fixes #n`; one can resolve several. One without an issue is not opened and not merged. Look at the links again before the merge, and after it that the issues are closed.
 3. Run `just check` and `just docs-check`. Have a model of another family review anything that isn't trivial.
-4. Merge when every check passes on the exact commit. Squash. Never go around a failing check. GitHub has too few Macs, so CI tests Linux and Windows only: for macOS the whole suite passes on the owner's Mac on that same commit, and the pull request says so.
+4. Merge when every check passes on the exact commit. Squash. Never go around a failing check. GitHub has too few Macs, so its Mac job runs but nothing waits for it: for macOS the whole suite passes on the owner's Mac on that same commit, and the pull request says so.
 5. After the merge, check that CI and the wiki were fine on that commit, then remove the branch and worktree.
 
 Commits: lowercase conventional, one line, no AI co-author lines. Names of milestones, tags and releases are only `vX.Y.Z`.
