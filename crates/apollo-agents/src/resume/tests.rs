@@ -121,6 +121,23 @@ fn an_agent_whose_options_are_not_known_comes_back_only_without_any() {
 }
 
 #[test]
+fn cursor_comes_back_whatever_name_it_was_started_with() {
+    let script = "/home/me/.local/share/cursor-agent/versions/2026.12.29-c9d2c23/index.js";
+    for (argv, comes) in [
+        (&["agent", "--disable-sigusr1", "--use-system-ca", script][..], true),
+        (&["/home/me/.local/bin/cursor-agent", "--use-system-ca", script, "--resume", "x"], true),
+        (&["agent", script, "fix it"], true),
+        (&["cursor-agent"], true),
+        (&["agent", "--use-system-ca", script, "--force"], false),
+        (&["agent"], false),
+    ] {
+        assert_eq!(runs(Agent::Cursor, &words(argv)), comes || argv.len() > 2, "{argv:?}");
+        let again = start_again(Agent::Cursor, Os::Linux, &words(argv), "");
+        assert_eq!(again, comes.then(|| words(&["cursor-agent"])), "{argv:?}");
+    }
+}
+
+#[test]
 fn only_what_can_go_into_a_command_is_a_conversation() {
     for (agent, id, is) in [
         (Agent::Claude, ID, true),

@@ -13,6 +13,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{Agent, Os, basename, lookup_name};
+use crate::jobs::cursor_script;
 use crate::processes::{Owner, Processes};
 
 /// `<agent>/<id>`, from the hook.
@@ -261,6 +262,11 @@ fn arguments_of(agent: Agent, argv: &[String]) -> Option<usize> {
                 _ => false,
             }
     };
+    if agent == Agent::Cursor
+        && let Some(script) = cursor_script(argv)
+    {
+        return Some(script + 1);
+    }
     let mut at = 0;
     let runtime = lookup_name(basename(argv.first()?));
     if matches!(runtime.as_str(), "node" | "bun") || runtime.starts_with("python") {

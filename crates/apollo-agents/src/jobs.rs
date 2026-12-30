@@ -94,6 +94,9 @@ pub fn identify_agent_process_in_job(job: &ForegroundJob, system: &dyn System) -
 }
 
 fn normalized_process_name(system: &dyn System, process: &ForegroundProcess) -> String {
+    if process.argv.as_deref().and_then(cursor_script).is_some() {
+        return Agent::Cursor.label().to_owned();
+    }
     let effective = process.argv0.as_deref().unwrap_or(&process.name);
     let lower_effective = effective.to_lowercase();
 
@@ -132,9 +135,7 @@ fn wrapped_agent_name_from_runtime_argv(system: &dyn System, runtime: &str, argv
     let runtime_name = lookup_name(basename(runtime));
 
     match runtime_name.as_str() {
-        "node" => cursor_agent_name_from_bundled_node_argv(argv)
-            .or_else(|| script_arg_agent_name(system, argv, &["-e", "--eval", "-p", "--print"], &[])),
-        "bun" => script_arg_agent_name(system, argv, &["-e", "--eval", "-p", "--print"], &[]),
+        "node" | "bun" => script_arg_agent_name(system, argv, &["-e", "--eval", "-p", "--print"], &[]),
         name if is_python_runtime(name) => {
             hermes_installer_agent_name(argv).or_else(|| script_arg_agent_name(system, argv, &["-c"], &["-m"]))
         }
@@ -207,24 +208,24 @@ sys.argv[0] = re.sub(r'(-script\.pyw|\.exe)?$', '', sys.argv[0])
 sys.exit(main())
 ";
 
-fn cursor_agent_name_from_bundled_node_argv(argv: &[String]) -> Option<String> {
-    let (runtime_parent, runtime_name) = path_parent_and_basename(argv.first()?)?;
-    let (script_parent, script_name) = path_parent_and_basename(argv.get(1)?)?;
-    if !runtime_name.eq_ignore_ascii_case("node.exe")
-        || !script_name.eq_ignore_ascii_case("index.js")
-        || !runtime_parent.eq_ignore_ascii_case(script_parent)
-    {
-        return None;
-    }
-
-    let mut tail = runtime_parent.rsplit(['/', '\\']).filter(|component| !component.is_empty());
-    let (Some(version), Some(versions), Some(package)) = (tail.next(), tail.next(), tail.next()) else {
-        return None;
-    };
-    (package.eq_ignore_ascii_case("cursor-agent")
+/// Where the script of Cursor is in `argv`. Its launcher starts `index.js` in the folder of its
+/// version with the Node.js beside it, and gives that the name that the person typed: `agent`, or
+/// `cursor-agent` as before. Other programs are called `agent` too, so only the script tells.
+pub(crate) fn cursor_script(argv: &[String]) -> Option<usize> {
+    let program = argv.first()?;
+    let at = argv.iter().skip(1).position(|arg| !arg.starts_with('-'))? + 1;
+    let (folder, script) = path_parent_and_basename(&argv[at])?;
+    let its_own = path_parent_and_basename(program)
+        .is_some_and(|(parent, name)| parent.eq_ignore_ascii_case(folder) && lookup_name(name) == "node");
+    let typed = matches!(lookup_name(basename(program)).as_str(), "agent" | "cursor-agent");
+    let mut tail = folder.rsplit(['/', '\\']).filter(|component| !component.is_empty());
+    let (version, versions, package) = (tail.next()?, tail.next()?, tail.next()?);
+    let is_cursor = (its_own || typed)
+        && script.eq_ignore_ascii_case("index.js")
+        && package.eq_ignore_ascii_case("cursor-agent")
         && versions.eq_ignore_ascii_case("versions")
-        && !version.trim().is_empty())
-    .then(|| Agent::Cursor.label().to_string())
+        && !version.trim().is_empty();
+    is_cursor.then_some(at)
 }
 
 fn path_parent_and_basename(path: &str) -> Option<(&str, &str)> {
@@ -568,6 +569,41 @@ mod tests {
             argv: Some(argv.iter().map(|arg| (*arg).to_string()).collect()),
             cmdline: Some(argv.join(" ")),
         }
+    }
+
+    #[test]
+    fn cursor_is_found_behind_its_other_name() {
+        // Its start script runs its own Node.js under the name that it was called with.
+        let script = "/home/me/.local/share/cursor-agent/versions/2026.12.29-c9d2c23/index.js";
+        for argv in [
+            &["agent", "--disable-sigusr1", "--use-system-ca", script][..],
+            &["/home/me/.local/bin/agent", "--use-system-ca", script, "--resume", "x"],
+            &["/home/me/.local/bin/agent", script, "fix it"],
+            &["/home/me/.local/share/cursor-agent/versions/2026.12.29-c9d2c23/node", script],
+        ] {
+            let job = ForegroundJob { process_group_id: 7, processes: vec![foreground_process(7, "node", argv)] };
+            assert_eq!(
+                identify_agent_in_job(&job, &Elsewhere),
+                Some((Agent::Cursor, "cursor".to_string())),
+                "{argv:?}"
+            );
+        }
+        // Many programs have this name.
+        for argv in [
+            &["agent"][..],
+            &["/usr/local/bin/agent", "--config", "x"],
+            &["ssh-agent"],
+            &["node", "/home/me/work/agent"],
+            &["agent", "/home/me/cursor-agent/index.js"],
+            &["agent", "/home/me/cursor-agent/versions/index.js"],
+            &["vim", script],
+            &["node", script],
+            &["agent", "edit", script],
+        ] {
+            let job = ForegroundJob { process_group_id: 7, processes: vec![foreground_process(7, "node", argv)] };
+            assert_eq!(identify_agent_in_job(&job, &Elsewhere), None, "{argv:?}");
+        }
+        assert_eq!(Agent::parse("agent"), None);
     }
 
     #[test]
