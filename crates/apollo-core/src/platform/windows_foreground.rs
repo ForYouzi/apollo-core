@@ -22,7 +22,10 @@ struct Proc {
 /// The pid in front of terminal `root`, whose job holds everything it started.
 pub(super) fn in_front(job: HANDLE, root: u32) -> u32 {
     let argv = |pid| super::windows_processes::startup(pid).and_then(|s| s.argv()).unwrap_or_default();
-    past_starters(root, &job_processes(job), argv, newest_orphan)
+    past_starters(root, &job_processes(job), argv, |shell| {
+        let outside = outside(shell);
+        (outside.len() > 1).then(|| past_starters(shell, &outside, argv, |_| None))
+    })
 }
 
 /// From `root` down to the first program that is not only there to start the next one.
@@ -70,8 +73,8 @@ fn runs_a_file(shell: &str, argv: &[String]) -> bool {
     }
 }
 
-/// Git's sh starts a program that is none of its own outside the job, from a fork that is gone once the
-/// program runs. A shell that has a line waits for that program, so what lost its parent there is it.
+/// Git's sh starts a program that is none of its own from a fork, both outside the job. A shell that
+/// has a line waits for that program.
 fn runs_a_line(shell: &str, argv: &[String]) -> bool {
     matches!(shell, "sh" | "bash" | "dash" | "zsh" | "ksh")
         && argv.get(1..).unwrap_or_default().iter().take_while(|arg| arg.starts_with('-')).any(|arg| arg.ends_with('c'))
@@ -103,21 +106,32 @@ fn newest_child(parent: u32, procs: &[Proc]) -> Option<u32> {
     newest(procs, |p| p.parent == parent && p.pid != parent)
 }
 
-/// What began last after `shell`, belongs to its terminal and has no parent any more.
-fn newest_orphan(shell: u32) -> Option<u32> {
+/// `shell` and what it started, wherever that is. When a fork is gone, what it left counts as started by
+/// the shell: it has the mark of the same terminal.
+fn outside(shell: u32) -> Vec<Proc> {
     let scope = |pid| {
         let env = super::windows_processes::environ(pid as i32)?;
         let value =
             |entry: &[u8]| entry.strip_prefix(crate::sweep::VAR.as_bytes())?.strip_prefix(b"=").map(<[u8]>::to_vec);
         env.split(|byte| *byte == 0).find_map(value)
     };
-    let (its, since) = (scope(shell)?, unsafe { about(shell) }?.started);
+    let mut found: Vec<Proc> = unsafe { about(shell) }.into_iter().collect();
+    let (Some(since), Some(its)) = (found.first().map(|p| p.started), scope(shell)) else { return found };
     let all = super::windows_processes::snapshot();
     let live: std::collections::HashSet<u32> = all.iter().map(|p| p.th32ProcessID).collect();
+    let mut at = 0;
+    while at < found.len() && found.len() < 64 {
+        let parent = found[at].pid;
+        let children = all.iter().filter(|p| p.th32ParentProcessID == parent && p.th32ProcessID != parent);
+        found.extend(children.filter_map(|p| unsafe { about(p.th32ProcessID) }).filter(|p| p.started >= since));
+        at += 1;
+    }
     // Only few of a whole system have lost their parent.
     let orphans = all.iter().filter(|p| !live.contains(&p.th32ParentProcessID));
-    let orphans: Vec<Proc> = orphans.filter_map(|p| unsafe { about(p.th32ProcessID) }).collect();
-    newest(&orphans, |p| p.started > since && scope(p.pid).as_ref() == Some(&its))
+    let orphans = orphans.filter_map(|p| unsafe { about(p.th32ProcessID) });
+    let ours = orphans.filter(|p| p.started > since && scope(p.pid).as_ref() == Some(&its));
+    found.extend(ours.map(|p| Proc { parent: shell, ..p }));
+    found
 }
 
 /// Console hosts aside: Windows starts them for console programs, and they are never what a person is using.

@@ -859,7 +859,11 @@ fn what_a_shell_runs_is_in_front_until_it_ends() {
         let front = || s.json(&["get", &t])["foreground"]["name"].as_str().unwrap_or_default().to_lowercase();
         let start = Instant::now();
         while front() != "ping.exe" {
-            assert!(start.elapsed() < Duration::from_secs(20), "{}", s.json(&["ps", &t]));
+            if start.elapsed() > Duration::from_secs(20) {
+                let all = "Get-CimInstance Win32_Process | Where-Object Name -Match 'sh|ping|apollo' | Select-Object ProcessId, ParentProcessId, Name, CommandLine | ConvertTo-Json -Compress";
+                let all = Command::new("powershell").args(["-NoProfile", "-Command", all]).output().unwrap();
+                panic!("{} {}", s.json(&["ps", &t]), String::from_utf8_lossy(&all.stdout));
+            }
             std::thread::sleep(Duration::from_millis(100));
         }
     }
