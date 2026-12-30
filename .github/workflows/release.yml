@@ -11,10 +11,10 @@ on:
 permissions:
   contents: read
 
-# Never cancel: a cancelled tag run is a half release.
+# A new rehearsal cancels the one before. Never a tag's run: that would be a half release.
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 
 env:
   RUST_TOOLCHAIN: 1.95.0
