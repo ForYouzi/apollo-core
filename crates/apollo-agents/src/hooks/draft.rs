@@ -29,6 +29,11 @@ impl<'a> Draft<'a> {
         Self { machine, files, changed: BTreeMap::new(), plan: Plan::default() }
     }
 
+    /// Another plan for the same machine.
+    pub fn again(&self) -> Self {
+        Self::new(self.machine, self.files)
+    }
+
     pub fn is_folder(&self, path: &str) -> Result<bool, String> {
         self.files.is_folder(path)
     }

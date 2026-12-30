@@ -175,3 +175,36 @@ fn a_block_of_antigravity_that_has_our_name_keeps_what_a_person_wrote() {
     assert!(install(Agent::Antigravity, &mac(), &other).unwrap_err().contains(path));
     assert_eq!(remove(Agent::Antigravity, &mac(), &other).unwrap().steps, []);
 }
+
+/// After a write that failed, a person has to see that something is missing, and an update repairs it.
+#[test]
+fn a_hook_that_no_setting_starts_is_out_of_date() {
+    for agent in AGENTS {
+        let mut disk = Memory::with(&[(&format!("{}/x", needs(agent, &mac()).pop().unwrap()), "")]);
+        let state = |disk: &Memory| check(agent, &mac(), disk).unwrap().unwrap().state;
+        let plan = install(agent, &mac(), &disk).unwrap();
+        disk.carry_out(&plan);
+        assert_eq!(state(&disk), HookState::Current, "{agent:?}");
+        let settings = plan.steps.iter().filter_map(|step| match step {
+            Step::Change { path, .. } => Some(path),
+            _ => None,
+        });
+        for path in settings {
+            let mut without = disk.clone();
+            without.files.remove(path);
+            // Only the second OpenCode has this one, and it writes it itself.
+            let expected = if path.ends_with("/cli.json") { HookState::Current } else { HookState::Outdated };
+            assert_eq!(state(&without), expected, "{agent:?} without {path}");
+            without.carry_out(&install(agent, &mac(), &without).unwrap());
+            assert_eq!(state(&without), HookState::Current, "{agent:?}");
+            // What nobody can read is no reason to fail: the list of all hooks needs an answer.
+            without.files.insert(path.clone(), "{".into());
+            assert_eq!(state(&without), HookState::Outdated, "{agent:?} with a broken {path}");
+        }
+    }
+    // One of two parts is missing, or it is turned off.
+    let mut disk = Memory::with(&[("/home/me/.codex/x", "")]);
+    disk.carry_out(&install(Agent::Codex, &mac(), &disk).unwrap());
+    disk.files.insert(CODEX.to_owned(), "[features]\nhooks = false\n".into());
+    assert_eq!(check(Agent::Codex, &mac(), &disk).unwrap().unwrap().state, HookState::Outdated);
+}

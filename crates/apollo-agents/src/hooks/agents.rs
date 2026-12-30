@@ -8,7 +8,7 @@ use super::draft::Draft;
 use super::json_text::{json_file, rewrite_json};
 use super::scripts::{HERMES_MANIFEST, Plugin, plugin, script, script_name, version, version_in};
 use super::toml_text::{build_codex_config_with_hooks, build_kimi_config_with_hooks, remove_kimi_config_block};
-use super::{Files, Hook, HookState, Machine, Plan, name, opencode};
+use super::{Files, Hook, HookState, Machine, Plan, Step, name, opencode};
 use crate::agent::{Agent, Os};
 
 /// An event of an agent, and what its hook is told about it.
@@ -218,23 +218,13 @@ pub(super) fn check(agent: Agent, machine: &Machine, files: &dyn Files) -> Resul
     Ok(Hook { path, state, installed, expected })
 }
 
-/// Whether a hook that needs more than its own file has the rest too.
+/// Whether a hook that needs more than its own file has the rest too: what it is made of, and the
+/// settings that start it. Settings that nobody can read don't.
 fn is_registered(agent: Agent, draft: &Draft<'_>) -> Result<bool, String> {
     let machine = draft.machine;
+    let folder = machine.folder(agent);
     match agent {
-        Agent::Grok => {
-            let path = &settings_paths(agent, machine)[0];
-            let Some((commands, (_, settings))) = commands(agent).zip(read_json(draft, path).ok().flatten()) else {
-                return Ok(false);
-            };
-            let mut right = settings.clone();
-            let events = commands.events_in(agent, &mut right, path, false).ok().flatten();
-            let hook = hook_path(agent, machine);
-            let put = events.is_some_and(|events| commands.put_in(machine.os, &hook, events).is_ok());
-            Ok(put && right == settings)
-        }
         Agent::OpenCode => {
-            let folder = machine.folder(agent);
             let current = |name: &str| -> Result<bool, String> {
                 let text = draft.text(&machine.join(&folder, name))?;
                 let installed = text.and_then(|text| version_in(&text));
@@ -247,7 +237,13 @@ fn is_registered(agent: Agent, draft: &Draft<'_>) -> Result<bool, String> {
                     || opencode::cli_plugin_is_configured(draft, &folder, &tui2_plugin())
                         && current(&format!("{OPENCODE_TUI2}/tui.js"))?))
         }
-        _ => Ok(true),
+        _ => {
+            let manifest = machine.join(&folder, &format!("{HERMES_PLUGIN}/plugin.yaml"));
+            let whole = agent != Agent::Hermes || draft.exists(&manifest)?;
+            // They are right when installing would leave them as they are.
+            let changes = |plan: Plan| plan.steps.iter().any(|step| matches!(step, Step::Change { .. }));
+            Ok(whole && install(agent, draft.again()).is_ok_and(|plan| !changes(plan)))
+        }
     }
 }
 
