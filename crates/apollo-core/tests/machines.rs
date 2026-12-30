@@ -454,7 +454,8 @@ fn a_box_without_apc_gets_this_one_when_you_say_yes() {
     let t = run(&s, &["sh", "-c", &format!("{BIN} machine add bare; echo added-$?; sleep 100")]);
     wait_until("the offer", || text(&s, &t).contains("[Y/n]"));
     s.json(&["send", &t, "y"]);
-    wait_until("added", || text(&s, &t).contains("added-0"));
+    // The whole program is copied, checked by the system at its first start, and started as a core.
+    wait_until_for("added", std::time::Duration::from_secs(60), || text(&s, &t).contains("added-0"));
     bare.bin = bare.root.join(".local/bin/apc");
     assert!(bare.bin.exists(), "installed");
     wait_until("connected", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");

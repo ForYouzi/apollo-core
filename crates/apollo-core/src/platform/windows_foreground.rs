@@ -36,8 +36,10 @@ fn past_starters(root: u32, procs: &[Proc], argv: impl Fn(u32) -> Vec<String>) -
             shell if !is_shell(shell) => false,
             shell => at == root || !runs_a_file(shell, &argv(at)),
         };
-        match newest_child(at, procs).filter(|_| starts) {
-            Some(child) => at = child,
+        let next =
+            newest_child(at, procs).or_else(|| newest_orphan(at, procs).filter(|_| runs_a_line(&name, &argv(at))));
+        match next.filter(|_| starts) {
+            Some(next) => at = next,
             None => return at,
         }
     }
@@ -64,6 +66,13 @@ fn runs_a_file(shell: &str, argv: &[String]) -> bool {
     }
 }
 
+/// Git's sh forks to start a program that is none of its own, and that fork is gone once the program runs.
+/// One that has a line waits for that program, so what lost its parent there is it.
+fn runs_a_line(shell: &str, argv: &[String]) -> bool {
+    matches!(shell, "sh" | "bash" | "dash" | "zsh" | "ksh")
+        && argv.get(1..).unwrap_or_default().iter().take_while(|arg| arg.starts_with('-')).any(|arg| arg.ends_with('c'))
+}
+
 fn is_shell(name: &str) -> bool {
     matches!(
         name,
@@ -85,15 +94,21 @@ fn is_shell(name: &str) -> bool {
     )
 }
 
-/// What `parent` started last, console hosts aside (Windows starts
-/// them for console programs; they are never what a person is using).
+/// What `parent` started last.
 fn newest_child(parent: u32, procs: &[Proc]) -> Option<u32> {
+    newest(procs, |p| p.parent == parent && p.pid != parent)
+}
+
+/// What began after `shell` and has no parent here any more.
+fn newest_orphan(shell: u32, procs: &[Proc]) -> Option<u32> {
+    let since = procs.iter().find(|p| p.pid == shell)?.started;
+    newest(procs, |p| p.started > since && !procs.iter().any(|other| other.pid == p.parent))
+}
+
+/// Console hosts aside: Windows starts them for console programs, and they are never what a person is using.
+fn newest(procs: &[Proc], which: impl Fn(&Proc) -> bool) -> Option<u32> {
     let host = |name: &str| ["conhost.exe", "OpenConsole.exe"].iter().any(|h| name.eq_ignore_ascii_case(h));
-    procs
-        .iter()
-        .filter(|p| p.parent == parent && p.pid != parent && !host(&p.name))
-        .max_by_key(|p| p.started)
-        .map(|p| p.pid)
+    procs.iter().filter(|p| which(p) && !host(&p.name)).max_by_key(|p| p.started).map(|p| p.pid)
 }
 
 /// The job's first live processes: a few per terminal, so read one by one (a
@@ -220,5 +235,16 @@ mod tests {
         let resumed =
             [(10, 1, "pwsh.exe", ""), (11, 10, "apollo-core.exe", "__resume x"), (12, 11, "cmd.exe", "/c x"), node(12)];
         assert_eq!(front(&resumed), 20);
+    }
+
+    #[test]
+    fn what_gits_sh_runs_has_lost_its_parent() {
+        let shells = [(10, 1, "sh.exe", "-c x"), (11, 10, "bash.exe", "-c x"), (12, 11, "bash.exe", "-lic x")];
+        let with = |more: (u32, u32, &'static str, &'static str)| [&shells[..], &[more]].concat();
+        assert_eq!(front(&with((20, 19, "node.exe", "codex.js"))), 20);
+        assert_eq!(front(&with((13, 19, "conhost.exe", ""))), 12);
+        // One at its prompt waits for nobody: what lost its parent there runs in the background.
+        assert_eq!(front(&[(10, 1, "bash.exe", "-li"), (20, 19, "node.exe", "")]), 10);
+        assert_eq!(front(&[(10, 1, "pwsh.exe", ""), (20, 19, "node.exe", "")]), 10);
     }
 }
