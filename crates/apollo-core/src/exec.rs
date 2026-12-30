@@ -167,6 +167,7 @@ pub async fn run(core: &Arc<Core>, p: ExecParams, from_afar: bool) -> Result<Exe
     let (out, err) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
     let stdin = child.stdin.take();
     let (ended, ended_rx) = watch::channel(None);
+    let mut not_left = None;
     let main = async {
         let stop = stopping(core);
         // Not reaped yet: its group stays its own until everything is ended.
@@ -175,10 +176,12 @@ pub async fn run(core: &Arc<Core>, p: ExecParams, from_afar: bool) -> Result<Exe
             _ = tokio::time::sleep(limit) => true,
             _ = stop => true,
         };
-        let kept = p.keep_background && !timed_out;
+        let mut kept = p.keep_background && !timed_out;
         if kept {
-            tree.leave();
-        } else {
+            not_left = tree.leave().err();
+            kept = not_left.is_none();
+        }
+        if !kept {
             tree.end().await;
         }
         let _ = ended.send(Some(if kept { DRAIN_KEPT } else { DRAIN }));
@@ -193,6 +196,10 @@ pub async fn run(core: &Arc<Core>, p: ExecParams, from_afar: bool) -> Result<Exe
     );
     if core.lock().stopping {
         return Err(RpcError::new("unavailable", "the core stopped during the exec", ""));
+    }
+    if let Some(e) = not_left {
+        let message = format!("the command ran, but what it left in the background was ended: {e}");
+        return Err(RpcError::internal(message));
     }
     Ok(ExecResult {
         code: status.and_then(|s| s.code()),
@@ -296,11 +303,11 @@ impl Tree {
     }
 
     /// Its program ended; what that started goes on, and is nobody's to end any more.
-    fn leave(&mut self) {
-        if self.slot.take().is_some() {
-            self.group.leave();
-            let _ = std::fs::remove_file(&self.file);
-        }
+    fn leave(&mut self) -> std::io::Result<()> {
+        self.group.leave()?;
+        self.slot = None;
+        let _ = std::fs::remove_file(&self.file);
+        Ok(())
     }
 
     pub(crate) async fn end(&mut self) {

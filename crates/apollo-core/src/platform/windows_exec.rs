@@ -162,8 +162,11 @@ impl ExecGroup {
     }
 
     /// What is in the job goes on when the job is closed.
-    pub fn leave(&self) {
-        unsafe { limit(self.0.as_raw_handle() as HANDLE, 0) };
+    pub fn leave(&self) -> io::Result<()> {
+        match unsafe { limit(self.0.as_raw_handle() as HANDLE, 0) } {
+            true => Ok(()),
+            false => Err(io::Error::last_os_error()),
+        }
     }
 }
 
