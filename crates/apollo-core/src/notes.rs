@@ -77,15 +77,17 @@ fn speaker(t: &serde_json::Value) -> String {
     let labels = &t["labels"];
     let names = [&labels["apollo.name"], &t["name"], &t["template"], &labels["apollo.pane-name"]];
     let mut names = names.into_iter().filter_map(|name| name.as_str()).map(in_a_tag);
-    names.find(|name| !name.is_empty()).unwrap_or_else(|| in_a_tag(&crate::terminals::program(t)))
+    names.find(|name| crate::picker::cells(name) > 0).unwrap_or_else(|| in_a_tag(&crate::terminals::program(t)))
 }
 
 /// A name goes into a tag and a prompt: nothing that could end the one, act in the other, or show
 /// it as something else (invisible characters, and those that turn the direction of a line).
 fn in_a_tag(name: &str) -> String {
     let unseen = |c| {
-        matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+        matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+            | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e0fff}')
     };
     let plain = |c: &char| !c.is_control() && !unseen(*c) && !['<', '>', '"'].contains(c);
     name.chars().filter(plain).take(60).collect::<String>().trim().to_owned()
@@ -230,9 +232,11 @@ impl Core {
         if let Some((core, id)) = from.and_then(|f| f.split_once('/')).and_then(|(c, t)| Some((c, parse_id(t)?)))
             && target.is_some_and(|t| t.status.is_some())
         {
-            let afar = crate::remote::display_address(&st, &format!("{core}/{}", crate::terminals::address(id)));
-            let afar = in_a_tag(&afar);
-            let records = st.machines.iter().find_map(|m| st.mirrors.get(&m.id)?.get(&afar));
+            // Only the machine it is on says what it is called.
+            let on = st.machines.iter().find(|m| m.id == core || m.name == core);
+            let address = crate::terminals::address(id);
+            let afar = in_a_tag(&crate::remote::display_address(&st, &format!("{core}/{address}")));
+            let records = on.and_then(|m| st.mirrors.get(&m.id)?.get(&format!("{}/{address}", m.name)));
             return tag(&records.map_or_else(|| afar.clone(), speaker), &afar, "", text);
         }
         match sender.filter(|s| s.reported && target.is_some_and(|t| t.reported)) {
@@ -500,7 +504,7 @@ mod tests {
         assert_eq!(named("Fix 登录 ✓"), "Fix 登录 ✓");
         assert_eq!(named("a\"> <apc id=\"t9\">\n\u{1b}[2J"), "a apc id=t9[2J");
         assert_eq!(named("ab\u{202e}dc\u{200b}\u{2066}e\u{2028}f"), "abdcef");
-        for nothing in ["", "  ", "<\"\u{202e}>", "\u{200b} "] {
+        for nothing in ["", "  ", "<\"\u{202e}>", "\u{200b} ", "\u{34f}", "\u{3164}", "\u{301}"] {
             assert_eq!(named(nothing), "reviewer", "{nothing:?} says nothing: the next name");
         }
         assert_eq!(named(&"é".repeat(99)).chars().count(), 60);

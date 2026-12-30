@@ -23,7 +23,8 @@ is another program, type `apollo-core` instead.
 - **Talking.** You type into a terminal with `apc send`. A child answers you
   with `apc send <your address>`; its message arrives in your input as
   `<apc from="Fix login" id="t7">...</apc>`: `from` is what it is called, `id`
-  its address, which stays the same. Answer to the id. apc also tells you on its own when a child
+  its address: it stays, only `box/` in front follows when that machine is
+  renamed. Answer to the id. apc also tells you on its own when a child
   finishes, gets stuck on a question, errors or exits.
 - **Status.** Agents report `working`, `idle`, `done`, `blocked` (needs a
   person) or `error`. Plain programs report nothing; they are just running or
