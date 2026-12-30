@@ -34,6 +34,47 @@ struct Known {
     name: String,
     /// Linux: in clock ticks since boot. macOS: in ms since the epoch.
     started: Option<u64>,
+    /// The number of its terminal's device.
+    terminal: Option<u32>,
+}
+
+/// The longest line that a program on the terminal of `pid` can read, while the system collects
+/// lines for it. What is longer loses its end without a word, on macOS also its Enter.
+pub fn line_limit(pid: u32) -> Option<usize> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = terminal_path(known(pid)?.terminal?)?;
+    let flags = libc::O_NOCTTY | libc::O_NONBLOCK;
+    let terminal = std::fs::File::options().read(true).custom_flags(flags).open(path).ok()?;
+    let mut mode = std::mem::MaybeUninit::<libc::termios>::uninit();
+    // SAFETY: filled when it says so.
+    let mode = unsafe { (libc::tcgetattr(terminal.as_raw_fd(), mode.as_mut_ptr()) == 0).then(|| mode.assume_init()) }?;
+    let limit = if cfg!(target_os = "macos") { 1023 } else { 4095 };
+    (mode.c_lflag & libc::ICANON != 0).then_some(limit)
+}
+
+#[cfg(target_os = "linux")]
+fn terminal_path(device: u32) -> Option<String> {
+    let (major, minor) = ((device >> 8) & 0xfff, (device & 0xff) | ((device >> 12) & 0xfff00));
+    (major == 136).then(|| format!("/dev/pts/{minor}"))
+}
+
+#[cfg(target_os = "macos")]
+fn terminal_path(device: u32) -> Option<String> {
+    unsafe extern "C" {
+        fn devname_r(
+            device: libc::dev_t,
+            kind: libc::mode_t,
+            name: *mut libc::c_char,
+            size: libc::c_int,
+        ) -> *mut libc::c_char;
+    }
+    let mut name = [0 as libc::c_char; 64];
+    // SAFETY: it writes at most the size it is told, with a zero at the end.
+    let found =
+        unsafe { devname_r(device as libc::dev_t, libc::S_IFCHR, name.as_mut_ptr(), name.len() as libc::c_int) };
+    let name = (!found.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) })?;
+    Some(format!("/dev/{}", name.to_str().ok()?))
 }
 
 #[cfg(target_os = "linux")]
@@ -49,6 +90,7 @@ fn known(pid: u32) -> Option<Known> {
         group: fields.get(2)?.parse().ok()?,
         name: String::from_utf8_lossy(&stat[open + 1..close]).into_owned(),
         started: fields.get(19).and_then(|t| t.parse().ok()),
+        terminal: fields.get(4).and_then(|t| t.parse::<i32>().ok()).filter(|t| *t != 0).map(|t| t as u32),
     })
 }
 
@@ -90,14 +132,14 @@ fn known(pid: u32) -> Option<Known> {
     let whole = info::<libc::proc_bsdinfo>(pid, libc::PROC_PIDTBSDINFO).map(|i| {
         let name = if i.pbi_name[0] == 0 { text(&i.pbi_comm) } else { text(&i.pbi_name) };
         let started = i.pbi_start_tvsec * 1000 + i.pbi_start_tvusec / 1000;
-        (i.pbi_status, i.pbi_ppid, i.pbi_pgid, name, Some(started))
+        (i.pbi_status, i.pbi_ppid, i.pbi_pgid, name, Some(started), Some(i.e_tdev))
     });
     // Another account's process tells only this much.
-    let (status, parent, group, name, started) = whole.or_else(|| {
+    let (status, parent, group, name, started, terminal) = whole.or_else(|| {
         info::<libc::proc_bsdshortinfo>(pid, libc::PROC_PIDT_SHORTBSDINFO)
-            .map(|i| (i.pbsi_status, i.pbsi_ppid, i.pbsi_pgid, text(&i.pbsi_comm), None))
+            .map(|i| (i.pbsi_status, i.pbsi_ppid, i.pbsi_pgid, text(&i.pbsi_comm), None, None))
     })?;
-    (status != ZOMBIE).then_some(Known { stopped: status == STOPPED, parent, group, name, started })
+    (status != ZOMBIE).then_some(Known { stopped: status == STOPPED, parent, group, name, started, terminal })
 }
 
 #[cfg(target_os = "macos")]

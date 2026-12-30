@@ -401,6 +401,19 @@ fn has_terminal(t: &Terminal, group: i32) -> bool {
     !t.suspended && (t.front == Some(group) || (t.front.is_some() && t.front == t.pid.map(|pid| pid as i32)))
 }
 
+/// No line may be longer than the program can read: it would lose its end, or never get one.
+pub(crate) fn check_lines(t: &Terminal, text: &[u8]) -> Result<(), RpcError> {
+    let longest = text.split(|b| matches!(b, b'\n' | b'\r')).map(<[u8]>::len).max().unwrap_or(0);
+    // Below the smallest limit of any system there is no need to look.
+    let looks = longest > 1023 && t.is_live();
+    let Some(limit) = t.pid.filter(|_| looks).and_then(crate::platform::line_limit).filter(|limit| longest > *limit)
+    else {
+        return Ok(());
+    };
+    let message = format!("the program in {} reads lines of at most {limit} bytes, one has {longest}", t.address);
+    Err(RpcError::new("refused", message, "nothing was typed; send shorter lines, or put it into a file"))
+}
+
 /// Whether the Enter may follow a text that went to the program `pid`, meant for `group` in it.
 /// One that ended since is no error: it had the text.
 fn check_submit(st: &State, id: u32, pid: Option<u32>, group: Option<i32>) -> Result<(), RpcError> {
@@ -725,6 +738,7 @@ impl Core {
                     None => b"\r".to_vec(),
                 };
                 let gap = t.paste_gap_ms.map_or(PASTE_GAP, Duration::from_millis);
+                check_lines(t, text.as_bytes())?;
                 let bytes = paste(screen.dec_mode(2004), text);
                 let paste = if first_task { Step::FirstTask(bytes) } else { Step::Write(bytes) };
                 let steps = vec![paste, Step::Pause(gap), Step::Submit(submit)];

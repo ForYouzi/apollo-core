@@ -262,3 +262,33 @@ fn a_finished_program_that_left_more_than_a_read_may_have_is_not_called_complete
         }
     }
 }
+
+/// The system collects the lines of such a program, and cuts longer ones without a word.
+#[test]
+fn a_line_that_the_program_could_not_read_whole_is_refused() {
+    let s = Session::new();
+    let lines = run(&s, &["sh", "-c", "stty -echo; echo ready; while read -r line; do echo \"got ${#line}\"; done"]);
+    let raw = run(&s, &["sh", "-c", "stty raw -echo; echo ready; head -c 6000 | wc -c"]);
+    for t in [&lines, &raw] {
+        wait_until("it reads", || text(&s, t).contains("ready"));
+    }
+    let long = "x".repeat(5999);
+    let refused = |answer: Value| {
+        assert_eq!(answer["error"]["data"]["kind"], "refused", "{answer}");
+        assert!(answer["error"]["message"].as_str().unwrap().contains("one has 5999"), "{answer}");
+    };
+    let write = |t: &str, bytes: &str| {
+        let data = apollo_core::put::encode(bytes.as_bytes());
+        s.connect().call(1, "terminal.write", json!({"terminal": t, "data": data}))
+    };
+    refused(s.connect().call(1, "terminal.send", json!({"terminal": lines, "text": long, "force": true})));
+    refused(write(&lines, &format!("{long}\n")));
+    // As many as fit, in more than one line, and nothing of the others before them.
+    let fits = "y".repeat(1000);
+    assert!(write(&lines, &format!("{fits}\n{fits}\n"))["error"].is_null());
+    wait_until("both lines", || text(&s, &lines).matches("got 1000").count() == 2);
+    assert_eq!(text(&s, &lines).matches("got").count(), 2, "{}", text(&s, &lines));
+    // A program that reads every byte itself has no limit.
+    assert!(write(&raw, &format!("{long}\n"))["error"].is_null());
+    wait_until("all of it", || text(&s, &raw).contains("6000"));
+}

@@ -213,6 +213,11 @@ impl Memory {
     }
 }
 
+/// Nothing collects lines for a program here with a limit.
+pub fn line_limit(_pid: u32) -> Option<usize> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

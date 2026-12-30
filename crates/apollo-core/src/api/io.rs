@@ -121,7 +121,11 @@ pub(super) async fn terminal_write(core: Ctx<'_>, p: WriteParams) -> Result<Writ
     let pieces = pieces(p.data.as_deref(), p.steps.as_deref())?;
     let id = resolve(core, &p.terminal)?;
     let ((), _, alone) = core
-        .alone(id, Duration::ZERO, false, crate::input::To::Anyone, |_, _| Ok(((), Vec::new())))
+        .alone(id, Duration::ZERO, false, crate::input::To::Anyone, |_, t| {
+            let bytes = pieces.iter().filter_map(|p| if let Piece::Bytes(bytes) = p { Some(&bytes[..]) } else { None });
+            crate::input::check_lines(t, &bytes.collect::<Vec<_>>().concat())?;
+            Ok(((), Vec::new()))
+        })
         .await
         .map_err(|e| e.with("steps", 0))?;
     // Steps that began are finished whoever leaves, but a network member that left begins none.
