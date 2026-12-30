@@ -141,3 +141,17 @@ fn a_terminal_on_another_machine_answers_and_a_finished_one_refuses() {
     there.json(&["kill", &t]);
     assert_eq!(there.err(&["ps", &t]).1["error"]["kind"], "finished");
 }
+
+#[test]
+fn a_core_and_its_programs_keep_no_descriptor_of_whoever_starts_them() {
+    let mut s = Session::new();
+    s.env.push(("SSH_CONNECTION".into(), "test".into())); // on macOS launchd starts it otherwise
+    let mut ends = [0; 2];
+    assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0); // neither is marked to close
+    let t = run(&s, &["sleep", "100"]);
+    unsafe { libc::close(ends[1]) };
+    let mut closed = libc::pollfd { fd: ends[0], events: libc::POLLIN, revents: 0 };
+    assert_eq!(unsafe { libc::poll(&mut closed, 1, 3000) }, 1, "somebody still has it");
+    unsafe { libc::close(ends[0]) };
+    assert_eq!(get(&s, &t)["state"], "live");
+}
