@@ -106,15 +106,32 @@ fn newest_child(parent: u32, procs: &[Proc]) -> Option<u32> {
     newest(procs, |p| p.parent == parent && p.pid != parent)
 }
 
+/// The mark of the terminal that a process was started in.
+fn scope(pid: u32) -> Option<Vec<u8>> {
+    let env = super::windows_processes::environ(pid as i32)?;
+    let value = |entry: &[u8]| entry.strip_prefix(crate::sweep::VAR.as_bytes())?.strip_prefix(b"=").map(<[u8]>::to_vec);
+    env.split(|byte| *byte == 0).find_map(value)
+}
+
+/// What counts as the parent of a process that has lost its own, as what Git's sh starts does: the newest
+/// shell before it in the terminal of `root`, or else `root`. None when it is not from that terminal.
+pub(super) fn adopter(pid: u32, root: u32) -> Option<u32> {
+    let its = scope(root).filter(|its| scope(pid).as_ref() == Some(its))?;
+    let began = unsafe { about(pid) }?.started;
+    let all = super::windows_processes::snapshot();
+    let parents: std::collections::HashMap<u32, u32> =
+        all.iter().map(|p| (p.th32ProcessID, p.th32ParentProcessID)).collect();
+    // Shells of Git can be without the mark.
+    let below = |pid| std::iter::successors(Some(pid), |pid| parents.get(pid).copied()).take(32).any(|pid| pid == root);
+    let shells = all.iter().filter_map(|p| unsafe { about(p.th32ProcessID) }).filter(|p| {
+        p.started < began && is_shell(&stem(&p.name)) && (below(p.pid) || scope(p.pid).as_ref() == Some(&its))
+    });
+    Some(shells.max_by_key(|p| p.started).map_or(root, |p| p.pid))
+}
+
 /// `shell` and the programs that began after it with the mark of its terminal. Between them can be forks
 /// that are gone, and shells of Git without the mark: then the program counts as started by `shell`.
 fn outside(shell: u32) -> Vec<Proc> {
-    let scope = |pid| {
-        let env = super::windows_processes::environ(pid as i32)?;
-        let value =
-            |entry: &[u8]| entry.strip_prefix(crate::sweep::VAR.as_bytes())?.strip_prefix(b"=").map(<[u8]>::to_vec);
-        env.split(|byte| *byte == 0).find_map(value)
-    };
     let (Some(first), Some(its)) = (unsafe { about(shell) }, scope(shell)) else { return Vec::new() };
     let all = super::windows_processes::snapshot();
     let parents: std::collections::HashMap<u32, u32> =
@@ -271,5 +288,60 @@ mod tests {
         assert_eq!(front(&shells("-li")), 12);
         let child = (13, 12, "ping.exe", "");
         assert_eq!(front(&[&shells("-lic x")[..], &[child]].concat()), 13);
+    }
+
+    /// Git's sh starts it from a fork that is gone, so its parents alone lead nowhere.
+    #[test]
+    fn a_program_of_gits_sh_belongs_to_the_terminal_of_its_shell() {
+        use super::super::{ProcessState, resume_parent, resume_process};
+        let sh = r"C:\Program Files\Git\bin\sh.exe";
+        if !std::path::Path::new(sh).exists() {
+            return;
+        }
+        let mark = format!("a-test-{}", std::process::id());
+        let start = |line: &str, mark: &str| {
+            let mut shell = std::process::Command::new(sh);
+            shell.args(["-c", line]).env(crate::sweep::VAR, mark).stdout(std::process::Stdio::null()).spawn().unwrap()
+        };
+        let mut root = start("bash -c 'ping -n 60 127.0.0.1; true'; true", &mark);
+        let mut other = start("ping -n 60 127.0.0.1; true", "another");
+        let ping = |mark: &str| {
+            let began = std::time::Instant::now();
+            loop {
+                let all = super::super::windows_processes::snapshot();
+                let mut named =
+                    all.iter().filter_map(|p| unsafe { about(p.th32ProcessID) }).filter(|p| stem(&p.name) == "ping");
+                if let Some(ping) = named.find(|p| scope(p.pid).as_deref() == Some(mark.as_bytes())) {
+                    return ping;
+                }
+                assert!(began.elapsed().as_secs() < 30, "no ping");
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        };
+        let (own, foreign) = (ping(&mark), ping("another"));
+        let alive = |pid| match resume_process(pid) {
+            ProcessState::Alive(process) => process,
+            _ => panic!("{pid} is gone"),
+        };
+        let (top, mut at) = (alive(root.id()).identity, alive(own.pid));
+        assert!(
+            !matches!(resume_process(at.parent), ProcessState::Alive(_)),
+            "its parent is there: this tests nothing"
+        );
+        for _ in 0..8 {
+            if at.identity == top {
+                break;
+            }
+            let ProcessState::Alive(parent) = resume_parent(&at, top) else {
+                panic!("{} has no parent", at.identity.pid)
+            };
+            at = parent;
+        }
+        assert_eq!(at.identity, top);
+        assert_eq!(adopter(foreign.pid, root.id()), None, "it is of another terminal");
+        for (ping, shell) in [(own, &mut root), (foreign, &mut other)] {
+            let _ = std::process::Command::new("taskkill").args(["/f", "/pid", &ping.pid.to_string()]).output();
+            let _ = (shell.kill(), shell.wait());
+        }
     }
 }

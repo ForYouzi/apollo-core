@@ -99,6 +99,17 @@ pub(crate) fn resume_process(pid: u32) -> ProcessState {
     }
 }
 
+/// The parent of `process`, or what counts as it in the terminal of `root`.
+pub(crate) fn resume_parent(process: &ResumeProcess, root: Identity) -> ProcessState {
+    match resume_process(process.parent) {
+        // A later process can have the number of the parent.
+        ProcessState::Alive(parent) if parent.identity.start <= process.identity.start => ProcessState::Alive(parent),
+        ProcessState::Unknown => ProcessState::Unknown,
+        _ => super::windows_foreground::adopter(process.identity.pid, root.pid)
+            .map_or(ProcessState::Gone, resume_process),
+    }
+}
+
 pub(crate) fn resume_profile() -> io::Result<PathBuf> {
     let token = query_token(unsafe { GetCurrentProcess() })?;
     let mut len = 0;

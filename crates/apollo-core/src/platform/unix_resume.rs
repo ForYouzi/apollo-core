@@ -27,6 +27,10 @@ pub(crate) fn private_launch_file(meta: &std::fs::Metadata) -> bool {
     meta.is_file() && meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0 && meta.nlink() == 1
 }
 
+pub(crate) fn resume_parent(process: &ResumeProcess, _root: Identity) -> ProcessState {
+    resume_process(process.parent)
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn resume_process(pid: u32) -> ProcessState {
     fn observe(pid: u32) -> io::Result<Option<ResumeProcess>> {
