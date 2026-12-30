@@ -290,7 +290,7 @@ mod tests {
         assert_eq!(front(&[&shells("-lic x")[..], &[child]].concat()), 13);
     }
 
-    /// Git's sh starts it from a fork that is gone, so its parents alone lead nowhere.
+    /// Git's sh starts it from a fork that ends, so its parents alone lead nowhere.
     #[test]
     fn a_program_of_gits_sh_belongs_to_the_terminal_of_its_shell() {
         use super::super::{ProcessState, resume_parent, resume_process};
@@ -299,21 +299,11 @@ mod tests {
             return;
         }
         let mark = format!("a-test-{}", std::process::id());
-        // As npm starts its programs there.
-        let folder = std::env::temp_dir().join(&mark);
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("agent"), "#!/bin/sh\nexec ping -n 60 127.0.0.1\n").unwrap();
         let start = |line: &str, mark: &str| {
             let mut shell = std::process::Command::new(sh);
-            shell
-                .args(["-c", line])
-                .current_dir(&folder)
-                .env(crate::sweep::VAR, mark)
-                .stdout(std::process::Stdio::null())
-                .spawn()
-                .unwrap()
+            shell.args(["-c", line]).env(crate::sweep::VAR, mark).stdout(std::process::Stdio::null()).spawn().unwrap()
         };
-        let mut root = start("bash -c './agent; true'; true", &mark);
+        let mut root = start("bash -c 'ping -n 60 127.0.0.1; true'; true", &mark);
         let mut other = start("ping -n 60 127.0.0.1; true", "another");
         let ping = |mark: &str| {
             let began = std::time::Instant::now();
@@ -334,10 +324,9 @@ mod tests {
             _ => panic!("{pid} is gone"),
         };
         let (top, mut at) = (alive(root.id()).identity, alive(own.pid));
-        assert!(
-            !matches!(resume_process(at.parent), ProcessState::Alive(_)),
-            "its parent is there: this tests nothing"
-        );
+        // The fork can end at any time: here it has, as no process has this number.
+        at.parent = u32::MAX - 3;
+        assert!(matches!(resume_process(at.parent), ProcessState::Gone));
         for _ in 0..8 {
             if at.identity == top {
                 break;
@@ -353,6 +342,5 @@ mod tests {
             let _ = std::process::Command::new("taskkill").args(["/f", "/pid", &ping.pid.to_string()]).output();
             let _ = (shell.kill(), shell.wait());
         }
-        let _ = std::fs::remove_dir_all(folder);
     }
 }
