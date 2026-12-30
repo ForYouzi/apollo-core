@@ -557,7 +557,8 @@ the terminal's record, which does not show the command. Nothing starts now.
 - `how: "shell"` (the default) starts a shell that runs it, so the shell is there
   when it ends. `"direct"` starts the program itself: the terminal finishes with it.
 - With `pid`, a process in that terminal, the command is forgotten 2 seconds after
-  that process ends. So an agent that was closed is not started again.
+  that process ends, or at once when another program is in front by then. So an agent that was closed is not
+  started again, nor the next one with its options.
 - With `key`, 1 to 256 bytes in the client's own words like `claude/<conversation>`, it is the only command
   with that key: the terminal that had one with it loses it in the same step. So one conversation comes back once.
 - A core that knows `key`, and `keep_background` of `machine.exec`, has the feature `resume_key` in `hello`. For a

@@ -670,6 +670,25 @@ fn a_command_set_for_a_process_is_forgotten_once_that_process_ended() {
 }
 
 #[test]
+fn a_command_does_not_wait_out_its_grace_behind_another_program() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let s = &f.session;
+    s.json(&["server", "start"]);
+    let t = run(s, &["--keep", "--cwd", s.root.to_str().unwrap(), "--", "/bin/bash", "-i"]);
+    s.json(&["send", &t, "sleep 301; sleep 302"]);
+    wait_until("the first is in front", || get(s, &t)["foreground"]["argv"][1] == "301");
+    let first = get(s, &t)["foreground"]["pid"].as_i64().unwrap();
+    assert!(f.set(&t, json!({"pid": first}))["error"].is_null());
+    let ended = std::time::Instant::now();
+    assert_eq!(unsafe { libc::kill(first as i32, libc::SIGKILL) }, 0);
+    wait_until("the command is forgotten", || f.reg_record(&t)["resume"]["asked"].is_null());
+    assert!(ended.elapsed() < std::time::Duration::from_millis(1900), "{:?}", ended.elapsed());
+}
+
+#[test]
 fn a_suspended_owner_keeps_its_command() {
     if !can_resume() {
         return;

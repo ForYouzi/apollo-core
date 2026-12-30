@@ -98,8 +98,10 @@ pub(crate) struct Asked {
 }
 
 /// Its owner is `gone` or not: whether the grace after that is over, `None` if nothing changed.
-fn grace_over(gone_since: &mut Option<u64>, gone: bool, now: u64) -> Option<bool> {
+/// There is none once `another` program is in front: it must not come back as the one before.
+fn grace_over(gone_since: &mut Option<u64>, gone: bool, another: bool, now: u64) -> Option<bool> {
     match *gone_since {
+        _ if gone && another => return Some(true),
         Some(ms) if gone && now.saturating_sub(ms) >= EXIT_GRACE_MS => return Some(true),
         Some(_) if !gone => *gone_since = None,
         None if gone => *gone_since = Some(now),
@@ -309,15 +311,16 @@ impl Resume {
         reported.chain(self.asked.as_ref().and_then(|asked| asked.owner))
     }
 
-    fn check_exit(&mut self, owner: Identity, gone: bool, now: u64) -> bool {
+    fn check_exit(&mut self, owner: Identity, gone: bool, front: Option<Identity>, now: u64) -> bool {
+        let another = front.is_some_and(|front| front.start > owner.start);
         if let Some(asked) = self.asked.as_mut().filter(|a| a.owner == Some(owner)) {
-            let over = grace_over(&mut asked.gone_since, gone, now);
+            let over = grace_over(&mut asked.gone_since, gone, another, now);
             self.asked.take_if(|_| over == Some(true));
             return over.is_some();
         }
         let Some(word) = self.words.get_mut(&owner.pid) else { return false };
         let Some(record) = word.record.as_mut().filter(|r| r.owner == owner) else { return false };
-        let over = grace_over(&mut record.gone_since, gone, now);
+        let over = grace_over(&mut record.gone_since, gone, another, now);
         word.record.take_if(|_| over == Some(true));
         over.is_some()
     }
@@ -359,11 +362,11 @@ impl Core {
                 && !self.restart.load(std::sync::atomic::Ordering::SeqCst)
                 && !platform::host_shutdown_in_progress()
         };
-        let (scope, owners) = {
+        let (scope, owners, front) = {
             let st = self.lock();
             let Some(t) = st.reg.terminals.get(&id).filter(|t| !t.parking && healthy(&st)) else { return };
             let Some(resume) = &t.resume else { return };
-            (t.scope.clone(), resume.owners().collect::<Vec<_>>())
+            (t.scope.clone(), resume.owners().collect::<Vec<_>>(), t.front)
         };
         let observations = owners
             .into_iter()
@@ -379,6 +382,10 @@ impl Core {
         if observations.is_empty() {
             return;
         }
+        let front = front.and_then(|leader| match platform::resume_process(leader as u32) {
+            ProcessState::Alive(p) => Some(p.identity),
+            _ => None,
+        });
         let mut st = self.lock();
         if !healthy(&st) {
             return;
@@ -388,7 +395,7 @@ impl Core {
         let now = crate::runtime::now_ms();
         let mut changed = false;
         for (owner, gone) in observations {
-            changed |= resume.check_exit(owner, gone, now);
+            changed |= resume.check_exit(owner, gone, front, now);
         }
         if changed {
             self.save(&st);
@@ -477,10 +484,10 @@ mod tests {
         let mut s = state();
         let owner = owner(1, 1);
         set(&mut s, 10, 60, owner, &[]);
-        assert!(s.check_exit(owner, true, 60_000));
-        assert!(!s.check_exit(owner, true, 61_999));
+        assert!(s.check_exit(owner, true, None, 60_000));
+        assert!(!s.check_exit(owner, true, None, 61_999));
         assert!(s.choice().is_some(), "loss during the grace can resume");
-        assert!(s.check_exit(owner, true, 62_000));
+        assert!(s.check_exit(owner, true, None, 62_000));
         assert!(s.choice().is_none());
 
         set(&mut s, 11, 60, owner, &[]);
