@@ -388,10 +388,17 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
     ) {
         let Some(on) = params["on"].as_str().map(String::from) else { return Ok(None) };
         params.as_object_mut().map(|p| p.remove("on"));
-        match named(core, &st, &on)? {
+        let to = match named(core, &st, &on)? {
             Some(To::Peer { name, .. }) => return Err(crate::machines::unknown(&st.machines, &name)),
             to => to,
+        };
+        // A parent is looked for there: one of there goes by the address it has here, too.
+        if let Some((prefix, local)) = params["parent"].as_str().and_then(|p| p.split_once('/'))
+            && To::id(&named(core, &st, prefix)?) == To::id(&to)
+        {
+            params["parent"] = local.to_owned().into();
         }
+        to
     } else if ON_A_TERMINAL.contains(&method) && params["children"].is_null() {
         let Some((prefix, local)) =
             params["terminal"].as_str().and_then(|t| t.split_once('/')).map(|(a, b)| (a.to_string(), b.to_string()))

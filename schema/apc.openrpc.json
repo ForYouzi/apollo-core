@@ -3830,11 +3830,11 @@
           }
         },
         {
-          "description": "Parent terminal (default: the terminal it is started from).",
+          "description": "Parent terminal, on the machine it runs on (default: the terminal it is started from).",
           "name": "parent",
           "required": false,
           "schema": {
-            "description": "Parent terminal (default: the terminal it is started from).",
+            "description": "Parent terminal, on the machine it runs on (default: the terminal it is started from).",
             "type": [
               "string",
               "null"

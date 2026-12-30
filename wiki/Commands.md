@@ -797,7 +797,7 @@ Options:
           Labels, key=value (repeatable)
 
       --parent <PARENT>
-          Parent terminal (default: the terminal it is started from)
+          Parent terminal, on the machine it runs on (default: the terminal it is started from)
 
       --no-parent
           No parent, even when started from a terminal

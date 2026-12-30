@@ -424,7 +424,7 @@ pub struct RunParams {
     #[serde(default, with = "label_map")]
     #[schemars(with = "BTreeMap<String, String>")]
     pub labels: Vec<Label>,
-    /// Parent terminal (default: the terminal it is started from).
+    /// Parent terminal, on the machine it runs on (default: the terminal it is started from).
     #[arg(long, conflicts_with = "no_parent")]
     pub parent: Option<String>,
     /// No parent, even when started from a terminal.

@@ -413,6 +413,17 @@ fn removing_a_live_remote_terminal_suggests_killing_it_there() {
 
 /// A local agent (it reports status; what is typed into it shows on its
 /// screen) that starts `child` on rohan; returns both addresses.
+#[test]
+fn a_parent_on_the_same_machine_goes_by_either_address() {
+    let (_rohan, s) = with_rohan();
+    let parent = s.json(&["run", "--bg", "--on", "rohan", "sleep", "100"])["address"].as_str().unwrap().to_owned();
+    assert!(parent.starts_with("rohan/"), "{parent}");
+    for given in [parent.as_str(), parent.trim_start_matches("rohan/")] {
+        let child = s.json(&["run", "--bg", "--on", "rohan", "--parent", given, "sleep", "100"]);
+        assert_eq!(child["parent"], parent.as_str(), "{child}");
+    }
+}
+
 fn parent_with_child_on_rohan(s: &Session, child: &str) -> (String, String) {
     let parent = run(s, &["sh", "-c", &script(s, "r state=idle; cat")]);
     wait_until("the parent reports", || get(s, &parent)["reported"] == true);
