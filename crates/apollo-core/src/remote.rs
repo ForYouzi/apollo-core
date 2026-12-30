@@ -71,6 +71,8 @@ pub struct Line {
     recovery: AtomicBool,
     /// It knows `steps` and conditions of `terminal.write`, and `after_turn` of `terminal.wait`.
     write_steps: AtomicBool,
+    /// It knows `key` of `terminal.resume` and `keep_background` of `machine.exec`.
+    resume_key: AtomicBool,
     closed: AtomicBool,
     /// Closed for good: what still answers on it is too late.
     over: AtomicBool,
@@ -90,6 +92,7 @@ impl Line {
             read_modes: AtomicBool::new(false),
             recovery: AtomicBool::new(false),
             write_steps: AtomicBool::new(false),
+            resume_key: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             over: AtomicBool::new(false),
             version: Default::default(),
@@ -145,6 +148,7 @@ impl Line {
         self.read_modes.store(known("read_modes"), Ordering::Relaxed);
         self.recovery.store(known("recovery"), Ordering::Relaxed);
         self.write_steps.store(known("write_steps"), Ordering::Relaxed);
+        self.resume_key.store(known("resume_key"), Ordering::Relaxed);
     }
 
     /// A call bounded by its deadline and the line's health.
@@ -189,6 +193,18 @@ impl Line {
                 "needs_update",
                 format!("{machine}'s apc is older: it knows no steps or conditions of a write, nor the turn after it"),
                 "nothing was typed; update apc there",
+            ));
+        }
+        let ignored = match method {
+            "terminal.resume" if !params["key"].is_null() => Some("the key of a command to resume"),
+            "machine.exec" if params["keep_background"] == true => Some("keep_background"),
+            _ => None,
+        };
+        if let Some(ignored) = ignored.filter(|_| !self.resume_key.load(Ordering::Relaxed)) {
+            return Err(RpcError::new(
+                "needs_update",
+                format!("{machine}'s apc is older: it doesn't know {ignored}"),
+                "nothing was done; update apc there",
             ));
         }
         self.call_into(machine, method, params, None, deadline).await
@@ -458,14 +474,18 @@ async fn supervise(core: Arc<Core>, mut id: String) {
                 }
                 backoff = Duration::from_millis(250);
                 login_backoff = Duration::ZERO;
-                // It may have been updated since it was added.
-                if let Some(v) = d.hello["version"].as_str().filter(|v| *v != m.version) {
+                // It may have been updated since it was added, or got other settings.
+                {
+                    let version = d.hello["version"].as_str().unwrap_or(&m.version);
+                    let facts = serde_json::from_value(d.hello["facts"].clone()).ok();
                     let mut st = core.lock();
-                    if let Some(saved) = st.machines.iter_mut().find(|x| x.id == id) {
-                        saved.version = v.into();
-                    }
-                    if d.network.is_none() {
-                        crate::machines::save(&core.paths.state, &st.machines);
+                    if let Some(saved) = st.machines.iter_mut().find(|x| x.id == id)
+                        && (saved.version != version || saved.facts != facts)
+                    {
+                        (saved.version, saved.facts) = (version.into(), facts);
+                        if d.network.is_none() {
+                            crate::machines::save(&core.paths.state, &st.machines);
+                        }
                     }
                 }
                 hold(&core, &m, d).await;
@@ -538,9 +558,6 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     {
         let mut st = core.lock();
         st.lines.insert(m.id.clone(), LineState::Connected(line.clone()));
-        if let Some(saved) = st.machines.iter_mut().find(|saved| saved.id == m.id) {
-            saved.facts = serde_json::from_value(d.hello["facts"].clone()).ok();
-        }
         for message in st.machine_outbox.remove(&m.id).unwrap_or_default() {
             line.message(&message);
         }
