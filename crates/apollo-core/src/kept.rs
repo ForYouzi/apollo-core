@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+/// Between two programs that core brings back to where they were.
+const BETWEEN_RESUMES: std::time::Duration = std::time::Duration::from_millis(100);
+
 impl Terminal {
     pub(crate) fn schedule_restart(&mut self, now: u64) {
         let stable = self.program_started_ms.is_some_and(|at| now.saturating_sub(at) >= 10_000);
@@ -139,7 +142,7 @@ impl Core {
             st.reg.terminals.values().filter(due).map(|t| t.id()).collect()
         };
         // Read and rebuilt without the lock: that can be a hundred megabytes.
-        let (mut ids, losing) = {
+        let (ids, losing) = {
             let st = self.lock();
             let ids = due(&st);
             let losing = if restore_screen { self.losing(&st, &ids) } else { Vec::new() };
@@ -149,20 +152,29 @@ impl Core {
         let lost = move || losing.iter().map(|losing| (losing.id, core.lost_screen(losing))).collect();
         let mut lost: std::collections::HashMap<u32, Lost> =
             tokio::task::spawn_blocking(lost).await.unwrap_or_default();
-        let mut st = self.lock();
-        if st.stopping
-            || self.restart.load(Ordering::SeqCst)
-            || self.sweeps.load(Ordering::SeqCst) != 0
-            || crate::platform::host_shutdown_in_progress()
-        {
-            return;
-        }
-        let still = due(&st);
-        ids.retain(|id| still.contains(id));
         let usual = Usual { shell: &shell, env: &base_env, restore_screen };
         for id in ids {
-            if !self.claim(&mut st, id, &usual, lost.remove(&id), None) {
-                break;
+            let resumes = {
+                let mut st = self.lock();
+                if st.stopping
+                    || self.restart.load(Ordering::SeqCst)
+                    || self.sweeps.load(Ordering::SeqCst) != 0
+                    || crate::platform::host_shutdown_in_progress()
+                {
+                    return;
+                }
+                if !due(&st).contains(&id) {
+                    continue;
+                }
+                let resumes = st.reg.terminals[&id].resume.as_ref().is_some_and(crate::resume::Resume::has_command);
+                if !self.claim(&mut st, id, &usual, lost.remove(&id), None) {
+                    return;
+                }
+                resumes
+            };
+            // Twenty agents that load their conversations at the same moment would stall the machine.
+            if resumes {
+                tokio::time::sleep(BETWEEN_RESUMES).await;
             }
         }
     }

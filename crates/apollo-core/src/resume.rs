@@ -157,6 +157,10 @@ impl Resume {
         self.asked = asked;
     }
 
+    pub(crate) fn has_command(&self) -> bool {
+        self.asked.is_some() || self.choice().is_some()
+    }
+
     pub(crate) fn token(&self) -> &str {
         &self.token
     }
