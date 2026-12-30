@@ -216,6 +216,8 @@ async fn automatic_input_survives_a_relays_reconnect() {
             machine: machine.id.clone(),
             terminal: "t1".into(),
             params: json!({"terminal": "t1"}),
+            gaps: 0,
+            asked: None,
         },
     );
     assert!(relay_in(&core, &conn, 7, wire::AUTOMATIC_INPUT, b"\x1b"));
@@ -223,13 +225,47 @@ async fn automatic_input_survives_a_relays_reconnect() {
     assert_eq!(frame, wire::encode(9, wire::AUTOMATIC_INPUT, b"\x1b"));
     let (frames, mut rx) = mpsc::unbounded_channel();
     let line = Line::new(frames, None);
-    let task = tokio::spawn(reattach(core.clone(), machine, line.clone()));
+    let task = tokio::spawn(reattach(core.clone(), machine.clone(), line.clone()));
     let request = rx.recv().await.unwrap();
     let request: Value = serde_json::from_slice(&request[wire::HEADER..]).unwrap();
     line.take_reply(json!({"id": request["id"], "result": {"channel": 10}}));
     task.await.unwrap();
     assert!(relay_in(&core, &conn, 7, wire::AUTOMATIC_INPUT, b"[48;24;80t"));
     assert_eq!(rx.recv().await.unwrap(), wire::encode(10, wire::AUTOMATIC_INPUT, b"[48;24;80t"));
+
+    // Counted, and the line comes back twice before the viewer reads of the first time.
+    core.lock().relayed.values_mut().for_each(|r| r.params["input_id"] = "a view".into());
+    let mut said = Vec::new();
+    let mut last = None;
+    while conn.outbox().next_frame().is_some() {}
+    for there in [11, 12] {
+        let (frames, mut rx) = mpsc::unbounded_channel();
+        let line = Line::new(frames, None);
+        let task = tokio::spawn(reattach(core.clone(), machine.clone(), line.clone()));
+        let request = rx.recv().await.unwrap();
+        let request: Value = serde_json::from_slice(&request[wire::HEADER..]).unwrap();
+        assert_eq!(request["params"]["input_id"], "a view");
+        line.take_reply(json!({"id": request["id"], "result": {"channel": there, "input_received": 5}}));
+        task.await.unwrap();
+        said.push(conn.outbox().next_frame().unwrap()[wire::HEADER..].to_vec());
+        last = Some(rx);
+    }
+    assert_eq!(
+        said,
+        [
+            [&1u32.to_le_bytes()[..], &5u64.to_le_bytes()].concat(),
+            [&2u32.to_le_bytes()[..], &5u64.to_le_bytes()].concat()
+        ]
+    );
+    for (said, typed) in said.iter().zip([b"first", b"later"]) {
+        assert!(relay_in(&core, &conn, 7, wire::REATTACHED, said));
+        assert!(relay_in(&core, &conn, 7, wire::DATA, typed));
+    }
+    assert_eq!(
+        last.unwrap().recv().await.unwrap(),
+        wire::encode(12, wire::DATA, b"later"),
+        "what answered the first goes nowhere"
+    );
     drop(core);
     let _ = std::fs::remove_dir_all(root);
 }
@@ -266,6 +302,8 @@ async fn detaching_a_relay_drops_output_waiting_for_credit() {
             terminal: "t1".into(),
             params: json!({}),
             active_at: std::time::Instant::now(),
+            gaps: 0,
+            asked: None,
         },
     );
 
@@ -317,6 +355,8 @@ async fn reattach_applies_missed_sizes_without_replaying_delivered_activity() {
                 machine: machine.id.clone(),
                 terminal: target.into(),
                 params: json!({"terminal": target, "cols": 80, "rows": 24}),
+                gaps: 0,
+                asked: None,
             },
         );
     }
@@ -401,6 +441,8 @@ async fn failed_reattach_drains_pending_data_before_close() {
             machine: machine.id.clone(),
             terminal: "t1".into(),
             params: json!({"terminal": "t1"}),
+            gaps: 0,
+            asked: None,
         },
     );
     drop(old_rx); // The viewer survives its old line.
@@ -464,6 +506,8 @@ async fn a_new_attachment_replaces_what_the_old_one_left_queued() {
             machine: machine.id.clone(),
             terminal: "t1".into(),
             params: json!({"terminal": "t1"}),
+            gaps: 0,
+            asked: None,
         },
     );
     let credit = |n: usize| relay_in(&core, &conn, 7, wire::CREDIT, &(n as u32).to_le_bytes());

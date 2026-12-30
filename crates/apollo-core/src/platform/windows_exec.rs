@@ -160,6 +160,20 @@ impl ExecGroup {
     pub fn kill(&self) {
         self.end();
     }
+
+    /// What is in the job goes on when the job is closed.
+    pub fn leave(&self) {
+        unsafe { limit(self.0.as_raw_handle() as HANDLE, 0) };
+    }
+}
+
+unsafe fn limit(job: HANDLE, flags: u32) -> bool {
+    unsafe {
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
+        limits.BasicLimitInformation.LimitFlags = flags;
+        let size = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size) != 0
+    }
 }
 
 unsafe fn join_job(process: HANDLE) -> Option<OwnedHandle> {
@@ -169,15 +183,8 @@ unsafe fn join_job(process: HANDLE) -> Option<OwnedHandle> {
             return None;
         }
         let job = OwnedHandle::from_raw_handle(job as RawHandle);
-        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let set = SetInformationJobObject(
-            job.as_raw_handle() as HANDLE,
-            JobObjectExtendedLimitInformation,
-            (&raw const limits).cast(),
-            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        );
-        (set != 0 && AssignProcessToJobObject(job.as_raw_handle() as HANDLE, process) != 0).then_some(job)
+        let set = limit(job.as_raw_handle() as HANDLE, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
+        (set && AssignProcessToJobObject(job.as_raw_handle() as HANDLE, process) != 0).then_some(job)
     }
 }
 

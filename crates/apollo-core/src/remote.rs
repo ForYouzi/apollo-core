@@ -41,8 +41,8 @@ pub use route::*;
 use route::{deadline_for, line, line_lost, localize_error, localize_in, map_addresses};
 use run::forward_once;
 pub(crate) use run::grant_key;
-use viewers::reattach;
 pub use viewers::{Relayed, attach, conn_gone, relay_in};
+use viewers::{confirmed, reattach, reattached_there};
 
 #[cfg(test)]
 mod tests;
@@ -71,6 +71,8 @@ pub struct Line {
     recovery: AtomicBool,
     /// It knows `steps` and conditions of `terminal.write`, and `after_turn` of `terminal.wait`.
     write_steps: AtomicBool,
+    /// It knows `input_id` of `terminal.attach`, and what goes with it on the stream.
+    input_id: AtomicBool,
     closed: AtomicBool,
     /// Closed for good: what still answers on it is too late.
     over: AtomicBool,
@@ -90,6 +92,7 @@ impl Line {
             read_modes: AtomicBool::new(false),
             recovery: AtomicBool::new(false),
             write_steps: AtomicBool::new(false),
+            input_id: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             over: AtomicBool::new(false),
             version: Default::default(),
@@ -145,6 +148,7 @@ impl Line {
         self.read_modes.store(known("read_modes"), Ordering::Relaxed);
         self.recovery.store(known("recovery"), Ordering::Relaxed);
         self.write_steps.store(known("write_steps"), Ordering::Relaxed);
+        self.input_id.store(known("input_id"), Ordering::Relaxed);
     }
 
     /// A call bounded by its deadline and the line's health.
@@ -679,6 +683,10 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
                     conn.with(|out| out.size_marker(*here, &payload));
                 }
             }
+            (there, wire::CREDIT) if payload.len() == 4 => {
+                confirmed(core, &line, there, u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize);
+            }
+            (there, wire::REATTACHED) => reattached_there(core, &line, there, payload),
             (there, wire::CLOSE) => {
                 let mut st = core.lock();
                 if let Some(Stream { sink: (conn, here), .. }) = lock(&line.streams).remove(&there) {

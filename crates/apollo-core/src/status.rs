@@ -240,6 +240,7 @@ pub fn reset(t: &mut Terminal) -> Change {
     t.status_by = None;
     t.reporters.clear();
     t.report_seqs.clear();
+    t.typed.clear();
     t.job = None;
     let suspended = std::mem::take(&mut t.suspended);
     stamp(t, was_word);

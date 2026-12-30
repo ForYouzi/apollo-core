@@ -145,6 +145,7 @@ Usage: apc connect [OPTIONS]
 Options:
       --json               JSON output even in a terminal
       --session <SESSION>  The apc session to reach, like APC_SESSION (one command that reads the same in sh, cmd and PowerShell)
+      --on <MACHINE>       Reach the core of this machine (its name or id) instead, as a client there does: every method works, with addresses as they are there. It ends when the line there does
   -h, --help               Print help
 ```
 
@@ -199,6 +200,7 @@ Options:
       --cwd <CWD>          Working directory (default: where apc runs; through the API, the core's; with --on, that machine's home)
       --env <K=V>          Set on top of the core's environment, key=value (repeatable)
       --timeout <TIMEOUT>  Seconds before it and everything it started are ended (default 60, at most 3600)
+      --keep-background    What it started in the background goes on when it ends by itself. The answer has what was written until then. A timeout still ends everything
   -i, --stdin              Feed what is piped into apc to its stdin
   -h, --help               Print help
 ```

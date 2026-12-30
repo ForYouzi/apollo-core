@@ -20,6 +20,15 @@
             "minimum": 0,
             "type": "integer"
           },
+          "input_received": {
+            "description": "How many bytes of DATA with this `input_id` the program got; null without one, or if the\nterminal's core can't count.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "paint": {
             "$ref": "#/components/schemas/PaintFormat",
             "description": "The paint it gets: `ansi` when `codec` isn't the one of the terminal's core."
@@ -146,8 +155,14 @@
         },
         "type": "object"
       },
-      "DocGetResult": {
+      "DocAnswer": {
         "properties": {
+          "now_ms": {
+            "description": "The clock of the core that keeps it (ms since the epoch), for times written in documents.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "value": true,
           "version": {
             "description": "Zero when never written. Deletions retain their version.",
@@ -158,7 +173,8 @@
         },
         "required": [
           "value",
-          "version"
+          "version",
+          "now_ms"
         ],
         "type": "object"
       },
@@ -178,6 +194,12 @@
       },
       "DocSetResult": {
         "properties": {
+          "now_ms": {
+            "description": "See `doc.get`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "version": {
             "format": "uint64",
             "minimum": 0,
@@ -185,7 +207,8 @@
           }
         },
         "required": [
-          "version"
+          "version",
+          "now_ms"
         ],
         "type": "object"
       },
@@ -718,6 +741,12 @@
             },
             "type": "array"
           },
+          "now_ms": {
+            "description": "See `doc.get`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "resume_commands": {
             "description": "See `server.status`.",
             "type": "boolean"
@@ -742,6 +771,7 @@
           "features",
           "codec",
           "facts",
+          "now_ms",
           "resume_commands"
         ],
         "type": "object"
@@ -5076,6 +5106,19 @@
           }
         },
         {
+          "description": "Its own random name (1 to 64 characters), the same whenever it comes back: core counts its DATA,\nconfirms it with CREDIT, and says with REATTACHED that a line to another machine came back. For\na viewer that sends the rest again. An older stream of the same name closes.",
+          "name": "input_id",
+          "required": false,
+          "schema": {
+            "default": null,
+            "description": "Its own random name (1 to 64 characters), the same whenever it comes back: core counts its DATA,\nconfirms it with CREDIT, and says with REATTACHED that a line to another machine came back. For\na viewer that sends the rest again. An older stream of the same name closes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
           "description": "Watch only: never type or resize.",
           "name": "observe",
           "required": false,
@@ -5584,6 +5627,18 @@
           "required": false,
           "schema": {
             "$ref": "#/components/schemas/ResumeHow"
+          }
+        },
+        {
+          "description": "What it brings back, at most 256 bytes, in a client's own words (`claude/<conversation>`): one\nterminal at most has a command with this key. Setting it takes it from the one that had it.",
+          "name": "key",
+          "required": false,
+          "schema": {
+            "description": "What it brings back, at most 256 bytes, in a client's own words (`claude/<conversation>`): one\nterminal at most has a command with this key. Setting it takes it from the one that had it.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         {
@@ -6734,6 +6789,15 @@
           }
         },
         {
+          "description": "What it started in the background goes on when it ends by itself. The answer has what was\nwritten until then. A timeout still ends everything.",
+          "name": "keep_background",
+          "required": false,
+          "schema": {
+            "description": "What it started in the background goes on when it ends by itself. The answer has what was\nwritten until then. A timeout still ends everything.",
+            "type": "boolean"
+          }
+        },
+        {
           "description": "A shell line instead of argv, run by that machine's shell (`sh -c`;\nWindows `%COMSPEC% /d /s /c`). The CLI sends one string with spaces or\nshell signs as a line.",
           "name": "line",
           "required": false,
@@ -7400,7 +7464,7 @@
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "#/components/schemas/DocGetResult"
+          "$ref": "#/components/schemas/DocAnswer"
         }
       }
     },

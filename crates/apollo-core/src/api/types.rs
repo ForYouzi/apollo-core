@@ -205,6 +205,8 @@ pub struct HelloResult {
     pub login_session: Option<crate::platform::LoginSession>,
     /// See `server.status`.
     pub facts: crate::platform::Facts,
+    /// See `doc.get`.
+    pub now_ms: u64,
     /// True: systemd lingering is enabled; false: programs stop at last logout.
     /// Null: unsupported, not applicable or unknown.
     pub keeps_running_after_logout: Option<bool>,
@@ -341,8 +343,18 @@ pub struct DocGetResult {
 }
 
 #[derive(Serialize, JsonSchema)]
+pub struct DocAnswer {
+    #[serde(flatten)]
+    pub doc: DocGetResult,
+    /// The clock of the core that keeps it (ms since the epoch), for times written in documents.
+    pub now_ms: u64,
+}
+
+#[derive(Serialize, JsonSchema)]
 pub struct DocSetResult {
     pub version: u64,
+    /// See `doc.get`.
+    pub now_ms: u64,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -600,34 +612,6 @@ pub struct ReportResult {
     pub terminal: Public,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum ResumeHow {
-    /// A shell runs it, and is there when it ends.
-    #[default]
-    Shell,
-    /// The program itself: the terminal finishes with it.
-    Direct,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[schemars(extend("required" = ["terminal", "argv"]))] // a null argv must be said
-pub struct ResumeParams {
-    /// The terminal: `t7`, a name, or `machine/t7`.
-    pub terminal: String,
-    /// Program and arguments, run as given; null forgets what was set or reported.
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub argv: Option<Vec<String>>,
-    /// Folder to start it in, absolute (default: where `pid` ran, else the terminal's last folder).
-    /// If it is gone at recovery, a plain shell starts.
-    pub cwd: Option<String>,
-    #[serde(default)]
-    pub how: ResumeHow,
-    /// The process it is for, running in this terminal: once that has ended, the command is
-    /// forgotten, so a program that was closed isn't started again.
-    pub pid: Option<u32>,
-}
-
 #[derive(Deserialize, JsonSchema)]
 pub struct SshAgentParams {
     /// The agent's socket: an absolute path, owned by core's user.
@@ -811,6 +795,12 @@ pub struct AttachParams {
     #[arg(skip)]
     #[serde(default)]
     pub resumed: bool,
+    /// Its own random name (1 to 64 characters), the same whenever it comes back: core counts its DATA,
+    /// confirms it with CREDIT, and says with REATTACHED that a line to another machine came back. For
+    /// a viewer that sends the rest again. An older stream of the same name closes.
+    #[arg(skip)]
+    #[serde(default)]
+    pub input_id: Option<String>,
     /// Who is calling (`APC_TERMINAL_ID` inside a terminal): never itself.
     #[arg(skip)]
     #[serde(default)]
@@ -827,6 +817,9 @@ pub struct AttachResult {
     pub automatic_input: bool,
     /// SIZE_CONTROL (kind 7) announces the grid, in order with DATA.
     pub size_control: bool,
+    /// How many bytes of DATA with this `input_id` the program got; null without one, or if the
+    /// terminal's core can't count.
+    pub input_received: Option<u64>,
     /// The paint it gets: `ansi` when `codec` isn't the one of the terminal's core.
     pub paint: PaintFormat,
 }
@@ -1116,6 +1109,11 @@ pub struct ExecParams {
     #[arg(long, value_parser = cli_seconds)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<f64>,
+    /// What it started in the background goes on when it ends by itself. The answer has what was
+    /// written until then. A timeout still ends everything.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_background: bool,
     /// Bytes for its stdin, base64, at most 8 MB raw (without: stdin is closed).
     #[arg(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]

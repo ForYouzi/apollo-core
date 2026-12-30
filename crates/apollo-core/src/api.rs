@@ -26,6 +26,7 @@ pub const FEATURES: &[&str] = &[
     "read_modes",
     "recovery",
     "write_steps",
+    "input_id",
     crate::network::FEATURE,
     crate::stream::FEATURE,
 ];
@@ -59,6 +60,7 @@ pub use put::{begin_read, forget_puts};
 mod waiting;
 pub use recover::{KeepParams, ParkParams, ParkResult, RecoverParams};
 use recover::{terminal_keep, terminal_park, terminal_recover};
+use report::ResumeParams;
 use report::*;
 #[cfg(test)]
 pub(crate) use run::conclude;
@@ -240,7 +242,7 @@ methods! { Ctx<'_>;
     "file.stat" => file_stat, FileAt => FileStatResult,
         "What a path is here or on a machine (`on`); one that isn't there is an answer, `exists: false`. `~` is the home folder of the machine asked. Changes nothing.",
         errors ["invalid_params", "io", "machine_unknown", "unavailable", "needs_update", "denied"];
-    "doc.get" => doc_get, DocGetParams => DocGetResult,
+    "doc.get" => doc_get, DocGetParams => DocAnswer,
         "Read an opaque JSON document and its version (zero when never written). Optional on selects another machine.",
         errors ["invalid_params", "machine_unknown", "unavailable", "needs_update", "denied"];
     "doc.set" => doc_set, DocSetParams => DocSetResult,
@@ -334,6 +336,7 @@ async fn hello(core: Ctx<'_>, p: HelloParams) -> Result<HelloResult, RpcError> {
         codec: ghostty_vt::snapshot_codec().into(),
         login_session: core.login_session,
         facts: crate::platform::facts(&core.paths.config),
+        now_ms: now_ms(),
         keeps_running_after_logout,
         logout_linger_user,
         resume_commands: crate::resume::available(&core.paths.state),
@@ -561,6 +564,9 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
     let size_control = !p.observe || p.size_control;
     let snapshot =
         p.paint == PaintFormat::Snapshot && p.codec.as_deref().is_some_and(|c| c == ghostty_vt::snapshot_codec());
+    if p.input_id.as_ref().is_some_and(|id| id.is_empty() || id.len() > 64) {
+        return Err(RpcError::invalid_params("input_id has 1 to 64 characters"));
+    }
     let req = crate::viewers::AttachRequest {
         caller: p.caller.as_deref().and_then(crate::terminals::parse_id),
         observe: p.observe,
@@ -570,12 +576,14 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
         size: (p.cols, p.rows),
         display: p.display,
         resumed: p.resumed,
+        input_id: p.input_id,
     };
-    let channel = core.attach(conn, id, req)?;
+    let (channel, input_received) = core.attach(conn, id, req)?;
     Ok(AttachResult {
         channel,
         terminal: Public(record(core, id)?),
         size_control,
+        input_received,
         automatic_input: true,
         paint: if snapshot { PaintFormat::Snapshot } else { PaintFormat::Ansi },
     })

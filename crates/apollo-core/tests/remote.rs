@@ -92,6 +92,40 @@ fn ssh_asks_a_program_of_the_client_without_a_terminal() {
 }
 
 #[test]
+fn a_client_of_another_machines_core_can_do_what_one_there_can() {
+    use std::io::{BufRead, BufReader, Write};
+    let (rohan, s) = with_rohan();
+    let id = rohan.json(&["server", "status"])["core"]["id"].as_str().unwrap().to_string();
+    for on in ["rohan", id.as_str()] {
+        let mut client = s.cmd();
+        client.args(["connect", "--on", on]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+        let mut client = client.spawn().unwrap();
+        let (mut to, mut from) = (client.stdin.take().unwrap(), BufReader::new(client.stdout.take().unwrap()));
+        let mut call = |method: &str, params: Value| -> Value {
+            writeln!(to, "{}", json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})).unwrap();
+            let mut line = String::new();
+            from.read_line(&mut line).unwrap();
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            assert!(reply["error"].is_null(), "{reply}");
+            reply["result"].clone()
+        };
+        assert_eq!(call("hello", json!({}))["core"]["id"], *id);
+        let t = call("terminal.run", json!({"argv": ["cat"], "name": format!("made-{}", on.len())}))["address"].clone();
+        assert_eq!(rohan.json(&["get", t.as_str().unwrap()])["state"], "live", "an address as it is there");
+        let doc = call(
+            "doc.set",
+            json!({"name": format!("lease-{}", on.len()), "version": 0, "value": 1, "ephemeral": true, "emit": [{"topic": "changed"}]}),
+        );
+        assert!(doc["version"].is_u64(), "{doc}");
+        drop(to);
+        assert!(client.wait().unwrap().success());
+    }
+    assert_eq!(s.err(&["connect", "--on", "nobody"]).1["error"]["kind"], "machine_unknown");
+    s.json(&["machine", "disconnect", "rohan"]);
+    assert_eq!(s.err(&["connect", "--on", "rohan"]).1["error"]["kind"], "unavailable");
+}
+
+#[test]
 fn a_helper_on_another_machine_gets_the_terminal_type_an_app_gave_its_starter() {
     let (rohan, s) = with_rohan();
     let env = json!({"TERM_PROGRAM": "kitty", "TERM_PROGRAM_VERSION": "apollo 1"});

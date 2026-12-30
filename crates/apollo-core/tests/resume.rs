@@ -494,6 +494,49 @@ fn a_command_set_by_api_is_what_recovery_starts() {
 }
 
 #[test]
+fn many_agents_come_back_one_after_the_other() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let s = &f.session;
+    let note = format!("python3 -c 'import time; print(time.time())' >> {}; exec cat", s.root.join("times").display());
+    let all: Vec<String> = (0..5).map(|_| f.plain()).collect();
+    for t in &all {
+        let set = f.set(t, json!({"argv": ["/bin/sh", "-c", note], "how": "direct"}));
+        assert_eq!(set["result"]["address"], t.as_str(), "{set}");
+    }
+    f.holder_loss(&all[0]);
+    let times = || -> Vec<f64> {
+        let text = fs::read_to_string(s.root.join("times")).unwrap_or_default();
+        text.lines().filter_map(|line| line.parse().ok()).collect()
+    };
+    wait_until("all are back", || times().len() == all.len());
+    let (times, first) = (times(), times().into_iter().fold(f64::MAX, f64::min));
+    let last = times.into_iter().fold(0.0, f64::max);
+    assert!(last - first > 0.3, "five programs, 100 ms apart: {}", last - first);
+}
+
+#[test]
+fn one_conversation_comes_back_in_one_terminal() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let (first, second) = (f.plain(), f.plain());
+    for t in [&first, &second] {
+        let set = f.set(t, json!({"key": "agent/one"}));
+        assert_eq!(set["result"]["address"], t.as_str(), "{set}");
+    }
+    assert!(f.reg_record(&first)["resume"]["asked"].is_null(), "the last one has it, in one step");
+    assert_eq!(f.reg_record(&second)["resume"]["asked"]["key"], "agent/one");
+    let other = f.set(&first, json!({"key": "agent/two"}));
+    assert_eq!(other["result"]["address"], first.as_str(), "{other}");
+    assert_eq!(f.reg_record(&second)["resume"]["asked"]["key"], "agent/one", "another key takes nothing");
+    assert_eq!(f.set(&first, json!({"key": ""}))["error"]["code"], -32602);
+}
+
+#[test]
 fn a_command_set_for_a_process_is_forgotten_once_that_process_ended() {
     if !can_resume() {
         return;

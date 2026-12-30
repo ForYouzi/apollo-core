@@ -28,6 +28,8 @@ On Unix, core listens on a Unix socket; on Windows, it uses a named pipe.
 See [endpoint rules](Security#state-and-endpoints) for default paths,
 fallbacks, and overrides. `apc connect` speaks the same protocol over
 stdin/stdout, so `ssh box apc connect` is a remote core.
+`apc connect --on box` does the same for a machine that core here has, over the sign-in it has: a client of
+the core there, with every method and the addresses used there. It ends when the line ends.
 
 A connection starts in **plain mode**: JSON-RPC 2.0, one message per line.
 Any language or `socat` works.
@@ -84,6 +86,7 @@ most 16 MiB.
 | 6 | AUTOMATIC_INPUT | viewer → core: terminal-generated reply bytes, not human activity |
 | 7 | SIZE_CONTROL | core → viewer: u16 LE cols, u16 LE rows, u8 flags (bit 0 means this viewer leads) |
 | 8 | SNAPSHOT | core → viewer: the next piece of a terminal snapshot; all pieces joined are its u32 LE length and its bytes |
+| 9 | REATTACHED | both ways, u32 LE number and u64 LE bytes the program got: see [typing across a restart](#typing-across-a-restart) |
 
 Channel 0 carries JSON-RPC both ways. Calls on it run side by side.
 
@@ -303,6 +306,27 @@ When the program ends, the core sends CLOSE with
 terminal record: exited, killed, server_stop, ...). When its machine is paused,
 it is `{"reason":"disconnected"}`; the program runs on.
 
+### Typing across a restart
+
+A viewer that must lose no key gives `terminal.attach` an `input_id`: a random name of 1 to 64 characters, its
+own, and the same whenever it comes back. `input_received` in the answer is how many bytes of its DATA the
+program got so far. It is null or missing when the terminal's core can't count. The viewer keeps two things:
+the bytes it sent that are not confirmed, and `count`, what the program has of those before them. `count`
+starts as `input_received`.
+
+- Core sends CREDIT on the stream for the DATA it passed on to the program. Let go of that many bytes, and add
+  them to `count`.
+- When the connection ends, attach again with the same `input_id`. R is the new `input_received`.
+- For a terminal on another machine, only the line there may be cut. Core then sends REATTACHED once it is
+  back: a u32 LE number and R as u64 LE. Answer with the same frame. Core drops what comes before that answer.
+- In both cases, if the `pid` of the terminal is the same, let go of the first R - `count` bytes (none if that
+  is negative), set `count` to R, and send the rest once. If it is another program, drop all of it and set `count` to R.
+- An attach with the same `input_id` closes the older stream, so nothing can still arrive from it.
+- AUTOMATIC_INPUT is not counted. Never send it again.
+
+So nothing is lost or comes twice, also when several machines are in between and when lines drop again and
+again. When core is killed, a key it was passing on at that moment can come twice.
+
 ## Run options
 
 Without `cwd`, a program starts in core's folder. With `on`, it starts in the
@@ -518,7 +542,7 @@ Server stop parks kept terminals; the next core start brings them back the same 
 A client can decide about all of this instead: see [recovery by hand](#recovery-by-hand).
 Waits end on `lost` as on `finished`: they follow the program, not the kept record.
 
-`terminal.resume {terminal, argv, cwd?, how?, pid?}` sets the resume command from
+`terminal.resume {terminal, argv, cwd?, how?, pid?, key?}` sets the resume command from
 outside, for an agent whose hook or client knows what to start again. It returns
 the terminal's record, which does not show the command. Nothing starts now.
 
@@ -528,6 +552,8 @@ the terminal's record, which does not show the command. Nothing starts now.
   when it ends. `"direct"` starts the program itself: the terminal finishes with it.
 - With `pid`, a process in that terminal, the command is forgotten 2 seconds after
   that process ends. So an agent that was closed is not started again.
+- With `key`, 1 to 256 bytes in the client's own words like `claude/<conversation>`, it is the only command
+  with that key: the terminal that had one with it loses it in the same step. So one conversation comes back once.
 - Without `cwd`, it starts where `pid` ran, or else in the terminal's last folder.
   If `cwd` is gone at recovery, a plain shell starts.
 - The last word wins: a later OSC 7577 report replaces it, and it replaces an
@@ -777,7 +803,8 @@ returns `{value: null, version: 0}`. `doc.set {name, value, version, on?}`
 writes only if the version matches, returning the new version. A stale write
 fails with kind `conflict` and the current version in its message; read again
 before retrying. Writing null deletes the value but retains the version, so
-an old writer cannot recreate it unnoticed.
+an old writer cannot recreate it unnoticed. Both answers, and `hello`, have `now_ms`, the clock of the core that keeps the
+document: use it for times in a document, since the clocks of two machines differ.
 
 `doc.list {prefix?, on?}` returns `{docs: [{name, version}]}`: the documents whose
 name starts with `prefix`, sorted, without deleted ones.

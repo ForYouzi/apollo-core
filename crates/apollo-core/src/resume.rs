@@ -92,6 +92,9 @@ pub(crate) struct Asked {
     owner: Option<Identity>,
     owner_cwd: Option<String>,
     gone_since: Option<u64>,
+    /// What it brings back: no other terminal has a command with the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 /// Its owner is `gone` or not: whether the grace after that is over, `None` if nothing changed.
@@ -145,13 +148,17 @@ impl Resume {
                 (Some(owner), cwd)
             }
         };
-        Ok(Asked { argv, cwd, direct, owner, owner_cwd, gone_since: None })
+        Ok(Asked { argv, cwd, direct, owner, owner_cwd, gone_since: None, key: None })
     }
 
     /// The last word on what to start again (`None`: nothing), until a program reports a newer one.
     pub(crate) fn ask(&mut self, asked: Option<Asked>) {
         self.words.values_mut().for_each(|word| word.record = None);
         self.asked = asked;
+    }
+
+    pub(crate) fn has_command(&self) -> bool {
+        self.asked.is_some() || self.choice().is_some()
     }
 
     pub(crate) fn token(&self) -> &str {
@@ -400,7 +407,7 @@ mod tests {
 
     fn asked(owner: Option<Identity>) -> Option<Asked> {
         let argv = vec!["asked-command".into()];
-        Some(Asked { argv, cwd: None, direct: false, owner, owner_cwd: None, gone_since: None })
+        Some(Asked { argv, cwd: None, direct: false, owner, owner_cwd: None, gone_since: None, key: None })
     }
 
     #[test]
