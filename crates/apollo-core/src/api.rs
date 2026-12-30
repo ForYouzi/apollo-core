@@ -35,8 +35,8 @@ use self::io::*;
 pub(crate) use doc::versions as doc_versions;
 use doc::*;
 pub use file::*;
-pub use machines::MachineUpdateResult;
 use machines::*;
+pub use machines::{MachineAddParams, MachineUpdateResult};
 use processes::*;
 use put::*;
 pub use put::{begin_read, forget_puts};
@@ -244,8 +244,8 @@ methods! { Ctx<'_>;
         "Lend this session's programs an SSH agent until this connection ends (not on Windows). The newest that answers is used. `apc connect` does this in an SSH login. Local only.",
         errors ["denied", "invalid_params", "unavailable"];
     "machine.add" => machine_add, MachineAddParams => crate::machines::Machine,
-        "Add another machine: dial it over ssh, check that apc answers there, and keep it under a name.",
-        errors ["invalid_params", "name_taken", "already_added", "unreachable", "apc_missing", "incompatible", "denied"];
+        "Add another machine: dial it over ssh, check that apc answers there, and keep it under a name. With `replace` it takes the place of a machine in one step.",
+        errors ["invalid_params", "name_taken", "already_added", "machine_unknown", "unreachable", "apc_missing", "incompatible", "denied", "internal"];
     "machine.list" => machine_list, Empty => MachineListResult,
         "The machines this core has added.",
         errors ["denied"];
@@ -628,79 +628,6 @@ fn free_name(core: &Core, st: &crate::runtime::State, name: &str, id: Option<&st
         ));
     }
     Ok(())
-}
-
-async fn machine_add(core: Ctx<'_>, p: MachineAddParams) -> Result<crate::machines::Machine, RpcError> {
-    let (target, via) = match (p.target, p.via) {
-        (Some(target), None) => (crate::machines::ssh_target(target), false),
-        (None, Some(command)) => (command, true),
-        _ => return Err(RpcError::invalid_params("give either target or via")),
-    };
-    let to = crate::machines::Reach { target: &target, via };
-    crate::machines::check_target(to)?;
-    if let Some(session) = &p.session {
-        crate::addr::check_name(session)?;
-    }
-    let name = |st: &crate::runtime::State, id: Option<&str>| match &p.name {
-        Some(name) => free_name(core, st, name, id).map(|_| name.clone()),
-        None => (!via)
-            .then(|| crate::machines::default_name(&target, |name| free_name(core, st, name, id).is_err()))
-            .flatten()
-            .ok_or_else(|| {
-                RpcError::invalid_params(format!("can't make a name from {target:?}")).with_hint("give one with --name")
-            }),
-    };
-    name(&core.lock(), None)?;
-    let hello = crate::machines::hello(&core.paths, to, p.session.as_deref()).await?;
-    let text = |k: &str| hello["core"][k].as_str().unwrap_or_default().to_string();
-    let id = text("id");
-    if core.network().is_some_and(|net| net.has_core(&id)) {
-        return Err(RpcError::new("already_added", "that core already belongs to this network", "apc machine ls"));
-    }
-    let mut st = core.lock();
-    let machine = crate::machines::Machine {
-        name: name(&st, Some(&id))?,
-        target,
-        via,
-        temporary: p.temporary,
-        paused: false,
-        session: p.session,
-        id,
-        host: text("name"),
-        version: hello["version"].as_str().unwrap_or_default().into(),
-        keeps_running_after_logout: hello["keeps_running_after_logout"].as_bool(),
-        logout_linger_user: hello["logout_linger_user"].as_str().map(String::from),
-        facts: serde_json::from_value(hello["facts"].clone()).ok(),
-    };
-    if machine.id == core.info.id {
-        return Err(RpcError::invalid_params(format!("{} is this core", machine.target))
-            .with_hint("add another machine, or another --session"));
-    }
-    if let Some(m) = st.machines.iter().find(|m| m.id == machine.id) {
-        // Reached another way yet the same core: a copy of that machine's disk
-        // whose system kept its machine id (some container images).
-        if (m.target.as_str(), m.via) != (machine.target.as_str(), machine.via) {
-            return Err(RpcError::new(
-                "already_added",
-                format!("{} answers as {}'s core: it looks like a copy of {}", machine.target, m.name, m.name),
-                "on the copy, stop apc and delete its core.json in apc's state folder, then add it again",
-            ));
-        }
-        return Err(RpcError::new(
-            "already_added",
-            format!("that core is already added as {}", m.name),
-            format!("rename it: apc machine rename {} <name>", m.name),
-        ));
-    }
-    st.machines.push(machine.clone());
-    crate::remote::assign_peer_name(core, &mut st, &machine.id, &machine.name);
-    crate::machines::save(&core.paths.state, &st.machines);
-    drop(st);
-    crate::remote::keep_up(core.core, machine.id.clone());
-    if let Some(net) = core.network() {
-        net.sync_machines(core.core);
-    }
-    Ok(machine)
 }
 
 fn require_local_network(core: Ctx<'_>, action: &str) -> Result<Arc<crate::network::Network>, RpcError> {

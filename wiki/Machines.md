@@ -51,6 +51,10 @@ Then `apc machine add box` is enough. The same targets work in the Apollo app's 
 Without `--name`, the first host label becomes its name (IPs stay whole), shortened to 32 characters.
 Names that are taken or look like terminal ids get a numbered suffix: `t14` becomes `t14-2`.
 
+When a machine has a new address, `apc machine add user@new-host --replace box` puts it in the place of `box`, under
+the same name unless you give another. That happens in one step, once the new address answers; after an error `box` is as it was.
+Views of its terminals close, and its line goes to the new address.
+
 The other machine needs core. In an interactive terminal, add asks before copying apc there if it is missing or too old to talk to.
 For a script, `apc machine add user@host --name box --install` allows that copy without asking.
 A machine with apollo-core works too, as it is. When the OS and CPU match, it copies your current build. Otherwise, and always for Windows, it uses this version's released build for that target. On a Windows machine reached with `--via`, install it yourself.

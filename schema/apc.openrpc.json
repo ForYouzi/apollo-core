@@ -7926,7 +7926,7 @@
       }
     },
     {
-      "description": "Add another machine: dial it over ssh, check that apc answers there, and keep it under a name.",
+      "description": "Add another machine: dial it over ssh, check that apc answers there, and keep it under a name. With `replace` it takes the place of a machine in one step.",
       "errors": [
         {
           "code": -32602,
@@ -7948,6 +7948,13 @@
             "kind": "already_added"
           },
           "message": "already_added"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
         },
         {
           "code": -32000,
@@ -7976,17 +7983,36 @@
             "kind": "denied"
           },
           "message": "denied"
+        },
+        {
+          "code": -32603,
+          "data": {
+            "kind": "internal"
+          },
+          "message": "internal"
         }
       ],
       "name": "machine.add",
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "What to call it here (default: the target's host).",
+          "description": "What to call it here (default: the target's host, or the name of the one it replaces).",
           "name": "name",
           "required": false,
           "schema": {
-            "description": "What to call it here (default: the target's host).",
+            "description": "What to call it here (default: the target's host, or the name of the one it replaces).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Take the place of this machine, in one step once the new address answers: for one that is reached\nanother way now. An error leaves it as it was.",
+          "name": "replace",
+          "required": false,
+          "schema": {
+            "description": "Take the place of this machine, in one step once the new address answers: for one that is reached\nanother way now. An error leaves it as it was.",
             "type": [
               "string",
               "null"

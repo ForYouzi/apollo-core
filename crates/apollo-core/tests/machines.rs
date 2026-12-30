@@ -772,3 +772,41 @@ fn events_shows_what_came_with_the_snapshot() {
     let out = String::from_utf8(out.stdout).unwrap();
     assert_eq!(out.lines().count(), 2, "{out}");
 }
+
+#[test]
+fn a_machine_gets_a_new_address_in_one_step() {
+    let (rohan, gondor, mut s) = (Session::new(), Session::new(), Session::new());
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan), ("edoras", &rohan), ("gondor", &gondor)]));
+    s.json(&["machine", "add", "gondor"]);
+    s.json(&["machine", "add", "rohan", "--name", "box"]);
+    s.json(&["machine", "add", "rc-gondor", "--session", "other", "--name", "last"]);
+    let list = || {
+        let machines = s.json(&["machine", "ls"])["machines"].clone();
+        let of = |m: &serde_json::Value| format!("{} {}", m["name"].as_str().unwrap(), m["target"].as_str().unwrap());
+        machines.as_array().unwrap().iter().map(of).collect::<Vec<_>>()
+    };
+    let before = ["gondor gondor", "box rohan", "last rc-gondor"];
+    assert_eq!(list(), before);
+    let t = run(&s, &["--on", "box", "cat"]);
+
+    for (args, kind) in [
+        (["nowhere", "--replace", "box"], "unreachable"),
+        (["gondor", "--replace", "box"], "already_added"),
+        (["edoras", "--replace", "mordor"], "machine_unknown"),
+    ] {
+        let (_, error) = s.err(&[&["--json", "machine", "add"], &args[..]].concat());
+        assert_eq!(error["error"]["kind"], kind, "{error}");
+        assert_eq!(list(), before);
+        assert_eq!(s.json(&["get", &t])["state"], "live", "its line stays");
+    }
+
+    let added = s.json(&["machine", "add", "edoras", "--replace", "box"]);
+    assert_eq!(added["id"], rohan.json(&["server", "status"])["core"]["id"]);
+    s.json(&["machine", "add", "rohan", "--replace", "box", "--name", "crate"]);
+    let after = ["gondor gondor", "crate rohan", "last rc-gondor"];
+    assert_eq!(list(), after);
+    let there = t.replace("box/", "crate/");
+    wait_until("the line to its new address", || s.json(&["ls"]).to_string().contains(&there));
+    s.apc(&["server", "stop"]);
+    assert_eq!(list(), after, "also on disk");
+}

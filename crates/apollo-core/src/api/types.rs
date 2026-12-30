@@ -1237,42 +1237,6 @@ pub struct FileResult {
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct MachineAddParams {
-    /// How ssh reaches it: `vps`, `can@10.0.0.7`, `can@10.0.0.7:2222`, a Host from ~/.ssh/config.
-    #[arg(required_unless_present = "via", conflicts_with = "via")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<String>,
-    /// Reach it with this command instead of ssh: it is given a shell line to
-    /// run there as its last argument, like ssh (`ssh -p 2222 -i key user@ip`,
-    /// `fly ssh console -a app --pty=false -C`). It must pass bytes both ways
-    /// untouched and ask nothing. Needs --name. On Windows, a program and its
-    /// arguments (CommandLineToArgvW split, no shell), with the remote line
-    /// appended as one argument, no console window; Unix stays an sh line.
-    /// WSL: --via 'wsl.exe -d Ubuntu -e sh -c' --name wsl.
-    #[arg(long, value_name = "COMMAND")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub via: Option<String>,
-    /// Hide from interactive pickers and client sidebars (e.g. short-lived
-    /// sandboxes). apc treats it like any other machine; remove it with
-    /// `apc machine rm`.
-    #[arg(long = "hidden")]
-    #[serde(default)]
-    pub temporary: bool,
-    /// Copy this apc there when it has none or one too old, without asking
-    /// (for scripts; in a terminal you are asked).
-    #[arg(long)]
-    #[serde(skip)]
-    #[schemars(skip)]
-    pub install: bool,
-    /// What to call it here (default: the target's host).
-    #[arg(long)]
-    pub name: Option<String>,
-    /// The apc session on that machine (default: its default).
-    #[arg(long)]
-    pub session: Option<String>,
-}
-
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct MachineParams {
     /// The machine's name.
     pub machine: String,
