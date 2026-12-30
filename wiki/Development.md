@@ -56,7 +56,7 @@ Code for one OS stays in `platform/`, behind the interface all of them share.
 Milestones, tags and releases are named `vX.Y.Z`, with nothing before it.
 
 1. Set the version in `crates/apollo-core/Cargo.toml` in a pull request. Copy `schema/apc.openrpc.json` over `schema/released.openrpc.json`: from v0.1.0 on, the API as released can only grow.
-2. Merge it, and wait until CI passes on that commit of `master`.
+2. Run `just check` on a Mac on that commit: CI tests Linux and Windows only. Merge it, and wait until CI passes on that commit of `master`.
 3. Run `just release`. It checks the version, the branch and CI, then pushes the tag.
 
 ```mermaid
