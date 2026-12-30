@@ -82,7 +82,10 @@ impl Alone {
 
     /// As [`Hooks`](crate::Hooks) runs it.
     fn command(&self, args: &[&str]) -> Command {
-        let system = std::env::var("PATH").unwrap_or_default();
+        // Cargo puts the folder of what it built there, on Windows, and core can be in it.
+        let system = std::env::var_os("PATH").unwrap_or_default();
+        let without = std::env::split_paths(&system).filter(|folder| !folder.join("apollo-core.exe").exists());
+        let system = std::env::join_paths(without).unwrap().into_string().unwrap();
         let mut command;
         if cfg!(windows) {
             static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -676,16 +679,12 @@ fn another_program_called_apc_is_never_taken_for_core() {
     alone.set(&[alone.plugin("a", "config", &["startup"], &does("true", "exit 0"))]);
     let asked = |most: Duration| {
         let _ = std::fs::remove_file(alone.path("asked"));
-        let mut follow = alone.follows();
+        let follow = alone.follows();
         let started = std::time::Instant::now();
         let found = loop {
             let found = read(alone.path("asked")).and_then(|text| Some(text.lines().next()?.trim().to_owned()));
             if found.is_some() || started.elapsed() > most {
                 break found;
-            }
-            // As core does.
-            if follow.0.try_wait().unwrap().is_some() {
-                follow = alone.follows();
             }
             std::thread::sleep(Duration::from_millis(50));
         };
