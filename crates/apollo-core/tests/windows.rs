@@ -695,6 +695,24 @@ fn exec_returns_exact_bytes_and_ends_what_it_started_at_its_timeout() {
 }
 
 #[test]
+fn a_restart_does_not_wait_for_a_background_program_that_holds_an_execs_pipes() {
+    let s = Session::new();
+    let pid_file = s.root.join("kept-pid.txt");
+    let kept = format!("$PID | Out-File -Encoding ascii '{}'; Start-Sleep 60", pid_file.display());
+    let kept = s.file("kept.ps1", &kept);
+    let line = format!("start /b powershell -NoProfile -ExecutionPolicy Bypass -File {kept} & echo ok");
+    let out = cmd(&s.name, &s.root).args(["exec", "--keep-background", &line]).output().unwrap();
+    assert_eq!((out.stdout.as_slice(), out.status.code()), (&b"ok\r\n"[..], Some(0)), "{out:?}");
+    let pid = || std::fs::read_to_string(&pid_file).ok()?.trim().parse::<u64>().ok();
+    wait_until("the background program", || pid().is_some());
+    let pid = pid().unwrap();
+    s.json(&["server", "restart"]);
+    let ran_on = alive(pid);
+    let _ = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output();
+    assert!(ran_on, "core started again before it ended, and it goes on");
+}
+
+#[test]
 fn a_shell_line_runs_in_cmd_quotes_and_all_and_no_program_is_powershell() {
     let s = Session::new();
     let (code, out) = s.out(&["run", "--timeout", "20", "echo \"hi  there\" & exit 3"]);
