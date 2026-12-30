@@ -128,6 +128,9 @@ pub struct Terminal {
     /// The last `seq` of each source since the program started (private).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub report_seqs: BTreeMap<String, u64>,
+    /// How many bytes of each viewer's `input_id` the program got, the latest viewer last (private).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) typed: Vec<(String, u64)>,
     /// Other 7501 records by id (programs reporting on several things).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub records: BTreeMap<String, crate::status::Status>,
@@ -450,6 +453,7 @@ impl Registry {
                 status_by: None,
                 reporters: BTreeMap::new(),
                 report_seqs: BTreeMap::new(),
+                typed: Vec::new(),
                 records: BTreeMap::new(),
                 suspended: false,
                 front: None,
@@ -609,6 +613,7 @@ const PRIVATE: &[&str] = &[
     "first_task_turn",
     "reporters",
     "report_seqs",
+    "typed",
     "front",
     "job",
     "news",

@@ -86,7 +86,7 @@ most 16 MiB.
 | 6 | AUTOMATIC_INPUT | viewer → core: terminal-generated reply bytes, not human activity |
 | 7 | SIZE_CONTROL | core → viewer: u16 LE cols, u16 LE rows, u8 flags (bit 0 means this viewer leads) |
 | 8 | SNAPSHOT | core → viewer: the next piece of a terminal snapshot; all pieces joined are its u32 LE length and its bytes |
-| 9 | REATTACHED | both ways, empty: see [typing across a restart](#typing-across-a-restart) |
+| 9 | REATTACHED | both ways, u32 LE number and u64 LE bytes the program got: see [typing across a restart](#typing-across-a-restart) |
 
 Channel 0 carries JSON-RPC both ways. Calls on it run side by side.
 
@@ -308,18 +308,24 @@ it is `{"reason":"disconnected"}`; the program runs on.
 
 ### Typing across a restart
 
-A viewer that must lose no key asks for `confirm_input: true` on `terminal.attach`. `confirms_input` in the
-answer is false or missing when the terminal's core can't do it. Then:
+A viewer that must lose no key gives `terminal.attach` an `input_id`: a random name of 1 to 64 characters, its
+own, and the same whenever it comes back. `input_received` in the answer is how many bytes of its DATA the
+program got so far. It is null or missing when the terminal's core can't count. The viewer keeps two things:
+the bytes it sent that are not confirmed, and `count`, what the program has of those before them. `count`
+starts as `input_received`.
 
-- Core sends CREDIT on the stream for the DATA it passed on to the program. Keep every byte until then.
-- When the connection ends, attach again. If the `pid` of the terminal is the same, send what was not
-  confirmed, once, and then what was typed since. Else drop it: another program would get it.
+- Core sends CREDIT on the stream for the DATA it passed on to the program. Let go of that many bytes, and add
+  them to `count`.
+- When the connection ends, attach again with the same `input_id`. R is the new `input_received`.
 - For a terminal on another machine, only the line there may be cut. Core then sends REATTACHED once it is
-  back. Answer with REATTACHED, and send what was not confirmed after the same check. Core takes no DATA before that answer.
-- AUTOMATIC_INPUT is not confirmed. Never send it again.
+  back: a u32 LE number and R as u64 LE. Answer with the same frame. Core drops what comes before that answer.
+- In both cases, if the `pid` of the terminal is the same, let go of the first R - `count` bytes (none if that
+  is negative), set `count` to R, and send the rest once. If it is another program, drop all of it and set `count` to R.
+- An attach with the same `input_id` closes the older stream, so nothing can still arrive from it.
+- AUTOMATIC_INPUT is not counted. Never send it again.
 
-Before a planned restart, core confirms all it took and closes the connection, so nothing is lost or comes twice.
-When core is killed, a key it was passing on at that moment can come twice.
+So nothing is lost or comes twice, also when several machines are in between and when lines drop again and
+again. When core is killed, a key it was passing on at that moment can come twice.
 
 ## Run options
 

@@ -16,9 +16,11 @@ use std::time::Duration;
 #[derive(Default)]
 struct Seen {
     confirmed: usize,
-    reattached: bool,
+    /// The last REATTACHED, not answered.
+    reattached: Option<Vec<u8>>,
     ended: bool,
     channel: Option<u32>,
+    received: u64,
 }
 
 /// A client over `apc connect`, as the Apollo app and TUI are.
@@ -27,6 +29,8 @@ struct Client {
     seen: Arc<Mutex<Seen>>,
     /// Sent, not confirmed.
     kept: VecDeque<u8>,
+    /// What the program has of what came before `kept`.
+    count: u64,
 }
 
 impl Client {
@@ -37,7 +41,7 @@ impl Client {
         let to = process.stdin.as_mut().unwrap();
         writeln!(to, r#"{{"jsonrpc":"2.0","id":0,"method":"hello","params":{{"framed":true}}}}"#).unwrap();
         from.read_line(&mut String::new()).unwrap();
-        let params = json!({"terminal": terminal, "cols": 80, "rows": 24, "confirm_input": true});
+        let params = json!({"terminal": terminal, "cols": 80, "rows": 24, "input_id": "a view"});
         let call = json!({"jsonrpc": "2.0", "id": 1, "method": "terminal.attach", "params": params}).to_string();
         to.write_all(&wire::encode(0, wire::DATA, call.as_bytes())).unwrap();
         let seen = Arc::new(Mutex::new(Seen::default()));
@@ -55,19 +59,20 @@ impl Client {
                     (0, wire::DATA) => {
                         let reply: Value = serde_json::from_slice(&payload).unwrap();
                         if reply["id"] == 1 {
-                            assert_eq!(reply["result"]["confirms_input"], true, "{reply}");
+                            seen.received = reply["result"]["input_received"].as_u64().expect("a count");
                             seen.channel = Some(reply["result"]["channel"].as_u64().unwrap() as u32);
                         }
                     }
                     (_, wire::CREDIT) => seen.confirmed += u32::from_le_bytes(payload.try_into().unwrap()) as usize,
-                    (_, wire::REATTACHED) => seen.reattached = true,
+                    (_, wire::REATTACHED) => seen.reattached = Some(payload),
                     _ => {}
                 }
             }
             shared.lock().unwrap().ended = true;
         });
-        let client = Client { process, seen, kept: VecDeque::new() };
+        let mut client = Client { process, seen, kept: VecDeque::new(), count: 0 };
         wait_until("the attach", || client.seen.lock().unwrap().channel.is_some());
+        client.count = client.seen.lock().unwrap().received;
         client
     }
 
@@ -77,22 +82,33 @@ impl Client {
         let _ = to.write_all(&wire::encode(channel, kind, bytes)).and_then(|()| to.flush());
     }
 
+    fn got(&mut self, bytes: u64) {
+        self.kept.drain(..bytes as usize);
+        self.count += bytes;
+    }
+
     /// Drops what is confirmed. Then whatever the client must do after a gap; how many gaps there were.
     fn settle(&mut self, s: &Session, terminal: &str) -> usize {
         let (confirmed, reattached, ended) = {
             let mut seen = self.seen.lock().unwrap();
             (std::mem::take(&mut seen.confirmed), std::mem::take(&mut seen.reattached), seen.ended)
         };
-        self.kept.drain(..confirmed);
-        if ended {
+        self.got(confirmed as u64);
+        let received = if ended {
             let _ = self.process.wait();
-            let kept = std::mem::take(&mut self.kept);
-            *self = Client { kept, ..Client::attach(s, terminal) };
-        } else if reattached {
-            self.write(wire::REATTACHED, b"");
+            let (kept, count) = (std::mem::take(&mut self.kept), self.count);
+            *self = Client::attach(s, terminal);
+            let received = self.count;
+            (self.kept, self.count) = (kept, count);
+            received
+        } else if let Some(said) = reattached {
+            self.write(wire::REATTACHED, &said);
+            u64::from_le_bytes(said[4..].try_into().unwrap())
         } else {
             return 0;
-        }
+        };
+        self.got(received.saturating_sub(self.count));
+        self.count = received;
         let kept: Vec<u8> = self.kept.iter().copied().collect();
         if !kept.is_empty() {
             self.write(wire::DATA, &kept);
@@ -161,4 +177,47 @@ fn nothing_typed_is_lost_or_doubled_when_either_core_of_two_restarts() {
     let t = run(&s, &["--keep", "--on", "rohan", "sh", "-c", &catcher(&rohan)]);
     wait_until("the program", || text(&s, &t).contains("ready"));
     typed_across(&s, &t, &rohan, || drop(s.json(&["server", "restart"])));
+}
+
+#[test]
+fn nothing_typed_is_lost_or_doubled_behind_two_machines() {
+    let sea = Session::new();
+    let mut mid = Session::new();
+    mid.env.push(fake_ssh(&mid, &[("sea", &sea)]));
+    mid.env.push(("APC_RECONNECT_MS".into(), "50".into()));
+    mid.json(&["machine", "add", "sea"]);
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("mid", &mid)]));
+    s.env.push(("APC_RECONNECT_MS".into(), "50".into()));
+    s.json(&["machine", "add", "mid"]);
+    let t = run(&sea, &["--keep", "sh", "-c", &catcher(&sea)]);
+    wait_until("the program", || text(&sea, &t).contains("ready"));
+    typed_across(&s, &format!("mid/sea/{t}"), &sea, || drop(sea.json(&["server", "restart"])));
+
+    std::fs::write(sea.root.join("got"), "").unwrap();
+    let t = run(&sea, &["--keep", "sh", "-c", &catcher(&sea)]);
+    wait_until("the program", || text(&sea, &t).contains("ready"));
+    typed_across(&s, &format!("mid/sea/{t}"), &sea, || drop(mid.json(&["server", "restart"])));
+}
+
+#[test]
+fn a_view_that_comes_back_ends_its_older_stream() {
+    let s = Session::new();
+    let t = run(&s, &["sh", "-c", &catcher(&s)]);
+    wait_until("the program", || text(&s, &t).contains("ready"));
+    let mut old = Client::attach(&s, &t);
+    old.write(wire::DATA, b"one.");
+    wait_until("it is confirmed", || old.seen.lock().unwrap().confirmed == 4);
+    let mut new = Client::attach(&s, &t);
+    assert_eq!(new.count, 4);
+    old.write(wire::DATA, b"late.");
+    old.write(wire::AUTOMATIC_INPUT, b"late.");
+    s.json(&["ls"]);
+    new.write(wire::DATA, b"two.");
+    wait_until("the new one types", || new.seen.lock().unwrap().confirmed == 4);
+    wait_until("both", || std::fs::read(s.root.join("got")).unwrap_or_default() == b"one.two.");
+    for client in [&mut old, &mut new] {
+        drop(client.process.stdin.take());
+        let _ = client.process.wait();
+    }
 }

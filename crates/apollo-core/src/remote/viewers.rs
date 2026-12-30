@@ -14,10 +14,26 @@ pub struct Relayed {
     pub terminal: String,
     pub params: Value,
     pub active_at: Instant,
-    /// Input sent there that its core has not confirmed.
-    pub unconfirmed: usize,
-    /// The viewer has not answered REATTACHED yet: what it sends was meant for the lost line.
-    pub stale: bool,
+    /// How often it was told REATTACHED.
+    pub gaps: u32,
+    /// The REATTACHED it has not answered yet: until then, what it sends was meant for the lost line.
+    pub asked: Option<Asked>,
+}
+
+/// What a REATTACHED said, and what the core there waits for if it came from there.
+#[derive(Clone)]
+pub struct Asked {
+    said: Vec<u8>,
+    there: Option<Vec<u8>>,
+}
+
+impl Relayed {
+    fn tell_reattached(&mut self, here: u32, received: u64, there: Option<Vec<u8>>) {
+        self.gaps += 1;
+        let said = [&self.gaps.to_le_bytes()[..], &received.to_le_bytes()].concat();
+        self.conn.with(|out| out.control(wire::encode(here, wire::REATTACHED, &said)));
+        self.asked = Some(Asked { said, there });
+    }
 }
 
 /// Viewers left waiting by a dropped line to `m` get their terminal back.
@@ -48,7 +64,12 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
             }
             continue;
         };
-        let reply = reply.ok();
+        let counted = r.params["input_id"].is_string();
+        let mut reply = reply.ok();
+        // Its core was replaced by an older one: what it typed can't be told any more.
+        if let Some(reply) = reply.take_if(|reply| counted && !reply["input_received"].is_u64()) {
+            close_remote_viewer(&line, &reply);
+        }
         match reply.as_ref().and_then(|reply| reply["channel"].as_u64()) {
             Some(there) => {
                 let there = there as u32;
@@ -67,10 +88,9 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
                 current.line = line.clone();
                 current.there = there;
                 current.terminal = terminal;
-                current.unconfirmed = 0;
-                if current.params["confirm_input"] == true {
-                    current.stale = true;
-                    current.conn.with(|out| out.control(wire::encode(here, wire::REATTACHED, b"")));
+                current.asked = None;
+                if let Some(received) = reply.as_ref().and_then(|r| r["input_received"].as_u64()) {
+                    current.tell_reattached(here, received, None);
                 }
                 report_consumed(current, here);
                 let changed_size =
@@ -125,6 +145,9 @@ fn close_remote_viewer(line: &Line, reply: &Value) {
 /// relayed to a new channel on this connection, both ways.
 pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Value) -> Result<Value, RpcError> {
     let line = line(core, m).await?;
+    if !line.input_id.load(Ordering::Relaxed) {
+        params["input_id"] = Value::Null; // it would hand on what it can't do itself
+    }
     let here = conn.new_channel();
     conn.with(|out| out.open_paused(here));
     let deadline = deadline_for(core, "terminal.attach", &params);
@@ -132,6 +155,9 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
         Ok(mut r) => {
             let there = r["channel"].as_u64().unwrap_or_default() as u32;
             params["size_control"] = r["size_control"].clone();
+            if !r["input_received"].is_u64() {
+                params["input_id"] = Value::Null;
+            }
             let viewer = Relayed {
                 line,
                 there,
@@ -144,16 +170,21 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
                     .into(),
                 params,
                 active_at: Instant::now(),
-                unconfirmed: 0,
-                stale: false,
+                gaps: 0,
+                asked: None,
             };
             let mut st = core.lock();
             if viewer.line.over.load(Ordering::Relaxed) || route::paused(&st, &m.id) {
                 conn.with(|out| out.close(here, b""));
                 return Err(disconnected(&m.name));
             }
+            // It ended meanwhile: nothing would ever take the viewer away.
+            if conn.gone.load(Ordering::SeqCst) {
+                close_remote_viewer(&viewer.line, &r);
+                return Err(RpcError::new("unavailable", "the connection has ended", ""));
+            }
             conn.outbox().set_relayed(here);
-            if r["confirms_input"] == true {
+            if viewer.params["input_id"].is_string() {
                 conn.outbox().confirm_input(here);
             }
             st.relayed.insert((conn_key(conn), here), viewer);
@@ -224,16 +255,16 @@ pub fn relay_in(core: &Core, conn: &Arc<Conn>, here: u32, kind: u8, payload: &[u
         return true;
     }
     if kind == wire::REATTACHED {
-        r.stale = false;
+        // An answer to an earlier one: the viewer has yet to read the latest.
+        if let Some(asked) = r.asked.take_if(|asked| asked.said == payload)
+            && let Some(there) = asked.there
+        {
+            let _ = r.line.frames.send(wire::encode(r.there, kind, &there));
+        }
         return true;
     }
-    if matches!(kind, wire::DATA | wire::AUTOMATIC_INPUT)
-        && (r.stale || (r.params["confirm_input"] == true && *core.leaving.borrow()))
-    {
+    if matches!(kind, wire::DATA | wire::AUTOMATIC_INPUT) && r.asked.is_some() {
         return true; // not confirmed: the viewer sends it again
-    }
-    if kind == wire::DATA {
-        r.unconfirmed += payload.len();
     }
     // While the line is down this goes nowhere: typing into a gap is lost, not queued, unless the
     // viewer keeps what is not confirmed.
@@ -258,19 +289,23 @@ pub fn conn_gone(core: &Core, conn: &Arc<Conn>) {
     }
 }
 
+/// The viewer here of a stream there, with its channel.
+fn viewer_of<'a>(st: &'a mut State, line: &Arc<Line>, there: u32) -> Option<(u32, &'a mut Relayed)> {
+    let mut all = st.relayed.iter_mut();
+    all.find(|(_, r)| r.there == there && Arc::ptr_eq(&r.line, line)).map(|((_, here), r)| (*here, r))
+}
+
 /// The core there passed on input of a viewer here.
 pub(super) fn confirmed(core: &Core, line: &Arc<Line>, there: u32, bytes: usize) {
-    let mut st = core.lock();
-    if let Some(((_, here), r)) = st.relayed.iter_mut().find(|(_, r)| r.there == there && Arc::ptr_eq(&r.line, line)) {
-        r.unconfirmed = r.unconfirmed.saturating_sub(bytes);
-        r.conn.with(|out| out.took(*here, bytes));
+    if let Some((here, r)) = viewer_of(&mut core.lock(), line, there) {
+        r.conn.with(|out| out.took(here, bytes));
     }
 }
 
-/// Whether input of this connection's viewers is still on its way to another machine.
-pub fn unconfirmed(core: &Core, conn: &Arc<Conn>) -> bool {
-    let key = conn_key(conn);
-    core.lock().relayed.iter().any(|((of, _), r)| {
-        *of == key && r.params["confirm_input"] == true && r.unconfirmed > 0 && !r.line.closed.load(Ordering::Relaxed)
-    })
+/// The core there has a further line of its own to the terminal, which came back.
+pub(super) fn reattached_there(core: &Core, line: &Arc<Line>, there: u32, said: Vec<u8>) {
+    let Some(received) = said.get(4..12).map(|n| u64::from_le_bytes(n.try_into().expect("8 bytes"))) else { return };
+    if let Some((here, r)) = viewer_of(&mut core.lock(), line, there) {
+        r.tell_reattached(here, received, Some(said));
+    }
 }

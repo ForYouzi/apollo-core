@@ -63,6 +63,8 @@ pub struct Viewer {
     leads: bool,
     size: (u16, u16),
     display: Display,
+    /// What its input is counted under.
+    input_id: Option<String>,
     /// An unfinished sequence exceeded continuation tracking; skip its tail.
     pub(crate) recovering: bool,
     /// It shows images and was painted in the middle of an upload: the end of
@@ -167,7 +169,11 @@ pub struct AttachRequest {
     pub size: (u16, u16),
     pub display: Display,
     pub resumed: bool,
+    pub input_id: Option<String>,
 }
+
+/// How many `input_id`s a terminal remembers.
+const MAX_TYPED: usize = 64;
 
 /// Refuses to show `id` in `caller` if `id` already shows `caller`, itself or through others.
 fn refuse_loop(st: &State, id: u32, caller: u32) -> Result<(), RpcError> {
@@ -196,9 +202,14 @@ fn refuse_loop(st: &State, id: u32, caller: u32) -> Result<(), RpcError> {
 }
 
 impl Core {
-    /// Adds a viewer: queues the first paint, then every live byte follows in order.
-    pub fn attach(&self, conn: &Arc<Conn>, id: u32, req: AttachRequest) -> Result<u32, RpcError> {
+    /// Adds a viewer: queues the first paint, then every live byte follows in order. Also how much
+    /// the program got of what it typed before, if it is counted.
+    pub fn attach(&self, conn: &Arc<Conn>, id: u32, req: AttachRequest) -> Result<(u32, Option<u64>), RpcError> {
         let mut st = self.lock();
+        // It ended before this call ran: nothing would ever take the viewer away.
+        if conn.gone.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(RpcError::new("unavailable", "the connection has ended", ""));
+        }
         if let Some(caller) = req.caller {
             refuse_loop(&st, id, caller)?;
         }
@@ -212,6 +223,22 @@ impl Core {
                 format!("read what it left: apc read {}", crate::terminals::address(id)),
             ));
         }
+        // Its count is final only once nothing can come from its older stream any more.
+        let received = req.input_id.as_ref().map(|input| {
+            let older = |v: &Viewer| v.input_id.as_ref() == Some(input);
+            for v in st.viewers.get(&id).into_iter().flatten().filter(|v| older(v)) {
+                v.conn.with(|out| out.close(v.channel, b""));
+            }
+            self.drop_viewers(&mut st, older, Some(id));
+            let typed = &mut st.reg.terminals.get_mut(&id).expect("has a screen").typed;
+            let at = typed.iter().position(|(of, _)| of == input);
+            let last = at.map_or_else(|| (input.clone(), 0), |at| typed.remove(at));
+            if typed.len() >= MAX_TYPED {
+                typed.remove(0);
+            }
+            typed.push(last);
+            typed.last().expect("just added").1
+        });
         let channel = conn.new_channel();
         let recovering = st.screens[&id].continuation().is_none();
         let claim = !req.observe
@@ -231,6 +258,7 @@ impl Core {
             leads: false,
             size: req.size,
             display: req.display,
+            input_id: req.input_id,
             recovering,
             missed_upload: false,
             answers: crate::relay::Answers::of_returning_viewer(req.resumed),
@@ -248,6 +276,9 @@ impl Core {
         v.missed_upload = uploading && v.shows_images();
         conn.with(|out| {
             out.open_paused(channel);
+            if v.input_id.is_some() {
+                out.confirm_input(channel);
+            }
             if v.size_control {
                 out.size_marker(channel, &v.size_notice(cols, rows));
             }
@@ -255,7 +286,7 @@ impl Core {
                 paint.queue(out, channel);
             }
         });
-        Ok(channel)
+        Ok((channel, received))
     }
 
     /// A single runtime task owns image deadlines, including output from holder threads.
@@ -558,10 +589,14 @@ impl Core {
     /// False: it went nowhere, its holder is gone.
     pub fn viewer_input(&self, conn: &Arc<Conn>, channel: u32, bytes: &[u8], automatic: bool) -> bool {
         let mut st = self.lock();
+        if *self.leaving.borrow() {
+            return false; // the count is written down: the next core gets it
+        }
         let Some((id, index, viewer)) = Self::viewer(&mut st, conn, channel) else { return false };
         if viewer.observe || bytes.is_empty() {
             return true;
         }
+        let counted = viewer.input_id.clone().filter(|_| !automatic).map(|input| (input, bytes.len() as u64));
         let (sent, _) = conn.outbox().position(channel);
         let (bytes, answered) = viewer.answers.input(bytes, automatic, sent);
         if !automatic {
@@ -590,6 +625,12 @@ impl Core {
         now.extend(gate.reply(&settled(relay, viewers.get(&id))));
         let Some(link) = st.link(id) else { return false };
         link.input(id, &now);
+        if let Some((input, bytes)) = counted
+            && let Some((_, got)) =
+                (st.reg.terminals.get_mut(&id)).and_then(|t| t.typed.iter_mut().rfind(|(of, _)| *of == input))
+        {
+            *got += bytes;
+        }
         true
     }
 
@@ -651,11 +692,17 @@ impl Core {
     pub fn detach(&self, conn: &Arc<Conn>, channel: Option<u32>) {
         let mut st = self.lock();
         self.unsubscribe(&mut st, conn, channel);
+        let theirs = |v: &Viewer| Arc::ptr_eq(&v.conn, conn) && channel.is_none_or(|c| c == v.channel);
+        self.drop_viewers(&mut st, theirs, None);
+    }
+
+    /// Those that `leave`, of one terminal or of all.
+    fn drop_viewers(&self, st: &mut State, leave: impl Fn(&Viewer) -> bool, of: Option<u32>) {
         let mut touched = Vec::new();
-        for (id, vs) in st.viewers.iter_mut() {
+        for (id, vs) in st.viewers.iter_mut().filter(|(id, _)| of.is_none_or(|of| of == **id)) {
             let mut answering_left = false;
             vs.retain(|v| {
-                let leaves = Arc::ptr_eq(&v.conn, conn) && channel.is_none_or(|c| c == v.channel);
+                let leaves = leave(v);
                 answering_left |= leaves && !v.observe;
                 !leaves
             });
@@ -665,7 +712,7 @@ impl Core {
         }
         st.viewers.retain(|_, vs| !vs.is_empty());
         for id in touched {
-            self.answer_display_change(&mut st, id, false);
+            self.answer_display_change(st, id, false);
         }
     }
 

@@ -26,6 +26,7 @@ pub const FEATURES: &[&str] = &[
     "read_modes",
     "recovery",
     "write_steps",
+    "input_id",
     crate::network::FEATURE,
     crate::stream::FEATURE,
 ];
@@ -563,6 +564,9 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
     let size_control = !p.observe || p.size_control;
     let snapshot =
         p.paint == PaintFormat::Snapshot && p.codec.as_deref().is_some_and(|c| c == ghostty_vt::snapshot_codec());
+    if p.input_id.as_ref().is_some_and(|id| id.is_empty() || id.len() > 64) {
+        return Err(RpcError::invalid_params("input_id has 1 to 64 characters"));
+    }
     let req = crate::viewers::AttachRequest {
         caller: p.caller.as_deref().and_then(crate::terminals::parse_id),
         observe: p.observe,
@@ -572,16 +576,14 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
         size: (p.cols, p.rows),
         display: p.display,
         resumed: p.resumed,
+        input_id: p.input_id,
     };
-    let channel = core.attach(conn, id, req)?;
-    if p.confirm_input {
-        conn.with(|out| out.confirm_input(channel));
-    }
+    let (channel, input_received) = core.attach(conn, id, req)?;
     Ok(AttachResult {
         channel,
         terminal: Public(record(core, id)?),
         size_control,
-        confirms_input: p.confirm_input,
+        input_received,
         automatic_input: true,
         paint: if snapshot { PaintFormat::Snapshot } else { PaintFormat::Ansi },
     })

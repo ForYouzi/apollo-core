@@ -38,8 +38,9 @@ fn viewer(rig: &Rig) -> impl Fn(&[u8]) + use<> {
         size: (80, 24),
         display: Display::default(),
         resumed: false,
+        input_id: None,
     };
-    let channel = rig.core.attach(&conn, rig.id, request).unwrap();
+    let (channel, _) = rig.core.attach(&conn, rig.id, request).unwrap();
     let core = rig.core.clone();
     move |bytes| assert!(core.viewer_input(&conn, channel, bytes, false))
 }

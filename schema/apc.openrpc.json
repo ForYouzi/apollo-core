@@ -20,9 +20,14 @@
             "minimum": 0,
             "type": "integer"
           },
-          "confirms_input": {
-            "description": "It does `confirm_input`: asked for, and the terminal's core can.",
-            "type": "boolean"
+          "input_received": {
+            "description": "How many bytes of DATA with this `input_id` the program got; null without one, or if the\nterminal's core can't count.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "paint": {
             "$ref": "#/components/schemas/PaintFormat",
@@ -41,7 +46,6 @@
           "terminal",
           "automatic_input",
           "size_control",
-          "confirms_input",
           "paint"
         ],
         "type": "object"
@@ -5075,16 +5079,6 @@
           }
         },
         {
-          "description": "Tell it with CREDIT on the stream how much of its DATA was passed on, and with REATTACHED\nwhen a line to another machine came back. For a viewer that sends the rest again.",
-          "name": "confirm_input",
-          "required": false,
-          "schema": {
-            "default": false,
-            "description": "Tell it with CREDIT on the stream how much of its DATA was passed on, and with REATTACHED\nwhen a line to another machine came back. For a viewer that sends the rest again.",
-            "type": "boolean"
-          }
-        },
-        {
           "description": "The viewer's own colors and cell size, used to answer display queries.",
           "name": "display",
           "required": false,
@@ -5109,6 +5103,19 @@
             "format": "uint",
             "minimum": 0,
             "type": "integer"
+          }
+        },
+        {
+          "description": "Its own random name (1 to 64 characters), the same whenever it comes back: core counts its DATA,\nconfirms it with CREDIT, and says with REATTACHED that a line to another machine came back. For\na viewer that sends the rest again. An older stream of the same name closes.",
+          "name": "input_id",
+          "required": false,
+          "schema": {
+            "default": null,
+            "description": "Its own random name (1 to 64 characters), the same whenever it comes back: core counts its DATA,\nconfirms it with CREDIT, and says with REATTACHED that a line to another machine came back. For\na viewer that sends the rest again. An older stream of the same name closes.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         {

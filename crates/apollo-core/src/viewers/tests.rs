@@ -38,8 +38,9 @@ fn resize_drags_serialize_no_paints() {
         size: (80, 24),
         display: Display::default(),
         resumed: false,
+        input_id: None,
     };
-    let channel = core.attach(&leader, id, request(false)).unwrap();
+    let (channel, _) = core.attach(&leader, id, request(false)).unwrap();
     core.attach(&Arc::new(Conn::default()), id, request(true)).unwrap();
     PAINTS.set(0);
     for cols in 81..100 {
@@ -118,8 +119,9 @@ impl Rig {
             size: (80, 24),
             display,
             resumed,
+            input_id: None,
         };
-        let channel = self.core.attach(&conn, self.id, request).unwrap();
+        let (channel, _) = self.core.attach(&conn, self.id, request).unwrap();
         conn.with(|out| out.resume(channel));
         let vt = ghostty_vt::Terminal::new(80, 24, 1 << 20);
         let mut screen = Screen {

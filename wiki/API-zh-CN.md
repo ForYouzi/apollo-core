@@ -59,7 +59,7 @@ v0.0.1 的 core 不发送 `cause`：请视为 `unknown`。
 | 6 | AUTOMATIC_INPUT | 查看端 → core：终端生成的回复字节，不属于人工操作 |
 | 7 | SIZE_CONTROL | core → 查看端：u16 LE cols、u16 LE rows、u8 flags（bit 0 表示该查看端为主控） |
 | 8 | SNAPSHOT | core → 查看端：终端快照的下一段；所有分段连接起来，就是其长度（u32 LE）加上快照字节 |
-| 9 | REATTACHED | 双向，载荷为空：见[跨重启的键入](#跨重启的键入) |
+| 9 | REATTACHED | 双向，u32 LE 编号与 u64 LE 程序已收到的字节数：见[跨重启的键入](#跨重启的键入) |
 
 通道 0 双向承载 JSON-RPC。其上的调用并发执行。
 
@@ -150,14 +150,16 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 ### 跨重启的键入
 
-不能丢失按键的查看端在 `terminal.attach` 中请求 `confirm_input: true`。如果该终端的 core 不支持，回答中的 `confirms_input` 为 false 或不存在。之后：
+不能丢失按键的查看端在 `terminal.attach` 中给出 `input_id`：它自己的随机名称，1 到 64 个字符，每次返回时都相同。回答中的 `input_received` 是程序到目前为止收到的该查看端 DATA 的字节数。如果该终端的 core 不能计数，则为 null 或不存在。查看端保留两样东西：已发送但未确认的字节，以及 `count`，即程序已收到的在这些字节之前的数量。`count` 的初始值是 `input_received`。
 
-- 对于已转交给程序的 DATA，core 会在该流上发送 CREDIT。在此之前请保留每个字节。
-- 连接结束后，重新 attach。如果终端的 `pid` 未变，则把未确认的内容发送一次，然后发送此后键入的内容。否则丢弃：它会进入另一个程序。
-- 对于其他机器上的终端，可能只有通往那里的链路中断。链路恢复后，core 会发送 REATTACHED。请回复 REATTACHED，并在同样的检查之后发送未确认的内容。在收到该回复之前，core 不接收 DATA。
-- AUTOMATIC_INPUT 不会被确认。切勿再次发送。
+- 对于已转交给程序的 DATA，core 会在该流上发送 CREDIT。丢弃相应数量的字节，并把它加到 `count`。
+- 连接结束后，用相同的 `input_id` 重新 attach。R 是新的 `input_received`。
+- 对于其他机器上的终端，可能只有通往那里的链路中断。链路恢复后，core 会发送 REATTACHED：一个 u32 LE 编号，以及 u64 LE 的 R。请用相同的帧回复。core 会丢弃该回复之前到达的内容。
+- 两种情况下，如果终端的 `pid` 未变，则丢弃前 R - `count` 个字节（为负时不丢弃），把 `count` 设为 R，并把其余内容发送一次。如果是另一个程序，则全部丢弃，并把 `count` 设为 R。
+- 使用相同 `input_id` 的 attach 会关闭较旧的流，因此不会再有内容从那里到达。
+- AUTOMATIC_INPUT 不计数。切勿再次发送。
 
-在计划内重启之前，core 会确认它已接收的所有内容并关闭连接，因此不会丢失或重复。如果 core 被强制终止，它当时正在转交的按键可能会出现两次。
+因此不会丢失或重复，即使中间隔着几台机器，或链路反复中断。如果 core 被强制终止，它当时正在转交的按键可能会出现两次。
 
 ## 运行选项
 

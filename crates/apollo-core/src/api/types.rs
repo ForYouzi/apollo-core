@@ -795,11 +795,12 @@ pub struct AttachParams {
     #[arg(skip)]
     #[serde(default)]
     pub resumed: bool,
-    /// Tell it with CREDIT on the stream how much of its DATA was passed on, and with REATTACHED
-    /// when a line to another machine came back. For a viewer that sends the rest again.
+    /// Its own random name (1 to 64 characters), the same whenever it comes back: core counts its DATA,
+    /// confirms it with CREDIT, and says with REATTACHED that a line to another machine came back. For
+    /// a viewer that sends the rest again. An older stream of the same name closes.
     #[arg(skip)]
     #[serde(default)]
-    pub confirm_input: bool,
+    pub input_id: Option<String>,
     /// Who is calling (`APC_TERMINAL_ID` inside a terminal): never itself.
     #[arg(skip)]
     #[serde(default)]
@@ -816,8 +817,9 @@ pub struct AttachResult {
     pub automatic_input: bool,
     /// SIZE_CONTROL (kind 7) announces the grid, in order with DATA.
     pub size_control: bool,
-    /// It does `confirm_input`: asked for, and the terminal's core can.
-    pub confirms_input: bool,
+    /// How many bytes of DATA with this `input_id` the program got; null without one, or if the
+    /// terminal's core can't count.
+    pub input_received: Option<u64>,
     /// The paint it gets: `ansi` when `codec` isn't the one of the terminal's core.
     pub paint: PaintFormat,
 }

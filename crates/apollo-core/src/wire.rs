@@ -29,9 +29,9 @@ pub const SIZE_CONTROL: u8 = 7;
 /// its length (u32 LE) and then its bytes. A frame of another kind before its
 /// end cancels it.
 pub const SNAPSHOT: u8 = 8;
-/// To a viewer with `confirm_input`, and back from it. Core → viewer: a dropped line to the terminal's
-/// machine is back; input not confirmed so far did not arrive. Core takes no more until the viewer
-/// answers with the same frame.
+/// To a viewer with an `input_id`, and back from it. Core → viewer: a dropped line to the terminal's
+/// machine is back. u32 LE, which time this is, and u64 LE, how many bytes of its DATA the program got.
+/// Core takes no more until the viewer answers with the same frame.
 pub const REATTACHED: u8 = 9;
 
 /// Credit a stream starts with before the viewer acknowledges anything.

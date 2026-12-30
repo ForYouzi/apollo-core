@@ -432,15 +432,11 @@ pub(crate) async fn framed_connection(
         }
     };
     if *leaving.borrow() {
-        // The next core has its terminals: here nothing changes any more. What a viewer typed to another
-        // machine is confirmed by the core there, and must be, or it would be sent twice.
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
-        while crate::remote::unconfirmed(&core, &conn) && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
+        // The next core has its terminals: here nothing changes any more. The last replies go out.
         conn.last.store(true, std::sync::atomic::Ordering::SeqCst);
         conn.wake.notify_one();
-        if tokio::time::timeout(std::time::Duration::from_millis(500), &mut writer).await.is_err() {
+        let half_a_second = std::time::Duration::from_millis(500);
+        if !writer.is_finished() && tokio::time::timeout(half_a_second, &mut writer).await.is_err() {
             writer.abort();
             let _ = writer.await;
         }
@@ -561,29 +557,6 @@ async fn write_frames(conn: Arc<Conn>, mut write: impl tokio::io::AsyncWrite + U
     }
 }
 
-/// The next frame; none once the client is gone, or core leaves and what came in was read: all of it,
-/// unless the client goes on sending. What it isn't told of (`confirm_input`), it sends again.
-async fn next_frame(
-    read: &mut (impl tokio::io::AsyncRead + Unpin),
-    leaving: &mut tokio::sync::watch::Receiver<bool>,
-    until: &mut Option<tokio::time::Instant>,
-) -> io::Result<Option<Result<wire::Frame, Vec<u8>>>> {
-    let next = wire::read_frame_or_start(read);
-    tokio::pin!(next);
-    tokio::select! {
-        biased;
-        frame = &mut next, if until.is_none() => return frame,
-        _ = leaving.wait_for(|leaving| *leaving) => {}
-    }
-    let now = tokio::time::Instant::now();
-    let until = *until.get_or_insert(now + std::time::Duration::from_millis(20));
-    let quiet = now + std::time::Duration::from_millis(1);
-    if now >= until {
-        return Ok(None);
-    }
-    tokio::time::timeout_at(quiet, next).await.unwrap_or(Ok(None))
-}
-
 async fn read_frames(
     core: &Arc<Core>,
     conn: &Arc<Conn>,
@@ -593,8 +566,12 @@ async fn read_frames(
 ) -> io::Result<()> {
     let u16_at = |p: &[u8], i: usize| u16::from_le_bytes([p[i], p[i + 1]]);
     let mut inflight = Inflight::default();
-    let mut until = None;
-    while let Some(frame) = next_frame(read, leaving, &mut until).await? {
+    // Once core leaves, nothing more is taken: a viewer that is counted (`input_id`) sends it to the next.
+    while let Some(frame) = tokio::select! {
+        biased;
+        _ = leaving.wait_for(|leaving| *leaving) => None,
+        frame = wire::read_frame_or_start(read) => frame?,
+    } {
         let (channel, kind, payload) = match frame {
             Ok(frame) => frame,
             Err(start) => {
