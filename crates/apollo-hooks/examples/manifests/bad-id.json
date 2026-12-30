@@ -1,0 +1,10 @@
+{
+  "about": "An id is in names of files.",
+  "os": "macos",
+  "result": {
+    "error": "/mods/notes/apollo-plugin.toml: id: `../notes` has other signs than letters, digits, colon, dot, _ and -, or is too long"
+  },
+  "text": [
+    "id = \"../notes\""
+  ]
+}

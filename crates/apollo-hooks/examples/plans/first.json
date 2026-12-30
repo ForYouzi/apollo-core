@@ -1,0 +1,73 @@
+{
+  "about": "Nothing is there.",
+  "document": {
+    "value": null,
+    "version": 0
+  },
+  "result": {
+    "is_set": false,
+    "plan": [
+      {
+        "put": {
+          "before": null,
+          "bytes": "# 1790000000000\n# {\"argv\":[\"./note.sh\",\"it's $HOME\"],\"client\":\"app\",\"event\":\"tab.created\",\"place\":0,\"plugin\":\"example.notes\",\"root\":\"/home/me/app/mods/example.notes\"}\nhook 'tab.created' 'example.notes' 'example.notes-tab.created-0' '/home/me/app/mods/example.notes' '/home/me/app/data/example.notes' '/home/me/app/state/example.notes' '' '{\"argv\":[\"./note.sh\",\"it'\\''s $HOME\"],\"client\":\"app\",\"event\":\"tab.created\",\"place\":0,\"plugin\":\"example.notes\",\"root\":\"/home/me/app/mods/example.notes\"}' './note.sh' 'it'\\''s $HOME'\n",
+          "path": "/home/me/.local/state/apollo.hooks/sessions/default/tables/app"
+        }
+      },
+      {
+        "note": {
+          "value": {
+            "wants": [
+              "tab.created"
+            ]
+          },
+          "version": 0
+        }
+      },
+      {
+        "start": {
+          "again": [
+            "/bin/sh",
+            "/home/me/.local/state/apollo.hooks/hooks-1.sh",
+            "follow"
+          ],
+          "labels": {
+            "apollo.hooks": "1",
+            "apollo.hooks.app": "72c5fdac710d8f41"
+          },
+          "run": {
+            "argv": [
+              "/bin/sh",
+              "/home/me/.local/state/apollo.hooks/hooks-1.sh",
+              "follow"
+            ],
+            "history_mb": 0.1,
+            "keep": true,
+            "labels": {
+              "apollo.hooks": "0"
+            },
+            "literal": true,
+            "name": "apollo-hooks",
+            "no_notify": true,
+            "no_parent": true,
+            "rm": true
+          }
+        }
+      }
+    ]
+  },
+  "tables": {},
+  "terminal": null,
+  "wanted": [
+    {
+      "os": "macos",
+      "text": [
+        "id = \"example.notes\"",
+        "[[events]]",
+        "on = \"tab.created\"",
+        "command = [\"./note.sh\", \"it's $HOME\"]"
+      ]
+    }
+  ],
+  "windows": false
+}

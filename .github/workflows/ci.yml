@@ -145,6 +145,26 @@ jobs:
           mkdir "$RUNNER_TEMP/core"
           ln -s "$PWD/target/${{ matrix.target }}/debug/apollo-core" "$RUNNER_TEMP/core/apollo-core"
           APOLLO_TEST_CORE="$RUNNER_TEMP/core" cargo test --locked --target ${{ matrix.target }} -p apollo-agents --test core
+      - name: The hooks of plugins in a real core
+        if: matrix.os != 'windows' && !cancelled()
+        run: APOLLO_TEST_CORE="$RUNNER_TEMP/core" cargo test --locked --target ${{ matrix.target }} -p apollo-hooks --test core
+      - name: The hooks of plugins in a real core on Windows
+        if: matrix.os == 'windows' && !cancelled()
+        shell: pwsh
+        run: |
+          # Core brings nothing back for an administrator, which the user of this runner is.
+          $env:APOLLO_TEST_CORE = "$PWD/target/${{ matrix.target }}/debug"
+          $built = cargo test --locked --target ${{ matrix.target }} -p apollo-hooks --test windows --no-run --message-format json | ConvertFrom-Json
+          $test = ($built | Where-Object { $_.executable -and $_.target.name -eq 'windows' }).executable
+          # Core gives a terminal the PATH of the account.
+          [Environment]::SetEnvironmentVariable('Path', "$env:APOLLO_TEST_CORE;" + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')
+          # Without its rights the user can write only to folders of its own.
+          $said = "$env:TEMP\hooks.txt"
+          Set-Content "$env:TEMP\hooks.cmd" "@`"$test`" --nocapture > `"$said`" 2>&1"
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/unelevated.ps1 "cmd.exe /d /c $env:TEMP\hooks.cmd" 300
+          $code = $LASTEXITCODE
+          Get-Content $said
+          exit $code
 
   # GitHub has too few Macs, so nothing waits for this one and it fails no run. What counts for macOS is
   # the whole suite on a Mac of ours, on the same commit. 3 cores: fewer tests at once keep their timing.

@@ -10,6 +10,7 @@
 - [API](API)
 - [Layout](Layout)
 - [Agents](Agents)
+- [Hooks](Hooks)
 - [Development](Development)
 
 <details>
@@ -25,6 +26,7 @@
 - [API](API-zh-CN)
 - [布局](Layout-zh-CN)
 - [智能体](Agents-zh-CN)
+- [钩子](Hooks-zh-CN)
 - [开发](Development-zh-CN)
 
 </details>

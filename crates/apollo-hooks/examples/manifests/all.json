@@ -1,0 +1,49 @@
+{
+  "about": "What else is in the file belongs to a client. The hook for Windows has the place 0, and tab.created has 1.",
+  "os": "macos",
+  "result": {
+    "hooks": [
+      {
+        "argv": [
+          "./begin.sh"
+        ],
+        "event": "startup",
+        "place": 0
+      },
+      {
+        "argv": [
+          "sh",
+          "-c",
+          "echo $APOLLO_TAB_ID"
+        ],
+        "event": "tab.created",
+        "place": 1
+      }
+    ],
+    "id": "example.notes",
+    "say": [],
+    "version": "1.2.0"
+  },
+  "text": [
+    "id = \"example.notes\"",
+    "version = \"1.2.0\"",
+    "platforms = [\"macos\", \"linux\"]",
+    "",
+    "[[startup]]",
+    "command = [\"./begin.sh\"]",
+    "",
+    "[[events]]",
+    "on = \"tab.created\"",
+    "command = [\"sh\", \"-c\", \"echo $APOLLO_TAB_ID\"]",
+    "",
+    "[[events]]",
+    "on = \"pane.exited\"",
+    "platforms = [\"windows\"]",
+    "command = [\"say.cmd\"]",
+    "",
+    "[[actions]]",
+    "id = \"open\"",
+    "title = \"Open\"",
+    "command = [\"./open.sh\"]"
+  ]
+}

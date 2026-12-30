@@ -152,6 +152,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "apollo-hooks"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "apollo-layout"
 version = "0.1.0"
 dependencies = [
