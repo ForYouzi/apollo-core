@@ -5990,11 +5990,11 @@
           }
         },
         {
-          "description": "Only while this process is the one in front: the `pid` in the terminal's `foreground`.",
+          "description": "Only while this process is in front: the `pid` in the terminal's `foreground`, or another of its process group.",
           "name": "if_front",
           "required": false,
           "schema": {
-            "description": "Only while this process is the one in front: the `pid` in the terminal's `foreground`.",
+            "description": "Only while this process is in front: the `pid` in the terminal's `foreground`, or another of its process group.",
             "format": "uint32",
             "minimum": 0,
             "type": [
