@@ -64,12 +64,7 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
             }
             continue;
         };
-        let counted = r.params["input_id"].is_string();
-        let mut reply = reply.ok();
-        // Its core was replaced by an older one: what it typed can't be told any more.
-        if let Some(reply) = reply.take_if(|reply| counted && !reply["input_received"].is_u64()) {
-            close_remote_viewer(&line, &reply);
-        }
+        let reply = reply.ok();
         match reply.as_ref().and_then(|reply| reply["channel"].as_u64()) {
             Some(there) => {
                 let there = there as u32;
@@ -145,9 +140,6 @@ fn close_remote_viewer(line: &Line, reply: &Value) {
 /// relayed to a new channel on this connection, both ways.
 pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Value) -> Result<Value, RpcError> {
     let line = line(core, m).await?;
-    if !line.input_id.load(Ordering::Relaxed) {
-        params["input_id"] = Value::Null; // it would hand on what it can't do itself
-    }
     let here = conn.new_channel();
     conn.with(|out| out.open_paused(here));
     let deadline = deadline_for(core, "terminal.attach", &params);
@@ -155,9 +147,6 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
         Ok(mut r) => {
             let there = r["channel"].as_u64().unwrap_or_default() as u32;
             params["size_control"] = r["size_control"].clone();
-            if !r["input_received"].is_u64() {
-                params["input_id"] = Value::Null;
-            }
             let viewer = Relayed {
                 line,
                 there,

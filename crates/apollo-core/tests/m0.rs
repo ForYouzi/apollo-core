@@ -104,7 +104,8 @@ fn plain_mode_speaks_json_rpc_lines() {
     let hello = conn.call(1, "hello", json!({}));
     let result = &hello["result"];
     assert_eq!(hello["id"], 1);
-    assert_eq!(result["generation"], 1);
+    assert_eq!(result["generation"], 2);
+    assert_eq!(conn.call(1, "hello", json!({"generation": 1}))["error"]["data"]["kind"], "unsupported_generation");
     assert_eq!(result["core"]["id"].as_str().unwrap().len(), 32);
 
     let discover = conn.call(2, "rpc.discover", json!({}));
@@ -301,8 +302,7 @@ fn a_refused_stream_is_json_with_all_the_error_says() {
             if lines.next().is_none() {
                 continue;
             }
-            let features = json!({"features": ["network_stream_v1"]});
-            writeln!(&stream, "{}", json!({"jsonrpc": "2.0", "id": 1, "result": features})).unwrap();
+            writeln!(&stream, "{}", json!({"jsonrpc": "2.0", "id": 1, "result": {}})).unwrap();
             lines.next().unwrap();
             let data = json!({"kind": "spawn_failed", "hint": "h", "cause": "no_folder"});
             let error = json!({"code": -32000, "message": "m", "data": data});

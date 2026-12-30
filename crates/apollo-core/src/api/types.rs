@@ -180,10 +180,6 @@ pub struct HelloParams {
     /// What that core calls this one (`rohan`), so news about `t7` reaches it as `rohan/t7`.
     #[allow(dead_code)] // read before it is parsed
     pub calls_you: Option<String>,
-    /// Features supported by a core dialing in.
-    #[serde(default)]
-    #[allow(dead_code)] // read before it is parsed
-    pub features: Vec<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -196,7 +192,6 @@ pub struct HelloResult {
     pub core: CoreInfo,
     pub framed: bool,
     pub methods: Vec<String>,
-    pub features: Vec<String>,
     /// The terminal snapshots this core sends: Ghostty's snapshot version, `-`,
     /// the Ghostty commit. See `codec` in `terminal.attach`.
     pub codec: String,
@@ -257,8 +252,7 @@ pub struct StatusResult {
     /// elevated or as root, or others can open its state folder. Kept terminals get a shell then.
     pub resume_commands: bool,
     /// How the saved documents came back when this core started. Not `ok`: tell the person, and
-    /// don't take a document that isn't there for one that was never written. Older cores don't say.
-    #[serde(default)]
+    /// don't take a document that isn't there for one that was never written.
     pub documents: crate::documents::DocumentsState,
     /// Why it isn't `ok`, with the files a broken one was put aside as.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -817,8 +811,7 @@ pub struct AttachResult {
     pub automatic_input: bool,
     /// SIZE_CONTROL (kind 7) announces the grid, in order with DATA.
     pub size_control: bool,
-    /// How many bytes of DATA with this `input_id` the program got; null without one, or if the
-    /// terminal's core can't count.
+    /// How many bytes of DATA with this `input_id` the program got; null without one.
     pub input_received: Option<u64>,
     /// The paint it gets: `ansi` when `codec` isn't the one of the terminal's core.
     pub paint: PaintFormat,

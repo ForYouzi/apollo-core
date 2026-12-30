@@ -65,16 +65,6 @@ pub struct Line {
     /// The effects that subscription asks for.
     effects: Mutex<Value>,
     network_peer: Option<crate::network::Peer>,
-    /// The core there knows `rows` and `scroll` of `terminal.read`; an older one would ignore them.
-    read_modes: AtomicBool,
-    /// The core there knows `recovery` and `outlive_parent` of `terminal.keep`; an older one would ignore them.
-    recovery: AtomicBool,
-    /// It knows `steps` and conditions of `terminal.write`, and `after_turn` of `terminal.wait`.
-    write_steps: AtomicBool,
-    /// It knows `input_id` of `terminal.attach`, and what goes with it on the stream.
-    input_id: AtomicBool,
-    /// It knows `key` of `terminal.resume` and `keep_background` of `machine.exec`.
-    resume_key: AtomicBool,
     closed: AtomicBool,
     /// Closed for good: what still answers on it is too late.
     over: AtomicBool,
@@ -91,11 +81,6 @@ impl Line {
         Arc::new(Line {
             network_peer,
             frames,
-            read_modes: AtomicBool::new(false),
-            recovery: AtomicBool::new(false),
-            write_steps: AtomicBool::new(false),
-            input_id: AtomicBool::new(false),
-            resume_key: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             over: AtomicBool::new(false),
             version: Default::default(),
@@ -109,8 +94,8 @@ impl Line {
         })
     }
 
-    /// Asks the other core for effects: `on`, and for which `terminals` if not for all. An older one
-    /// ignores it. Until its subscription is answered nothing goes out: whoever takes the answer asks again.
+    /// Asks the other core for effects: `on`, and for which `terminals` if not for all.
+    /// Until its subscription is answered nothing goes out: whoever takes the answer asks again.
     pub(crate) fn ask_for_effects(&self, asked: Value) {
         let Some(channel) = lock(&self.mirror).1 else { return };
         let mut effects = lock(&self.effects);
@@ -145,16 +130,6 @@ impl Line {
         let _ = self.frames.send(wire::encode(0, wire::DATA, message.to_string().as_bytes()));
     }
 
-    /// What the core there can do, by its hello.
-    fn learn(&self, hello: &Value) {
-        let known = |name: &str| hello["features"].as_array().is_some_and(|all| all.iter().any(|f| f == name));
-        self.read_modes.store(known("read_modes"), Ordering::Relaxed);
-        self.recovery.store(known("recovery"), Ordering::Relaxed);
-        self.write_steps.store(known("write_steps"), Ordering::Relaxed);
-        self.input_id.store(known("input_id"), Ordering::Relaxed);
-        self.resume_key.store(known("resume_key"), Ordering::Relaxed);
-    }
-
     /// A call bounded by its deadline and the line's health.
     pub async fn call(
         &self,
@@ -163,54 +138,6 @@ impl Line {
         params: Value,
         deadline: Duration,
     ) -> Result<Value, RpcError> {
-        let modes = params["rows"] == true || params["scroll"].as_str().is_some_and(|scroll| scroll != "auto");
-        if method == "terminal.read" && modes && !self.read_modes.load(Ordering::Relaxed) {
-            return Err(RpcError::new(
-                "needs_update",
-                format!("{machine}'s apc is older: it can't read rows, nor leave a program unscrolled"),
-                "update apc there, or read without `rows` and `scroll`",
-            ));
-        }
-        let recovery = match method {
-            "terminal.run" => !params["recovery"].is_null(),
-            "terminal.keep" => !params["recovery"].is_null() || !params["outlive_parent"].is_null(),
-            _ => false,
-        };
-        if recovery && !self.recovery.load(Ordering::Relaxed) {
-            return Err(RpcError::new(
-                "needs_update",
-                format!(
-                    "{machine}'s apc is older: it knows neither recovery by hand nor outlive_parent of a running one"
-                ),
-                "update apc there; nothing was changed",
-            ));
-        }
-        let steps = match method {
-            "terminal.write" => {
-                params["steps"].is_array() || !params["if_front"].is_null() || params["if_not_blocked"] == true
-            }
-            "terminal.wait" => !params["after_turn"].is_null(),
-            _ => false,
-        };
-        if steps && !self.write_steps.load(Ordering::Relaxed) {
-            return Err(RpcError::new(
-                "needs_update",
-                format!("{machine}'s apc is older: it knows no steps or conditions of a write, nor the turn after it"),
-                "nothing was typed; update apc there",
-            ));
-        }
-        let ignored = match method {
-            "terminal.resume" if !params["key"].is_null() => Some("the key of a command to resume"),
-            "machine.exec" if params["keep_background"] == true => Some("keep_background"),
-            _ => None,
-        };
-        if let Some(ignored) = ignored.filter(|_| !self.resume_key.load(Ordering::Relaxed)) {
-            return Err(RpcError::new(
-                "needs_update",
-                format!("{machine}'s apc is older: it doesn't know {ignored}"),
-                "nothing was done; update apc there",
-            ));
-        }
         self.call_into(machine, method, params, None, deadline).await
     }
 
@@ -438,7 +365,7 @@ async fn supervise(core: Arc<Core>, mut id: String) {
                 core.changed.notify_waiters();
             }
         };
-        let hello = json!({"framed": true, "core": core.info, "calls_you": m.name, "features": crate::api::FEATURES});
+        let hello = json!({"framed": true, "core": core.info, "calls_you": m.name});
         let network_before_dial = m.is_network().then(|| core.network()).flatten();
         let wake_token = network_before_dial.as_ref().map_or((None, 0), |n| n.peer_link_token(&m.target));
         let allow_fallback =
@@ -561,7 +488,6 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     if let Some(version) = d.hello["version"].as_str() {
         let _ = line.version.set(version.into());
     }
-    line.learn(&d.hello);
     {
         let mut st = core.lock();
         st.lines.insert(m.id.clone(), LineState::Connected(line.clone()));
