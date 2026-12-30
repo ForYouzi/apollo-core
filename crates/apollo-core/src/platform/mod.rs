@@ -29,9 +29,9 @@ pub use unix_processes::*;
 #[cfg(windows)]
 mod windows_processes;
 #[cfg(windows)]
-pub use windows_processes::{line_limit, terminal_processes};
-#[cfg(windows)]
 pub(crate) use windows_processes::{environ, job_members, processes, startup};
+#[cfg(windows)]
+pub use windows_processes::{line_limit, terminal_processes};
 
 #[cfg(unix)]
 mod unix_resume;
