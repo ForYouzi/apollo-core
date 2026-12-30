@@ -374,7 +374,7 @@ pub(crate) fn link_program(to: &Path, at: &Path) -> io::Result<()> {
 
 /// Puts the build at `from` in the place of the one at `dest`: a copy beside it that `works`, then
 /// renamed over it (InvalidData: the copy doesn't run), and its other name with it. Where it is now.
-pub fn swap_in(from: &Path, dest: &Path, short_only: bool, works: impl Fn(&Path) -> bool) -> io::Result<PathBuf> {
+pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::Result<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         if super::macos_bundle::source_is_bundle(from) {
@@ -387,7 +387,7 @@ pub fn swap_in(from: &Path, dest: &Path, short_only: bool, works: impl Fn(&Path)
             ));
         }
     }
-    let plan = crate::names::plan(dest, short_only, crate::names::look)?;
+    let plan = crate::names::plan(dest, crate::names::look)?;
     let tmp = dest.with_file_name(format!(".apc.new.{}", std::process::id()));
     let staged = std::fs::copy(from, &tmp).and_then(|_| make_executable(&tmp));
     if staged.is_err() || !works(&tmp) {
@@ -402,7 +402,6 @@ pub fn swap_in(from: &Path, dest: &Path, short_only: bool, works: impl Fn(&Path)
         link_program(&plan.file, &tmp)?;
         std::fs::rename(&tmp, link)?;
     }
-    plan.remove.map_or(Ok(()), std::fs::remove_file)?;
     Ok(plan.file)
 }
 

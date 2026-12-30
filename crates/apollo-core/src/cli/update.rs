@@ -105,9 +105,8 @@ pub(super) fn update(paths: &Paths, from: &std::path::Path, force: bool) -> Resu
         return Err(refused(format!("{now} is older than this {was}"), "--force to go back anyway"));
     }
     // Staged beside it, checked, then swapped in: never a half-written apc.
-    let short_only = older(&now, &format!("apollo-core {}", crate::names::SINCE));
     let works = |staged: &std::path::Path| version_of(staged).as_deref() == Some(now.as_str());
-    let placed = crate::platform::swap_in(from, &dest, short_only, works).map_err(|e| {
+    let placed = crate::platform::swap_in(from, &dest, works).map_err(|e| {
         match (e.kind(), crate::platform::bundle_update_hint()) {
             (std::io::ErrorKind::InvalidData, _) => refused(format!("the copy of {} does not run", from.display()), ""),
             (std::io::ErrorKind::AlreadyExists, _) => refused(e.to_string(), "move it first"),

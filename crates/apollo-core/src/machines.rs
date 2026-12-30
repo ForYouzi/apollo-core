@@ -278,7 +278,7 @@ pub(crate) fn note_windows(target: &str) {
 /// Not PATH: sessions riding a shared login keep the PATH from before an
 /// install. `.\` reads the same in cmd and PowerShell.
 const WINDOWS_EXE: &str = r".\AppData\Local\Programs\apollo-core\apollo-core.exe";
-/// The same before v0.0.2.
+/// The same by its short name.
 const WINDOWS_APC: &str = r".\AppData\Local\Programs\apollo-core\apc.exe";
 
 // A reserved scope, not a flag or variable of its own: a core strips APC_SCOPE
@@ -286,7 +286,7 @@ const WINDOWS_APC: &str = r".\AppData\Local\Programs\apollo-core\apc.exe";
 pub(crate) const REMOTE_SCOPE: &str = "remote-connect";
 
 /// The pipe to the core there: `apollo-core connect`, found on PATH, else in
-/// ~/.local/bin; else the same for `apc`, all there is before v0.0.2, when it is
+/// ~/.local/bin; else the same for `apc`, when it is
 /// no other program of that name. On Windows, whose shell may be cmd or PowerShell, one line
 /// both read alike; the installer put apc on PATH. Never prompts: a login a
 /// person must type fails fast.

@@ -9,6 +9,6 @@ version=${version#apollo-core }
 mkdir -p "$app/Contents/MacOS"
 cp "$bin" "$app/Contents/MacOS/apollo-core"
 chmod 755 "$app/Contents/MacOS/apollo-core"
-# The short name, sealed with the bundle. v0.0.1 and its running holders start `Contents/MacOS/apc`.
+# The short name, sealed with the bundle: the link `apc` on PATH leads to it.
 ln -s apollo-core "$app/Contents/MacOS/apc"
 sed "s/@VERSION@/$version/g" "$root/distribution/macos-Info.plist" > "$app/Contents/Info.plist"

@@ -259,7 +259,7 @@ if ($request.method -ne 'hello') { exit 2 }
     assert_eq!(std::fs::read_to_string(s.root.join("console-window.txt")).unwrap(), "0");
 }
 
-/// A release folder like the zip: apollo-core.exe, a copy called apc.exe for v0.0.1, and conpty.
+/// A release folder like the zip: apollo-core.exe, a copy called apc.exe, and conpty.
 /// The exe is marked with `mark` at its end (a PE runs with bytes appended).
 fn release(dir: &Path, mark: &str) -> PathBuf {
     let built = Path::new(BIN).parent().unwrap();

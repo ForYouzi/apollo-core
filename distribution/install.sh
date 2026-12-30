@@ -6,7 +6,7 @@
 # Into ~/.local/bin/apollo-core, with apc beside it, a link to it. One that is
 # already there is swapped the planned way (apc update --from): running
 # terminals keep running. Another program called apollo-core stops this; one
-# called apc stays, and then only apollo-core is installed. APC_VERSION=0.0.1
+# called apc stays, and then only apollo-core is installed. APC_VERSION=0.1.0
 # picks a version; APC_RELEASES_URL points at another server (tests, mirrors).
 set -eu
 
@@ -60,17 +60,14 @@ version=$(printf '%s' "$flat" | sed -n 's/^{"version":"\([^"]*\)".*/\1/p')
 curl -fsSL "$url" -o "$tmp/core.tar.gz" || fail "download failed: $url"
 [ "$(sha256 "$tmp/core.tar.gz")" = "$want" ] || fail "the download is damaged (checksum mismatch); try again"
 tar -xzf "$tmp/core.tar.gz" -C "$tmp"
-# A version before 0.0.2 is only called apc.
-name=apollo-core
-[ -e "$tmp/$name" ] || name=apc
-core=$tmp/$name
+core=$tmp/apollo-core
 if ! "$core" --version >/dev/null 2>&1; then
   # A noexec mount under the temp dir fails the check with EACCES, which is
   # not "cannot run here": stage on the destination filesystem and re-check.
   mkdir -p "$bin"
   staged=$(mktemp "$bin/.apc.XXXXXX") || fail "cannot write to $bin"
   core=$staged
-  cp "$tmp/$name" "$core" && chmod 755 "$core" || fail "cannot stage it in $bin"
+  cp "$tmp/apollo-core" "$core" && chmod 755 "$core" || fail "cannot stage it in $bin"
   "$core" --version >/dev/null 2>&1 || fail "the downloaded program does not run on this machine"
 fi
 mkdir -p "$bin"
@@ -86,16 +83,17 @@ place() {
   fi
 }
 short=$(place apc)
-[ "$(place $name)" != taken ] || fail "$bin/$name is another program; move it, or set APC_INSTALL_DIR"
+name=$(place apollo-core)
+[ "$name" != taken ] || fail "$bin/apollo-core is another program; move it, or set APC_INSTALL_DIR"
 installed=
 [ "$short" != ours ] || installed=$bin/apc
-[ "$(place apollo-core)" != ours ] || installed=$bin/apollo-core
+[ "$name" != ours ] || installed=$bin/apollo-core
 
 bundle=0
 if [ "$os" = macos ] && [ "$(id -u)" != 0 ]; then
   case "$bin" in "$HOME"/*) bundle=1 ;; esac
 fi
-bundled="$tmp/Apollo Core.app/Contents/MacOS/$name"
+bundled="$tmp/Apollo Core.app/Contents/MacOS/apollo-core"
 if [ "$bundle" = 1 ] && [ -x "$bundled" ]; then
   action=installed
   if [ -n "$installed" ]; then
@@ -109,10 +107,10 @@ if [ "$bundle" = 1 ] && [ -x "$bundled" ]; then
   fi
   # Signed ad hoc: the checksum above says the download is whole.
   /usr/bin/codesign --verify --strict -R '=identifier "io.github.foryouzi.apollo-core"' "$tmp/Apollo Core.app" || fail "the download's signature is damaged"
-  "$bundled" --apc-install-bundle "$bundled" "$bin/$name" || fail "installing Apollo Core.app failed"
+  "$bundled" --apc-install-bundle "$bundled" "$bin/apollo-core" || fail "installing Apollo Core.app failed"
   # A fresh install must not start a core (especially not a system/root core).
   if [ "$action" = updated ]; then
-    "$bin/$name" server restart >/dev/null || fail "restarting the core failed"
+    "$bin/apollo-core" server restart >/dev/null || fail "restarting the core failed"
   fi
   say "apollo-core $version $action as Apollo Core.app."
 elif [ -n "$installed" ]; then
@@ -123,12 +121,12 @@ else
   [ -n "$staged" ] || staged=$(mktemp "$bin/.apc.XXXXXX") || fail "cannot write to $bin"
   [ "$core" = "$staged" ] || cp "$core" "$staged"
   chmod 755 "$staged"
-  mv -f "$staged" "$bin/$name"
-  if [ "$name" = apollo-core ] && [ "$short" = free ]; then
+  mv -f "$staged" "$bin/apollo-core"
+  if [ "$short" = free ]; then
     ln -s apollo-core "$staged"
     mv -f "$staged" "$bin/apc"
   fi
-  say "apollo-core $version installed into $bin/$name."
+  say "apollo-core $version installed into $bin/apollo-core."
 fi
 command=apc
 if [ "$short" = taken ]; then
