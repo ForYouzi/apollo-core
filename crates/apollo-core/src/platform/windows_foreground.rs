@@ -299,11 +299,21 @@ mod tests {
             return;
         }
         let mark = format!("a-test-{}", std::process::id());
+        // As npm starts its programs there.
+        let folder = std::env::temp_dir().join(&mark);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("agent"), "#!/bin/sh\nexec ping -n 60 127.0.0.1\n").unwrap();
         let start = |line: &str, mark: &str| {
             let mut shell = std::process::Command::new(sh);
-            shell.args(["-c", line]).env(crate::sweep::VAR, mark).stdout(std::process::Stdio::null()).spawn().unwrap()
+            shell
+                .args(["-c", line])
+                .current_dir(&folder)
+                .env(crate::sweep::VAR, mark)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
         };
-        let mut root = start("bash -c 'ping -n 60 127.0.0.1; true'; true", &mark);
+        let mut root = start("bash -c './agent; true'; true", &mark);
         let mut other = start("ping -n 60 127.0.0.1; true", "another");
         let ping = |mark: &str| {
             let began = std::time::Instant::now();
@@ -343,5 +353,6 @@ mod tests {
             let _ = std::process::Command::new("taskkill").args(["/f", "/pid", &ping.pid.to_string()]).output();
             let _ = (shell.kill(), shell.wait());
         }
+        let _ = std::fs::remove_dir_all(folder);
     }
 }
