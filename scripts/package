@@ -16,7 +16,7 @@ if [ -d "$1/Contents/MacOS" ]; then
 else
     cp "$1" "$work/apollo-core"
 fi
-# v0.0.1 looks for `apc`, and copies what the link leads to.
+# The short name, for whoever unpacks it by hand.
 ln -s apollo-core "$work/apc"
 cp "$root/LICENSE" "$root/NOTICE" "$work/"
 cp "$root/crates/apollo-core/THIRD-PARTY-NOTICES" "$work/THIRD-PARTY-NOTICES"

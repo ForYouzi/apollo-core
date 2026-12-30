@@ -206,6 +206,48 @@ fn an_app_command_wrapper_clears_status_after_execing_its_interactive_shell() {
     wait_until("status cleared", || get(&s, &t)["status"].is_null());
 }
 
+#[test]
+fn an_agent_keeps_its_status_while_one_tool_after_the_other_is_in_front() {
+    let mut s = Session::new();
+    s.env.push(("APC_FOREGROUND_MS".into(), "20".into()));
+    let t = run(&s, &["sh", "-i"]);
+    // It waits with one `sleep` after the other, each in a group of its own.
+    let agent = executable(&s, &format!("#!/bin/bash\nset -m\n{}", script(&s, "r state=working; w end")));
+    s.json(&["send", &t, &agent]);
+    wait_until("agent status", || get(&s, &t)["status"]["state"] == "working");
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        assert_eq!(get(&s, &t)["status"]["state"], "working");
+    }
+    touch(&s, "end"); // a plain shell passes no hangup on to it
+    wait_until("it ended", || get(&s, &t)["status"].is_null());
+}
+
+#[test]
+fn a_program_that_follows_an_agent_at_once_does_not_get_its_status() {
+    let mut s = Session::new();
+    s.env.push(("APC_FOREGROUND_MS".into(), "100".into()));
+    let agent = |name: &str| {
+        let body = format!("r state=working:app={name}; r state=working:id=sub; w {name}");
+        executable(&s, &format!("#!/bin/sh\n{}", script(&s, &body)))
+    };
+    let (first, second) = (agent("first"), agent("second"));
+    let t = run(&s, &["sh", "-i"]);
+    // Core hardly ever sees the shell in between.
+    s.json(&["send", &t, &format!("{first}; {second}; sleep 100")]);
+    for (name, program) in [("first", &first), ("second", &second)] {
+        wait_until(name, || get(&s, &t)["status"]["app"] == name);
+        in_front(&s, &t, program);
+        std::thread::sleep(std::time::Duration::from_millis(300)); // and stays, look by look
+        assert_eq!(get(&s, &t)["status"]["app"], name);
+        touch(&s, name);
+    }
+    in_front(&s, &t, "sleep");
+    wait_until("no status", || get(&s, &t)["status"].is_null());
+    let stopped = s.json(&["interrupt", &t]);
+    assert_eq!((&stopped["key"], &stopped["outcome"]), (&json!("ctrl+c"), &json!("stopped")), "{stopped}");
+}
+
 /// An interactive shell with `agent` in front, once it reported that it works.
 fn shell_with(s: &Session, agent: &str) -> String {
     let t = run(s, &["sh", "-i"]);

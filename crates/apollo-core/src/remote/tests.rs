@@ -111,51 +111,6 @@ async fn removing_or_replacing_a_machine_drops_its_status_poll() {
 }
 
 #[tokio::test]
-async fn a_read_an_older_core_would_do_differently_is_refused() {
-    let (frames, mut sent) = mpsc::unbounded_channel();
-    let line = Line::new(frames, None);
-    line.learn(&json!({"features": ["framed"]}));
-    let read = |more: Value| {
-        let mut params = json!({"terminal": "t1", "lines": 100, "rows": false, "scroll": "auto"});
-        params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-        line.call("away", "terminal.read", params, Duration::from_millis(1))
-    };
-    for more in [json!({"rows": true}), json!({"scroll": "never"}), json!({"scroll": "idle"})] {
-        assert_eq!(read(more).await.unwrap_err().kind, "needs_update");
-        assert!(sent.try_recv().is_err());
-    }
-    let _ = read(json!({})).await;
-    assert!(sent.try_recv().is_ok(), "an ordinary read goes on as before");
-    line.learn(&json!({"features": crate::api::FEATURES}));
-    let _ = read(json!({"rows": true})).await;
-    assert!(sent.try_recv().is_ok());
-}
-
-#[tokio::test]
-async fn what_an_older_core_would_leave_out_is_refused_before_it_is_sent() {
-    let (frames, mut sent) = mpsc::unbounded_channel();
-    let line = Line::new(frames, None);
-    line.learn(&json!({"features": ["framed"]}));
-    let call = |method: &'static str, params: Value| line.call("away", method, params, Duration::from_millis(1));
-    for (method, params) in [
-        ("terminal.run", json!({"argv": ["x"], "keep": true, "recovery": "manual"})),
-        ("terminal.keep", json!({"terminal": "t1", "keep": true, "recovery": "manual"})),
-        ("terminal.keep", json!({"terminal": "t1", "keep": true, "outlive_parent": true})),
-    ] {
-        assert_eq!(call(method, params).await.unwrap_err().kind, "needs_update");
-        assert!(sent.try_recv().is_err());
-    }
-    // It has known these from the start.
-    let _ = call("terminal.run", json!({"argv": ["x"], "outlive_parent": true})).await;
-    let _ = call("terminal.keep", json!({"terminal": "t1", "keep": true})).await;
-    assert!(sent.try_recv().is_ok() && sent.try_recv().is_ok());
-    while sent.try_recv().is_ok() {}
-    line.learn(&json!({"features": crate::api::FEATURES}));
-    let _ = call("terminal.keep", json!({"terminal": "t1", "recovery": "manual"})).await;
-    assert!(sent.try_recv().is_ok());
-}
-
-#[tokio::test]
 async fn a_send_on_an_already_closed_line_fails_without_waiting() {
     for writer_gone in [false, true] {
         let (frames, mut rx) = mpsc::unbounded_channel();
@@ -200,6 +155,7 @@ async fn automatic_input_survives_a_relays_reconnect() {
         version: "test".into(),
         keeps_running_after_logout: None,
         logout_linger_user: None,
+        facts: None,
     };
     let conn = Arc::new(Conn::default());
     conn.with(|out| out.open(7));
@@ -214,7 +170,10 @@ async fn automatic_input_survives_a_relays_reconnect() {
             conn: conn.clone(),
             machine: machine.id.clone(),
             terminal: "t1".into(),
+            pid: Value::Null,
             params: json!({"terminal": "t1"}),
+            gaps: 0,
+            asked: None,
         },
     );
     assert!(relay_in(&core, &conn, 7, wire::AUTOMATIC_INPUT, b"\x1b"));
@@ -222,13 +181,70 @@ async fn automatic_input_survives_a_relays_reconnect() {
     assert_eq!(frame, wire::encode(9, wire::AUTOMATIC_INPUT, b"\x1b"));
     let (frames, mut rx) = mpsc::unbounded_channel();
     let line = Line::new(frames, None);
-    let task = tokio::spawn(reattach(core.clone(), machine, line.clone()));
+    let task = tokio::spawn(reattach(core.clone(), machine.clone(), line.clone()));
     let request = rx.recv().await.unwrap();
     let request: Value = serde_json::from_slice(&request[wire::HEADER..]).unwrap();
     line.take_reply(json!({"id": request["id"], "result": {"channel": 10}}));
     task.await.unwrap();
     assert!(relay_in(&core, &conn, 7, wire::AUTOMATIC_INPUT, b"[48;24;80t"));
     assert_eq!(rx.recv().await.unwrap(), wire::encode(10, wire::AUTOMATIC_INPUT, b"[48;24;80t"));
+
+    // Dropped again before the answer: it waits for the next line.
+    let (frames, mut asked) = mpsc::unbounded_channel();
+    let dropped = Line::new(frames, None);
+    let task = tokio::spawn(reattach(core.clone(), machine.clone(), dropped.clone()));
+    asked.recv().await.unwrap();
+    dropped.close();
+    task.await.unwrap();
+    assert_eq!(core.lock().relayed.len(), 1);
+
+    // Counted, and the line comes back twice before the viewer reads of the first time.
+    core.lock().relayed.values_mut().for_each(|r| r.params["input_id"] = "a view".into());
+    let mut said = Vec::new();
+    let mut last = None;
+    while conn.outbox().next_frame().is_some() {}
+    for there in [11, 12] {
+        let (frames, mut rx) = mpsc::unbounded_channel();
+        let line = Line::new(frames, None);
+        let task = tokio::spawn(reattach(core.clone(), machine.clone(), line.clone()));
+        let request = rx.recv().await.unwrap();
+        let request: Value = serde_json::from_slice(&request[wire::HEADER..]).unwrap();
+        assert_eq!(request["params"]["input_id"], "a view");
+        line.take_reply(
+            json!({"id": request["id"], "result": {"channel": there, "input_received": 5, "terminal": {"pid": null}}}),
+        );
+        task.await.unwrap();
+        said.push(conn.outbox().next_frame().unwrap()[wire::HEADER..].to_vec());
+        last = Some(rx);
+    }
+    assert_eq!(
+        said,
+        [
+            [&1u32.to_le_bytes()[..], &5u64.to_le_bytes()].concat(),
+            [&2u32.to_le_bytes()[..], &5u64.to_le_bytes()].concat()
+        ]
+    );
+    for (said, typed) in said.iter().zip([b"first", b"later"]) {
+        assert!(relay_in(&core, &conn, 7, wire::REATTACHED, said));
+        assert!(relay_in(&core, &conn, 7, wire::DATA, typed));
+    }
+    assert_eq!(
+        last.unwrap().recv().await.unwrap(),
+        wire::encode(12, wire::DATA, b"later"),
+        "what answered the first goes nowhere"
+    );
+
+    // Another program has the terminal when the line is back.
+    let (frames, mut rx) = mpsc::unbounded_channel();
+    let line = Line::new(frames, None);
+    let task = tokio::spawn(reattach(core.clone(), machine.clone(), line.clone()));
+    let request = rx.recv().await.unwrap();
+    let request: Value = serde_json::from_slice(&request[wire::HEADER..]).unwrap();
+    let result = json!({"channel": 13, "input_received": 0, "terminal": {"pid": 7}});
+    line.take_reply(json!({"id": request["id"], "result": result}));
+    task.await.unwrap();
+    assert!(core.lock().relayed.is_empty());
+    assert_eq!(rx.recv().await.unwrap(), wire::encode(13, wire::CLOSE, b""));
     drop(core);
     let _ = std::fs::remove_dir_all(root);
 }
@@ -254,7 +270,7 @@ async fn detaching_a_relay_drops_output_waiting_for_credit() {
     });
     let (frames, mut rx) = mpsc::unbounded_channel();
     let line = Line::new(frames, None);
-    lock(&line.streams).insert(17, Stream { sink: (conn.clone(), 7), remote_cols: None });
+    lock(&line.streams).insert(17, Stream { sink: (conn.clone(), 7), remote_cols: None, early: None });
     core.lock().relayed.insert(
         (conn_key(&conn), 7),
         Relayed {
@@ -263,8 +279,11 @@ async fn detaching_a_relay_drops_output_waiting_for_credit() {
             conn: conn.clone(),
             machine: "away".into(),
             terminal: "t1".into(),
+            pid: Value::Null,
             params: json!({}),
             active_at: std::time::Instant::now(),
+            gaps: 0,
+            asked: None,
         },
     );
 
@@ -315,7 +334,10 @@ async fn reattach_applies_missed_sizes_without_replaying_delivered_activity() {
                 conn: conn.clone(),
                 machine: machine.id.clone(),
                 terminal: target.into(),
+                pid: Value::Null,
                 params: json!({"terminal": target, "cols": 80, "rows": 24}),
+                gaps: 0,
+                asked: None,
             },
         );
     }
@@ -378,6 +400,7 @@ async fn failed_reattach_drains_pending_data_before_close() {
         version: "test".into(),
         keeps_running_after_logout: None,
         logout_linger_user: None,
+        facts: None,
     };
     let conn = Arc::new(Conn::default());
     conn.with(|out| {
@@ -398,7 +421,10 @@ async fn failed_reattach_drains_pending_data_before_close() {
             conn: conn.clone(),
             machine: machine.id.clone(),
             terminal: "t1".into(),
+            pid: Value::Null,
             params: json!({"terminal": "t1"}),
+            gaps: 0,
+            asked: None,
         },
     );
     drop(old_rx); // The viewer survives its old line.
@@ -461,7 +487,10 @@ async fn a_new_attachment_replaces_what_the_old_one_left_queued() {
             conn: conn.clone(),
             machine: machine.id.clone(),
             terminal: "t1".into(),
+            pid: Value::Null,
             params: json!({"terminal": "t1"}),
+            gaps: 0,
+            asked: None,
         },
     );
     let credit = |n: usize| relay_in(&core, &conn, 7, wire::CREDIT, &(n as u32).to_le_bytes());
@@ -531,6 +560,7 @@ fn remote_misses_and_renames_keep_subscribers_on_the_current_machine() {
         version: "test".into(),
         keeps_running_after_logout: None,
         logout_linger_user: None,
+        facts: None,
     };
     let (tx, mut rx) = mpsc::channel(4);
     let (filtered_tx, mut filtered_rx) = mpsc::channel(4);

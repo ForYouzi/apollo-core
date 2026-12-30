@@ -1,0 +1,28 @@
+{
+  "about": "No hook, and nobody has one.",
+  "document": {
+    "value": null,
+    "version": 0
+  },
+  "result": {
+    "is_set": true,
+    "plan": [
+      {
+        "note": {
+          "value": {
+            "began": {
+              "app": true
+            },
+            "wants": []
+          },
+          "version": 0
+        }
+      },
+      "leave"
+    ]
+  },
+  "tables": {},
+  "terminal": null,
+  "wanted": [],
+  "windows": false
+}

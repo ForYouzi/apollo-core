@@ -39,6 +39,8 @@ pub struct Relay {
     left_out: bool,
     /// A viewer shows images, sees what is fed now, and so answers for them.
     pub(crate) viewer_answers: bool,
+    /// Who sees this terminal can't show images: core doesn't say that they work.
+    pub(crate) no_images: bool,
     /// An upload in several commands has begun and not ended.
     pub(crate) uploading: bool,
     /// Rows of history before the command that may end it.
@@ -217,12 +219,12 @@ impl Relay {
         let optional = silent.is_some() || probe;
         self.query += 1;
         let query = graphics::Query::new(self.query, !self.viewer_answers);
-        if self.viewer_answers || probe {
+        if self.viewer_answers || probe || self.no_images {
             screen.drop_responses_after(keep);
         }
         if self.viewer_answers {
             // Core can't say for a viewer that it knows a feature, only stay silent.
-            let ours = if probe { Vec::new() } else { ours };
+            let ours = if probe || self.no_images { Vec::new() } else { ours };
             self.owed.began(keep, query.clone(), silent.is_none().then_some(ours));
         }
         self.asked.push(Asked { at, key, query, optional });

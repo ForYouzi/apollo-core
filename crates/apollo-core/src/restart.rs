@@ -168,6 +168,7 @@ fn valid_key(key: &OsStr) -> bool {
 pub(crate) fn on_sigterm(core: &Core) {
     if !core.restart.swap(true, Ordering::SeqCst) {
         discard(&core.paths);
+        core.lose_just_ended();
     }
 }
 

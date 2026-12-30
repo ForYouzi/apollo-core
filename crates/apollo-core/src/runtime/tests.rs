@@ -32,11 +32,10 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
         st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
         st.screens.insert(id, Screen::new(80, 24, 1 << 20));
         st.holders.push(Link {
-            writer,
+            writer: writes_to(writer),
             pid: 0,
             instance: "fake".into(),
             current: true,
-            follows_log: true,
             bye,
             bye_rx: None,
         });
@@ -56,9 +55,11 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
                 size: (80, 24),
                 display: Display { graphics: Some(true), ..Default::default() },
                 resumed: false,
+                input_id: None,
             },
         )
         .unwrap()
+        .0
     };
     let channel = attach();
     while frames.try_recv().is_ok() {}
@@ -175,18 +176,17 @@ async fn handover_carries_held_replies_and_answers_including_final_holder_output
         st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
         st.screens.insert(id, Screen::new(80, 24, 1 << 20));
         st.holders.push(Link {
-            writer,
+            writer: writes_to(writer),
             pid: 0,
             instance: "fake".into(),
             current: true,
-            follows_log: true,
             bye: bye.clone(),
             bye_rx: Some(done),
         });
         id
     };
     let viewer = Arc::new(crate::wire::Conn::default());
-    let channel = core
+    let (channel, _) = core
         .attach(
             &viewer,
             id,
@@ -199,6 +199,7 @@ async fn handover_carries_held_replies_and_answers_including_final_holder_output
                 size: (80, 24),
                 display: Display { graphics: Some(true), ..Default::default() },
                 resumed: false,
+                input_id: None,
             },
         )
         .unwrap();
@@ -226,19 +227,10 @@ async fn handover_carries_held_replies_and_answers_including_final_holder_output
         st.relays.clear();
         st.screens.clear();
     }
-    let (writer, frames) = mpsc::channel();
-    let (bye, _) = mpsc::channel();
+    let (link, frames) = Link::fake("fake");
     {
         let mut st = successor.lock();
-        st.holders.push(Link {
-            writer,
-            pid: 0,
-            instance: "fake".into(),
-            current: true,
-            follows_log: true,
-            bye,
-            bye_rx: None,
-        });
+        st.holders.push(link);
         let welcome = proto::Welcome {
             version: proto::VERSION,
             instance: "fake".into(),
@@ -247,7 +239,6 @@ async fn handover_carries_held_replies_and_answers_including_final_holder_output
             login_session: None,
             draining: false,
             previous: "handover".into(),
-            follows_log: true,
             terminals: vec![proto::HeldTerminal {
                 id,
                 pid: 0,
@@ -256,17 +247,15 @@ async fn handover_carries_held_replies_and_answers_including_final_holder_output
                 exit: None,
                 raw_offset: 0,
                 saved_offset: 0,
+                typed: vec![],
             }],
         };
         successor.adopt(&mut st, &welcome, HashMap::new());
         assert!(st.reg.replies.is_empty());
         assert!(st.reg.drafts.is_empty());
     }
-    assert_eq!(
-        frames.try_recv().unwrap(),
-        proto::frame(proto::INPUT, id, b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c\x1b_Gi=32;OK\x1b\\\x1b[?62;22c")
-    );
-    assert!(frames.try_recv().is_err(), "carried replies are delivered once");
+    let given: Vec<u8> = frames.try_iter().flat_map(|frame| frame[9..].to_vec()).collect();
+    assert_eq!(given, b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c\x1b_Gi=32;OK\x1b\\\x1b[?62;22c", "once, in this order");
     drop(successor);
     remove_root(&root);
 }
@@ -286,11 +275,10 @@ async fn plain_status_reply_precedes_the_rest_of_a_key_batch() {
         st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
         st.screens.insert(id, Screen::new(80, 24, 1 << 20));
         st.holders.push(Link {
-            writer,
+            writer: writes_to(writer),
             pid: 0,
             instance: "fake".into(),
             current: true,
-            follows_log: true,
             bye,
             bye_rx: None,
         });
@@ -331,18 +319,17 @@ async fn keys_pressed_during_a_paste_follow_its_submit() {
         st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
         st.screens.insert(id, Screen::new(80, 24, 1 << 20));
         st.holders.push(Link {
-            writer,
+            writer: writes_to(writer),
             pid: 0,
             instance: "fake".into(),
             current: true,
-            follows_log: true,
             bye,
             bye_rx: None,
         });
         id
     };
     let person = Arc::new(crate::wire::Conn::default());
-    let channel = core
+    let (channel, _) = core
         .attach(
             &person,
             id,
@@ -355,13 +342,14 @@ async fn keys_pressed_during_a_paste_follow_its_submit() {
                 size: (80, 24),
                 display: Display { graphics: Some(true), ..Default::default() },
                 resumed: false,
+                input_id: None,
             },
         )
         .unwrap();
     // Ignore attach's resize frames. From here the fake holder sees only input.
     while frames.try_recv().is_ok() {}
     {
-        let sending = core.send(id, "abc", false, None);
+        let sending = core.send(id, "abc", false, None, None);
         tokio::pin!(sending);
         poll_fn(|cx| {
             assert!(sending.as_mut().poll(cx).is_pending(), "the paste must pause before submit");
@@ -625,7 +613,6 @@ fn a_holder_of_another_protocol_is_refused_and_one_of_another_build_reports_both
             login_session: None,
             draining: false,
             previous: "none".into(),
-            follows_log: true,
             terminals: vec![],
         };
         io::Write::write_all(&mut holder, &proto::json_frame(proto::WELCOME, 0, &welcome)).unwrap();
@@ -654,8 +641,10 @@ fn a_holder_of_another_protocol_is_refused_and_one_of_another_build_reports_both
 const GARBAGE: [u8; 9] = [proto::OUTPUT, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff];
 
 /// A core with one live terminal on a fake holder. Each connection's hello is
-/// answered as told ("welcome", "garbage", or both), and the fake reports
+/// answered as told ("welcome", "garbage", both, or "killed": it takes the
+/// connection as the last thing it does), and the fake reports
 /// what it saw: connection number, then "hello", "no hello" or "closed".
+/// It takes further connections without a word.
 #[cfg(unix)]
 fn on_fake_holder(root: &std::path::Path, answers: &[&str]) -> (Arc<Core>, u32, mpsc::Receiver<String>) {
     let paths = Paths {
@@ -673,7 +662,16 @@ fn on_fake_holder(root: &std::path::Path, answers: &[&str]) -> (Arc<Core>, u32, 
         st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
         id
     };
-    let held = proto::HeldTerminal { id, pid: 0, cols: 80, rows: 24, exit: None, raw_offset: 0, saved_offset: 0 };
+    let held = proto::HeldTerminal {
+        id,
+        pid: 0,
+        cols: 80,
+        rows: 24,
+        exit: None,
+        raw_offset: 0,
+        saved_offset: 0,
+        typed: vec![],
+    };
     let welcome = proto::Welcome {
         version: proto::VERSION,
         instance: "fake".into(),
@@ -682,26 +680,30 @@ fn on_fake_holder(root: &std::path::Path, answers: &[&str]) -> (Arc<Core>, u32, 
         login_session: None,
         draining: false,
         previous: "crash".into(),
-        follows_log: true,
         terminals: vec![held],
     };
     let mut welcome = proto::json_frame(proto::WELCOME, 0, &welcome);
     welcome.extend(proto::frame(proto::TAIL, id, b""));
     let socket = root.join("run/core.holder.fake.sock");
     let listener = platform::listen(&socket).unwrap();
-    let answers: Vec<Vec<u8>> = answers
+    let answers: Vec<Option<Vec<u8>>> = answers
         .iter()
         .map(|a| {
+            if *a == "killed" {
+                return None;
+            }
             let mut frames = if a.contains("welcome") { welcome.clone() } else { vec![] };
             if a.contains("garbage") {
                 frames.extend(GARBAGE);
             }
-            frames
+            Some(frames)
         })
         .collect();
     let (heard, reports) = mpsc::channel();
     std::thread::spawn(move || {
-        for (n, (stream, answer)) in listener.incoming().zip(answers).enumerate() {
+        for (n, stream) in listener.incoming().enumerate() {
+            let Some(answer) = answers.get(n).cloned() else { continue };
+            let Some(answer) = answer else { return };
             let (mut stream, heard) = (stream.unwrap(), heard.clone());
             std::thread::spawn(move || {
                 let Ok(Some(_)) = proto::read(&mut stream) else {
@@ -750,6 +752,20 @@ fn a_link_whose_reading_fails_reconnects_but_not_twice_in_a_row() {
 
 #[cfg(unix)]
 #[test]
+fn a_holder_killed_while_it_takes_the_connection_is_lost() {
+    let root = crate::test_tmp().join(format!("apc-holder-relink-{}", platform::random_hex()));
+    let (core, id, _reports) = on_fake_holder(&root, &["welcome garbage", "killed"]);
+    let start = Instant::now();
+    while still_live(&core, id) && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(core.lock().reg.terminals[&id].reason.as_deref(), Some("holder_lost"));
+    drop(core);
+    remove_root(&root);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_reconnect_the_holder_never_answers_gives_up_and_frees_holder_start() {
     let root = crate::test_tmp().join(format!("apc-holder-relink-{}", platform::random_hex()));
     let (core, id, reports) = on_fake_holder(&root, &["welcome garbage", ""]);
@@ -792,7 +808,11 @@ fn a_reconnect_that_fails_leaves_the_holders_terminals_live() {
     let root = crate::test_tmp().join(format!("apc-holder-relink-{}", platform::random_hex()));
     let (core, id, reports) = on_fake_holder(&root, &["welcome garbage", "garbage"]);
     assert_eq!(reported(&reports, 4), ["0 closed", "0 hello", "1 closed", "1 hello"]);
-    assert!(core.lock().holders.is_empty());
+    let start = Instant::now();
+    while core.lock().disconnected.is_empty() && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(core.lock().holders.is_empty() && !core.lock().disconnected.is_empty());
     assert!(still_live(&core, id), "its holder still answers: nothing ends");
     drop(core);
     remove_root(&root);
@@ -835,7 +855,7 @@ async fn waiting_for_holder_start_does_not_block_the_core_executor() {
 
 /// Holder threads can keep the core, and so its registry writer, alive a
 /// moment after the test drops it: a last snapshot may still land.
-fn remove_root(root: impl AsRef<std::path::Path>) {
+pub(crate) fn remove_root(root: impl AsRef<std::path::Path>) {
     let start = Instant::now();
     loop {
         match std::fs::remove_dir_all(root.as_ref()) {
@@ -936,7 +956,6 @@ fn crashed_with(id: u32) -> proto::Welcome {
         login_session: None,
         draining: false,
         previous: "crash".into(),
-        follows_log: true,
         terminals: vec![proto::HeldTerminal {
             id,
             pid: 1,
@@ -945,6 +964,7 @@ fn crashed_with(id: u32) -> proto::Welcome {
             exit: None,
             raw_offset: 0,
             saved_offset: 0,
+            typed: vec![],
         }],
     }
 }
@@ -1020,11 +1040,10 @@ async fn cancelled_stitch_restores_viewport_before_releasing_busy_gate() {
     let id = {
         let mut st = core.lock();
         st.holders.push(Link {
-            writer,
+            writer: writes_to(writer),
             pid: 1,
             instance: "fake".into(),
             current: true,
-            follows_log: true,
             bye,
             bye_rx: Some(bye_rx),
         });
@@ -1135,11 +1154,10 @@ async fn an_answer_as_a_run_gives_up_counts_or_its_program_is_ended() {
             let id = st.reg.create(new, 0).unwrap();
             st.reg.terminals.get_mut(&id).unwrap().holder = Some("fake".into());
             st.holders.push(Link {
-                writer,
+                writer: writes_to(writer),
                 pid: 0,
                 instance: "fake".into(),
                 current: true,
-                follows_log: true,
                 bye,
                 bye_rx: None,
             });

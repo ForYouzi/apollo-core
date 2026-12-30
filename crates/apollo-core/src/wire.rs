@@ -26,9 +26,13 @@ pub const AUTOMATIC_INPUT: u8 = 6;
 /// Core → viewer: u16 LE cols, u16 LE rows, flags (bit 0: this viewer leads).
 pub const SIZE_CONTROL: u8 = 7;
 /// Core → viewer: the next piece of a snapshot. All pieces of one, joined, are
-/// its length (u32 LE) and then its bytes. A frame of another kind before its
-/// end cancels it.
+/// its length (u32 LE) and then its bytes. Another frame with output or a size
+/// before its end cancels it; CREDIT and REATTACHED do not.
 pub const SNAPSHOT: u8 = 8;
+/// To a viewer with an `input_id`, and back from it. Core → viewer: a dropped line to the terminal's
+/// machine is back. u32 LE, which time this is, and u64 LE, how many bytes of its DATA the program got.
+/// Core takes no more until the viewer answers with the same frame.
+pub const REATTACHED: u8 = 9;
 
 /// Credit a stream starts with before the viewer acknowledges anything.
 pub const WINDOW: usize = 256 * 1024;
@@ -160,6 +164,8 @@ pub struct Conn {
     next_channel: std::sync::atomic::AtomicU32,
     /// Its reader ended: calls still running for it must not leave state behind.
     pub gone: std::sync::atomic::AtomicBool,
+    /// The core leaves: its writer ends once what is queued is out.
+    pub last: std::sync::atomic::AtomicBool,
     /// Puts whose begin was read here and hasn't finished: how many such
     /// begins, and whether an abort for it came meanwhile (calls run side by side).
     pub puts_pending: std::sync::Mutex<std::collections::HashMap<String, (usize, bool)>>,
@@ -224,6 +230,8 @@ struct Stream {
     ending: Option<Vec<u8>>,
     /// This channel is relayed to another core.
     relayed: bool,
+    /// The viewer hears how much of its input was passed on (CREDIT).
+    confirm: bool,
 }
 
 impl Stream {
@@ -277,6 +285,19 @@ impl Outbox {
     pub fn set_relayed(&mut self, channel: u32) {
         if let Some(s) = self.streams.get_mut(&channel) {
             s.relayed = true;
+        }
+    }
+
+    pub fn confirm_input(&mut self, channel: u32) {
+        if let Some(s) = self.streams.get_mut(&channel) {
+            s.confirm = true;
+        }
+    }
+
+    /// The viewer's input was passed on, or needn't be.
+    pub fn took(&mut self, channel: u32, bytes: usize) {
+        if bytes > 0 && self.streams.get(&channel).is_some_and(|s| s.confirm) {
+            self.control(encode(channel, CREDIT, &(bytes as u32).to_le_bytes()));
         }
     }
 

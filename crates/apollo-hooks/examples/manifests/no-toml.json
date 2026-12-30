@@ -1,0 +1,11 @@
+{
+  "about": "What is no TOML.",
+  "os": "macos",
+  "result": {
+    "error": "/mods/notes/apollo-plugin.toml: TOML parse error at line 2, column 11\n  |\n2 | events = [\n  |           ^\nunclosed array, expected `]`"
+  },
+  "text": [
+    "id = \"a\"",
+    "events = ["
+  ]
+}

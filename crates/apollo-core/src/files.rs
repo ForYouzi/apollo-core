@@ -5,7 +5,7 @@
 use crate::api::{Edit, FileAt, FileEditParams, FileReadParams, FileReadResult, FileResult, FileWriteParams};
 use crate::api::{FileEntry, FileFacts, FileKind, FileListParams, FileListResult, FileStatResult, TargetKind};
 use crate::rpc::RpcError;
-use std::io::ErrorKind::{InvalidFilename, NotADirectory, NotFound, PermissionDenied};
+use std::io::ErrorKind::{AlreadyExists, InvalidFilename, NotADirectory, NotFound, PermissionDenied};
 use std::path::{Path, PathBuf};
 
 /// Raw bytes one read gives or one write takes (inline in one message).
@@ -15,6 +15,8 @@ const MAX_FILE: u64 = 64 << 20;
 /// Entries one list gives, without `limit` and at most.
 const ENTRIES: usize = 1000;
 const MAX_ENTRIES: usize = 10_000;
+/// How often an edit starts again when the file changed under it.
+const EDIT_TRIES: usize = 5;
 
 pub fn read(p: FileReadParams, from_afar: bool) -> Result<FileReadResult, RpcError> {
     let path = resolve(&p.at, from_afar)?;
@@ -23,18 +25,34 @@ pub fn read(p: FileReadParams, from_afar: bool) -> Result<FileReadResult, RpcErr
 }
 
 pub fn write(p: FileWriteParams, from_afar: bool) -> Result<FileResult, RpcError> {
-    let bytes = crate::put::decode(&p.data).ok_or_else(|| RpcError::invalid_params("data is not base64"))?;
+    let decode = |what: &str, data: &str| {
+        crate::put::decode(data).ok_or_else(|| RpcError::invalid_params(format!("{what} is not base64")))
+    };
+    let bytes = decode("data", &p.data)?;
     if bytes.len() > MAX_BYTES {
         return Err(RpcError::invalid_params(format!("at most {} MB per write", MAX_BYTES >> 20)));
     }
-    let path = resolve(&p.at, from_afar)?;
-    swap_in(&path, &bytes)
+    let old = p.replaces.as_deref().map(|old| decode("replaces", old)).transpose()?;
+    let only = match (p.create, &old) {
+        (true, Some(_)) => return Err(RpcError::invalid_params("create or replaces, not both")),
+        (true, None) => Only::New,
+        (false, Some(old)) => Only::Still(old),
+        (false, None) => Only::Any,
+    };
+    swap_in(&resolve(&p.at, from_afar)?, &bytes, only)
 }
 
 pub fn edit(p: FileEditParams, from_afar: bool) -> Result<FileResult, RpcError> {
     let path = resolve(&p.at, from_afar)?;
-    let edited = apply(&text_of(&path)?, &p.edits)?;
-    swap_in(&path, edited.as_bytes())
+    let mut tries = 0..EDIT_TRIES;
+    loop {
+        let text = text_of(&path)?;
+        let edited = apply(&text, &p.edits)?;
+        match swap_in(&path, edited.as_bytes(), Only::Still(text.as_bytes())) {
+            Err(e) if e.kind == "conflict" && tries.next().is_some() => {}
+            done => return done,
+        }
+    }
 }
 
 pub fn list(p: FileListParams, from_afar: bool) -> Result<FileListResult, RpcError> {
@@ -291,9 +309,43 @@ fn through_links(path: &Path) -> PathBuf {
     path
 }
 
+/// What has to be there for a write.
+enum Only<'a> {
+    Any,
+    New,
+    Still(&'a [u8]),
+}
+
+/// Puts `tmp` in the place of `path`; false: something else is there than `only` says.
+fn place(tmp: &Path, path: &Path, only: Only) -> std::io::Result<bool> {
+    // Of two writers that ask here for the same file, one is refused.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
+    match only {
+        Only::Any => {}
+        // Unlike a rename, a link never replaces what is there.
+        Only::New => match std::fs::hard_link(tmp, path) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(tmp);
+                return Ok(true);
+            }
+            Err(e) if e.kind() == AlreadyExists => return Ok(false),
+            Err(_) if std::fs::symlink_metadata(path).is_ok() => return Ok(false),
+            Err(_) => {} // a file system without links
+        },
+        Only::Still(old) => match std::fs::read(path) {
+            Ok(now) if now == old => {}
+            Ok(_) => return Ok(false),
+            Err(e) if e.kind() == NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        },
+    }
+    std::fs::rename(tmp, path).map(|()| true)
+}
+
 /// Writes beside the file and renames it in: a reader sees old or new, never
 /// half. Through a symlink to its target; an existing file keeps its mode.
-fn swap_in(path: &Path, bytes: &[u8]) -> Result<FileResult, RpcError> {
+fn swap_in(path: &Path, bytes: &[u8], only: Only) -> Result<FileResult, RpcError> {
     let path = through_links(path);
     let dir = path.parent().ok_or_else(|| RpcError::invalid_params("a file, not a folder"))?;
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
@@ -311,10 +363,13 @@ fn swap_in(path: &Path, bytes: &[u8]) -> Result<FileResult, RpcError> {
         .open(&tmp)
         .and_then(|mut f| std::io::Write::write_all(&mut f, bytes))
         .and_then(|()| mode.map_or(Ok(()), |m| std::fs::set_permissions(&tmp, m)))
-        .and_then(|()| std::fs::rename(&tmp, &path));
-    if let Err(e) = written {
+        .and_then(|()| place(&tmp, &path, only));
+    if !matches!(written, Ok(true)) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(io(&path, e));
+    }
+    if !written.map_err(|e| io(&path, e))? {
+        let message = format!("{} is not as expected: somebody else wrote it", path.display());
+        return Err(RpcError::new("conflict", message, "nothing was written: read it again"));
     }
     Ok(FileResult { path: path.display().to_string(), bytes: bytes.len() })
 }
@@ -325,6 +380,40 @@ mod tests {
 
     fn edits(pairs: &[(&str, &str)]) -> Vec<Edit> {
         pairs.iter().map(|(old, new)| Edit { old: old.to_string(), new: new.to_string() }).collect()
+    }
+
+    #[test]
+    fn of_many_writers_at_once_none_undoes_what_another_wrote() {
+        let dir = crate::test_tmp().join(format!("apc-files-{}", crate::platform::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = |name: &str| dir.join(name);
+        std::fs::write(at("edited"), "end").unwrap();
+        let made = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for n in 0..4 {
+                let (at, made) = (&at, &made);
+                s.spawn(move || {
+                    if swap_in(&at("new"), n.to_string().as_bytes(), Only::New).is_ok() {
+                        made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    for line in 0..20 {
+                        loop {
+                            let old = std::fs::read_to_string(at("edited")).unwrap();
+                            let new = format!("{n}:{line}\n{old}");
+                            match swap_in(&at("edited"), new.as_bytes(), Only::Still(old.as_bytes())) {
+                                Ok(_) => break,
+                                Err(e) => assert_eq!(e.kind, "conflict"),
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(made.into_inner(), 1);
+        let edited = std::fs::read_to_string(at("edited")).unwrap();
+        assert_eq!(edited.lines().collect::<std::collections::HashSet<_>>().len(), 81);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "nothing is left beside them");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

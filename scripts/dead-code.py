@@ -15,9 +15,7 @@ shutil.copytree(root / "crates/apollo-core", core, ignore=shutil.ignore_patterns
 shutil.copytree(root / "crates/ghostty-vt/src", core / "src/ghostty_vt")
 shutil.copytree(root / "distribution", work / "distribution")
 shutil.copy(root / "Cargo.toml", work)
-lock = (root / "Cargo.lock").read_text(encoding="utf-8").replace(' "ghostty-vt",\n', "")
-lock = re.sub(r'\[\[package\]\]\nname = "ghostty-vt"\n.*?\n\n', "", lock, flags=re.S)
-(work / "Cargo.lock").write_text(lock, encoding="utf-8")
+shutil.copy(root / "Cargo.lock", work)  # cargo leaves out what the other crates need
 (core / "THIRD-PARTY-NOTICES").touch()
 (core / "src/ghostty_vt/lib.rs").rename(core / "src/ghostty_vt/mod.rs")
 for path in core.glob("src/**/*.rs"):
@@ -40,5 +38,5 @@ manifest = manifest.replace('ghostty-vt = { path = "../ghostty-vt" }\n', "")
 manifest = manifest.replace("[dev-dependencies]", "[target.'cfg(all())'.dependencies]")
 (core / "Cargo.toml").write_text(manifest, encoding="utf-8")
 env = {**os.environ, "CARGO_TARGET_DIR": str(target), "GHOSTTY_VERSION": "0", "GHOSTTY_COMMIT": "0"}
-check = ["cargo", "check", "--locked", "--offline", "-q", "--bins", *sys.argv[1:]]
+check = ["cargo", "check", "--offline", "-q", "--bins", *sys.argv[1:]]
 sys.exit(subprocess.run(check, cwd=work, env=env).returncode)

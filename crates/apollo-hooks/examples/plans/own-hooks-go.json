@@ -1,0 +1,71 @@
+{
+  "about": "The other client keeps its hooks.",
+  "document": {
+    "value": {
+      "started": true,
+      "wants": [
+        "tab.created"
+      ]
+    },
+    "version": 7
+  },
+  "result": {
+    "is_set": false,
+    "plan": [
+      {
+        "put": {
+          "before": "# 1790000000000\n# {\"argv\":[\"./note.sh\",\"it's $HOME\"],\"client\":\"app\",\"event\":\"tab.created\",\"place\":0,\"plugin\":\"example.notes\",\"root\":\"/home/me/app/mods/example.notes\"}\nhook 'tab.created' 'example.notes' 'example.notes-tab.created-0' '/home/me/app/mods/example.notes' '/home/me/app/data/example.notes' '/home/me/app/state/example.notes' '' '{\"argv\":[\"./note.sh\",\"it'\\''s $HOME\"],\"client\":\"app\",\"event\":\"tab.created\",\"place\":0,\"plugin\":\"example.notes\",\"root\":\"/home/me/app/mods/example.notes\"}' './note.sh' 'it'\\''s $HOME'\n",
+          "bytes": "",
+          "path": "/home/me/.local/state/apollo.hooks/sessions/default/tables/app"
+        }
+      },
+      {
+        "note": {
+          "value": {
+            "began": {
+              "app": true
+            },
+            "started": true,
+            "wants": [
+              "tab.created"
+            ]
+          },
+          "version": 7
+        }
+      },
+      {
+        "label": {
+          "labels": {
+            "apollo.hooks.app": ""
+          },
+          "terminal": "t9"
+        }
+      },
+      "leave"
+    ]
+  },
+  "tables": {
+    "app": "# 1790000000000\n# {\"argv\":[\"./note.sh\",\"it's $HOME\"],\"client\":\"app\",\"event\":\"tab.created\",\"place\":0,\"plugin\":\"example.notes\",\"root\":\"/home/me/app/mods/example.notes\"}\nhook 'tab.created' 'example.notes' 'example.notes-tab.created-0' '/home/me/app/mods/example.notes' '/home/me/app/data/example.notes' '/home/me/app/state/example.notes' '' '{\"argv\":[\"./note.sh\",\"it'\\''s $HOME\"],\"client\":\"app\",\"event\":\"tab.created\",\"place\":0,\"plugin\":\"example.notes\",\"root\":\"/home/me/app/mods/example.notes\"}' './note.sh' 'it'\\''s $HOME'\n",
+    "tui": "# 1780000000000\n# {\"argv\":[\"./note.sh\",\"it's $HOME\"],\"client\":\"tui\",\"event\":\"tab.created\",\"place\":0,\"plugin\":\"example.notes\",\"root\":\"/home/me/tui/mods/example.notes\"}\nhook 'tab.created' 'example.notes' 'example.notes-tab.created-0' '/home/me/tui/mods/example.notes' '/home/me/tui/data/example.notes' '/home/me/tui/state/example.notes' '' '{\"argv\":[\"./note.sh\",\"it'\\''s $HOME\"],\"client\":\"tui\",\"event\":\"tab.created\",\"place\":0,\"plugin\":\"example.notes\",\"root\":\"/home/me/tui/mods/example.notes\"}' './note.sh' 'it'\\''s $HOME'\n"
+  },
+  "terminal": {
+    "address": "t9",
+    "foreground": {
+      "argv": [
+        "/bin/sh",
+        "/home/me/.local/state/apollo.hooks/hooks-1.sh",
+        "follow"
+      ],
+      "pid": 501
+    },
+    "labels": {
+      "apollo.hooks": "1",
+      "apollo.hooks.app": "72c5fdac710d8f41",
+      "apollo.hooks.tui": "85b277883a5b3772"
+    },
+    "pid": 501,
+    "state": "live"
+  },
+  "wanted": [],
+  "windows": false
+}

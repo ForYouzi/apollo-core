@@ -15,6 +15,8 @@ use std::io::{self, Read, Write};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+/// How long a core that lives has to end what it sends, once another one is there.
+const LAST_WORDS: Duration = Duration::from_millis(500);
 const TAIL_BYTES: usize = 1 << 20;
 const EXIT_DRAIN: Duration = Duration::from_millis(200);
 const BYE_DEADLINE: Duration = Duration::from_secs(5);
@@ -35,6 +37,8 @@ struct Term {
     /// Since when its output could drain; None while its reader waits for a
     /// core that fell behind. An exit waits for its output from then on.
     drains_since: Option<Instant>,
+    /// How much the program got from each viewer that counts.
+    typed: proto::Counts,
 }
 
 /// The connected core. Frames go out through its own writer thread: a core
@@ -59,6 +63,8 @@ impl Core {
 struct State {
     terms: HashMap<u32, Term>,
     core: Option<Core>,
+    /// The connection whose input is still read: that of a core that is gone too, up to its end.
+    reading: Option<(u64, Stream)>,
     handover: Option<Core>,
     stopping: bool,
     generation: u64,
@@ -107,6 +113,7 @@ pub fn run(socket: std::path::PathBuf) -> io::Result<()> {
         state: Mutex::new(State {
             terms: HashMap::new(),
             core: None,
+            reading: None,
             handover: None,
             stopping: false,
             generation: 0,
@@ -164,15 +171,33 @@ impl Holder {
     fn respond(&self, st: &mut State, id: u32, frame: Vec<u8>) {
         if st.core.as_ref().is_some_and(|core| !core.output.respond(id, frame)) {
             self.core_gone(st);
+            if let Some((_, stream)) = &st.reading {
+                let _ = stream.shutdown(std::net::Shutdown::Write); // it lives, and has to notice
+            }
         }
     }
 
+    /// Its connection stays: what people typed can still be in it.
     fn core_gone(&self, st: &mut State) {
         if let Some(core) = st.core.take() {
-            core.abort(false);
+            core.output.abort(false);
             st.previous = "crash";
             st.core_left = Instant::now();
         }
+    }
+
+    /// Waits until everything that the core before typed is with the programs. A dead one's connection
+    /// has an end; one that lives gets a moment.
+    fn read_to_the_end<'a>(&'a self, st: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        if let Some((_, stream)) = st.reading.as_ref().filter(|(_, stream)| stream.supports_half_close()) {
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        }
+        let waiting = self.changed.wait_timeout_while(st, LAST_WORDS, |st| st.reading.is_some());
+        let mut st = waiting.unwrap_or_else(|p| p.into_inner()).0;
+        if let Some((_, stream)) = st.reading.take() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+        st
     }
 
     fn finish_handover<'a>(&'a self, mut st: MutexGuard<'a, State>, deadline_expired: bool) -> MutexGuard<'a, State> {
@@ -204,7 +229,6 @@ impl Holder {
         while let Some(write) = output.next() {
             if stream.write_all(write.frame()).is_err() {
                 output.abort(false);
-                let _ = stream.shutdown(std::net::Shutdown::Both);
                 let mut st = self.lock();
                 if st.core.as_ref().is_some_and(|c| c.generation == generation) {
                     self.core_gone(&mut st);
@@ -227,7 +251,7 @@ impl Holder {
             }
             _ => return Ok(()),
         }
-        let (writer, kept) = (stream.try_clone()?, stream.try_clone()?);
+        let (writer, kept, reading) = (stream.try_clone()?, stream.try_clone()?, stream.try_clone()?);
         let (generation, output) = {
             let mut st = self.lock();
             if st.stopping {
@@ -236,6 +260,7 @@ impl Holder {
             self.core_gone(&mut st);
             let previous_generation = st.generation;
             st = self.finish_handover(st, false);
+            st = self.read_to_the_end(st);
             if st.stopping || st.generation != previous_generation {
                 return Ok(());
             }
@@ -250,7 +275,6 @@ impl Holder {
                 login_session: self.login_session,
                 draining: self.draining.load(std::sync::atomic::Ordering::SeqCst),
                 previous: st.previous.into(),
-                follows_log: true,
                 terminals: ids
                     .iter()
                     .map(|id| {
@@ -263,6 +287,7 @@ impl Holder {
                             exit: t.exit,
                             raw_offset: t.raw_offset,
                             saved_offset: t.saved_offset,
+                            typed: t.typed.clone(),
                         }
                     })
                     .collect(),
@@ -276,6 +301,7 @@ impl Holder {
             let output = Arc::new(OutputQueue::new(out));
             let generation = st.generation;
             st.core = Some(Core { generation, output: output.clone(), stream: kept });
+            st.reading = Some((generation, reading));
             (generation, output)
         };
         debug!("core connected");
@@ -288,6 +314,9 @@ impl Holder {
 
         let result = self.commands(&mut stream, generation);
         let mut st = self.lock();
+        if st.reading.take_if(|(reading, _)| *reading == generation).is_some() {
+            self.changed.notify_all();
+        }
         if st.core.as_ref().is_some_and(|c| c.generation == generation) {
             self.core_gone(&mut st);
         }
@@ -298,13 +327,27 @@ impl Holder {
         while let Some((kind, id, payload)) = proto::read(stream)? {
             let mut st = self.lock();
             if st.core.as_ref().is_none_or(|core| core.generation != generation) {
-                return Ok(());
+                if st.reading.as_ref().is_none_or(|(reading, _)| *reading != generation) {
+                    return Ok(());
+                }
+                match kind {
+                    proto::INPUT | proto::TYPED => {}
+                    proto::GOODBYE => return Ok(()),
+                    _ => continue, // the next core decides
+                }
             }
             match kind {
                 proto::SPAWN => self.spawn(&mut st, id, proto::parse(&payload)?),
                 proto::INPUT => {
                     if let Some(t) = st.terms.get(&id) {
                         let _ = t.input.send(payload);
+                    }
+                }
+                proto::TYPED => {
+                    let (counts, bytes) = proto::read_typed(&payload)?;
+                    if let Some(t) = st.terms.get_mut(&id) {
+                        let _ = t.input.send(bytes.to_vec());
+                        counts.iter().for_each(|(input, n)| proto::count(&mut t.typed, input, *n));
                     }
                 }
                 proto::RESIZE => {
@@ -440,6 +483,7 @@ impl Holder {
                         exit: None,
                         reader_done: false,
                         drains_since: Some(Instant::now()),
+                        typed: Vec::new(),
                     },
                 );
                 let (holder, waiter) = (self.clone(), self.clone());

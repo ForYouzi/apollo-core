@@ -1,6 +1,7 @@
 #![cfg(unix)]
 mod common;
 use common::*;
+use std::time::Duration;
 
 #[test]
 fn kept_terminals_close_only_on_exit_or_kill() {
@@ -111,8 +112,56 @@ fn failed_shell_restart_stays_live_and_retries() {
     assert_eq!(s.json(&["ls"])["terminals"].as_array().unwrap().len(), 1);
     let r = get(&s, &t);
     assert!(r["reason"].is_null());
-    s.err(&["kill", &t]); // --rm removes it before kill can return its record.
+    assert_eq!(s.json(&["kill", &t])["reason"], "killed", "--rm removes it once kill has its record");
     assert_eq!(s.err(&["get", &t]).1["error"]["kind"], "not_found");
+}
+
+#[test]
+fn every_kill_of_an_rm_terminal_gets_its_last_record_and_nothing_stays() {
+    let s = Session::new();
+    // It takes its time to end, so that all of them wait for it.
+    let t = run(&s, &["--rm", "sh", "-c", "trap 'sleep 0.3; exit' HUP TERM; echo up; while :; do sleep 0.05; done"]);
+    wait_until("the trap", || text(&s, &t).contains("up"));
+    let ends = std::thread::scope(|scope| {
+        let kill = || s.connect().call(1, "terminal.kill", serde_json::json!({"terminal": t}));
+        let calls: Vec<_> = (0..6).map(|_| scope.spawn(kill)).collect();
+        calls.into_iter().map(|call| call.join().unwrap()).collect::<Vec<_>>()
+    });
+    assert!(ends.iter().all(|r| r["result"]["reason"] == "killed"), "{ends:#?}");
+    assert_eq!(s.json(&["ls", "--all"])["terminals"], serde_json::json!([]));
+    assert_eq!(s.err(&["kill", &t]).1["error"]["kind"], "not_found");
+}
+
+#[test]
+fn an_rm_child_goes_when_the_wait_that_held_it_gives_up() {
+    let s = Session::new();
+    let parent = run(&s, &["sleep", "100"]);
+    let child = |args: &[&str]| as_parent(&s, &parent, args)["address"].as_str().unwrap().to_owned();
+    let gone = child(&["run", "--bg", "--rm", "sleep", "100"]);
+    child(&["run", "--bg", "sleep", "100"]);
+    std::thread::scope(|scope| {
+        scope.spawn(|| as_parent(&s, &parent, &["wait", "--children", "all", "--timeout", "1"]));
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert_eq!(s.json(&["kill", &gone])["reason"], "killed");
+    });
+    assert_eq!(s.err(&["get", &gone]).1["error"]["kind"], "not_found");
+}
+
+#[test]
+fn an_rm_child_stays_for_a_wait_that_still_needs_it() {
+    let s = Session::new();
+    let parent = run(&s, &["sleep", "100"]);
+    let child = |args: &[&str]| as_parent(&s, &parent, args)["address"].as_str().unwrap().to_owned();
+    let first = child(&["run", "--bg", "--rm", "sh", "-c", "sleep 0.8; exit 3"]);
+    let last = child(&["run", "--bg", "sleep", "2"]);
+    let all = std::thread::scope(|scope| {
+        let all = scope.spawn(|| as_parent(&s, &parent, &["wait", "--children", "all"]));
+        assert_eq!(as_parent(&s, &parent, &["wait", &first])["exit_code"], 3);
+        all.join().unwrap()
+    });
+    let ended = |t: &str| all["children"].as_array().unwrap().iter().any(|c| c["terminal"] == t);
+    assert!(ended(&first) && ended(&last), "{all:#}");
+    assert_eq!(s.err(&["get", &first]).1["error"]["kind"], "not_found", "gone when nobody waits any more");
 }
 
 #[test]
@@ -161,6 +210,97 @@ fn a_name_an_app_gave_comes_back_exactly_after_a_restart_and_a_loss() {
     assert_eq!(get(&s, &t)["labels"], serde_json::json!({"apollo.name": name, "apollo.name-kind": "claude"}));
     s.json(&["label", &t, "apollo.name=", "apollo.name-kind="]);
     assert_eq!(get(&s, &t)["labels"], serde_json::json!({}));
+}
+
+/// As zsh does on a hangup: it exits with 1, which looks like any end of its own.
+#[test]
+fn what_a_shutdown_ended_just_before_core_comes_back() {
+    let s = Session::new();
+    let ends = |code: u8, extra: &[&str]| {
+        let program =
+            script(&s, &format!("trap 'exit {code}' HUP; touch {}/up; while :; do sleep 0.05; done", s.root.display()));
+        let t = run(&s, &[extra, &["--label", "apollo.name=Fix 登录", "sh", "-c", &program]].concat());
+        wait_until("the program", || s.root.join("up").exists());
+        std::fs::remove_file(s.root.join("up")).unwrap();
+        t
+    };
+    let hangup = |t: &str| {
+        unsafe { libc::kill(get(&s, t)["pid"].as_i64().unwrap() as i32, libc::SIGHUP) };
+        wait_until("its end", || get(&s, t)["state"] == "finished");
+    };
+    let long_ago = ends(1, &["--keep"]);
+    hangup(&long_ago);
+    std::thread::sleep(Duration::from_millis(5200));
+    let [zsh, well, other] = [ends(1, &["--keep"]), ends(0, &["--keep"]), ends(1, &[])];
+    for t in [&zsh, &well, &other] {
+        hangup(t);
+    }
+    let taken = run(&s, &["--keep", "--name", "build", "sh", "-c", "exit 1"]);
+    wait_until("its end", || get(&s, &taken)["state"] == "finished");
+    let now = run(&s, &["--keep", "--name", "build", "sleep", "300"]);
+
+    let status = s.json(&["server", "status"]);
+    let [core, holder] = [&status["pid"], &status["holder"]["pid"]].map(|pid| pid.as_i64().unwrap() as i32);
+    unsafe { libc::kill(core, libc::SIGTERM) };
+    wait_until("core gone", || !s.connect_ok());
+    unsafe { libc::kill(holder, libc::SIGKILL) };
+
+    let back = get(&s, &zsh);
+    assert_eq!((&back["state"], &back["reason"]), (&"live".into(), &"host_shutdown".into()), "{back}");
+    assert_eq!(back["labels"]["apollo.name"], "Fix 登录");
+    wait_until("its new shell", || get(&s, &zsh)["pid"].is_number());
+    wait_until("the one that ran on", || get(&s, &now)["pid"].is_number());
+    for t in [&long_ago, &well, &other, &taken] {
+        assert_eq!(get(&s, t)["state"], "finished", "{t}");
+    }
+}
+
+/// However long before core: systemd says that it is shutting down, and core asks at each end.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_ends_while_systemd_shuts_down_is_lost_and_waits_for_the_next_start() {
+    let mut s = Session::new();
+    let bin = s.root.join("fakebin");
+    let systemctl = |says: &str| fake_systemctl(&bin, says);
+    systemctl("echo running");
+    s.env.push(("PATH".into(), format!("{}:/usr/bin:/bin", bin.display())));
+    s.json(&["server", "start"]); // with this PATH as it is; a core that starts by itself puts the login's first
+    let ends = |how: &str| run(&s, &["--keep", "sh", "-c", &format!("read x; {how}")]);
+    let end = |t: &str| {
+        s.json(&["keys", t, "enter"]);
+    };
+    let [before, failed, ended, killed, hung] = ["exit 1", "exit 1", "kill -TERM $$", "sleep 300", "exit 1"].map(ends);
+    let well = ends("exit 0");
+    end(&before);
+    wait_until("its end", || get(&s, &before)["state"] == "finished");
+
+    systemctl("echo stopping; exit 1");
+    for t in [&failed, &ended, &well] {
+        end(t);
+    }
+    for t in [&failed, &ended] {
+        wait_until("its loss", || get(&s, t)["reason"] == "host_shutdown");
+    }
+    wait_until("the one closed well", || get(&s, &well)["state"] == "finished");
+    assert_eq!(s.json(&["kill", &killed])["reason"], "killed");
+    std::thread::sleep(Duration::from_millis(2500)); // a loss is made good after 1.5 s
+    for t in [&failed, &ended] {
+        let lost = get(&s, t);
+        assert_eq!((&lost["state"], lost["pid"].is_null()), (&"live".into(), true), "{lost}");
+    }
+
+    systemctl("exec sleep 30");
+    end(&hung);
+    let asked = std::time::Instant::now();
+    s.json(&["ls"]);
+    assert!(asked.elapsed() < Duration::from_millis(700), "core waited for systemd");
+    wait_until("an end without an answer", || get(&s, &hung)["state"] == "finished");
+
+    systemctl("echo running");
+    for t in [&failed, &ended] {
+        wait_until("its new shell", || get(&s, t)["pid"].is_number());
+    }
+    assert_eq!(get(&s, &before)["state"], "finished");
 }
 
 #[test]

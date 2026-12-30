@@ -237,7 +237,7 @@ impl Terminal {
 
     /// The images of both screens, for `restore_images`: a snapshot leaves them out.
     /// Last comes what hangs on what, by where the placements are in here, as those
-    /// without an id get a new one. v0.0.1 skips that: its image has the id 0.
+    /// without an id get a new one: as an image with the id 0.
     pub fn saved_images(&self) -> Vec<u8> {
         let (mut out, mut hangs) = (Vec::new(), Vec::new());
         let mut from = 0;

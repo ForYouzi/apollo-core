@@ -8,17 +8,17 @@ Core is a terminal runtime that knows no agent by name. It is not a multiplexer:
 
 ## Setup
 
-Install Rust (CI pins 1.95.0), Zig 0.16.0, [just](https://just.systems/), Python 3, and a C toolchain for your OS. On Windows, use the MSVC toolchain and Git for Windows' `sh`.
+Install [rustup](https://rustup.rs/), Zig 0.16.0, [just](https://just.systems/), Python 3, and a C toolchain for your OS. On Windows, use the MSVC toolchain and Git for Windows' `sh`.
 
 ```sh
-rustup toolchain install 1.95.0 --component rustfmt,clippy
-rustup target add --toolchain 1.95.0 x86_64-pc-windows-msvc
+rustup toolchain install
 cargo install cargo-deny --locked
 git submodule update --init --depth 1
 cargo build --locked -p apollo-core
 ```
 
-The Windows target is used to check Windows code from Linux and macOS.
+`rust-toolchain.toml` names the Rust version, its components and its targets, for you, CI and releases. The Windows target is used to check Windows code from Linux and macOS.
+With a new Rust version, refresh the texts that `distribution/notices/README.md` lists for it, then run `just notices`.
 
 ## Checks
 
@@ -31,6 +31,8 @@ just docs-check
 - `just docs-check` compares the [command reference](Commands) and every command in the wiki with the built program, and checks the wiki's pages, languages and links. `just docs` writes the reference and the navigation.
 - After a change to a method, its params or results: `APC_UPDATE_SCHEMA=1 cargo test -p apollo-core --test m0`.
 - After a dependency change: `just notices` (Unix; needs `jq`). `apc --licenses` and every archive carry these texts.
+- `scripts/upgrade-test.sh <ref>` builds another version and checks that an update from it keeps terminals and machines. CI does it from the last release, once there is one from v0.1.0 on.
+- `python3 scripts/same-versions.py <checkout>...` compares the Rust version and the libraries used directly between checkouts of core, the Apollo app and Apollo TUI. An exception and its reason stand in the script.
 
 Tests use sessions of their own. Don't point them at a running core.
 
@@ -53,23 +55,23 @@ Code for one OS stays in `platform/`, behind the interface all of them share.
 
 Milestones, tags and releases are named `vX.Y.Z`, with nothing before it.
 
-1. Set the version in `crates/apollo-core/Cargo.toml` in a pull request. Copy `schema/apc.openrpc.json` over `schema/released.openrpc.json`: the API as released can only grow.
-2. Merge it, and wait until CI passes on that commit of `master`.
+1. Set the version in `crates/apollo-core/Cargo.toml` in a pull request. Copy `schema/apc.openrpc.json` over `schema/released.openrpc.json`: from v0.1.0 on, the API as released can only grow.
+2. Run `just check` on a Mac on that commit: the Mac job of CI runs, but nothing waits for it. Merge it, and wait until CI passes on that commit of `master`.
 3. Run `just release`. It checks the version, the branch and CI, then pushes the tag.
 
 ```mermaid
 flowchart LR
   tag["tag vX.Y.Z"] --> check["on master, CI passed, version matches"]
-  check --> build["build and pack five platforms"]
+  check --> build["build and pack four platforms"]
   build --> try["install, run and update each package on its own system"]
   try --> draft["draft release: archives, installers, manifest, checksums"]
   draft --> publish["publish as latest"]
   publish --> links["install through the public links"]
 ```
 
-The program is built and packed as `apollo-core`, with `apc` beside it: a link, on macOS also inside the app, and in the Windows zip a copy. v0.0.1 updates itself from what is called `apc`, so it must stay there. `scripts/try-upgrade.sh` updates the published v0.0.1 with the new packages, goes back to it, and forward again.
+The program is built and packed as `apollo-core`, with `apc` beside it: a link, on macOS also inside the app, and in the Windows zip a copy.
 
-Nothing is public before all five packages have been installed, run and updated on their own systems, and the draft holds the very same files. So an update never sees half of a release. A manual run of the workflow on a branch does all of this except publishing. Once a release is published, the workflow installs it on Linux, macOS and Windows with the commands from [Install](Install). Its notes list the issues of the milestone that were closed as completed. A tag is never moved, and a release is never replaced: a mistake is fixed in the next one.
+Nothing is public before all four packages have been installed, run and updated on their own systems, and the draft holds the very same files. So an update never sees half of a release. A manual run of the workflow on a branch does all of this except publishing. Once a release is published, the workflow installs it on Linux, macOS and Windows with the commands from [Install](Install). Its notes list the issues of the milestone that were closed as completed. A tag is never moved, and a release is never replaced: a mistake is fixed in the next one.
 
 ## macOS signing
 

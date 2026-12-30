@@ -142,9 +142,7 @@ impl Drop for RemoveAfterRun<'_> {
     fn drop(&mut self) {
         let mut st = self.core.lock();
         st.waited_removals.remove(&self.id);
-        if st.reg.terminals.get(&self.id).is_some_and(|t| !t.is_live()) {
-            self.core.remove(&mut st, self.id);
-        }
+        self.core.remove_unawaited(&mut st, self.id);
     }
 }
 
@@ -228,7 +226,7 @@ async fn start<'a>(
         terminal.history_mb = p.history_mb;
         terminal.holder = Some(instance);
         terminal.dark = dark;
-        terminal.cell = p.display.and_then(|d| d.cell);
+        (terminal.cell, terminal.images) = p.display.map_or((None, None), |d| (d.cell, d.graphics));
         let proto::Size { xpixel, ypixel, .. } = terminal.grid(cols, rows);
         let (tx, rx) = tokio::sync::oneshot::channel();
         st.pending.insert(id, tx);

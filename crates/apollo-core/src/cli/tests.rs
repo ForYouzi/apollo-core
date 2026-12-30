@@ -129,6 +129,38 @@ fn rows_say_where_a_terminal_lives_else_its_folder_and_no_other_labels() {
 }
 
 #[test]
+fn a_list_says_what_a_person_called_an_agent() {
+    let t = |name: &str| json!({"address": "t1", "argv": ["pi"], "cwd": "/a", "name": "rev", "labels": {"apollo.name": name}});
+    for name in ["Fix login", "修复 登录"] {
+        assert_eq!((&short(&t(name))["agent_name"], &short(&t(name))["name"]), (&json!(name), &json!("rev")));
+        let rows = items(&[t(name)], true);
+        assert!(picker::plain(&rows[0].rest).contains("CALLED") && picker::plain(&rows[1].rest).contains(name));
+        assert!(rows[1].short.contains(name));
+    }
+    assert!(short(&t(" ")).get("agent_name").is_none());
+    let odd = t("two\nlines\u{1b}[2J");
+    assert_eq!(short(&odd)["agent_name"], "two\nlines\u{1b}[2J", "exact as data");
+    assert!(
+        !items(&[odd], false)[0].rest.contains("\n") && !items(&[t("\u{1b}[2J")], false)[0].rest.contains("\u{1b}[2J")
+    );
+    let mut both = t("Fix login");
+    both["labels"]["apollo.pane-name"] = json!("shop #1");
+    assert_eq!((&short(&both)["agent_name"], &short(&both)["pane_name"]), (&json!("Fix login"), &json!("shop #1")));
+    assert!(!items(&[both.clone()], false)[0].rest.contains("shop #1"), "the agent's name comes first");
+    both["labels"]["apollo.name"] = json!("");
+    assert!(items(&[both], false)[0].rest.contains("shop #1"));
+    // The next column starts at the same place under each name, however wide its characters are.
+    let place = |name: &str| {
+        let rows = items(&[t(name), t("a much longer name")], true);
+        let row = picker::plain(&rows[1].rest);
+        picker::cells(&row[..row.find("pi ").unwrap()])
+    };
+    assert_eq!(place("Fix login"), place("修复 登录"));
+    let unnamed = json!({"address": "t1", "argv": ["pi"], "cwd": "/a"});
+    assert!(!picker::plain(&items(&[unnamed], true)[0].rest).contains("CALLED"));
+}
+
+#[test]
 fn human_folders_follow_the_foreground_but_json_keeps_the_launch_folder() {
     for foreground in [json!({"cwd": "/current/work"}), json!({"cwd": null}), Value::Null] {
         let t = json!({"address": "t1", "argv": ["bash"], "cwd": "/launch/start", "foreground": foreground});
@@ -272,7 +304,7 @@ fn a_command_line_becomes_the_api_request() {
     let Cmd::Send(p) = parsed(&["send", "t3", "hi there", "--if", "idle", "--wait", "--timeout", "2.5"]) else {
         panic!()
     };
-    let want = json!({"terminal": "t3", "text": "hi there", "if": "idle", "force": false, "wait": true, "timeout": 2.5, "caller": null});
+    let want = json!({"terminal": "t3", "text": "hi there", "if": "idle", "force": false, "wait": true, "timeout": 2.5, "caller": null, "if_front": null});
     assert_eq!(to(&p), want);
     assert!(serde_json::from_value::<SendParams>(want).is_ok(), "and the API reads it back");
 
@@ -360,14 +392,14 @@ fn processes_are_a_tree_with_what_is_in_front_marked() {
 #[test]
 fn sessions_line_up_for_a_person() {
     let table = session_table(&[
-        json!({"session": "default", "running": true, "state": "running", "socket": "/run/default.sock", "pid": 7, "version": "0.0.1", "terminals": 12}),
+        json!({"session": "default", "running": true, "state": "running", "socket": "/run/default.sock", "pid": 7, "version": "0.1.0", "terminals": 12}),
         json!({"session": "x", "running": false, "state": "stopped", "socket": "/run/x.sock"}),
         json!({"session": "y", "running": false, "state": "unknown", "why": "no answer in time", "socket": "/run/y.sock"}),
     ]);
     assert_eq!(
         table,
         "SESSION  CORE     TERMINALS  PID  VERSION  SOCKET\n\
-         default  running  12         7    0.0.1    /run/default.sock\n\
+         default  running  12         7    0.1.0    /run/default.sock\n\
          x        stopped  -          -    -        /run/x.sock\n\
          y        unknown  -          -    -        /run/y.sock\n\
          y: no answer in time"

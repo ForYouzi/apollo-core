@@ -196,7 +196,7 @@ fn an_ssh_connection_failure_does_not_try_the_windows_line() {
         let args = if via {
             vec!["--json", "machine", "add", "--via", &wrapper, "--name", "offline"]
         } else {
-            s.env.push(("APC_SSH".into(), wrapper.clone()));
+            s.env.push(("APC_SSH".into(), wrapper));
             vec!["--json", "machine", "add", "offline"]
         };
         let (_, error) = s.err(&args);
@@ -231,7 +231,10 @@ fn a_windows_probe_keeps_native_core_errors() {
 
 #[test]
 fn a_windows_machine_with_git_sh_installs_the_native_build_when_missing() {
+    const GIT_SH: &str = "git sh";
     for (uname, sh_error, sh_code, missing_error) in [
+        // Its sshd uses Git's sh: that finds core once it is there, and a line for cmd only opens one.
+        ("MINGW64_NT-10.0 x86_64", "apollo-core is not installed here", 127, GIT_SH),
         ("MINGW64_NT-10.0 x86_64", "", 0, "is not recognized"),
         ("MSYS_NT-10.0 x86_64", "", 0, "is not recognized"),
         ("", "'sh' 不是內部或外部命令、可執行的程式或批次檔。", 9009, "系統找不到指定的路徑。"),
@@ -265,6 +268,11 @@ fn a_windows_machine_with_git_sh_installs_the_native_build_when_missing() {
         .unwrap();
         let wrapper = bin.join("ssh");
         std::fs::write(&wrapper, format!(r#"#!/bin/sh
+[ '{missing_error}' = '{GIT_SH}' ] && case "$2" in
+  cmd\ *) echo 'Microsoft Windows [Version 10.0.26100.1]'; exec cat > /dev/null;;
+  *\\*) exit 127;;
+  sh\ *) [ -f '{root}/installed' ] && exec {ssh} rohan '{core} connect';;
+esac
 case "$2" in
   sh\ *) cat >&2 <<'ERROR'
 {sh_error}
@@ -272,6 +280,7 @@ ERROR
     exit {sh_code};;
   'uname -sm') [ -n '{uname}' ] || {{ echo '無法辨識 uname' >&2; exit 1; }}; echo '{uname}'; exit 0;;
   'cmd /d /c "echo apollo-core-windows"') echo apollo-core-windows; exit 0;;
+  powershell\ *--version) echo 'apollo-core test'; exit 0;;
   powershell\ *) [ -f '{root}/copied' ] || exit 1; touch '{root}/installed'; exit 0;;
   *--version) echo 'apollo-core test'; exit 0;;
 esac
@@ -335,7 +344,7 @@ fn a_failed_windows_probe_keeps_the_original_posix_error() {
 }
 
 #[test]
-fn a_machine_shows_the_version_its_line_last_saw() {
+fn a_machine_shows_and_keeps_what_its_line_last_saw() {
     // Updated there since it was added (apc machine update, or by hand).
     let rohan = Session::new();
     let mut s = Session::new();
@@ -343,11 +352,19 @@ fn a_machine_shows_the_version_its_line_last_saw() {
     s.json(&["machine", "add", "rohan"]);
     s.apc(&["server", "stop"]);
     let saved = s.root.join("state/apollo-core/test/machines.json");
-    let stale = std::fs::read_to_string(&saved).unwrap().replace(env!("CARGO_PKG_VERSION"), "0.0.1");
-    std::fs::write(&saved, stale).unwrap();
-    wait_until("version refreshed", || {
-        s.json(&["machine", "ls"])["machines"][0]["version"] == env!("CARGO_PKG_VERSION")
-    });
+    let kept = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&saved).unwrap()).unwrap()[0].clone();
+    let now = kept();
+    let mut other_shell = now["facts"].clone();
+    other_shell["shell"] = json!("/bin/dash-or-so");
+    // One of them changed, or both: a core that starts while the machine is away knows what was seen last.
+    for (field, old) in [("version", json!("0.0.1")), ("facts", json!(null)), ("facts", other_shell)] {
+        s.apc(&["server", "stop"]);
+        let mut stale = now.clone();
+        stale[field] = old;
+        std::fs::write(&saved, json!([stale]).to_string()).unwrap();
+        wait_until("refreshed", || s.json(&["machine", "ls"])["machines"][0][field] == now[field]);
+        wait_until("kept", || kept()[field] == now[field]);
+    }
 }
 
 #[test]
@@ -437,7 +454,8 @@ fn a_box_without_apc_gets_this_one_when_you_say_yes() {
     let t = run(&s, &["sh", "-c", &format!("{BIN} machine add bare; echo added-$?; sleep 100")]);
     wait_until("the offer", || text(&s, &t).contains("[Y/n]"));
     s.json(&["send", &t, "y"]);
-    wait_until("added", || text(&s, &t).contains("added-0"));
+    // The whole program is copied, checked by the system at its first start, and started as a core.
+    wait_until_for("added", std::time::Duration::from_secs(60), || text(&s, &t).contains("added-0"));
     bare.bin = bare.root.join(".local/bin/apc");
     assert!(bare.bin.exists(), "installed");
     wait_until("connected", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
@@ -754,4 +772,42 @@ fn events_shows_what_came_with_the_snapshot() {
     std::fs::remove_file(s.socket()).unwrap();
     let out = String::from_utf8(out.stdout).unwrap();
     assert_eq!(out.lines().count(), 2, "{out}");
+}
+
+#[test]
+fn a_machine_gets_a_new_address_in_one_step() {
+    let (rohan, gondor, shire, mut s) = (Session::new(), Session::new(), Session::new(), Session::new());
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan), ("edoras", &rohan), ("gondor", &gondor), ("shire", &shire)]));
+    s.json(&["machine", "add", "gondor"]);
+    s.json(&["machine", "add", "rohan", "--name", "box"]);
+    s.json(&["machine", "add", "shire", "--name", "last"]);
+    let list = || {
+        let machines = s.json(&["machine", "ls"])["machines"].clone();
+        let of = |m: &serde_json::Value| format!("{} {}", m["name"].as_str().unwrap(), m["target"].as_str().unwrap());
+        machines.as_array().unwrap().iter().map(of).collect::<Vec<_>>()
+    };
+    let before = ["gondor gondor", "box rohan", "last shire"];
+    assert_eq!(list(), before);
+    let t = run(&s, &["--on", "box", "cat"]);
+
+    for (args, kind) in [
+        (["nowhere", "--replace", "box"], "unreachable"),
+        (["gondor", "--replace", "box"], "already_added"),
+        (["edoras", "--replace", "mordor"], "machine_unknown"),
+    ] {
+        let (_, error) = s.err(&[&["--json", "machine", "add"], &args[..]].concat());
+        assert_eq!(error["error"]["kind"], kind, "{error}");
+        assert_eq!(list(), before);
+        assert_eq!(s.json(&["get", &t])["state"], "live", "its line stays");
+    }
+
+    let added = s.json(&["machine", "add", "edoras", "--replace", "box"]);
+    assert_eq!(added["id"], rohan.json(&["server", "status"])["core"]["id"]);
+    s.json(&["machine", "add", "rohan", "--replace", "box", "--name", "crate"]);
+    let after = ["gondor gondor", "crate rohan", "last shire"];
+    assert_eq!(list(), after);
+    let there = t.replace("box/", "crate/");
+    wait_until("the line to its new address", || s.json(&["ls"]).to_string().contains(&there));
+    s.apc(&["server", "stop"]);
+    assert_eq!(list(), after, "also on disk");
 }

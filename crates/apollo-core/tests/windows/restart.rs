@@ -254,3 +254,69 @@ fn stopping_the_server_ends_a_flooded_conpty_and_its_holder() {
     s.json(&["server", "stop"]);
     wait_until("core, holder and ConPTY program exit", || ![core, holder, program].into_iter().any(alive));
 }
+
+/// A client that doesn't read holds the core up while it leaves. One that comes back meanwhile, as each does
+/// whose connection ended, is for the next core.
+#[test]
+fn a_restart_takes_nobody_into_the_core_that_leaves() {
+    use apollo_core::{platform, wire};
+    use std::io::{BufRead, BufReader, Read, Write};
+    let s = Session::new();
+    s.json(&["server", "start"]);
+    let (directory, prefix) = platform::endpoints(&s.root);
+    let socket = directory.join(format!("{prefix}{}.sock", s.name));
+    let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "hello", "params": {"framed": true}});
+    // The answer, or None when the core went away without one.
+    let greet = |to: platform::Stream| {
+        let mut line = String::new();
+        let _ = (&to).write_all(format!("{hello}\n").as_bytes());
+        let _ = BufReader::new(&to).read_line(&mut line);
+        (!line.is_empty()).then_some(to)
+    };
+    for _ in 0..5 {
+        let mut stuck = greet(platform::connect(&socket).unwrap()).unwrap();
+        // More than a pipe holds.
+        let big = json!({"jsonrpc": "2.0", "id": 2, "method": "rpc.discover", "params": {}}).to_string();
+        stuck.write_all(&wire::encode(0, wire::DATA, big.as_bytes())).unwrap();
+        let mut reads = greet(platform::connect(&socket).unwrap()).unwrap();
+        let mut restart = cmd(&s.name, &s.root).args(["server", "restart"]).spawn().unwrap();
+        let _ = reads.read_to_end(&mut Vec::new());
+        let mut next = None;
+        wait_until("a core to connect to", || {
+            next = platform::connect(&socket).ok();
+            next.is_some()
+        });
+        assert!(greet(next.unwrap()).is_some(), "connected to a core that is leaving");
+        assert!(restart.wait().unwrap().success());
+    }
+}
+
+/// OpenSSH on Windows can have Git's sh as its shell. What core counts on when it dials such a machine:
+/// the line for sh finds core where the installer puts it, and the one for cmd only opens a cmd.
+#[test]
+fn a_machine_whose_shell_is_gits_sh_is_reached() {
+    let sh = Path::new(r"C:\Program Files\Git\bin\sh.exe");
+    if !sh.exists() {
+        return;
+    }
+    let s = Session::new();
+    let folder = s.root.join("AppData/Local/Programs/apollo-core");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::copy(BIN, folder.join("apollo-core.exe")).unwrap();
+    s.json(&["server", "start"]);
+    let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "hello", "params": {}});
+    for (windows, expected) in [(false, "\"id\":1"), (true, "Microsoft Windows [")] {
+        let mut child = cmd_at(sh, &s.name, &s.root)
+            .env("HOME", &s.root)
+            .args(["-c", &apollo_core::machines::connect_line(None, windows)])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), format!("{hello}\n").as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(said.lines().next().unwrap_or_default().contains(expected), "{windows}: {out:?}");
+    }
+}

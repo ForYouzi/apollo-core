@@ -38,7 +38,8 @@ pub struct Display {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appearance: Option<Appearance>,
     /// It shows kitty images, and so answers the program about them. While no
-    /// viewer does, core answers.
+    /// viewer does, core answers; not after `false` from the one that leads or
+    /// from `terminal.run`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graphics: Option<bool>,
 }
@@ -60,8 +61,11 @@ pub struct Viewer {
     size_control: bool,
     snapshot: bool,
     leads: bool,
+    focused: bool,
     size: (u16, u16),
     display: Display,
+    /// What its input is counted under.
+    input_id: Option<String>,
     /// An unfinished sequence exceeded continuation tracking; skip its tail.
     pub(crate) recovering: bool,
     /// It shows images and was painted in the middle of an upload: the end of
@@ -166,7 +170,11 @@ pub struct AttachRequest {
     pub size: (u16, u16),
     pub display: Display,
     pub resumed: bool,
+    pub input_id: Option<String>,
 }
+
+/// How many `input_id`s a terminal remembers, beside those of attached viewers.
+const MAX_TYPED: usize = 64;
 
 /// Refuses to show `id` in `caller` if `id` already shows `caller`, itself or through others.
 fn refuse_loop(st: &State, id: u32, caller: u32) -> Result<(), RpcError> {
@@ -195,9 +203,14 @@ fn refuse_loop(st: &State, id: u32, caller: u32) -> Result<(), RpcError> {
 }
 
 impl Core {
-    /// Adds a viewer: queues the first paint, then every live byte follows in order.
-    pub fn attach(&self, conn: &Arc<Conn>, id: u32, req: AttachRequest) -> Result<u32, RpcError> {
+    /// Adds a viewer: queues the first paint, then every live byte follows in order. Also how much
+    /// the program got of what it typed before, if it is counted.
+    pub fn attach(&self, conn: &Arc<Conn>, id: u32, req: AttachRequest) -> Result<(u32, Option<u64>), RpcError> {
         let mut st = self.lock();
+        // It ended before this call ran: nothing would ever take the viewer away.
+        if conn.gone.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(RpcError::new("unavailable", "the connection has ended", ""));
+        }
         if let Some(caller) = req.caller {
             refuse_loop(&st, id, caller)?;
         }
@@ -211,13 +224,38 @@ impl Core {
                 format!("read what it left: apc read {}", crate::terminals::address(id)),
             ));
         }
+        // Its count is final only once nothing can come from its older stream any more.
+        let received = req.input_id.as_ref().map(|input| {
+            let older = |v: &Viewer| v.input_id.as_ref() == Some(input);
+            for v in st.viewers.get(&id).into_iter().flatten().filter(|v| older(v)) {
+                v.conn.with(|out| out.close(v.channel, b""));
+            }
+            self.drop_viewers(&mut st, older, Some(id));
+            let State { reg, viewers, .. } = &mut *st;
+            let typed = &mut reg.terminals.get_mut(&id).expect("has a screen").typed;
+            let attached =
+                |of: &String| viewers.get(&id).into_iter().flatten().any(|v| v.input_id.as_ref() == Some(of));
+            let at = typed.iter().position(|(of, _)| of == input);
+            let last = at.map_or_else(|| (input.clone(), 0), |at| typed.remove(at));
+            if typed.len() >= MAX_TYPED
+                && let Some(oldest) = typed.iter().position(|(of, _)| !attached(of))
+            {
+                typed.remove(oldest);
+            }
+            typed.push(last);
+            // What waits for an agent's input to end is on its way too.
+            typed.last().expect("just added").1 + st.gates.get(&id).map_or(0, |gate| gate.held_for(input))
+        });
         let channel = conn.new_channel();
         let recovering = st.screens[&id].continuation().is_none();
+        // After a crash or a lost line anybody can come back first, so then only the size tells who led.
+        let others = |of: fn(&Viewer) -> bool| st.viewers.get(&id).is_some_and(|vs| vs.iter().any(of));
+        let t = &st.reg.terminals[&id];
+        let free = !t.sized || (t.vacant && !others(|v| !v.observe));
         let claim = !req.observe
             && (!req.resumed
-                || (!st.viewers.get(&id).is_some_and(|vs| vs.iter().any(|v| v.leads))
-                    && ((!st.reg.terminals[&id].sized && req.size.0 > 0 && req.size.1 > 0)
-                        || req.size == st.screens[&id].size())));
+                || (!others(|v| v.leads)
+                    && ((free && req.size.0 > 0 && req.size.1 > 0) || req.size == st.screens[&id].size())));
         let viewers = st.viewers.entry(id).or_default();
         let index = viewers.len();
         viewers.push(Viewer {
@@ -228,8 +266,10 @@ impl Core {
             size_control: req.size_control,
             snapshot: req.snapshot,
             leads: false,
+            focused: false,
             size: req.size,
             display: req.display,
+            input_id: req.input_id,
             recovering,
             missed_upload: false,
             answers: crate::relay::Answers::of_returning_viewer(req.resumed),
@@ -247,6 +287,9 @@ impl Core {
         v.missed_upload = uploading && v.shows_images();
         conn.with(|out| {
             out.open_paused(channel);
+            if v.input_id.is_some() {
+                out.confirm_input(channel);
+            }
             if v.size_control {
                 out.size_marker(channel, &v.size_notice(cols, rows));
             }
@@ -254,7 +297,7 @@ impl Core {
                 paint.queue(out, channel);
             }
         });
-        Ok(channel)
+        Ok((channel, received))
     }
 
     /// A single runtime task owns image deadlines, including output from holder threads.
@@ -336,6 +379,7 @@ impl Core {
         screen.take_effects(); // of what was replayed into it: those aren't live
         let relay = relays.entry(id).or_default();
         relay.win32_input = terminal.as_ref().is_some_and(|t| t.win32_input);
+        relay.no_images = terminal.as_ref().is_some_and(|t| t.images == Some(false));
         relay.received += bytes.len() as u64;
         let viewers_here = viewers.get(&id);
         relay.viewer_answers = !scrolling && viewers_here.into_iter().flatten().any(Viewer::answers_images);
@@ -466,6 +510,7 @@ impl Core {
         let word = |st: &State| crate::status::state(&st.reg.terminals[&id]).map(String::from);
         let (mut applied, mut word_changed) = (false, false);
         let mut another = crate::foreground::from_another(&st.reg.terminals[&id], source);
+        crate::foreground::whose_is_open(st.reg.terminals.get_mut(&id).expect("live terminal"));
         for r in reports {
             let was = word(st);
             if another && r.state == "clear" {
@@ -553,12 +598,24 @@ impl Core {
         Some(id)
     }
 
-    pub fn viewer_input(&self, conn: &Arc<Conn>, channel: u32, bytes: &[u8], automatic: bool) {
+    /// False: it went nowhere, its holder is gone.
+    pub fn viewer_input(&self, conn: &Arc<Conn>, channel: u32, bytes: &[u8], automatic: bool) -> bool {
         let mut st = self.lock();
-        let Some((id, index, viewer)) = Self::viewer(&mut st, conn, channel) else { return };
-        if viewer.observe || bytes.is_empty() {
-            return;
+        if *self.leaving.borrow() {
+            return false; // the count is written down: the next core gets it
         }
+        let Some((id, index, viewer)) = Self::viewer(&mut st, conn, channel) else { return false };
+        let of = crate::runtime::Receipt {
+            input: viewer.input_id.clone(),
+            bytes: bytes.len() as u64,
+            conn: Arc::downgrade(conn),
+            channel,
+        };
+        if viewer.observe || bytes.is_empty() {
+            of.confirm(); // nobody gets it
+            return true;
+        }
+        let mut of = if automatic { Vec::new() } else { vec![of] };
         let (sent, _) = conn.outbox().position(channel);
         let (bytes, answered) = viewer.answers.input(bytes, automatic, sent);
         if !automatic {
@@ -585,9 +642,8 @@ impl Core {
         now.extend(pass(gate, &bytes[from..]));
         // One that didn't count can still show that the viewer won't answer those before it.
         now.extend(gate.reply(&settled(relay, viewers.get(&id))));
-        if let Some(link) = st.link(id) {
-            link.input(id, &now);
-        }
+        gate.holds(&mut of);
+        st.pass_on(id, &now, of)
     }
 
     pub fn viewer_resize(&self, conn: &Arc<Conn>, channel: u32, cols: u16, rows: u16) {
@@ -628,15 +684,20 @@ impl Core {
         }
     }
 
-    /// Focus changes count as activity, and reach programs that asked for them.
+    /// Focus changes count as activity, and reach programs that asked for them. A program has the
+    /// focus while any viewer has it.
     pub fn viewer_focus(&self, conn: &Arc<Conn>, channel: u32, focused: bool) {
         let mut st = self.lock();
         let id = if focused {
-            self.touch(&mut st, conn, channel, |_| {})
+            self.touch(&mut st, conn, channel, |v| v.focused = true)
         } else {
-            Self::viewer(&mut st, conn, channel).filter(|(_, _, v)| !v.observe).map(|(id, _, _)| id)
+            Self::viewer(&mut st, conn, channel).filter(|(_, _, v)| !v.observe).map(|(id, _, v)| {
+                v.focused = false;
+                id
+            })
         };
         if let Some(id) = id
+            && (focused || !st.viewers[&id].iter().any(|v| v.focused))
             && st.screens.get(&id).is_some_and(|s| s.dec_mode(1004))
             && let Some(link) = st.link(id)
         {
@@ -648,11 +709,28 @@ impl Core {
     pub fn detach(&self, conn: &Arc<Conn>, channel: Option<u32>) {
         let mut st = self.lock();
         self.unsubscribe(&mut st, conn, channel);
+        let theirs = |v: &Viewer| Arc::ptr_eq(&v.conn, conn) && channel.is_none_or(|c| c == v.channel);
+        // A line from another core comes back, a program here that ended does not, unless this core ends it.
+        let ended = !conn.network && conn.peer_id.get().is_none() && !*self.leaving.borrow();
+        if channel.is_some() || ended {
+            let State { viewers, reg, .. } = &mut *st;
+            for (id, _) in viewers.iter().filter(|(_, vs)| vs.iter().any(|v| v.leads && theirs(v))) {
+                if let Some(t) = reg.terminals.get_mut(id) {
+                    t.vacant = true;
+                    self.save_soon();
+                }
+            }
+        }
+        self.drop_viewers(&mut st, theirs, None);
+    }
+
+    /// Those that `leave`, of one terminal or of all.
+    fn drop_viewers(&self, st: &mut State, leave: impl Fn(&Viewer) -> bool, of: Option<u32>) {
         let mut touched = Vec::new();
-        for (id, vs) in st.viewers.iter_mut() {
+        for (id, vs) in st.viewers.iter_mut().filter(|(id, _)| of.is_none_or(|of| of == **id)) {
             let mut answering_left = false;
             vs.retain(|v| {
-                let leaves = Arc::ptr_eq(&v.conn, conn) && channel.is_none_or(|c| c == v.channel);
+                let leaves = leave(v);
                 answering_left |= leaves && !v.observe;
                 !leaves
             });
@@ -662,7 +740,7 @@ impl Core {
         }
         st.viewers.retain(|_, vs| !vs.is_empty());
         for id in touched {
-            self.answer_display_change(&mut st, id, false);
+            self.answer_display_change(st, id, false);
         }
     }
 
@@ -677,7 +755,7 @@ impl Core {
         let resized = screen.size() != (cols, rows);
         let old_cell = screen.cell_size();
         viewers[leader].display.apply(screen);
-        let cell = viewers[leader].display.cell;
+        let (cell, images) = (viewers[leader].display.cell, viewers[leader].display.graphics);
         let cell_changed = old_cell != screen.cell_size();
         let dark = screen.dark();
         if resized {
@@ -693,6 +771,7 @@ impl Core {
             }
         }
         let rec = st.reg.terminals.get_mut(&id).expect("live terminal");
+        rec.vacant = false;
         let first_size = valid_size && !rec.sized;
         if valid_size {
             rec.sized = true;
@@ -700,7 +779,9 @@ impl Core {
         let cell = cell.or(rec.cell);
         let pixels_changed = cell != rec.cell && !crate::platform::CONPTY;
         rec.cell = cell;
-        if rec.dark.replace(dark) != Some(dark) || pixels_changed {
+        let images = images.or(rec.images);
+        let images_changed = std::mem::replace(&mut rec.images, images) != images;
+        if rec.dark.replace(dark) != Some(dark) || pixels_changed || images_changed {
             self.save_soon();
         }
         if resized || pixels_changed {

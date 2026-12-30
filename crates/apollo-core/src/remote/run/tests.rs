@@ -15,9 +15,8 @@ async fn provisional_grants_survive_only_successful_or_ambiguous_launches() {
         "name": "away", "target": "away", "id": "away", "host": "away", "version": "test"
     }))
     .unwrap();
-    // v0.0.1 starts a run at home only for a caller from another machine: an app's gets one too.
     core.lock().machines.push(machine.clone());
-    for (caller, sent) in [(Value::Null, json!("here/app")), (json!("t1"), json!("here/t1")), (json!(7), json!(7))] {
+    for (caller, sent) in [(Value::Null, Value::Null), (json!("t1"), json!("here/t1")), (json!(7), json!(7))] {
         let params = json!({"on": "away", "argv": ["true"], "caller": caller});
         assert_eq!(route(&core, "terminal.run", &params).unwrap().unwrap().1["caller"], sent);
     }
@@ -25,13 +24,6 @@ async fn provisional_grants_survive_only_successful_or_ambiguous_launches() {
     let unsure = || failed().map_err(|e: RpcError| e.with("started", "unknown"));
     let stays = || unsure().map_err(|e| e.with("terminal", "t2"));
     let homeless = || RpcError::new("unavailable", "no home folder", "");
-    // A core of v0.0.1 sends no more than this.
-    let old = |message| {
-        let data = json!({"kind": "spawn_failed", "hint": ""});
-        Some(Err::<Value, _>(RpcError::from_json(&json!({"code": -32000, "message": message, "data": data}))))
-    };
-    let exited = old("the holder exited").unwrap().unwrap_err();
-    assert!(not_started(&exited, false) && !not_started(&exited, true), "a kept one stays, to be recovered");
     for (first, second, retained) in [
         (Some(failed()), Some(failed()), false),
         (Some(failed()), Some(Ok(json!({}))), true),
@@ -42,8 +34,7 @@ async fn provisional_grants_survive_only_successful_or_ambiguous_launches() {
         (Some(failed()), Some(unsure()), false), // It isn't kept: ended there, should it still start.
         (Some(failed()), Some(Err(homeless().with("started", "no"))), false),
         (Some(failed()), Some(Err(homeless())), true),
-        (Some(failed()), old("cannot start \"x\": No such file or directory"), false),
-        (Some(failed()), old("the holder did not answer"), true),
+        (Some(failed()), Some(Err(RpcError::invalid_params("no"))), false),
         (Some(failed()), Some(Err(RpcError::new("internal", "cannot save terminals", ""))), true),
     ] {
         let parent = core

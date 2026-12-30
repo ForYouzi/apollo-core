@@ -139,39 +139,6 @@ fn a_full_log_moves_aside_and_its_writers_go_on_in_the_new_one_without_losing_a_
 }
 
 #[test]
-fn the_log_of_a_holder_that_cannot_open_it_again_stays_until_that_holder_is_gone() {
-    let s = quick();
-    // One of v0.0.1: it says nothing about its log.
-    std::fs::create_dir_all(s.root.join("run/apollo-core")).unwrap();
-    let socket = s.root.join("run/apollo-core/test.sock.h.00000001.sock");
-    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    let (gone, until) = std::sync::mpsc::channel::<()>();
-    let old = std::thread::spawn(move || {
-        let (mut core, _) = listener.accept().unwrap();
-        assert_eq!(proto::read(&mut core).unwrap().unwrap().0, proto::HELLO);
-        let welcome = serde_json::json!({
-            "version": proto::VERSION, "instance": "old", "pid": 1, "build": "old",
-            "draining": false, "previous": "crash", "terminals": [],
-        });
-        core.write_all(&proto::json_frame(proto::WELCOME, 0, &welcome)).unwrap();
-        let _ = until.recv();
-        std::fs::remove_file(socket).unwrap();
-    });
-    s.json(&["server", "start"]);
-    let (core, holder) = (state(&s).join("core.log"), state(&s).join("holder.log"));
-    fill(&holder, 1);
-    // The core's own log moving shows that the logs were looked at, twice.
-    for round in 1..=2 {
-        fill(&core, round);
-        wait_until("core.log moved", || read(older(&core)).contains(&format!("round {round} line")));
-    }
-    assert!(!older(&holder).exists());
-    drop(gone);
-    old.join().unwrap();
-    wait_until("holder.log moved", || older(&holder).exists());
-}
-
-#[test]
 fn a_log_that_was_moved_lately_is_not_moved_again_not_even_by_the_next_core() {
     // The writers of the older log may not have left it yet.
     for (age, moves) in [(60, false), (2 * 60 * 60, true)] {

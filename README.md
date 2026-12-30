@@ -10,7 +10,7 @@
 
 **[Download](https://github.com/ForYouzi/apollo-core/releases/latest)** · **[Wiki](https://github.com/ForYouzi/apollo-core/wiki)** · [简体中文](https://github.com/ForYouzi/apollo-core/wiki/Home-zh-CN)
 
-<sub>macOS (Apple silicon and Intel) · Linux x86_64 and arm64 · Windows x64</sub>
+<sub>macOS (Apple silicon) · Linux x86_64 and arm64 · Windows x64</sub>
 
 </div>
 

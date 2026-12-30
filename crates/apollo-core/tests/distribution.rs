@@ -9,6 +9,7 @@ mod common;
 use common::*;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::time::Duration;
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// This build's version: what scripts/manifest writes, what apc says it is.
@@ -220,8 +221,8 @@ fn a_macos_system_install_uses_the_standalone_release() {
     let s = Session::new();
     let tools = s.root.join("sudo-tools");
     std::fs::create_dir(&tools).unwrap();
-    let r = Releases::new(&s, THIS, &["macos-x86_64"]);
-    for (name, script) in [("uname", "if [ \"$1\" = -s ]; then echo Darwin; else echo x86_64; fi"), ("id", "echo 0")] {
+    let r = Releases::new(&s, THIS, &["macos-aarch64"]);
+    for (name, script) in [("uname", "if [ \"$1\" = -s ]; then echo Darwin; else echo arm64; fi"), ("id", "echo 0")] {
         let path = tools.join(name);
         std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -292,58 +293,41 @@ fn the_install_script_installs_when_the_temp_dir_cannot_execute() {
 #[cfg(target_os = "macos")]
 #[test]
 fn machine_installs_keep_the_complete_bundle() {
-    for cross_arch in [false, true] {
-        use std::os::unix::fs::PermissionsExt;
-        let mut remote = Session::new();
-        remote.bin = remote.root.join(".local/bin/apc");
-        let mut local = Session::new();
-        let target = if cross_arch { "macos-x86_64" } else { &here() };
-        let r = Releases::new(&local, THIS, &[target]);
-        let source = local.root.join("Apollo Core.app/Contents/MacOS/apc");
-        let installed = local.root.join(".local/bin/apc");
-        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
-        let out = local
-            .program(&source)
-            .arg("--apc-install-bundle")
-            .arg(&source)
-            .arg(&installed)
-            .env("PATH", "/usr/bin:/bin")
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "local bundle install: {out:?}");
-        local.bin = installed.with_file_name("apc");
-        assert!(local.bin.is_symlink());
-        local.env.push(("APC_RELEASES_URL".into(), r.url.clone()));
-        local.env.push(fake_ssh(&local, &[("bare", &remote)]));
-        if cross_arch {
-            // Force the released-build branch regardless of the test host CPU.
-            let fake = remote.root.join("fakebin");
-            std::fs::create_dir(&fake).unwrap();
-            std::fs::write(fake.join("uname"), "#!/bin/sh\necho Darwin x86_64\n").unwrap();
-            std::fs::set_permissions(fake.join("uname"), std::fs::Permissions::from_mode(0o755)).unwrap();
-            // On Intel hosts use the other target instead.
-            if std::env::consts::ARCH == "x86_64" {
-                continue;
-            }
-        }
-        let added = local.json(&["machine", "add", "bare", "--install"]);
-        assert_eq!(added["name"], "bare");
-        let current = remote.root.join(".local/share/apollo-core/current");
-        assert!(current.join("Contents/Info.plist").is_file());
-        local.json(&["machine", "update", "bare"]);
-        if !cross_arch {
-            let bundled = remote.bin.canonicalize().unwrap();
-            let before = std::fs::read(&bundled).unwrap();
-            local.bin = local.root.join("apollo-core");
-            local.json(&["server", "restart"]); // core sends the build it runs
-            let (_, error) = local.err(&["--json", "machine", "update", "bare"]);
-            assert_eq!(error["error"]["kind"], "install_failed");
-            assert!(error["error"]["message"].as_str().unwrap().contains("complete bundle"), "{error}");
-            assert_eq!(remote.bin.canonicalize().unwrap(), bundled);
-            assert_eq!(std::fs::read(&bundled).unwrap(), before);
-        }
-        local.json(&["machine", "rm", "bare"]);
-    }
+    let mut remote = Session::new();
+    remote.bin = remote.root.join(".local/bin/apc");
+    let mut local = Session::new();
+    let r = Releases::new(&local, THIS, &[&here()]);
+    let source = local.root.join("Apollo Core.app/Contents/MacOS/apc");
+    let installed = local.root.join(".local/bin/apc");
+    std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    let out = local
+        .program(&source)
+        .arg("--apc-install-bundle")
+        .arg(&source)
+        .arg(&installed)
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "local bundle install: {out:?}");
+    local.bin = installed.with_file_name("apc");
+    assert!(local.bin.is_symlink());
+    local.env.push(("APC_RELEASES_URL".into(), r.url.clone()));
+    local.env.push(fake_ssh(&local, &[("bare", &remote)]));
+    let added = local.json(&["machine", "add", "bare", "--install"]);
+    assert_eq!(added["name"], "bare");
+    let current = remote.root.join(".local/share/apollo-core/current");
+    assert!(current.join("Contents/Info.plist").is_file());
+    local.json(&["machine", "update", "bare"]);
+    let bundled = remote.bin.canonicalize().unwrap();
+    let before = std::fs::read(&bundled).unwrap();
+    local.bin = local.root.join("apollo-core");
+    local.json(&["server", "restart"]); // core sends the build it runs
+    let (_, error) = local.err(&["--json", "machine", "update", "bare"]);
+    assert_eq!(error["error"]["kind"], "install_failed");
+    assert!(error["error"]["message"].as_str().unwrap().contains("complete bundle"), "{error}");
+    assert_eq!(remote.bin.canonicalize().unwrap(), bundled);
+    assert_eq!(std::fs::read(&bundled).unwrap(), before);
+    local.json(&["machine", "rm", "bare"]);
 }
 
 #[cfg(target_os = "macos")]
@@ -571,7 +555,7 @@ fn installs_and_updates_come_from_our_own_releases() {
         cmd
     };
     assert_eq!(asked(install(None)), format!("{home}/latest/download/manifest.json"));
-    assert_eq!(asked(install(Some("0.0.2"))), format!("{home}/download/v0.0.2/manifest.json"));
+    assert_eq!(asked(install(Some("9.9.9"))), format!("{home}/download/v9.9.9/manifest.json"));
     let update = |args: &[&str]| {
         let mut cmd = s.cmd();
         cmd.arg("update").args(args);
@@ -633,7 +617,7 @@ fn apc_update_never_takes_a_release_of_another_generation() {
     let mut s = Session::new();
     let r = Releases::new(&s, NEWER, &[&here()]);
     let latest = r.root.join("core/latest.json");
-    let breaking = std::fs::read_to_string(&latest).unwrap().replace("\"generation\": 1", "\"generation\": 2");
+    let breaking = std::fs::read_to_string(&latest).unwrap().replace("\"generation\": 2", "\"generation\": 3");
     std::fs::write(&latest, breaking).unwrap();
     let dir = s.root.join(".local/bin");
     std::fs::create_dir_all(&dir).unwrap();
@@ -667,7 +651,8 @@ fn a_machine_of_another_cpu_gets_the_released_build_for_it() {
     let t = run(&s, &["sh", "-c", &format!("{BIN} machine add odd; echo added-$?; sleep 100")]);
     wait_until("the offer", || text(&s, &t).contains("[Y/n]"));
     s.json(&["send", &t, "y"]);
-    wait_until("added", || text(&s, &t).contains("added-0"));
+    // It packs, sends and starts a whole debug build: long on a machine with much else to do.
+    wait_until_for("added", Duration::from_secs(60), || text(&s, &t).contains("added-0"));
     assert!(odd.root.join(".local/bin/apc").is_file());
     odd.bin = odd.root.join(".local/bin/apc");
     drop(r);

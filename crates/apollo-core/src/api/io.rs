@@ -22,7 +22,7 @@ pub struct WriteParams {
     pub data: Option<String>,
     /// Instead of `data`: up to 16 steps, with nothing else in between. At most 1 MiB raw and 2 s of pauses together.
     pub steps: Option<Vec<WriteStep>>,
-    /// Only while this process is the one in front: the `pid` in the terminal's `foreground`.
+    /// Only while this process is in front: the `pid` in the terminal's `foreground`, or another of its process group.
     pub if_front: Option<u32>,
     /// Not while its status is `blocked`.
     #[serde(default)]
@@ -43,7 +43,6 @@ pub struct WriteResult {
     /// Bytes handed on.
     pub written: usize,
     /// Turns that had ended before the first byte: `terminal.wait` with this as `after_turn` waits for the next one.
-    /// An older core on another machine leaves it out.
     pub turn: Option<u64>,
 }
 
@@ -108,7 +107,7 @@ fn may_write(
         if front <= 0 {
             return Err(("refused", format!("cannot tell what is in front in {address}")));
         }
-        if front as u32 != pid {
+        if front != crate::platform::group_of(pid) {
             return Err(("refused", format!("process {front} is in front in {address}, not {pid}")));
         }
     }
@@ -122,7 +121,11 @@ pub(super) async fn terminal_write(core: Ctx<'_>, p: WriteParams) -> Result<Writ
     let pieces = pieces(p.data.as_deref(), p.steps.as_deref())?;
     let id = resolve(core, &p.terminal)?;
     let ((), _, alone) = core
-        .alone(id, Duration::ZERO, false, crate::input::To::Anyone, |_, _| Ok(((), Vec::new())))
+        .alone(id, Duration::ZERO, false, crate::input::To::Anyone, |_, t| {
+            let bytes = pieces.iter().filter_map(|p| if let Piece::Bytes(bytes) = p { Some(&bytes[..]) } else { None });
+            crate::input::check_lines(t, &bytes.collect::<Vec<_>>().concat())?;
+            Ok(((), Vec::new()))
+        })
         .await
         .map_err(|e| e.with("steps", 0))?;
     // Steps that began are finished whoever leaves, but a network member that left begins none.

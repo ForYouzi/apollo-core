@@ -1,5 +1,5 @@
 # A release: push a tag `v<version in Cargo.toml>` on a commit of master whose CI passed (`just release`).
-# It builds five platforms, tries each package on its own system, and only then publishes them all at
+# It builds four platforms, tries each package on its own system, and only then publishes them all at
 # once, so an update never sees half a release. A manual run builds and tries, and publishes nothing.
 name: release
 
@@ -11,13 +11,10 @@ on:
 permissions:
   contents: read
 
-# Never cancel: a cancelled tag run is a half release.
+# A new rehearsal cancels the one before. Never a tag's run: that would be a half release.
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
-
-env:
-  RUST_TOOLCHAIN: 1.95.0
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 
 jobs:
   check:
@@ -46,8 +43,7 @@ jobs:
           want="v${{ steps.version.outputs.version }}"
           [ "$GITHUB_REF_NAME" = "$want" ] || { echo "tag $GITHUB_REF_NAME, but Cargo.toml says $want"; exit 1; }
           git merge-base --is-ancestor "$GITHUB_SHA" origin/master || { echo "$GITHUB_SHA is not on master"; exit 1; }
-          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci --commit "$GITHUB_SHA" --event push --json conclusion --jq '[.[] | select(.conclusion == "success")] | length')
-          [ "$passed" -gt 0 ] || { echo "no passed CI run for $GITHUB_SHA on master"; exit 1; }
+          scripts/ci-passed "$GITHUB_SHA"
 
   build:
     needs: check
@@ -56,11 +52,9 @@ jobs:
       matrix:
         include:
           - { name: linux-x86_64, target: x86_64-unknown-linux-musl, runner: ubuntu-latest }
-          - { name: linux-aarch64, target: aarch64-unknown-linux-musl, runner: ubuntu-22.04-arm }
-          - { name: macos-aarch64, target: aarch64-apple-darwin, runner: macos-15 }
-          # Cross-build on Apple Silicon; verify the Intel binary under Rosetta.
-          - { name: macos-x86_64, target: x86_64-apple-darwin, runner: macos-15 }
-          - { name: windows-x86_64, target: x86_64-pc-windows-msvc, runner: windows-2022 }
+          - { name: linux-aarch64, target: aarch64-unknown-linux-musl, runner: ubuntu-26.04-arm }
+          - { name: macos-aarch64, target: aarch64-apple-darwin, runner: macos-latest }
+          - { name: windows-x86_64, target: x86_64-pc-windows-msvc, runner: windows-latest }
     runs-on: ${{ matrix.runner }}
     # Only a pushed tag uses the release environment's secrets.
     environment: ${{ github.event_name == 'push' && 'release' || 'build' }}
@@ -73,10 +67,7 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: ${{ matrix.target }}
+      - run: rustup toolchain install --no-self-update # rust-toolchain.toml
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.16.0
@@ -118,8 +109,8 @@ jobs:
           mkdir -p dist
           if [ "${{ runner.os }}" = macOS ]; then bin="$(dirname "$bin")/Apollo Core.app"; fi
           sh scripts/package "$bin" dist/apollo-core-${{ matrix.name }}.tar.gz
-      # Windows: a zip of the exe, a copy called apc.exe (v0.0.1 updates itself
-      # from that one; a zip has no links), Microsoft's ConPTY (Windows' own swallows
+      # Windows: a zip of the exe, a copy called apc.exe (a zip has no links),
+      # Microsoft's ConPTY (Windows' own swallows
       # answers to programs) and its notices. Zipped by Windows' tar, which
       # is also what unpacks it.
       - name: Pack (Windows)
@@ -170,7 +161,7 @@ jobs:
           merge-multiple: true
       - name: List and checksums
         run: |
-          archives=(dist/*); [ "${#archives[@]}" -eq 5 ] || { printf '%s\n' "${archives[@]}"; echo "expected five archives"; exit 1; }
+          archives=(dist/*); [ "${#archives[@]}" -eq 4 ] || { printf '%s\n' "${archives[@]}"; echo "expected four archives"; exit 1; }
           scripts/manifest dist > manifest.json
           cp manifest.json distribution/install.sh distribution/install.ps1 dist/
           (cd dist && sha256sum -- * > SHA256SUMS)
@@ -188,14 +179,12 @@ jobs:
             gh issue list --state closed --search "milestone:v$VERSION reason:completed" --limit 200 --json number,title --jq 'sort_by(.number)[] | "- #\(.number) \(.title)"'
           } > notes.md
           cat notes.md
-      - run: cp scripts/try-upgrade.sh .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-files
           path: |
             dist
             notes.md
-            try-upgrade.sh
           if-no-files-found: error
           retention-days: 7
 
@@ -204,7 +193,7 @@ jobs:
     needs: [check, collect]
     strategy:
       matrix:
-        runner: [ubuntu-latest, ubuntu-22.04-arm, macos-15, macos-15-intel, windows-2022]
+        runner: [ubuntu-latest, ubuntu-26.04-arm, macos-latest, windows-latest]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     env:
@@ -221,7 +210,7 @@ jobs:
           mkdir -p "server/core/$VERSION"
           cp dist/apollo-core-* "server/core/$VERSION/"
           sed "s|https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/|file://$server/core/$VERSION/|" dist/manifest.json > server/core/latest.json
-          [ "$(grep -c "file://$server/core/$VERSION/" server/core/latest.json)" = 5 ] || { cat server/core/latest.json; exit 1; }
+          [ "$(grep -c "file://$server/core/$VERSION/" server/core/latest.json)" = 4 ] || { cat server/core/latest.json; exit 1; }
           echo "APC_RELEASES_URL=file://$server" >> "$GITHUB_ENV"
       - if: runner.os != 'Windows'
         shell: bash
@@ -260,9 +249,6 @@ jobs:
             }
           }
           & $names[0] server stop
-      - name: From v0.0.1 and back
-        shell: bash
-        run: bash try-upgrade.sh dist "$VERSION"
 
   publish:
     needs: [check, collect, try]
@@ -298,7 +284,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, macos-15, windows-2022]
+        runner: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     env:

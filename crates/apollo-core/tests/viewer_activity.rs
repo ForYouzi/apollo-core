@@ -69,6 +69,78 @@ fn automatic_replies_do_not_take_the_size() {
     wait_until("arrow key takes size", || get(&s, &t)["cols"] == 90);
 }
 
+/// Of two windows on one terminal, the one that a person leaves tells it last.
+#[test]
+fn a_program_hears_of_lost_focus_only_when_no_viewer_has_it() {
+    let s = Session::new();
+    let log = s.root.join("input");
+    let program = format!("stty raw -echo; printf '\\033[?1004hready'; exec dd bs=1 of={} 2>/dev/null", log.display());
+    let t = run(&s, &["sh", "-c", &program]);
+    let mut windows = [80, 100].map(|cols| Viewer::attach(&s, &t, cols, 24, json!({})));
+    for window in &mut windows {
+        window.shows("ready");
+    }
+    let mut focus = |window: usize, has: u8| {
+        let window = &mut windows[window];
+        window.conn.send(window.channel, wire::FOCUS, &[has]);
+        window.conn.call("terminal.get", json!({"terminal": t}));
+    };
+    focus(0, 1);
+    focus(1, 1);
+    focus(0, 0);
+    wait_until("both gains", || input(&log) == "\x1b[I\x1b[I");
+    focus(1, 0);
+    wait_until("the last one lost it", || input(&log) == "\x1b[I\x1b[I\x1b[O");
+    // One that went away has none.
+    focus(0, 1);
+    focus(1, 1);
+    let [mut first, mut second] = windows;
+    first.conn.send(first.channel, wire::CLOSE, &[]);
+    first.conn.call("terminal.get", json!({"terminal": t}));
+    second.conn.send(second.channel, wire::FOCUS, &[0]);
+    wait_until("lost", || input(&log).matches("\x1b[O").count() == 2);
+}
+
+/// A person closes one window and goes on in another, which joins passively.
+#[test]
+fn who_comes_after_the_last_window_takes_the_size() {
+    let s = Session::new();
+    let t = run(&s, &["sh", "-c", "printf ready; exec sleep 300"]);
+    let cols = || get(&s, &t)["cols"].as_u64().unwrap();
+    let passive = json!({"resumed": true});
+    let mut first = Viewer::attach(&s, &t, 100, 30, json!({}));
+    first.shows("ready");
+    let mut beside = Viewer::attach(&s, &t, 80, 24, passive.clone());
+    beside.shows("ready");
+    drop(first);
+    let _third = Viewer::attach(&s, &t, 70, 24, passive.clone());
+    assert_eq!(cols(), 100, "another one is still there, so nobody just takes it");
+    beside.typed(b"x");
+    wait_until("the second leads", || cols() == 80);
+    drop((beside, _third));
+    wait_until("nobody is there", || {
+        let next = Viewer::attach(&s, &t, 90, 24, passive.clone());
+        drop(next);
+        cols() == 90
+    });
+
+    // After a restart it can be anybody that comes back first.
+    for planned in [true, false] {
+        let leader = Viewer::attach(&s, &t, 120, 24, json!({}));
+        wait_until("it leads", || cols() == 120);
+        let core = s.json(&["server", "status"])["pid"].as_i64().unwrap();
+        if planned {
+            s.json(&["server", "restart"]);
+        } else {
+            unsafe { libc::kill(core as i32, libc::SIGKILL) };
+        }
+        wait_until("the next core", || s.json(&["server", "status"])["pid"] != core);
+        drop(leader);
+        let _other = Viewer::attach(&s, &t, 60, 24, passive.clone());
+        assert_eq!(cols(), 120, "planned: {planned}");
+    }
+}
+
 /// Kitty's query, then DA1: how programs learn whether images work (an answer
 /// before DA1 says yes). The core answers DA1, the viewer the query.
 fn image_probe(s: &Session, log: &std::path::Path, rounds: usize) -> String {
@@ -96,7 +168,7 @@ fn image_answers_arrive_before_the_replies_after_them() {
     let t = image_probe(&s, &log, 2);
     let mut viewer = Viewer::attach(&s, &t, 80, 24, shows_images());
     viewer.shows("ready");
-    // The app answers as automatic input, `apc attach` of v0.0.1 as typing.
+    // As automatic input, and as typing from a viewer that can't tell.
     for (round, kind) in [wire::AUTOMATIC_INPUT, wire::DATA].into_iter().enumerate() {
         touch(&s, &format!("probe{round}"));
         viewer.until("query", |v| v.raw.windows(6).filter(|w| *w == b"AAAA\x1b\\").count() == round + 1);

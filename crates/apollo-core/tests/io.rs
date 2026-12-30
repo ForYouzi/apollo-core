@@ -263,43 +263,58 @@ fn a_finished_program_that_left_more_than_a_read_may_have_is_not_called_complete
     }
 }
 
+/// The system collects the lines of such a program, and cuts longer ones without a word.
 #[test]
-fn a_core_that_does_not_know_a_way_to_read_is_not_asked_for_it() {
-    use std::io::{BufRead, BufReader, Write};
-    // One of v0.0.1 would ignore it, and scroll all the same.
+fn a_line_that_the_program_could_not_read_whole_is_refused() {
     let s = Session::new();
-    std::fs::create_dir_all(s.socket().parent().unwrap()).unwrap();
-    let listener = std::os::unix::net::UnixListener::bind(s.socket()).unwrap();
-    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let heard = asked.clone();
-    let knows = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let known = knows.clone();
-    std::thread::spawn(move || {
-        for (connection, stream) in listener.incoming().flatten().enumerate() {
-            for line in BufReader::new(&stream).lines().map_while(Result::ok) {
-                let request: Value = serde_json::from_str(&line).unwrap();
-                let method = request["method"].as_str().unwrap().to_string();
-                let result = match method.as_str() {
-                    "hello" if known.load(std::sync::atomic::Ordering::SeqCst) => json!({"features": ["read_modes"]}),
-                    "hello" => json!({"features": ["framed"]}),
-                    _ => json!({"text": "read", "complete": true, "how": "history", "stopped": true}),
-                };
-                heard.lock().unwrap().push((connection, method));
-                writeln!(&stream, "{}", json!({"jsonrpc": "2.0", "id": request["id"], "result": result})).unwrap();
-            }
-        }
-    });
-    for extra in [&["--rows"][..], &["--scroll", "never"], &["--scroll", "idle"]] {
-        let (_, error) = s.err(&[&["--json", "read", "t1"], extra].concat());
-        assert_eq!(error["error"]["kind"], "needs_update", "{error}");
+    let lines = run(&s, &["sh", "-c", "stty -echo; echo ready; while read -r line; do echo \"got ${#line}\"; done"]);
+    let raw = run(&s, &["sh", "-c", "stty raw -echo; echo ready; head -c 6000 | wc -c"]);
+    for t in [&lines, &raw] {
+        wait_until("it reads", || text(&s, t).contains("ready"));
     }
-    assert!(!asked.lock().unwrap().iter().any(|(_, method)| method == "terminal.read"));
-    assert_eq!(read(&s, "t1", &["--lines", "10"])["text"], "read");
-    // The core that says it knows is the one that reads, even if another takes over in between.
-    knows.store(true, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(read(&s, "t1", &["--rows"])["text"], "read");
-    let asked = asked.lock().unwrap();
-    let [.., (first, hello), (second, method)] = &asked[..] else { panic!("{asked:?}") };
-    assert_eq!((first, hello.as_str(), method.as_str()), (second, "hello", "terminal.read"));
-    std::fs::remove_file(s.socket()).unwrap();
+    let long = "x".repeat(5999);
+    let refused = |answer: Value| {
+        assert_eq!(answer["error"]["data"]["kind"], "refused", "{answer}");
+        assert!(answer["error"]["message"].as_str().unwrap().contains("one has 5999"), "{answer}");
+    };
+    let write = |t: &str, bytes: &str| {
+        let data = apollo_core::put::encode(bytes.as_bytes());
+        s.connect().call(1, "terminal.write", json!({"terminal": t, "data": data}))
+    };
+    refused(s.connect().call(1, "terminal.send", json!({"terminal": lines, "text": long, "force": true})));
+    refused(write(&lines, &format!("{long}\n")));
+    // As many as fit, in more than one line, and nothing of the others before them.
+    let fits = "y".repeat(1000);
+    assert!(write(&lines, &format!("{fits}\n{fits}\n"))["error"].is_null());
+    wait_until("both lines", || text(&s, &lines).matches("got 1000").count() == 2);
+    assert_eq!(text(&s, &lines).matches("got").count(), 2, "{}", text(&s, &lines));
+    // A program that reads every byte itself has no limit.
+    assert!(write(&raw, &format!("{long}\n"))["error"].is_null());
+    wait_until("all of it", || text(&s, &raw).contains("6000"));
+}
+
+/// The agent need not lead the group in front: `env` of some systems stays before it.
+#[test]
+fn what_is_for_a_process_goes_to_it_behind_one_that_started_it() {
+    let s = Session::new();
+    let t = run(&s, &["sh", "-c", "cat; :"]);
+    let child = || {
+        let all = call(&s, "terminal.processes", json!({"terminal": t}));
+        let cat = all["result"]["processes"].as_array()?.iter().find(|p| p["argv"][0] == "cat")?.clone();
+        cat["pid"].as_u64()
+    };
+    wait_until("the child", || child().is_some());
+    let child = child().unwrap();
+    assert_ne!(get(&s, &t)["foreground"]["pid"], child);
+    let send = |pid: u64, text: &str| call(&s, "terminal.send", json!({"terminal": t, "text": text, "if_front": pid}));
+    let write = |pid: u64, text: &str| {
+        let data = apollo_core::put::encode(text.as_bytes());
+        call(&s, "terminal.write", json!({"terminal": t, "data": data, "if_front": pid}))
+    };
+    assert!(send(child, "sent")["error"].is_null());
+    assert!(write(child, "written\r")["error"].is_null());
+    wait_until("both", || ["sent", "written"].iter().all(|word| text(&s, &t).matches(word).count() == 2));
+    let other = std::process::id() as u64;
+    assert_eq!(send(other, "no")["error"]["data"]["kind"], "refused");
+    assert_eq!(write(other, "no")["error"]["data"]["kind"], "refused");
 }

@@ -309,6 +309,19 @@ mod nofile_tests {
     }
 }
 
+/// For a child about to start a program: that gets stdin, stdout and stderr, and nothing else. Another
+/// thread of the starter can have a pipe open that isn't marked yet, and its reader would wait as long as
+/// the program runs.
+fn only_standard_streams() {
+    #[cfg(target_os = "linux")]
+    if unsafe { libc::syscall(libc::SYS_close_range, 3, u32::MAX, libc::CLOSE_RANGE_CLOEXEC) } == 0 {
+        return;
+    }
+    for fd in 3..unsafe { libc::getdtablesize() }.min(1 << 16) {
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
+}
+
 /// Starts `cmd` in its own session (ending the terminal it was started from
 /// won't end it), stdin/stdout to /dev/null, stderr to `log`.
 pub fn spawn_detached(mut cmd: Command, log: std::fs::File, clean: bool) -> io::Result<()> {
@@ -325,6 +338,7 @@ pub fn spawn_detached(mut cmd: Command, log: std::fs::File, clean: bool) -> io::
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();
+            only_standard_streams();
             Ok(())
         });
     }
@@ -374,7 +388,7 @@ pub(crate) fn link_program(to: &Path, at: &Path) -> io::Result<()> {
 
 /// Puts the build at `from` in the place of the one at `dest`: a copy beside it that `works`, then
 /// renamed over it (InvalidData: the copy doesn't run), and its other name with it. Where it is now.
-pub fn swap_in(from: &Path, dest: &Path, short_only: bool, works: impl Fn(&Path) -> bool) -> io::Result<PathBuf> {
+pub fn swap_in(from: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io::Result<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         if super::macos_bundle::source_is_bundle(from) {
@@ -387,7 +401,7 @@ pub fn swap_in(from: &Path, dest: &Path, short_only: bool, works: impl Fn(&Path)
             ));
         }
     }
-    let plan = crate::names::plan(dest, short_only, crate::names::look)?;
+    let plan = crate::names::plan(dest, crate::names::look)?;
     let tmp = dest.with_file_name(format!(".apc.new.{}", std::process::id()));
     let staged = std::fs::copy(from, &tmp).and_then(|_| make_executable(&tmp));
     if staged.is_err() || !works(&tmp) {
@@ -402,7 +416,6 @@ pub fn swap_in(from: &Path, dest: &Path, short_only: bool, works: impl Fn(&Path)
         link_program(&plan.file, &tmp)?;
         std::fs::rename(&tmp, link)?;
     }
-    plan.remove.map_or(Ok(()), std::fs::remove_file)?;
     Ok(plan.file)
 }
 
@@ -446,14 +459,7 @@ fn display_is_live(display: &str, sockets: &Path) -> bool {
     let number = rest.split('.').next().unwrap_or(rest);
     let Ok(number) = number.parse::<u32>() else { return true };
     let path = sockets.join(format!("X{number}"));
-    if socket_is_live(&path, false) {
-        return true;
-    }
-    #[cfg(target_os = "linux")]
-    if socket_is_live(&path, true) {
-        return true;
-    }
-    false
+    socket_is_live(&path, false) || cfg!(target_os = "linux") && socket_is_live(&path, true)
 }
 
 /// Whether the Wayland compositor accepts connections at its socket.
@@ -722,6 +728,11 @@ impl ExecGroup {
         self.signal(libc::SIGTERM);
     }
 
+    /// Nothing holds it: it goes on by itself.
+    pub fn leave(&self) -> io::Result<()> {
+        Ok(())
+    }
+
     pub fn kill(&self) {
         self.signal(libc::SIGKILL);
     }
@@ -743,6 +754,10 @@ pub async fn termination() {
         Ok(mut term) => drop(term.recv().await),
         Err(_) => std::future::pending().await,
     }
+}
+
+pub fn user() -> Option<String> {
+    account().map(|(name, _)| name.to_string_lossy().into_owned())
 }
 
 pub fn hostname() -> String {
@@ -939,6 +954,7 @@ pub fn spawn_pty(
             if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
                 return Err(io::Error::last_os_error());
             }
+            only_standard_streams();
             Ok(())
         });
     }

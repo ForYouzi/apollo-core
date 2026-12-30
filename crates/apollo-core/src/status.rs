@@ -241,6 +241,7 @@ pub fn reset(t: &mut Terminal) -> Change {
     t.reporters.clear();
     t.report_seqs.clear();
     t.job = None;
+    t.status_of = None;
     let suspended = std::mem::take(&mut t.suspended);
     stamp(t, was_word);
     Change { status: had, turn_ended: end_turn(t, was_working), suspended, ..Default::default() }

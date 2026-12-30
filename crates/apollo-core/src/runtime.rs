@@ -32,6 +32,8 @@ pub struct Core {
     pub stop: Notify,
     /// Set by `server.restart`: on stop, hand over instead of ending programs.
     pub restart: std::sync::atomic::AtomicBool,
+    /// True as a restart begins: framed clients here are read to the end and closed. Each has a receiver.
+    pub(crate) leaving: tokio::sync::watch::Sender<bool>,
     /// That restart takes a new environment: what this core's start allowed ends with it.
     pub restart_fresh: std::sync::atomic::AtomicBool,
     pub paths: Paths,
@@ -88,6 +90,16 @@ pub struct State {
     pub last_send: HashMap<(String, u32), u64>,
     /// Waits in progress by (caller, terminal): a parent waiting needs no note.
     pub waiting: HashMap<(String, u32), usize>,
+    /// Kills in progress by terminal: how many, and the record it had when `--rm` removed it meanwhile.
+    pub kills: HashMap<u32, (usize, Option<crate::terminals::Terminal>)>,
+    /// Kept terminals that ended with an error a moment ago, as they were before.
+    pub just_ended: Vec<(Instant, crate::terminals::Terminal)>,
+    /// Ends of which the system is being asked whether it shuts down.
+    pub asking: HashMap<u32, Exit>,
+    /// Commands of ended programs, of which it is being asked too, before they are forgotten.
+    pub asking_resume: HashSet<u32>,
+    /// When it last said that it shuts down.
+    pub shutdown_told: Option<Instant>,
     /// Waited runs holding their `--rm` terminal through output collection.
     pub waited_removals: HashSet<u32>,
     /// A message was typed into this agent while it worked (so it sits in its
@@ -144,8 +156,6 @@ pub struct State {
     pub relinked: HashMap<String, Instant>,
     /// Failed relinks still own programs; explicit stop must tell them to exit.
     pub disconnected: HashMap<String, PathBuf>,
-    /// One may run that didn't answer when the core started.
-    pub unknown_holder: bool,
     /// Each connected machine's terminals as seen from here, kept current by
     /// its events: machine id -> address (`rohan/t7`) -> record.
     pub mirrors: HashMap<String, std::collections::BTreeMap<String, serde_json::Value>>,
@@ -181,17 +191,70 @@ pub struct Link {
     /// Frames for the holder, written by their own thread: the core never
     /// blocks on the socket while holding its lock (the holder writes to us
     /// under its own lock; both waiting would freeze the session).
-    writer: mpsc::Sender<Vec<u8>>,
+    writer: Writer,
     pub pid: u32,
     pub instance: String,
     /// Same build as this core: new terminals go here.
     pub current: bool,
-    pub follows_log: bool,
     bye: mpsc::Sender<()>,
     bye_rx: Option<mpsc::Receiver<()>>,
 }
 
+type Writer = Box<dyn Fn(Vec<u8>, Vec<Receipt>) + Send + Sync>;
+
+/// A holder that has everything at once.
+#[cfg(test)]
+fn writes_to(sent: mpsc::Sender<Vec<u8>>) -> Writer {
+    Box::new(move |frame, of| {
+        let _ = sent.send(frame);
+        of.iter().for_each(Receipt::confirm);
+    })
+}
+
+/// What a viewer typed. It hears of it (CREDIT) once the holder has it.
+pub(crate) struct Receipt {
+    /// What its input is counted under.
+    pub input: Option<String>,
+    pub bytes: u64,
+    pub conn: std::sync::Weak<crate::wire::Conn>,
+    pub channel: u32,
+}
+
+impl Receipt {
+    /// Of a viewer that isn't there any more, as an earlier core noted it.
+    pub(crate) fn counted(input: String, bytes: u64) -> Receipt {
+        Receipt { input: Some(input), bytes, conn: std::sync::Weak::new(), channel: 0 }
+    }
+
+    pub(crate) fn confirm(&self) {
+        if let Some(conn) = self.conn.upgrade() {
+            conn.with(|out| out.took(self.channel, self.bytes as usize));
+        }
+    }
+}
+
 impl State {
+    /// Gives a program what viewers typed, and counts it. False: its holder is gone.
+    pub(crate) fn pass_on(&mut self, id: u32, bytes: &[u8], of: Vec<Receipt>) -> bool {
+        let counts: Vec<_> = of.iter().filter_map(|of| Some((of.input.clone()?, of.bytes))).collect();
+        let Some(link) = self.link(id) else { return false };
+        if !bytes.is_empty() || !of.is_empty() {
+            link.typed(id, bytes, &counts, of);
+        }
+        if let Some(t) = self.reg.terminals.get_mut(&id) {
+            counts.iter().for_each(|(input, n)| proto::count(&mut t.typed, input, *n));
+        }
+        true
+    }
+
+    /// An agent's input is in: what viewers typed meanwhile follows.
+    pub(crate) fn release(&mut self, id: u32) -> Vec<u8> {
+        let gate = self.gates.entry(id).or_default();
+        let (held, of) = (gate.set_busy(false), std::mem::take(&mut gate.held_of));
+        self.pass_on(id, &held, of);
+        held
+    }
+
     /// Whether a machine's record may differ from when this was last asked.
     pub(crate) fn machines_touched(&mut self) -> bool {
         let marks = [
@@ -226,20 +289,29 @@ impl Link {
     /// A holder whose frames a test reads.
     #[cfg(test)]
     pub(crate) fn fake(instance: &str) -> (Link, mpsc::Receiver<Vec<u8>>) {
-        let (writer, frames) = mpsc::channel();
+        let (sent, frames) = mpsc::channel();
         let (bye, _) = mpsc::channel();
         let instance = instance.into();
-        (Link { writer, pid: 0, instance, current: true, follows_log: true, bye, bye_rx: None }, frames)
+        (Link { writer: writes_to(sent), pid: 0, instance, current: true, bye, bye_rx: None }, frames)
     }
 
     pub fn send(&self, frame: &[u8]) {
-        let _ = self.writer.send(frame.to_vec());
+        (self.writer)(frame.to_vec(), Vec::new());
     }
 
     pub fn input(&self, id: u32, bytes: &[u8]) {
-        if !bytes.is_empty() {
-            self.send(&proto::frame(proto::INPUT, id, bytes));
+        for bytes in bytes.chunks(1 << 20) {
+            self.send(&proto::frame(proto::INPUT, id, bytes)); // far below what a frame holds
         }
+    }
+
+    /// Input of viewers: counted with its last piece, and then confirmed.
+    fn typed(&self, id: u32, bytes: &[u8], counts: &[(String, u64)], of: Vec<Receipt>) {
+        let (before, last) = bytes.split_at(bytes.len().saturating_sub(1) >> 20 << 20);
+        self.input(id, before);
+        let frame =
+            if counts.is_empty() { proto::frame(proto::INPUT, id, last) } else { proto::typed(id, counts, last) };
+        (self.writer)(frame, of);
     }
 }
 
@@ -289,6 +361,8 @@ impl Drop for StateGuard<'_> {
 }
 
 const SAVE_SOON: Duration = Duration::from_secs(2);
+/// How long before core programs may end when the system ends them all.
+const ENDED_WITH_US: Duration = Duration::from_secs(5);
 /// At most one reconnect per holder in this long: a failure that comes back is not retried.
 const RELINK_GAP: Duration = Duration::from_secs(5);
 /// How long a reconnect waits for the holder's welcome.
@@ -347,6 +421,7 @@ impl Core {
             started: Instant::now(),
             stop: Notify::new(),
             restart: Default::default(),
+            leaving: Default::default(),
             restart_fresh: Default::default(),
             registry_writer: RegistryWriter::new(paths.state.join("terminals.json"))?,
             ssh_agents: platform::SshAgents::new(paths.ssh_agent()),
@@ -501,14 +576,63 @@ impl Core {
     }
 
     /// A program ended: record it, keep its final screen on disk, let the holder forget it.
-    pub fn finish(&self, st: &mut State, id: u32, exit: Exit) {
-        let reason = finish_reason(st.killing.contains(&id), st.stopping, platform::host_shutdown_in_progress());
+    pub fn finish(self: &Arc<Self>, st: &mut State, id: u32, exit: Exit) {
+        // Only a kept one that didn't end well can be lost to a shutdown: the others needn't wait for the answer.
+        let asks = |t: &&crate::terminals::Terminal| t.is_live() && t.keep && exit.code != Some(0);
+        let known = !platform::HOST_SHUTDOWN_IS_ASKED || st.killing.contains(&id) || st.stopping;
+        let Some(t) = st.reg.terminals.get(&id).filter(asks).filter(|_| !known) else {
+            return self.finish_as(st, id, exit, platform::host_shutdown_in_progress());
+        };
+        // That program in that holder, whatever becomes of the terminal meanwhile.
+        let ended = |t: &crate::terminals::Terminal| (t.scope.clone(), t.holder.clone(), t.pid);
+        let (core, was) = (self.clone(), ended(t));
+        st.asking.insert(id, exit);
+        std::thread::spawn(move || {
+            let shutdown = platform::ask_host_shutdown();
+            let mut st = core.lock();
+            // A core that was told to end meanwhile leaves it to the next one: the holder, if it is still
+            // there, says it again.
+            let ending = core.restart.load(std::sync::atomic::Ordering::SeqCst);
+            if ending {
+                return;
+            }
+            st.asking.remove(&id);
+            if st.reg.terminals.get(&id).is_some_and(|t| ended(t) == was) {
+                core.finish_as(&mut st, id, exit, shutdown);
+            }
+        });
+    }
+
+    fn finish_as(&self, st: &mut State, id: u32, exit: Exit, host_shutdown: bool) {
+        let reason = finish_reason(st.killing.contains(&id), st.stopping, host_shutdown);
         if let Some(link) = st.link(id) {
             link.send(&proto::frame(proto::RELEASE, id, &[]));
         }
         self.record_finish(st, id, exit, reason);
         self.save(st);
         self.changed.notify_waiters();
+    }
+
+    /// The system ends everybody, in any order. A shell that catches the hangup, as zsh does, exits
+    /// with an error before core is told: it is lost like the others, not finished.
+    pub(crate) fn lose_just_ended(&self) {
+        let mut st = self.lock();
+        for (id, exit) in std::mem::take(&mut st.asking) {
+            self.finish_as(&mut st, id, exit, true);
+        }
+        for (at, mut was) in std::mem::take(&mut st.just_ended) {
+            let id = was.id();
+            let Some(now) = st.reg.terminals.get(&id).filter(|t| !t.is_live()) else { continue };
+            let taken = was.name.as_deref().is_some_and(|name| st.reg.live_named(name).is_some());
+            if at.elapsed() >= ENDED_WITH_US || taken {
+                continue;
+            }
+            let code = now.exit_code;
+            was.screen_kept = now.screen_kept;
+            st.reg.terminals.insert(id, was);
+            st.reg.finish(id, code, None, "host_shutdown", now_ms());
+        }
+        self.save(&st);
     }
 
     pub(crate) fn record_finish(&self, st: &mut State, id: u32, exit: Exit, reason: &str) {
@@ -537,6 +661,11 @@ impl Core {
             t.first_task_turn = None;
             let change = crate::status::reset(t);
             self.status_changed(st, id, change);
+        }
+        if reason == "exited" && exit.code != Some(0) && st.reg.terminals[&id].keep {
+            st.just_ended.retain(|(at, _)| at.elapsed() < ENDED_WITH_US);
+            let was = st.reg.terminals[&id].clone();
+            st.just_ended.push((Instant::now(), was));
         }
         st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
         st.reg.terminals.get_mut(&id).expect("just finished").abandoned = abandoned;
@@ -573,7 +702,7 @@ impl Core {
         }
         st.relays.remove(&id);
         if let Some(gate) = st.gates.get_mut(&id) {
-            gate.forget_replies();
+            gate.forget_held();
         }
         if let Some(snapshot) = st.screens.remove(&id).and_then(|s| s.snapshot()) {
             let saved = write_secret(&self.snapshot_path(id), &snapshot);
@@ -586,20 +715,19 @@ impl Core {
             self.forget_live_screen(st, id);
             self.screens_due.notify_one();
         }
-        // `--rm`: gone now, unless a run or its parent is waiting for the result.
+        self.remove_unawaited(st, id);
+        self.prune(st);
+    }
+
+    /// A finished `--rm` terminal goes, unless a run or its parent still waits for the result.
+    pub(crate) fn remove_unawaited(&self, st: &mut State, id: u32) {
         let rm = st.reg.terminals.get(&id).is_some_and(|t| {
-            !t.is_live()
-                && t.rm
-                && !st.waited_removals.contains(&id)
-                && !t
-                    .parent
-                    .as_ref()
-                    .is_some_and(|p| st.waiting.contains_key(&(crate::remote::stable_address(st, p), id)))
+            let awaited = |parent: &String| st.waiting.contains_key(&(crate::remote::stable_address(st, parent), id));
+            !t.is_live() && t.rm && !st.waited_removals.contains(&id) && !t.parent.as_ref().is_some_and(awaited)
         });
         if rm {
             self.remove(st, id);
         }
-        self.prune(st);
     }
 
     /// Forgets finished terminals past their retention. Runs when one finishes,
@@ -629,6 +757,9 @@ impl Core {
         // Gone before it is announced: a fresh snapshot for a subscriber that
         // fell behind must not bring it back.
         let Some(was) = st.reg.terminals.remove(&id) else { return };
+        if let Some((_, last)) = st.kills.get_mut(&id) {
+            *last = Some(was.clone());
+        }
         self.emit_from(st, "removed", id, serde_json::json!({}), Some(&was));
         let _ = self.forget_saved_screen(id);
         st.foreground.remove(&id);

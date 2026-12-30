@@ -68,10 +68,7 @@ impl Core {
                 Err(err) if nobody_listens(&err) || err.kind() == io::ErrorKind::InvalidData => {
                     platform::remove_endpoint(&socket); // holder is gone or stale port reused
                 }
-                Err(err) => {
-                    error!("the holder at {at} doesn't answer: {err}");
-                    self.lock().unknown_holder = true;
-                }
+                Err(err) => error!("the holder at {at} doesn't answer: {err}"),
             }
         }
         let mut st = self.lock();
@@ -104,7 +101,7 @@ impl Core {
         }
         // Before anybody can ask for something: what was parked until now comes back at this start.
         for t in st.reg.terminals.values_mut().filter(|t| t.is_lost()) {
-            t.waiting = t.recovery == crate::terminals::Recovery::Manual;
+            t.waiting = t.recovery == crate::terminals::Recovery::Manual || t.missing_folder.is_some();
         }
         st.unparking = st.reg.terminals.values().filter(|t| t.parking).map(|t| t.id()).collect();
         // Whatever lost holders left running, even if a crash cut an earlier
@@ -174,24 +171,19 @@ impl Core {
             let why = format!("holder {pid} of build {theirs} takes no terminals of this core, of build {build}");
             return Err(io::Error::other(why));
         }
-        let (writer, frames) = mpsc::channel::<Vec<u8>>();
+        let (sent, frames) = mpsc::channel::<(Vec<u8>, Vec<Receipt>)>();
         let mut socket = reader.get_ref().try_clone()?;
         std::thread::spawn(move || {
-            for frame in frames {
+            for (frame, of) in frames {
                 if io::Write::write_all(&mut socket, &frame).is_err() {
                     break;
                 }
+                of.iter().for_each(Receipt::confirm);
             }
         });
-        let link = Link {
-            writer,
-            pid: welcome.pid,
-            instance: welcome.instance.clone(),
-            current,
-            follows_log: welcome.follows_log,
-            bye,
-            bye_rx: Some(bye_rx),
-        };
+        let writer = Box::new(move |frame, of| drop(sent.send((frame, of))));
+        let link =
+            Link { writer, pid: welcome.pid, instance: welcome.instance.clone(), current, bye, bye_rx: Some(bye_rx) };
         if !current {
             // Another build/login or already draining: retain its programs, take no new work.
             link.send(&proto::frame(proto::DRAIN, 0, &[]));
@@ -229,7 +221,7 @@ impl Core {
     /// and the terminals whose screens were rebuilt from the tail and need
     /// their program to redraw.
     pub(super) fn adopt(
-        &self,
+        self: &Arc<Self>,
         st: &mut State,
         welcome: &proto::Welcome,
         mut tails: HashMap<u32, Vec<u8>>,
@@ -251,6 +243,8 @@ impl Core {
             }
             adopted.push(id);
             st.foreground.remove(&id); // asked over a link that is gone
+            // The holder's count is right, also after a crash.
+            st.reg.terminals.get_mut(&id).expect("adopted").typed = h.typed.clone();
             if let Some(saved) = st.reg.drafts.remove(&id)
                 && handover
             {
@@ -258,10 +252,9 @@ impl Core {
             }
             let replies = st.reg.replies.remove(&id).unwrap_or_default();
             if handover {
-                let mut held = st.gates.entry(id).or_default().set_busy(false);
-                held.extend(replies);
-                if let Some(link) = st.link(id) {
-                    link.input(id, &held);
+                st.release(id);
+                if let Some(link) = st.link(id).filter(|_| !replies.is_empty()) {
+                    link.input(id, &replies);
                 }
             }
             let tail = tails.remove(&id).unwrap_or_default();
@@ -315,9 +308,6 @@ impl Core {
             relay.resume(&st.screens[&id]);
             st.relays.insert(id, relay);
             rec.pid = Some(h.pid);
-            // v0.0.1 saved only what `foreground` told.
-            let front = rec.foreground.as_ref().map(|f| f.pid).filter(|pid| *pid as u32 != h.pid);
-            rec.front = rec.front.or(front);
             rec.cols = h.cols;
             rec.rows = h.rows;
             rec.screen = if exact { "exact" } else { "inexact" }.into();
@@ -422,13 +412,12 @@ impl Core {
             // writing to us only lets go when our end is gone, not just shut down.
             drop(link);
             drop(reader);
-            let error = match platform::connect(&socket) {
-                Ok(stream) => return self.relink(stream, &instance, &socket, pid, &cause),
-                Err(error) => error,
-            };
+            if let Ok(stream) = platform::connect(&socket)
+                && self.relink(stream, &instance, &socket, pid, &cause)
+            {
+                return;
+            }
             st = self.lock();
-            // One that nobody listens for is gone; any other may only have been too busy.
-            st.unknown_holder |= !nobody_listens(&error);
         }
         // The holder is gone (drained, or died), and with it every program it ran.
         let theirs: Vec<u32> = st
@@ -463,8 +452,15 @@ impl Core {
 
     /// Takes over a holder that still answers after our reading of it failed. If
     /// that fails too (a panic replaying its tails), or keeps happening, it is left
-    /// alone: its programs run on, for the next core start to adopt.
-    fn relink(self: &Arc<Self>, stream: UnixStream, instance: &str, socket: &std::path::Path, pid: u32, cause: &str) {
+    /// alone: its programs run on, for the next core start to adopt. False: it is gone.
+    fn relink(
+        self: &Arc<Self>,
+        stream: UnixStream,
+        instance: &str,
+        socket: &std::path::Path,
+        pid: u32,
+        cause: &str,
+    ) -> bool {
         let last = self.lock().relinked.insert(instance.into(), Instant::now());
         let ours = stream.try_clone();
         // A holder that doesn't answer must not keep `holder_start` (runs, stops) waiting:
@@ -490,7 +486,15 @@ impl Core {
             );
         if taken {
             info!("holder {pid} was lost for a moment and is back: {cause}");
-            return;
+            return true;
+        }
+        // One that was killed can take a connection while the system still closes what it had open.
+        let gone = |_| {
+            std::thread::sleep(Duration::from_millis(100));
+            platform::connect(socket).is_err()
+        };
+        if (0..3).any(gone) {
+            return false;
         }
         let names = {
             let st = self.lock();
@@ -505,6 +509,7 @@ impl Core {
         let mut st = self.lock();
         st.holders.retain(|l| l.instance != instance);
         st.disconnected.insert(instance.into(), socket.to_path_buf());
+        true
     }
 
     /// Handles the holder's frames until it says goodbye (true) or the link ends (false).

@@ -10,7 +10,7 @@ pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendRe
     }
     let text = core.tagged(p.caller.as_deref(), id, &p.text, false);
     let only_if = p.only_if.map(|w| word(&w));
-    let sent = core.send(id, &text, p.force, only_if.as_deref()).await?;
+    let sent = core.send(id, &text, p.force, only_if.as_deref(), p.if_front).await?;
     if let Some(child) = p.caller.as_deref().and_then(crate::terminals::parse_id).filter(|_| !sent.to_shell) {
         let mut st = core.lock();
         if let Some(c) = st
@@ -62,7 +62,7 @@ pub(super) async fn terminal_interrupt(core: Ctx<'_>, p: InterruptParams) -> Res
     use crate::input::Interrupted;
     let timeout = seconds(p.timeout)?.unwrap_or(Duration::from_secs(10));
     let id = resolve(core, &p.terminal)?;
-    let (outcome, key) = core.interrupt(id, timeout).await?;
+    let (outcome, key) = core.interrupt(id, p.key, timeout).await?;
     let outcome = match outcome {
         Interrupted::Stopped => "stopped",
         Interrupted::Exited => "exited",

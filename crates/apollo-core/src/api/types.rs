@@ -180,10 +180,6 @@ pub struct HelloParams {
     /// What that core calls this one (`rohan`), so news about `t7` reaches it as `rohan/t7`.
     #[allow(dead_code)] // read before it is parsed
     pub calls_you: Option<String>,
-    /// Features supported by a core dialing in.
-    #[serde(default)]
-    #[allow(dead_code)] // read before it is parsed
-    pub features: Vec<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -196,13 +192,16 @@ pub struct HelloResult {
     pub core: CoreInfo,
     pub framed: bool,
     pub methods: Vec<String>,
-    pub features: Vec<String>,
     /// The terminal snapshots this core sends: Ghostty's snapshot version, `-`,
     /// the Ghostty commit. See `codec` in `terminal.attach`.
     pub codec: String,
     /// OS login inherited by this core. Absent when unavailable or unsupported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub login_session: Option<crate::platform::LoginSession>,
+    /// See `server.status`.
+    pub facts: crate::platform::Facts,
+    /// See `doc.get`.
+    pub now_ms: u64,
     /// True: systemd lingering is enabled; false: programs stop at last logout.
     /// Null: unsupported, not applicable or unknown.
     pub keeps_running_after_logout: Option<bool>,
@@ -228,6 +227,8 @@ pub struct StatusResult {
     pub version: String,
     pub pid: u32,
     pub uptime_ms: u64,
+    /// The machine it runs on; `machine.list` has those of the others.
+    pub facts: crate::platform::Facts,
     /// The holder new terminals go to.
     pub holder: Option<HolderInfo>,
     /// Every holder: after an update, older ones run their terminals to the end.
@@ -251,8 +252,7 @@ pub struct StatusResult {
     /// elevated or as root, or others can open its state folder. Kept terminals get a shell then.
     pub resume_commands: bool,
     /// How the saved documents came back when this core started. Not `ok`: tell the person, and
-    /// don't take a document that isn't there for one that was never written. Older cores don't say.
-    #[serde(default)]
+    /// don't take a document that isn't there for one that was never written.
     pub documents: crate::documents::DocumentsState,
     /// Why it isn't `ok`, with the files a broken one was put aside as.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -337,8 +337,18 @@ pub struct DocGetResult {
 }
 
 #[derive(Serialize, JsonSchema)]
+pub struct DocAnswer {
+    #[serde(flatten)]
+    pub doc: DocGetResult,
+    /// The clock of the core that keeps it (ms since the epoch), for times written in documents.
+    pub now_ms: u64,
+}
+
+#[derive(Serialize, JsonSchema)]
 pub struct DocSetResult {
     pub version: u64,
+    /// See `doc.get`.
+    pub now_ms: u64,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -424,7 +434,7 @@ pub struct RunParams {
     #[serde(default, with = "label_map")]
     #[schemars(with = "BTreeMap<String, String>")]
     pub labels: Vec<Label>,
-    /// Parent terminal (default: the terminal it is started from).
+    /// Parent terminal, on the machine it runs on (default: the terminal it is started from).
     #[arg(long, conflicts_with = "no_parent")]
     pub parent: Option<String>,
     /// No parent, even when started from a terminal.
@@ -594,34 +604,6 @@ pub struct ReportResult {
     pub applied: bool,
     /// The terminal as it is now.
     pub terminal: Public,
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum ResumeHow {
-    /// A shell runs it, and is there when it ends.
-    #[default]
-    Shell,
-    /// The program itself: the terminal finishes with it.
-    Direct,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[schemars(extend("required" = ["terminal", "argv"]))] // a null argv must be said
-pub struct ResumeParams {
-    /// The terminal: `t7`, a name, or `machine/t7`.
-    pub terminal: String,
-    /// Program and arguments, run as given; null forgets what was set or reported.
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub argv: Option<Vec<String>>,
-    /// Folder to start it in, absolute (default: where `pid` ran, else the terminal's last folder).
-    /// If it is gone at recovery, a plain shell starts.
-    pub cwd: Option<String>,
-    #[serde(default)]
-    pub how: ResumeHow,
-    /// The process it is for, running in this terminal: once that has ended, the command is
-    /// forgotten, so a program that was closed isn't started again.
-    pub pid: Option<u32>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -807,6 +789,12 @@ pub struct AttachParams {
     #[arg(skip)]
     #[serde(default)]
     pub resumed: bool,
+    /// Its own random name (1 to 64 characters), the same whenever it comes back: core counts its DATA,
+    /// confirms it with CREDIT, and says with REATTACHED that a line to another machine came back. For
+    /// a viewer that sends the rest again. An older stream of the same name closes.
+    #[arg(skip)]
+    #[serde(default)]
+    pub input_id: Option<String>,
     /// Who is calling (`APC_TERMINAL_ID` inside a terminal): never itself.
     #[arg(skip)]
     #[serde(default)]
@@ -823,6 +811,8 @@ pub struct AttachResult {
     pub automatic_input: bool,
     /// SIZE_CONTROL (kind 7) announces the grid, in order with DATA.
     pub size_control: bool,
+    /// How many bytes of DATA with this `input_id` the program got; null without one.
+    pub input_received: Option<u64>,
     /// The paint it gets: `ansi` when `codec` isn't the one of the terminal's core.
     pub paint: PaintFormat,
 }
@@ -899,6 +889,9 @@ pub struct SendParams {
     #[arg(long = "if", value_name = "STATUS")]
     #[serde(rename = "if")]
     pub only_if: Option<IdleOrWorking>,
+    /// Only while this process is in front, as in `terminal.write`.
+    #[arg(skip)]
+    pub if_front: Option<u32>,
     /// Then wait for the turn this send started.
     #[arg(long)]
     #[serde(default)]
@@ -983,6 +976,9 @@ pub struct InterruptParams {
     /// The terminal: `t7`, a name, or `machine/t7`.
     #[arg(default_value = "", hide_default_value = true)]
     pub terminal: String,
+    /// The key, if you know the program (default: its template's, else esc if it has a status, else ctrl+c).
+    #[arg(long)]
+    pub key: Option<String>,
     /// Seconds to watch for an effect (default 10).
     #[arg(long, value_parser = cli_seconds)]
     pub timeout: Option<f64>,
@@ -991,9 +987,9 @@ pub struct InterruptParams {
 #[derive(Serialize, JsonSchema)]
 pub struct InterruptResult {
     /// stopped (left working, or a shell got its prompt back), exited,
-    /// still_working (no change in time), or unknown (it doesn't report status).
+    /// still_working (no change in time), or unknown (nobody said it was working).
     pub outcome: String,
-    /// The key sent: esc for programs that report status, else ctrl+c.
+    /// The key sent.
     pub key: String,
 }
 
@@ -1108,10 +1104,15 @@ pub struct ExecParams {
     #[serde(default, with = "label_map")]
     #[schemars(with = "BTreeMap<String, String>")]
     pub env: Vec<Label>,
-    /// Seconds before it and everything it started are ended (default 60, at most 600).
+    /// Seconds before it and everything it started are ended (default 60, at most 3600).
     #[arg(long, value_parser = cli_seconds)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<f64>,
+    /// What it started in the background goes on when it ends by itself. The answer has what was
+    /// written until then. A timeout still ends everything.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_background: bool,
     /// Bytes for its stdin, base64, at most 8 MB raw (without: stdin is closed).
     #[arg(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1191,6 +1192,14 @@ pub struct FileWriteParams {
     /// Its new content, base64, at most 8 MB raw (CLI: what is piped in).
     #[arg(skip)]
     pub data: String,
+    /// Only when nothing is there yet, else `conflict`.
+    #[arg(long)]
+    #[serde(default)]
+    pub create: bool,
+    /// Only when the file still is this, whole, in base64, else `conflict`.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
@@ -1225,42 +1234,6 @@ pub struct FileResult {
     /// The file written, absolute.
     pub path: String,
     pub bytes: usize,
-}
-
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct MachineAddParams {
-    /// How ssh reaches it: `vps`, `can@10.0.0.7`, `can@10.0.0.7:2222`, a Host from ~/.ssh/config.
-    #[arg(required_unless_present = "via", conflicts_with = "via")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<String>,
-    /// Reach it with this command instead of ssh: it is given a shell line to
-    /// run there as its last argument, like ssh (`ssh -p 2222 -i key user@ip`,
-    /// `fly ssh console -a app --pty=false -C`). It must pass bytes both ways
-    /// untouched and ask nothing. Needs --name. On Windows, a program and its
-    /// arguments (CommandLineToArgvW split, no shell), with the remote line
-    /// appended as one argument, no console window; Unix stays an sh line.
-    /// WSL: --via 'wsl.exe -d Ubuntu -e sh -c' --name wsl.
-    #[arg(long, value_name = "COMMAND")]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub via: Option<String>,
-    /// Hide from interactive pickers and client sidebars (e.g. short-lived
-    /// sandboxes). apc treats it like any other machine; remove it with
-    /// `apc machine rm`.
-    #[arg(long = "hidden")]
-    #[serde(default)]
-    pub temporary: bool,
-    /// Copy this apc there when it has none or one too old, without asking
-    /// (for scripts; in a terminal you are asked).
-    #[arg(long)]
-    #[serde(skip)]
-    #[schemars(skip)]
-    pub install: bool,
-    /// What to call it here (default: the target's host).
-    #[arg(long)]
-    pub name: Option<String>,
-    /// The apc session on that machine (default: its default).
-    #[arg(long)]
-    pub session: Option<String>,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]

@@ -73,24 +73,6 @@ pub fn via_command(target: &str, line: &str) -> io::Result<std::process::Command
     Ok(cmd)
 }
 
-#[cfg(test)]
-mod via_tests {
-    use super::*;
-
-    #[test]
-    fn windows_via_preserves_paths_quoted_arguments_and_the_remote_line() {
-        let line = "sh -c 'printf \"%s\\n\" \"$HOME\" | cat'";
-        let cmd = via_command(r#"  "C:\Program Files\bridge.exe" -d "Ubuntu Test" -e sh -c"#, line).unwrap();
-        assert_eq!(cmd.get_program(), r"C:\Program Files\bridge.exe");
-        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["-d", "Ubuntu Test", "-e", "sh", "-c", line]);
-        let words = via_words(r#"bridge.exe "C:\folder\\" "a\"b" """#).unwrap();
-        assert_eq!(words, ["bridge.exe", "C:\\folder\\", "a\"b", ""]);
-        assert!(check_via(r#""" arg"#).is_err());
-        assert!(check_via("bridge.exe\narg").is_err());
-        assert_eq!(via_add_hint("bridge.exe it's"), "apc machine add --via 'bridge.exe it''s' --name <name>");
-    }
-}
-
 /// This machine's own shell: PowerShell 7 if installed, else Windows PowerShell.
 /// PowerShell's `cd` never tells Windows, so apc couldn't see its folder: each
 /// prompt does, after the person's own prompt ran (it reads `$?`).
@@ -160,6 +142,23 @@ impl ExecGroup {
     pub fn kill(&self) {
         self.end();
     }
+
+    /// What is in the job goes on when the job is closed.
+    pub fn leave(&self) -> io::Result<()> {
+        match unsafe { limit(self.0.as_raw_handle() as HANDLE, 0) } {
+            true => Ok(()),
+            false => Err(io::Error::last_os_error()),
+        }
+    }
+}
+
+unsafe fn limit(job: HANDLE, flags: u32) -> bool {
+    unsafe {
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
+        limits.BasicLimitInformation.LimitFlags = flags;
+        let size = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size) != 0
+    }
 }
 
 unsafe fn join_job(process: HANDLE) -> Option<OwnedHandle> {
@@ -169,15 +168,8 @@ unsafe fn join_job(process: HANDLE) -> Option<OwnedHandle> {
             return None;
         }
         let job = OwnedHandle::from_raw_handle(job as RawHandle);
-        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        let set = SetInformationJobObject(
-            job.as_raw_handle() as HANDLE,
-            JobObjectExtendedLimitInformation,
-            (&raw const limits).cast(),
-            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        );
-        (set != 0 && AssignProcessToJobObject(job.as_raw_handle() as HANDLE, process) != 0).then_some(job)
+        let set = limit(job.as_raw_handle() as HANDLE, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
+        (set && AssignProcessToJobObject(job.as_raw_handle() as HANDLE, process) != 0).then_some(job)
     }
 }
 
@@ -206,4 +198,22 @@ unsafe fn resume(pid: u32) -> usize {
         }
     }
     resumed
+}
+
+#[cfg(test)]
+mod via_tests {
+    use super::*;
+
+    #[test]
+    fn windows_via_preserves_paths_quoted_arguments_and_the_remote_line() {
+        let line = "sh -c 'printf \"%s\\n\" \"$HOME\" | cat'";
+        let cmd = via_command(r#"  "C:\Program Files\bridge.exe" -d "Ubuntu Test" -e sh -c"#, line).unwrap();
+        assert_eq!(cmd.get_program(), r"C:\Program Files\bridge.exe");
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["-d", "Ubuntu Test", "-e", "sh", "-c", line]);
+        let words = via_words(r#"bridge.exe "C:\folder\\" "a\"b" """#).unwrap();
+        assert_eq!(words, ["bridge.exe", "C:\\folder\\", "a\"b", ""]);
+        assert!(check_via(r#""" arg"#).is_err());
+        assert!(check_via("bridge.exe\narg").is_err());
+        assert_eq!(via_add_hint("bridge.exe it's"), "apc machine add --via 'bridge.exe it''s' --name <name>");
+    }
 }

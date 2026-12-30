@@ -53,6 +53,43 @@ fn core_answers_an_image_query_when_no_viewer_shows_images() {
 }
 
 #[test]
+fn a_viewer_without_images_leaves_an_image_query_without_an_answer() {
+    let s = Session::new();
+    let input = s.root.join("input");
+    let rounds: String = (0..5).map(|n| format!("w go{n}; printf '{QUERY}\\033[c'; ")).collect();
+    let body = format!("stty raw -echo; ({rounds}) & cat > {}", input.display());
+    s.json(&["server", "start"]);
+    let params = json!({"argv": ["sh", "-c", script(&s, &body)], "display": {"graphics": false}});
+    let t = s.connect().call(1, "terminal.run", params)["result"]["address"].as_str().unwrap().to_string();
+    let read = || std::fs::read_to_string(&input).unwrap_or_default();
+    // Said at the start, with nobody attached; and still known after a restart.
+    touch(&s, "go0");
+    gets(&read, DA1);
+    s.json(&["server", "restart"]);
+    touch(&s, "go1");
+    gets(&read, &DA1.repeat(2));
+    // One beside it that shows images answers.
+    let mut leader = Viewer::attach(&s, &t, 80, 24, json!({"display": {"graphics": false}}));
+    let mut shows =
+        Viewer::attach(&s, &t, 80, 24, json!({"display": {"graphics": true}, "observe": false, "resumed": true}));
+    touch(&s, "go2");
+    shows.until("the query", |v| v.raw.windows(6).any(|w| w == b"AAAA\x1b\\"));
+    shows.conn.send(shows.channel, wire::AUTOMATIC_INPUT, OK.as_bytes());
+    let so_far = format!("{DA1}{DA1}{OK}{DA1}");
+    gets(&read, &so_far);
+    shows.conn.send(shows.channel, wire::CLOSE, &[]);
+    touch(&s, "go3");
+    gets(&read, &format!("{so_far}{DA1}"));
+    // The one that leads can say otherwise later.
+    leader.conn.send(leader.channel, wire::FACTS, br#"{"graphics":true}"#);
+    leader.raw.clear();
+    touch(&s, "go4");
+    leader.until("the query", |v| v.raw.windows(6).any(|w| w == b"AAAA\x1b\\"));
+    leader.conn.send(leader.channel, wire::AUTOMATIC_INPUT, OK.as_bytes());
+    gets(&read, &format!("{so_far}{DA1}{OK}{DA1}"));
+}
+
+#[test]
 fn a_query_is_answered_once_when_a_viewer_arrives_in_between() {
     let s = Session::new();
     let body = format!(
@@ -158,9 +195,7 @@ fn apc_attach_says_whether_the_terminal_it_runs_in_shows_images() {
     let outside = Session::new();
     let attach = attach_from_outside(&s, &t);
     let mine = "\x1b_Gi=31;EPERM:mine\x1b\\";
-    for (shows, go, expected) in
-        [(true, "go", format!("{mine}{DA1}")), (false, "again", format!("{mine}{DA1}{OK}{DA1}"))]
-    {
+    for (shows, go, expected) in [(true, "go", format!("{mine}{DA1}")), (false, "again", format!("{mine}{DA1}{DA1}"))] {
         let console = run(&outside, &["sh", "-c", &script(&outside, &format!("w {go}; {attach}"))]);
         let mut v = Viewer::attach(&outside, &console, 80, 24, shows_images());
         touch(&outside, go);

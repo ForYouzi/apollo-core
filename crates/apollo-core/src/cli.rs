@@ -2,7 +2,7 @@
 
 use crate::api::{
     AttachParams, Emit, ExecParams, InterruptParams, KeysParams, LabelParams, ListParams, PutParams, ReadFormat,
-    ReadParams, ReadScroll, ReportParams, RunParams, SendParams, SubscribeParams, TerminalParams, WaitParams,
+    ReadParams, ReportParams, RunParams, SendParams, SubscribeParams, TerminalParams, WaitParams,
 };
 use crate::client;
 use crate::paths::Paths;
@@ -160,8 +160,12 @@ enum Cmd {
     Connect {
         /// The apc session to reach, like APC_SESSION (one command that reads
         /// the same in sh, cmd and PowerShell).
-        #[arg(long)]
+        #[arg(long, conflicts_with = "on")]
         session: Option<String>,
+        /// Reach the core of this machine (its name or id) instead, as a client there does: every
+        /// method works, with addresses as they are there. It ends when the line there does.
+        #[arg(long, value_name = "MACHINE")]
+        on: Option<String>,
     },
     #[command(hide = true)]
     Serve {
@@ -296,18 +300,6 @@ fn interactive(json: bool) -> bool {
 fn call(paths: &Paths, method: &str, params: Value) -> Result<Value, RpcError> {
     let stream = client::connect_or_start(paths)?;
     client::call(&stream, method, params).map_err(|e| client::explain_closed(paths, e))
-}
-
-/// A call with something a core of v0.0.1 would leave out without a word: that one isn't asked.
-fn call_with_recovery(paths: &Paths, method: &str, params: Value) -> Result<Value, RpcError> {
-    let stream = client::connect_or_start(paths)?;
-    let ask =
-        |method: &str, params| client::call(&stream, method, params).map_err(|e| client::explain_closed(paths, e));
-    if !ask("hello", json!({}))?["features"].as_array().is_some_and(|all| all.contains(&json!("recovery"))) {
-        let message = "the running core is older than this apc and doesn't know recovery by hand";
-        return Err(RpcError::new("needs_update", message, "apc server restart; terminals keep running"));
-    }
-    ask(method, params)
 }
 
 /// The given target, else a picker in a terminal, else an error naming the
@@ -491,10 +483,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                 (p.line, p.argv) = (Some(line), Vec::new());
             }
             p.wait = !p.bg;
-            let r = match p.recovery {
-                Some(_) => call_with_recovery(&paths, "terminal.run", to(&p))?,
-                None => call("terminal.run", to(&p))?,
-            };
+            let r = call("terminal.run", to(&p))?;
             if p.wait && !asked {
                 return ran(&r);
             }
@@ -558,10 +547,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
         }
         Cmd::Keep(mut p) => {
             p.keep = Some(!p.off);
-            let r = match p.recovery {
-                Some(_) => call_with_recovery(&paths, "terminal.keep", to(&p))?,
-                None => call("terminal.keep", to(&p))?,
-            };
+            let r = call("terminal.keep", to(&p))?;
             let human = describe(&r);
             Out { json: r, human }
         }
@@ -599,19 +585,6 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             p.caller = Some(caller());
             if p.ansi {
                 p.format = ReadFormat::Ansi;
-            }
-            // An older core would ignore these, and scroll all the same.
-            let stream = client::connect_or_start(&paths)?;
-            let call =
-                |method, params| client::call(&stream, method, params).map_err(|e| client::explain_closed(&paths, e));
-            if (p.rows || p.scroll != ReadScroll::Auto)
-                && !call("hello", json!({}))?["features"].as_array().is_some_and(|f| f.contains(&json!("read_modes")))
-            {
-                return Err(RpcError::new(
-                    "needs_update",
-                    "the core that runs here is older: it can't read rows, nor leave a program unscrolled",
-                    "apc server restart (programs keep running), or read without --rows and --scroll",
-                ));
             }
             let r = call("terminal.read", to(&p))?;
             let mut human = r["text"].as_str().unwrap_or_default().to_string();
@@ -676,7 +649,8 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             }
             Out { json: r, human: String::new() }
         }
-        Cmd::Connect { session } => {
+        Cmd::Connect { on: Some(on), .. } => return Err(machine::connect_on(&paths, &on, json, call)),
+        Cmd::Connect { session, on: None } => {
             let paths = match session {
                 Some(s) => {
                     // SAFETY: no other thread runs yet; a core this starts inherits it.
@@ -731,7 +705,13 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                 _ if restarted => client::connect_restarted(&paths)?,
                 _ => client::connect_or_start(&paths)?,
             };
-            let r = client::call(&stream, "server.status", json!({})).map_err(|e| client::explain_closed(&paths, e))?;
+            let status = |stream| client::call(&stream, "server.status", json!({}));
+            let r = match status(stream) {
+                // Its last moment: the pipe of the core that left was still there.
+                Err(_) if restarted => status(client::connect_restarted(&paths)?),
+                answer => answer,
+            }
+            .map_err(|e| client::explain_closed(&paths, e))?;
             let id = r["core"]["id"].as_str().unwrap_or("?");
             let mut human = format!(
                 "core {} ({}) running, pid {}, up {}s",

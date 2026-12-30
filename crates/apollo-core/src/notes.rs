@@ -71,12 +71,36 @@ pub struct AfarNote {
     pub(crate) peer: Option<crate::network::Peer>,
 }
 
-/// `t7 reviewer`: address, then name or template.
-pub fn who(t: &Terminal) -> String {
-    match t.name.as_ref().or(t.template.as_ref()) {
-        Some(name) => format!("{} {name}", t.address),
-        None => t.address.clone(),
-    }
+/// What to call an agent, from its record: the name a person gave it, one from its run, its role,
+/// its pane's, else its program's. Its address is its id; this can change, and two can have the same.
+fn speaker(t: &serde_json::Value) -> String {
+    let labels = &t["labels"];
+    let names = [&labels["apollo.name"], &t["name"], &t["template"], &labels["apollo.pane-name"]];
+    let mut names = names.into_iter().filter_map(|name| name.as_str()).map(in_a_tag);
+    names.find(|name| crate::picker::cells(name) > 0).unwrap_or_else(|| in_a_tag(&crate::terminals::program(t)))
+}
+
+/// A name goes into a tag and a prompt: nothing that could end the one, act in the other, or show
+/// it as something else (invisible characters, and those that turn the direction of a line).
+fn in_a_tag(name: &str) -> String {
+    let unseen = |c| {
+        matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+            | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e0fff}')
+    };
+    let plain = |c: &char| !c.is_control() && !unseen(*c) && !['<', '>', '"'].contains(c);
+    name.chars().filter(plain).take(60).collect::<String>().trim().to_owned()
+}
+
+fn speaker_here(t: &Terminal) -> String {
+    speaker(&serde_json::json!({
+        "labels": t.labels, "name": t.name, "template": t.template, "argv": t.argv, "status": t.status,
+    }))
+}
+
+fn tag(name: &str, id: &str, more: &str, text: &str) -> String {
+    format!("<apc from=\"{name}\" id=\"{id}\"{more}>{text}</apc>")
 }
 
 /// Keeps the trailing lines that fit in `budget` bytes (trimming from the front
@@ -132,8 +156,7 @@ fn note(t: &Terminal, address: &str, last: &[String], max_bytes: Option<usize>) 
         };
         (format!("exited ({how})"), "Read")
     };
-    let name = t.name.as_ref().or(t.template.as_ref()).map(|n| format!(" {n}")).unwrap_or_default();
-    let head = format!("<apc>{address}{name} {what}");
+    let head = format!("<apc>{} ({address}) {what}", speaker_here(t));
     let tail = format!("{look}: apc read {address}</apc>");
     let kept: Vec<&str> = match max_bytes {
         Some(limit) => {
@@ -206,17 +229,21 @@ impl Core {
         let sender = from.and_then(parse_id).filter(|f| *f != to).and_then(|f| st.reg.terminals.get(&f));
         let target = st.reg.terminals.get(&to).filter(|t| !t.suspended); // else its shell gets it
         // A child on another machine calling back (`rohan/t7`), not a shell there (`rohan/ppid:12`).
-        if let Some(afar) = from.filter(|f| f.rsplit_once('/').is_some_and(|(_, local)| parse_id(local).is_some()))
+        if let Some((core, id)) = from.and_then(|f| f.split_once('/')).and_then(|(c, t)| Some((c, parse_id(t)?)))
             && target.is_some_and(|t| t.status.is_some())
         {
-            let afar = crate::remote::display_address(&st, afar);
-            return format!("<apc from=\"{afar}\">{text}</apc>");
+            // Only the machine it is on says what it is called.
+            let on = st.machines.iter().find(|m| m.id == core || m.name == core);
+            let address = crate::terminals::address(id);
+            let afar = in_a_tag(&crate::remote::display_address(&st, &format!("{core}/{address}")));
+            let records = on.and_then(|m| st.mirrors.get(&m.id)?.get(&format!("{}/{address}", m.name)));
+            return tag(&records.map_or_else(|| afar.clone(), speaker), &afar, "", text);
         }
         match sender.filter(|s| s.reported && target.is_some_and(|t| t.reported)) {
-            Some(s) if reach => {
-                format!("<apc from=\"{}\" reach=\"apc send {} when done or stuck\">{text}</apc>", who(s), s.address)
+            Some(s) => {
+                let more = format!(" reach=\"apc send {} when done or stuck\"", s.address);
+                tag(&speaker_here(s), &s.address, if reach { &more } else { "" }, text)
             }
-            Some(s) => format!("<apc from=\"{}\">{text}</apc>", who(s)),
             None => text.to_string(),
         }
     }
@@ -448,27 +475,39 @@ mod tests {
         });
         t.status.as_mut().unwrap().state = "blocked".into();
         t.status.as_mut().unwrap().kind = Some("permission".into());
-        assert_eq!(note(t, "t1", &[], None), "<apc>t1 reviewer is blocked (permission). See: apc read t1</apc>");
+        assert_eq!(note(t, "t1", &[], None), "<apc>reviewer (t1) is blocked (permission). See: apc read t1</apc>");
         t.status.as_mut().unwrap().state = "error".into();
         t.status.as_mut().unwrap().msg = format!("rate limited\n{}", "x".repeat(500));
         assert_eq!(
             note(t, "t1", &[], None),
-            "<apc>t1 reviewer hit an error: rate limited. See: apc read t1</apc>",
+            "<apc>reviewer (t1) hit an error: rate limited. See: apc read t1</apc>",
             "its first line"
         );
         t.status.as_mut().unwrap().msg.clear();
-        assert_eq!(note(t, "t1", &[], None), "<apc>t1 reviewer hit an error. See: apc read t1</apc>");
+        assert_eq!(note(t, "t1", &[], None), "<apc>reviewer (t1) hit an error. See: apc read t1</apc>");
         r.finish(id, Some(3), None, "exited", 1);
         assert_eq!(
             note(&r.terminals[&id], "vps/t1", &[], Some(crate::remote::MAX_AFAR_NOTE_BYTES)),
-            "<apc>vps/t1 reviewer exited (exit 3). Read: apc read vps/t1</apc>"
+            "<apc>reviewer (vps/t1) exited (exit 3). Read: apc read vps/t1</apc>"
         );
         let last = last_lines("a\n\n  \nb\x1b[201~\tc\n");
         assert_eq!(last, ["a", "b[201~\tc"], "blanks and control characters dropped");
         assert_eq!(
             note(&r.terminals[&id], "t1", &last, None),
-            "<apc>t1 reviewer exited (exit 3). Last lines:\na\nb[201~\tc\nRead: apc read t1</apc>"
+            "<apc>reviewer (t1) exited (exit 3). Last lines:\na\nb[201~\tc\nRead: apc read t1</apc>"
         );
+    }
+
+    #[test]
+    fn a_name_can_only_be_a_name() {
+        let named = |name: &str| speaker(&serde_json::json!({"labels": {"apollo.name": name}, "name": "reviewer"}));
+        assert_eq!(named("Fix 登录 ✓"), "Fix 登录 ✓");
+        assert_eq!(named("a\"> <apc id=\"t9\">\n\u{1b}[2J"), "a apc id=t9[2J");
+        assert_eq!(named("ab\u{202e}dc\u{200b}\u{2066}e\u{2028}f"), "abdcef");
+        for nothing in ["", "  ", "<\"\u{202e}>", "\u{200b} ", "\u{34f}", "\u{3164}", "\u{301}"] {
+            assert_eq!(named(nothing), "reviewer", "{nothing:?} says nothing: the next name");
+        }
+        assert_eq!(named(&"é".repeat(99)).chars().count(), 60);
     }
 
     #[test]
@@ -487,7 +526,7 @@ mod tests {
         // Remote parent (`Some(MAX_AFAR_NOTE_BYTES)`): trims from the front so identity, diagnostic, and read hint fit.
         let rendered = note(&r.terminals[&id], "vps/t1", &lines, Some(crate::remote::MAX_AFAR_NOTE_BYTES));
         assert!(rendered.len() <= crate::remote::MAX_AFAR_NOTE_BYTES, "len={}", rendered.len());
-        assert!(rendered.starts_with("<apc>vps/t1 exited (exit 1). Last lines:\n"));
+        assert!(rendered.starts_with("<apc>sh (vps/t1) exited (exit 1). Last lines:\n"));
         assert!(rendered.contains("FINAL DIAGNOSTIC: build failed at main.rs:42"));
         assert!(rendered.ends_with("\nRead: apc read vps/t1</apc>"));
         assert!(!rendered.contains("early-01:"), "earliest lines should be trimmed from the front");

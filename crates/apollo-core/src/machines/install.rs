@@ -21,9 +21,8 @@ const NO_SHA: &str = "apollo-core-no-sha256";
 /// What it says when something else is in core's place than at the start.
 const CHANGED: &str = "another program took the place of ~/.local/bin/apollo-core meanwhile";
 /// Shell that puts in `$now` which core is there, and in `$apc` what has the short name: none, or
-/// what it says it is, on one line whatever another program answers. Before v0.0.2 there is only the
-/// short name. Our own link that leads nowhere is nothing.
-const LOOK: &str = r#"has() { p="$HOME/.local/bin/$1"; if [ -e "$p" ]; then echo "has $("$p" --version 2> /dev/null < /dev/null | head -n 1)"; elif [ -L "$p" ] && [ "$(readlink "$p")" != "$2" ]; then echo "has "; else echo none; fi; }; now=$(has apollo-core apc); apc=$(has apc apollo-core); case "$now $apc" in "none has apollo-core "*) now=$apc;; esac"#;
+/// what it says it is, on one line whatever another program answers. Our own link that leads nowhere is nothing.
+const LOOK: &str = r#"has() { p="$HOME/.local/bin/$1"; if [ -e "$p" ]; then echo "has $("$p" --version 2> /dev/null < /dev/null | head -n 1)"; elif [ -L "$p" ] && [ "$(readlink "$p")" != "$2" ]; then echo "has "; else echo none; fi; }; now=$(has apollo-core apc); apc=$(has apc apollo-core)"#;
 
 /// Hears what an install does now: `downloading`, `copying` (with how much is there, in
 /// percent), `restarting`.
@@ -493,11 +492,7 @@ impl Copy<'_> {
     /// and then and at the end. Parts of ours that nobody came back for go after a day.
     fn part_line(&self, from: usize) -> String {
         let (name, seek) = (&self.name, from / BLOCK);
-        // The names we give, and the numbers v0.0.1 gave.
-        let ours = format!(
-            "\\( -name \".apc.new.{}\" -o -name \".apc.new.[0-9]*\" ! -name \".apc.new.*[!0-9]*\" \\)",
-            "[0-9a-f]".repeat(32)
-        );
+        let ours = format!("-name \".apc.new.{}\"", "[0-9a-f]".repeat(32));
         format!(
             "sh -c 'd=\"$HOME/.local/bin\"; t=\"$d/{name}\"; mkdir -p \"$d\" || exit 1; umask 077; \
              LC_ALL=C find \"$d/.\" ! -name . -prune -type f {ours} -mtime +0 -exec rm -f {{}} + 2> /dev/null; \
@@ -656,7 +651,8 @@ fn install_windows(there: There, session: Option<&str>, step: Step<'_>) -> Resul
     if !out.status.success() {
         return Err(install_failed(there.why(&out), "apc there may have been replaced; try again"));
     }
-    there.answer(&format!("{WINDOWS_EXE} --version"))
+    // Git's sh takes no `\`, and cmd no `./`.
+    there.answer(&format!("powershell -NoProfile -Command {} --version", WINDOWS_EXE.replace('\\', "/")))
 }
 
 #[cfg(test)]
@@ -716,12 +712,12 @@ mod tests {
         let bin = root.join("a home/.local/bin");
         std::fs::create_dir_all(&bin).unwrap();
         let days = |n: u64| std::time::SystemTime::now() - Duration::from_secs(n * 86_400 + 60);
+        let [left, fresh] = ["0123456789abcdef", "fedcba9876543210"].map(|hex| format!(".apc.new.{hex}{hex}"));
         for (theirs, age) in [
             (root.join("a"), 2),
             (bin.join(".apc.new.1-backup"), 2),
-            (bin.join(".apc.new.77"), 1), // ours, and nobody came back for it
-            (bin.join(".apc.new.78"), 0),
-            (bin.join(".apc.new.0123456789abcdef0123456789abcdef"), 1),
+            (bin.join(&left), 1), // ours, and nobody came back for it
+            (bin.join(&fresh), 0),
             (bin.join(".apc.new.cafe"), 2), // no name we give
         ] {
             std::fs::write(&theirs, "theirs").unwrap();
@@ -757,9 +753,8 @@ mod tests {
 
         // In two parts, the first cut inside a block.
         assert_eq!(said(sh(&new.part_line(0), &program[..BLOCK + 10])), (Some(0), format!("{}\n", BLOCK + 10)));
-        assert_eq!((bin.join(".apc.new.77").exists(), bin.join(".apc.new.78").exists()), (false, true));
-        assert!(!bin.join(".apc.new.0123456789abcdef0123456789abcdef").exists());
-        for theirs in [".apc.new.78", ".apc.new.cafe"] {
+        assert_eq!((bin.join(&left).exists(), bin.join(&fresh).exists()), (false, true));
+        for theirs in [&fresh, ".apc.new.cafe"] {
             std::fs::remove_file(bin.join(theirs)).unwrap();
         }
         // Nothing it started is left.
@@ -786,7 +781,7 @@ mod tests {
         }
 
         // Its shell is ended while it tries the new one.
-        let waits = "#!/bin/sh\ntouch \"$HOME/tried\"\nsleep 5\n".as_bytes();
+        let waits = "#!/bin/sh\ntouch \"$HOME/tried\"\nsleep 60\n".as_bytes();
         let ended = Copy { was: "has apollo-core 9.9.9".into(), ..copy(waits, ".apc.new.2") };
         said(sh(&ended.part_line(0), waits));
         let shell = sh(&ended.swap_line(true, false), b"");

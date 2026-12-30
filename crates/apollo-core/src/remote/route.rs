@@ -106,7 +106,6 @@ pub fn peer_joined(core: &Arc<Core>, conn: &Arc<Conn>, hello: &Value) -> bool {
     }
     let (frames, mut out) = mpsc::unbounded_channel::<Vec<u8>>();
     let line = Line::new(frames, None);
-    line.learn(hello);
     let c = conn.clone();
     tokio::spawn(async move {
         while let Some(frame) = out.recv().await {
@@ -388,10 +387,17 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
     ) {
         let Some(on) = params["on"].as_str().map(String::from) else { return Ok(None) };
         params.as_object_mut().map(|p| p.remove("on"));
-        match named(core, &st, &on)? {
+        let to = match named(core, &st, &on)? {
             Some(To::Peer { name, .. }) => return Err(crate::machines::unknown(&st.machines, &name)),
             to => to,
+        };
+        // A parent is looked for there: one of there goes by the address it has here, too.
+        if let Some((prefix, local)) = params["parent"].as_str().and_then(|p| p.split_once('/'))
+            && To::id(&named(core, &st, prefix)?) == To::id(&to)
+        {
+            params["parent"] = local.to_owned().into();
         }
+        to
     } else if ON_A_TERMINAL.contains(&method) && params["children"].is_null() {
         let Some((prefix, local)) =
             params["terminal"].as_str().and_then(|t| t.split_once('/')).map(|(a, b)| (a.to_string(), b.to_string()))
@@ -427,16 +433,10 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
     let Some(to) = to else { return Ok(None) };
     // Our callers travel by our id (the machine names them);
     // a peer names callers from here itself.
-    if let To::Machine(_) = &to {
-        let caller = match &params["caller"] {
-            Value::String(caller) => Some(caller.as_str()),
-            // A name that is no terminal: v0.0.1 starts only a caller's run at home.
-            Value::Null if method == "terminal.run" => Some("app"),
-            _ => None,
-        };
-        if let Some(caller) = caller {
-            params["caller"] = format!("{}/{caller}", core.info.id).into();
-        }
+    if let To::Machine(_) = &to
+        && let Some(caller) = params["caller"].as_str()
+    {
+        params["caller"] = format!("{}/{caller}", core.info.id).into();
     }
     Ok(Some((to, params)))
 }

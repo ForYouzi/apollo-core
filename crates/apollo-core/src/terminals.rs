@@ -32,13 +32,16 @@ pub struct Terminal {
     /// Recover a lost terminal in place using its resume command (OSC 7577 or `terminal.resume`) or a shell. Ordinary exits and kills are final.
     #[serde(default)]
     pub keep: bool,
-    /// Who starts it again after a loss, while it is kept. One recorded before there was a choice: auto.
+    /// Who starts it again after a loss, while it is kept.
     #[serde(default)]
     pub recovery: Recovery,
     /// It is live without a program, and stays so until `terminal.recover`. A parked one with `auto`
     /// also comes back when core starts.
     #[serde(default)]
     pub waiting: bool,
+    /// It waits because the folder of its resume command is gone: core starts that once the folder is back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_folder: Option<String>,
     /// Its program is being ended by `terminal.park`: however it ends, the terminal waits.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) parking: bool,
@@ -73,10 +76,11 @@ pub struct Terminal {
     pub signal: Option<i32>,
     /// Why its program ended or is pending (`spawn_pending` means its initial
     /// spawn timed out, but the holder may still be starting it):
-    /// exited, killed, server_stop, host_shutdown (Windows
-    /// is ending the session, including logout), signaled (a kept program
-    /// died by signal without an exit code), holder_lost (its holder
-    /// died), stopped_by_restart (nothing ran it any more after a restart),
+    /// exited, killed, server_stop, host_shutdown (the system
+    /// is shutting down, or on Windows and Linux ends this
+    /// session), signaled (a kept program died by signal without
+    /// an exit code), holder_lost (its holder died),
+    /// stopped_by_restart (nothing ran it any more after a restart),
     /// parked (`terminal.park` ended it).
     pub reason: Option<String>,
     pub created_ms: u64,
@@ -94,6 +98,9 @@ pub struct Terminal {
     /// The color scheme its program was told last, for after a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) dark: Option<bool>,
+    /// Whether images show, as the leading viewer or the launch said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) images: Option<bool>,
     /// Goes up when what was saved of its screen must never be shown any more (a clear, an unkeep).
     #[serde(default)]
     pub(crate) screen_epoch: u64,
@@ -125,6 +132,11 @@ pub struct Terminal {
     /// The last `seq` of each source since the program started (private).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub report_seqs: BTreeMap<String, u64>,
+    /// How many bytes of each viewer's `input_id` the program got, the latest viewer last (private,
+    /// the holder tells it a new core).
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) typed: Vec<(String, u64)>,
     /// Other 7501 records by id (programs reporting on several things).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub records: BTreeMap<String, crate::status::Status>,
@@ -132,9 +144,17 @@ pub struct Terminal {
     /// memory: the shell gets what is typed now.
     #[serde(default)]
     pub suspended: bool,
+    /// The viewer whose size counted has left and will not come back (private).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) vacant: bool,
     /// The process group last seen in front, unless it was a shell's own prompt (private).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) front: Option<i32>,
+    /// The process group that `status` is for, and the start of its leader (private, looked up again
+    /// after a restart).
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) status_of: Option<(i32, Option<u64>)>,
     /// What is suspended (private).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
@@ -240,6 +260,13 @@ impl Terminal {
         crate::holder_proto::Size { cols, rows, xpixel, ypixel }
     }
 
+    /// The folder its command starts in, if that is gone: a shell in its place would forget the conversation.
+    pub(crate) fn folder_gone(&self) -> Option<String> {
+        let resume = self.resume.as_ref().filter(|resume| resume.has_command())?;
+        let folder = resume.folder().or(self.last_cwd.as_deref()).unwrap_or(&self.cwd);
+        (!std::path::Path::new(folder).is_dir()).then(|| folder.to_owned())
+    }
+
     /// Its command to start again, also in the record a claim would bring back.
     pub(crate) fn resumes(&mut self) -> impl Iterator<Item = &mut Option<crate::resume::Resume>> {
         std::iter::once(&mut self.resume).chain(self.before.as_mut().map(|before| &mut before.resume))
@@ -288,6 +315,13 @@ impl Terminal {
     }
 
     pub fn check_program(&self) -> Result<(), RpcError> {
+        if let Some(folder) = self.missing_folder.as_ref().filter(|_| self.waiting) {
+            return Err(RpcError::new(
+                "unavailable",
+                format!("{} has no program and waits for its folder {folder:?}", self.address),
+                "bring the folder back, or start it elsewhere: apc recover --cwd",
+            ));
+        }
         if self.waiting {
             return Err(RpcError::new(
                 "unavailable",
@@ -414,6 +448,7 @@ impl Registry {
                 keep: new.keep,
                 recovery: new.recovery,
                 waiting: false,
+                missing_folder: None,
                 parking: false,
                 abandoned: false,
                 before: None,
@@ -437,6 +472,7 @@ impl Registry {
                 sized: new.sized,
                 cell: None,
                 dark: None,
+                images: None,
                 screen_epoch: 0,
                 screen_kept: false,
                 cleared_at: None,
@@ -446,9 +482,12 @@ impl Registry {
                 status_by: None,
                 reporters: BTreeMap::new(),
                 report_seqs: BTreeMap::new(),
+                typed: Vec::new(),
                 records: BTreeMap::new(),
                 suspended: false,
+                vacant: false,
                 front: None,
+                status_of: None,
                 job: None,
                 progress: None,
                 turn: 0,
@@ -483,7 +522,7 @@ impl Registry {
         Ok(id)
     }
 
-    fn live_named(&self, name: &str) -> Option<&Terminal> {
+    pub(crate) fn live_named(&self, name: &str) -> Option<&Terminal> {
         self.terminals.values().find(|t| t.is_live() && t.name.as_deref() == Some(name))
     }
 
@@ -509,7 +548,10 @@ impl Registry {
                     "holder_lost" | "stopped_by_restart" | "server_stop" | "host_shutdown" | "signaled" | "parked"
                 );
             t.state = if pending { "live" } else { "finished" }.into();
-            t.waiting = pending && (t.recovery == Recovery::Manual || reason == "parked");
+            t.typed.clear(); // of the program that is gone
+            // A parked one waits for the next start, whatever its folder does.
+            t.missing_folder.take_if(|_| !pending || reason == "parked");
+            t.waiting = pending && (t.recovery == Recovery::Manual || reason == "parked" || t.missing_folder.is_some());
             if let Some(f) = &t.foreground {
                 t.last_cwd = Some(f.cwd.clone());
             }
@@ -598,12 +640,14 @@ const PRIVATE: &[&str] = &[
     "sized",
     "cell",
     "dark",
+    "images",
     "screen_epoch",
     "screen_kept",
     "cleared_at",
     "first_task_turn",
     "reporters",
     "report_seqs",
+    "vacant",
     "front",
     "job",
     "news",
@@ -680,6 +724,13 @@ fn check_label_key(key: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
+/// Who runs in a terminal, from its record: the app it reports, else its program's name.
+pub(crate) fn program(t: &serde_json::Value) -> String {
+    let program = t["argv"][0].as_str().unwrap_or_default();
+    let app = t["status"]["app"].as_str().filter(|app| !app.is_empty());
+    app.unwrap_or_else(|| program.rsplit('/').next().unwrap_or_default()).into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -717,6 +768,17 @@ mod tests {
                 assert_eq!(r.terminals[&id].finished_ms.is_none(), pending);
             }
         }
+    }
+
+    #[test]
+    fn what_was_typed_is_counted_for_the_program_not_for_the_agent_in_it() {
+        let mut r = Registry::default();
+        let id = r.create(NewTerminal { argv: vec!["sh".into()], keep: true, ..Default::default() }, 0).unwrap();
+        r.terminals.get_mut(&id).unwrap().typed.push(("a view".into(), 7));
+        crate::status::reset(r.terminals.get_mut(&id).unwrap());
+        assert_eq!(r.terminals[&id].typed.len(), 1, "its shell goes on");
+        r.finish(id, None, None, "holder_lost", 0);
+        assert!(r.terminals[&id].typed.is_empty(), "another program comes");
     }
 
     #[test]

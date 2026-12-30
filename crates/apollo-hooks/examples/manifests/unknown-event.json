@@ -1,0 +1,17 @@
+{
+  "about": "A newer version can have it.",
+  "os": "macos",
+  "result": {
+    "hooks": [],
+    "id": "notes",
+    "say": [
+      "events[0].on: no event is called `tab.painted`"
+    ],
+    "version": null
+  },
+  "text": [
+    "[[events]]",
+    "on = \"tab.painted\"",
+    "command = [\"true\"]"
+  ]
+}

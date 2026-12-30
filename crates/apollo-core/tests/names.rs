@@ -1,5 +1,5 @@
 //! The program is `apollo-core`, and `apc` beside it is a link to it. Here without a macOS bundle;
-//! with one: tests/distribution.rs. From v0.0.1 and back: tests/upgrade.rs.
+//! with one: tests/distribution.rs.
 
 #![cfg(unix)] // Windows: tests/windows.rs
 
@@ -94,26 +94,20 @@ fn an_update_called_by_either_name_swaps_the_file_and_keeps_the_link() {
     }
 }
 
-/// What v0.0.1's own update leaves: only the file it knows.
 #[test]
-fn a_core_that_is_only_called_apc_puts_the_other_name_beside_it_and_an_update_turns_them_round() {
+fn an_update_puts_a_missing_name_back() {
     let mut s = Session::new();
     let dir = s.root.join("bin");
     std::fs::create_dir(&dir).unwrap();
     s.bin = dir.join("apc");
     std::fs::copy(BIN, &s.bin).unwrap();
-    s.json(&["ls"]);
-    assert_eq!(link(&dir.join("apollo-core")).as_deref(), Some("apc"));
-    assert!(s.bin.symlink_metadata().unwrap().is_file());
     let t = run(&s, &["sh", "-c", ECHO]);
-
-    s.bin = dir.join("apollo-core");
     let build = new_build(&s);
     s.json(&["update", "--from", build.to_str().unwrap()]);
     assert_both_names(&dir, &build);
     answers(&s, &t, "turned");
 
-    // A link that is gone comes back with an update.
+    s.bin = dir.join("apollo-core");
     std::fs::remove_file(dir.join("apc")).unwrap();
     s.json(&["update", "--from", BIN]);
     assert_both_names(&dir, Path::new(BIN));
@@ -129,14 +123,6 @@ fn an_update_never_replaces_another_program_in_the_place_of_the_other_name() {
     s.bin = dir.join("apollo-core");
     s.json(&["update", "--from", new_build(&s).to_str().unwrap()]);
     assert!(std::fs::read_to_string(dir.join("apc")).unwrap().contains("another kind"));
-
-    // One from before the name has only `apc`, and that place is taken.
-    let older = s.root.join("older");
-    program(&older, "apollo-core 0.0.1");
-    let (_, e) = s.err(&["--json", "update", "--force", "--from", older.to_str().unwrap()]);
-    assert_eq!(e["error"]["kind"], "refused", "{e}");
-    assert!(e["error"]["message"].as_str().unwrap().contains("another program"), "{e}");
-    assert!(dir.join("apollo-core").symlink_metadata().unwrap().len() > 1000, "nothing changed");
 
     // The other way round, core goes on as `apc`.
     s.json(&["server", "stop"]);

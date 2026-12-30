@@ -20,6 +20,15 @@
             "minimum": 0,
             "type": "integer"
           },
+          "input_received": {
+            "description": "How many bytes of DATA with this `input_id` the program got; null without one.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "paint": {
             "$ref": "#/components/schemas/PaintFormat",
             "description": "The paint it gets: `ansi` when `codec` isn't the one of the terminal's core."
@@ -127,7 +136,7 @@
             ]
           },
           "graphics": {
-            "description": "It shows kitty images, and so answers the program about them. While no\nviewer does, core answers.",
+            "description": "It shows kitty images, and so answers the program about them. While no\nviewer does, core answers; not after `false` from the one that leads or\nfrom `terminal.run`.",
             "type": [
               "boolean",
               "null"
@@ -146,8 +155,14 @@
         },
         "type": "object"
       },
-      "DocGetResult": {
+      "DocAnswer": {
         "properties": {
+          "now_ms": {
+            "description": "The clock of the core that keeps it (ms since the epoch), for times written in documents.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "value": true,
           "version": {
             "description": "Zero when never written. Deletions retain their version.",
@@ -158,7 +173,8 @@
         },
         "required": [
           "value",
-          "version"
+          "version",
+          "now_ms"
         ],
         "type": "object"
       },
@@ -178,6 +194,12 @@
       },
       "DocSetResult": {
         "properties": {
+          "now_ms": {
+            "description": "See `doc.get`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "version": {
             "format": "uint64",
             "minimum": 0,
@@ -185,7 +207,8 @@
           }
         },
         "required": [
-          "version"
+          "version",
+          "now_ms"
         ],
         "type": "object"
       },
@@ -331,6 +354,50 @@
           "truncated",
           "timed_out",
           "ms"
+        ],
+        "type": "object"
+      },
+      "Facts": {
+        "description": "What a client must know of the machine a core runs on, to use it from elsewhere.",
+        "properties": {
+          "arch": {
+            "description": "`x86_64` or `aarch64`.",
+            "type": "string"
+          },
+          "config_home": {
+            "description": "Where programs keep their settings: XDG_CONFIG_HOME, else `~/.config`, on Windows `%APPDATA%`.",
+            "type": "string"
+          },
+          "home": {
+            "description": "Its home folder.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "os": {
+            "description": "`linux`, `macos` or `windows`.",
+            "type": "string"
+          },
+          "shell": {
+            "description": "The program of a terminal started without one: `shell` in core's config, else this machine's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "user": {
+            "description": "The account core runs as.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "os",
+          "arch",
+          "config_home"
         ],
         "type": "object"
       },
@@ -625,11 +692,9 @@
           "core": {
             "$ref": "#/components/schemas/CoreInfo"
           },
-          "features": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
+          "facts": {
+            "$ref": "#/components/schemas/Facts",
+            "description": "See `server.status`."
           },
           "framed": {
             "type": "boolean"
@@ -670,6 +735,12 @@
             },
             "type": "array"
           },
+          "now_ms": {
+            "description": "See `doc.get`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "resume_commands": {
             "description": "See `server.status`.",
             "type": "boolean"
@@ -691,8 +762,9 @@
           "core",
           "framed",
           "methods",
-          "features",
           "codec",
+          "facts",
+          "now_ms",
           "resume_commands"
         ],
         "type": "object"
@@ -759,11 +831,11 @@
       "InterruptResult": {
         "properties": {
           "key": {
-            "description": "The key sent: esc for programs that report status, else ctrl+c.",
+            "description": "The key sent.",
             "type": "string"
           },
           "outcome": {
-            "description": "stopped (left working, or a shell got its prompt back), exited,\nstill_working (no change in time), or unknown (it doesn't report status).",
+            "description": "stopped (left working, or a shell got its prompt back), exited,\nstill_working (no change in time), or unknown (nobody said it was working).",
             "type": "string"
           }
         },
@@ -851,6 +923,17 @@
       },
       "Machine": {
         "properties": {
+          "facts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Facts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "That machine as of the last connection: see `server.status`."
+          },
           "host": {
             "description": "What that core calls itself (its hostname).",
             "type": "string"
@@ -938,7 +1021,7 @@
             "type": "string"
           },
           "version": {
-            "description": "What the apc there says it is now: `apollo-core 0.0.2`.",
+            "description": "What the apc there says it is now: `apollo-core 0.1.0`.",
             "type": "string"
           }
         },
@@ -966,6 +1049,17 @@
               "integer",
               "null"
             ]
+          },
+          "facts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Facts"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "That machine as of the last connection: see `server.status`."
           },
           "host": {
             "description": "What that core calls itself (its hostname).",
@@ -2040,6 +2134,13 @@
             },
             "type": "object"
           },
+          "missing_folder": {
+            "description": "It waits because the folder of its resume command is gone: core starts that once the folder is back.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "name": {
             "type": [
               "string",
@@ -2095,7 +2196,7 @@
             "description": "How far its program says it is (OSC 9;4); null if it never said, or is over."
           },
           "reason": {
-            "description": "Why its program ended or is pending (`spawn_pending` means its initial\nspawn timed out, but the holder may still be starting it):\nexited, killed, server_stop, host_shutdown (Windows\nis ending the session, including logout), signaled (a kept program\ndied by signal without an exit code), holder_lost (its holder\ndied), stopped_by_restart (nothing ran it any more after a restart),\nparked (`terminal.park` ended it).",
+            "description": "Why its program ended or is pending (`spawn_pending` means its initial\nspawn timed out, but the holder may still be starting it):\nexited, killed, server_stop, host_shutdown (the system\nis shutting down, or on Windows and Linux ends this\nsession), signaled (a kept program died by signal without\nan exit code), holder_lost (its holder died),\nstopped_by_restart (nothing ran it any more after a restart),\nparked (`terminal.park` ended it).",
             "type": [
               "string",
               "null"
@@ -2111,7 +2212,7 @@
           "recovery": {
             "$ref": "#/components/schemas/Recovery",
             "default": "auto",
-            "description": "Who starts it again after a loss, while it is kept. One recorded before there was a choice: auto."
+            "description": "Who starts it again after a loss, while it is kept."
           },
           "reported": {
             "default": false,
@@ -2343,8 +2444,7 @@
           },
           "documents": {
             "$ref": "#/components/schemas/DocumentsState",
-            "default": "ok",
-            "description": "How the saved documents came back when this core started. Not `ok`: tell the person, and\ndon't take a document that isn't there for one that was never written. Older cores don't say."
+            "description": "How the saved documents came back when this core started. Not `ok`: tell the person, and\ndon't take a document that isn't there for one that was never written."
           },
           "documents_why": {
             "description": "Why it isn't `ok`, with the files a broken one was put aside as.",
@@ -2352,6 +2452,10 @@
               "string",
               "null"
             ]
+          },
+          "facts": {
+            "$ref": "#/components/schemas/Facts",
+            "description": "The machine it runs on; `machine.list` has those of the others."
           },
           "finished": {
             "format": "uint",
@@ -2429,10 +2533,12 @@
           "version",
           "pid",
           "uptime_ms",
+          "facts",
           "holders",
           "live",
           "finished",
-          "resume_commands"
+          "resume_commands",
+          "documents"
         ],
         "type": "object"
       },
@@ -2658,6 +2764,13 @@
             },
             "type": "object"
           },
+          "missing_folder": {
+            "description": "It waits because the folder of its resume command is gone: core starts that once the folder is back.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "name": {
             "type": [
               "string",
@@ -2706,7 +2819,7 @@
             "description": "How far its program says it is (OSC 9;4); null if it never said, or is over."
           },
           "reason": {
-            "description": "Why its program ended or is pending (`spawn_pending` means its initial\nspawn timed out, but the holder may still be starting it):\nexited, killed, server_stop, host_shutdown (Windows\nis ending the session, including logout), signaled (a kept program\ndied by signal without an exit code), holder_lost (its holder\ndied), stopped_by_restart (nothing ran it any more after a restart),\nparked (`terminal.park` ended it).",
+            "description": "Why its program ended or is pending (`spawn_pending` means its initial\nspawn timed out, but the holder may still be starting it):\nexited, killed, server_stop, host_shutdown (the system\nis shutting down, or on Windows and Linux ends this\nsession), signaled (a kept program died by signal without\nan exit code), holder_lost (its holder died),\nstopped_by_restart (nothing ran it any more after a restart),\nparked (`terminal.park` ended it).",
             "type": [
               "string",
               "null"
@@ -2722,7 +2835,7 @@
           "recovery": {
             "$ref": "#/components/schemas/Recovery",
             "default": "auto",
-            "description": "Who starts it again after a loss, while it is kept. One recorded before there was a choice: auto."
+            "description": "Who starts it again after a loss, while it is kept."
           },
           "reported": {
             "default": false,
@@ -2907,7 +3020,7 @@
       "WriteResult": {
         "properties": {
           "turn": {
-            "description": "Turns that had ended before the first byte: `terminal.wait` with this as `after_turn` waits for the next one.\nAn older core on another machine leaves it out.",
+            "description": "Turns that had ended before the first byte: `terminal.wait` with this as `after_turn` waits for the next one.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -2952,16 +3065,16 @@
     }
   },
   "info": {
-    "description": "Terminal runtime for coding agents. JSON-RPC 2.0, one message per line on the apc socket (or framed after `hello`). Protocol generation 1. Errors carry a stable `data.kind`.",
+    "description": "Terminal runtime for coding agents. JSON-RPC 2.0, one message per line on the apc socket (or framed after `hello`). Protocol generation 2. Errors carry a stable `data.kind`.",
     "license": {
       "name": "Apache-2.0"
     },
     "title": "apollo-core",
-    "version": "0.0.2"
+    "version": "0.1.0"
   },
   "methods": [
     {
-      "description": "Handshake: protocol generation, core identity, methods and features. `framed: true` switches the connection to framed mode.",
+      "description": "Handshake: protocol generation, core identity and methods. `framed: true` switches the connection to framed mode.",
       "errors": [
         {
           "code": -32000,
@@ -3007,19 +3120,6 @@
               }
             ],
             "description": "Another core dialing in: who it is. Its terminals may then be parents\nof terminals here, and hear from them."
-          }
-        },
-        {
-          "description": "Features supported by a core dialing in.",
-          "name": "features",
-          "required": false,
-          "schema": {
-            "default": [],
-            "description": "Features supported by a core dialing in.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
           }
         },
         {
@@ -3830,11 +3930,11 @@
           }
         },
         {
-          "description": "Parent terminal (default: the terminal it is started from).",
+          "description": "Parent terminal, on the machine it runs on (default: the terminal it is started from).",
           "name": "parent",
           "required": false,
           "schema": {
-            "description": "Parent terminal (default: the terminal it is started from).",
+            "description": "Parent terminal, on the machine it runs on (default: the terminal it is started from).",
             "type": [
               "string",
               "null"
@@ -5000,6 +5100,19 @@
           }
         },
         {
+          "description": "Its own random name (1 to 64 characters), the same whenever it comes back: core counts its DATA,\nconfirms it with CREDIT, and says with REATTACHED that a line to another machine came back. For\na viewer that sends the rest again. An older stream of the same name closes.",
+          "name": "input_id",
+          "required": false,
+          "schema": {
+            "default": null,
+            "description": "Its own random name (1 to 64 characters), the same whenever it comes back: core counts its DATA,\nconfirms it with CREDIT, and says with REATTACHED that a line to another machine came back. For\na viewer that sends the rest again. An older stream of the same name closes.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
           "description": "Watch only: never type or resize.",
           "name": "observe",
           "required": false,
@@ -5186,6 +5299,20 @@
               }
             ],
             "description": "Only type if the status is exactly this."
+          }
+        },
+        {
+          "description": "Only while this process is in front, as in `terminal.write`.",
+          "name": "if_front",
+          "required": false,
+          "schema": {
+            "description": "Only while this process is in front, as in `terminal.write`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         {
@@ -5492,11 +5619,11 @@
           }
         },
         {
-          "description": "Folder to start it in, absolute (default: where `pid` ran, else the terminal's last folder).\nIf it is gone at recovery, a plain shell starts.",
+          "description": "Folder to start it in, absolute (default: where `pid` ran, else the terminal's last folder).\nIf it is gone at recovery, the terminal waits until it is back.",
           "name": "cwd",
           "required": false,
           "schema": {
-            "description": "Folder to start it in, absolute (default: where `pid` ran, else the terminal's last folder).\nIf it is gone at recovery, a plain shell starts.",
+            "description": "Folder to start it in, absolute (default: where `pid` ran, else the terminal's last folder).\nIf it is gone at recovery, the terminal waits until it is back.",
             "type": [
               "string",
               "null"
@@ -5508,6 +5635,18 @@
           "required": false,
           "schema": {
             "$ref": "#/components/schemas/ResumeHow"
+          }
+        },
+        {
+          "description": "What it brings back, at most 256 bytes, in a client's own words (`claude/<conversation>`): one\nterminal at most has a command with this key. Setting it takes it from the one that had it.",
+          "name": "key",
+          "required": false,
+          "schema": {
+            "description": "What it brings back, at most 256 bytes, in a client's own words (`claude/<conversation>`): one\nterminal at most has a command with this key. Setting it takes it from the one that had it.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         {
@@ -5851,11 +5990,11 @@
           }
         },
         {
-          "description": "Only while this process is the one in front: the `pid` in the terminal's `foreground`.",
+          "description": "Only while this process is in front: the `pid` in the terminal's `foreground`, or another of its process group.",
           "name": "if_front",
           "required": false,
           "schema": {
-            "description": "Only while this process is the one in front: the `pid` in the terminal's `foreground`.",
+            "description": "Only while this process is in front: the `pid` in the terminal's `foreground`, or another of its process group.",
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -5907,7 +6046,7 @@
       }
     },
     {
-      "description": "Press the stop key (esc if it reports status, else ctrl+c), then report what was observed. Never escalates. Refuses a suspended program: its shell would get the key.",
+      "description": "Press the stop key, then report what was observed. Never escalates. Refuses a suspended program: its shell would get the key.",
       "errors": [
         {
           "code": -32000,
@@ -5962,6 +6101,18 @@
       "name": "terminal.interrupt",
       "paramStructure": "by-name",
       "params": [
+        {
+          "description": "The key, if you know the program (default: its template's, else esc if it has a status, else ctrl+c).",
+          "name": "key",
+          "required": false,
+          "schema": {
+            "description": "The key, if you know the program (default: its template's, else esc if it has a status, else ctrl+c).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
         {
           "description": "The terminal: `t7`, a name, or `machine/t7`.",
           "name": "terminal",
@@ -6559,7 +6710,7 @@
       }
     },
     {
-      "description": "Run one program here or on a machine (`on`) without a terminal; return its exit code and exactly what it wrote (base64). `argv` runs as given, `line` in that machine's shell. Everything it started ends with it: at its exit, at `timeout` (default 60 s), or when the caller goes away. A nonzero exit or a timeout is a result, not an error.",
+      "description": "Run one program here or on a machine (`on`) without a terminal; return its exit code and exactly what it wrote (base64). `argv` runs as given, `line` in that machine's shell. Everything it started ends with it: at its exit (not with `keep_background`), at `timeout` (default 60 s), or when the caller goes away. A nonzero exit or a timeout is a result, not an error.",
       "errors": [
         {
           "code": -32602,
@@ -6658,6 +6809,15 @@
           }
         },
         {
+          "description": "What it started in the background goes on when it ends by itself. The answer has what was\nwritten until then. A timeout still ends everything.",
+          "name": "keep_background",
+          "required": false,
+          "schema": {
+            "description": "What it started in the background goes on when it ends by itself. The answer has what was\nwritten until then. A timeout still ends everything.",
+            "type": "boolean"
+          }
+        },
+        {
           "description": "A shell line instead of argv, run by that machine's shell (`sh -c`;\nWindows `%COMSPEC% /d /s /c`). The CLI sends one string with spaces or\nshell signs as a line.",
           "name": "line",
           "required": false,
@@ -6682,11 +6842,11 @@
           }
         },
         {
-          "description": "Seconds before it and everything it started are ended (default 60, at most 600).",
+          "description": "Seconds before it and everything it started are ended (default 60, at most 3600).",
           "name": "timeout",
           "required": false,
           "schema": {
-            "description": "Seconds before it and everything it started are ended (default 60, at most 600).",
+            "description": "Seconds before it and everything it started are ended (default 60, at most 3600).",
             "format": "double",
             "type": [
               "number",
@@ -6835,7 +6995,7 @@
       }
     },
     {
-      "description": "Write a file here or on a machine (`on`), making missing folders. Swapped in whole: a reader sees old or new, never half. An existing file keeps its mode; a symlink is followed.",
+      "description": "Write a file here or on a machine (`on`), making missing folders. Swapped in whole: a reader sees old or new, never half. An existing file keeps its mode; a symlink is followed. With `create` or `replaces` nothing is written when somebody else was there first.",
       "errors": [
         {
           "code": -32602,
@@ -6843,6 +7003,13 @@
             "kind": "invalid_params"
           },
           "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "conflict"
+          },
+          "message": "conflict"
         },
         {
           "code": -32000,
@@ -6884,6 +7051,16 @@
       "paramStructure": "by-name",
       "params": [
         {
+          "description": "Only when nothing is there yet, else `conflict`.",
+          "name": "create",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Only when nothing is there yet, else `conflict`.",
+            "type": "boolean"
+          }
+        },
+        {
           "description": "Where a relative path starts (default: where apc runs; through the API,\nthe core's; with --on, that machine's home).",
           "name": "cwd",
           "required": false,
@@ -6924,6 +7101,18 @@
             "description": "The file: absolute, or from `cwd`.",
             "type": "string"
           }
+        },
+        {
+          "description": "Only when the file still is this, whole, in base64, else `conflict`.",
+          "name": "replaces",
+          "required": false,
+          "schema": {
+            "description": "Only when the file still is this, whole, in base64, else `conflict`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
         }
       ],
       "result": {
@@ -6934,7 +7123,7 @@
       }
     },
     {
-      "description": "Edit a text file here or on a machine (`on`): each `old` must be found exactly once in the file as it was, edits must not overlap; all are made or none. Written like file.write.",
+      "description": "Edit a text file here or on a machine (`on`): each `old` must be found exactly once in the file as it was, edits must not overlap; all are made or none. Written like file.write, on what the file is at that moment.",
       "errors": [
         {
           "code": -32602,
@@ -6942,6 +7131,13 @@
             "kind": "invalid_params"
           },
           "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "conflict"
+          },
+          "message": "conflict"
         },
         {
           "code": -32000,
@@ -7324,7 +7520,7 @@
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "#/components/schemas/DocGetResult"
+          "$ref": "#/components/schemas/DocAnswer"
         }
       }
     },
@@ -7730,7 +7926,7 @@
       }
     },
     {
-      "description": "Add another machine: dial it over ssh, check that apc answers there, and keep it under a name.",
+      "description": "Add another machine: dial it over ssh, check that apc answers there, and keep it under a name. With `replace` it takes the place of a machine in one step.",
       "errors": [
         {
           "code": -32602,
@@ -7752,6 +7948,13 @@
             "kind": "already_added"
           },
           "message": "already_added"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
         },
         {
           "code": -32000,
@@ -7780,17 +7983,36 @@
             "kind": "denied"
           },
           "message": "denied"
+        },
+        {
+          "code": -32603,
+          "data": {
+            "kind": "internal"
+          },
+          "message": "internal"
         }
       ],
       "name": "machine.add",
       "paramStructure": "by-name",
       "params": [
         {
-          "description": "What to call it here (default: the target's host).",
+          "description": "What to call it here (default: the target's host, or the name of the one it replaces).",
           "name": "name",
           "required": false,
           "schema": {
-            "description": "What to call it here (default: the target's host).",
+            "description": "What to call it here (default: the target's host, or the name of the one it replaces).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Take the place of this machine, in one step once the new address answers: for one that is reached\nanother way now. An error leaves it as it was.",
+          "name": "replace",
+          "required": false,
+          "schema": {
+            "description": "Take the place of this machine, in one step once the new address answers: for one that is reached\nanother way now. An error leaves it as it was.",
             "type": [
               "string",
               "null"

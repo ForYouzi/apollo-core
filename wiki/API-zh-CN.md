@@ -6,15 +6,17 @@
 
 本页涵盖 OpenRPC 未描述的内容：两种连接模式、附着流以及事件通知。
 
-状态：预览版（协议代际 1，版本 0.x）。
+状态：预览版（协议代际 2，版本 0.x）。
+
+请在 `hello` 中给出 `generation: 2`。其他代际的 core 会以 `unsupported_generation` 拒绝。如果某台机器的 core 属于其他代际，该机器的状态为 `needs_update`，对它的调用也以此失败：请用 `machine.update` 更新它，你的网络中的设备则在该设备上运行 `apc update`。在同一代际内，如果那里的 core 较旧而没有所调用的方法，调用同样以 `needs_update` 失败。
 
 `hello` 和 `server.status` 会返回 core 的 `version`。
 
-API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API；任何可能破坏既有客户端的变更都会导致测试失败：移除方法、参数或结果字段，新增必填输入，收窄输入接受范围，或让响应能够携带新类型的值或丢失原有类型。每次发布时，将 `apc.openrpc.json` 复制覆盖该文件。真正的破坏性变更需要有意识地决定引入新的协议代际。
+从 v0.1.0 起，API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API；任何可能破坏既有客户端的变更都会导致测试失败：移除方法、参数或结果字段，新增必填输入，收窄输入接受范围，或让响应能够携带新类型的值或丢失原有类型。每次发布时，将 `apc.openrpc.json` 复制覆盖该文件。真正的破坏性变更需要有意识地决定引入新的协议代际。
 
 ## 连接
 
-在 Unix 上，core 监听 Unix 套接字；在 Windows 上，它使用命名管道。默认路径、回退路径和覆盖规则见[端点规则](Security-zh-CN#状态与端点)。`apc connect` 通过 stdin/stdout 使用相同协议，因此 `ssh box apc connect` 即为远端 core。
+在 Unix 上，core 监听 Unix 套接字；在 Windows 上，它使用命名管道。默认路径、回退路径和覆盖规则见[端点规则](Security-zh-CN#状态与端点)。`apc connect` 通过 stdin/stdout 使用相同协议，因此 `ssh box apc connect` 即为远端 core。对于本机 core 已添加的机器，`apc connect --on box` 效果相同，并使用已有的登录：它是那里的 core 的一个客户端，可使用所有方法，地址按那里的写法。链路结束时它也结束。请先发送 `hello`：连接机器时发送的就是这一行，其应答最先返回。如果无法连接该机器，或者在那里应答的不是当初添加的 core，命令会失败，并在 stderr 上说明原因。此时客户端在 `hello` 之后发送的内容都没有传到那里。
 
 连接以**纯文本模式**启动：JSON-RPC 2.0，每行一条消息。任何语言或 `socat` 都可以使用。
 
@@ -38,8 +40,6 @@ API 只会增长。`schema/released.openrpc.json` 是上一发布版本的 API�
 | `denied` | 不允许运行该程序，或不允许进入该目录 |
 | `unknown` | 其他任何情况 |
 
-v0.0.1 的 core 不发送 `cause`：请视为 `unknown`。
-
 如果 holder 没有及时应答，或者已经结束，core 无法判断程序是否已启动：此时 `data.started` 为 `"unknown"`。程序确定没有启动时不会给出该字段。带 `keep` 的终端此时可能会保留，`data.terminal` 是你可以直接使用的地址（`box/t7`）：可以用 `terminal.get` 查看它，或终止它。没有 `keep` 时什么都不会保留：如果程序之后仍然启动，core 会结束它。
 
 `hello` 传入 `{"framed": true}` 会在其回复后将连接切换为**帧模式**。请对 `terminal.attach` 以及四个上传方法 `terminal.put_begin`、`terminal.put_chunk`、`terminal.put_finish` 和 `terminal.put_abort` 使用帧模式。`stream.check` 和 `stream.open` 需要一个只发送过 `hello` 的本地普通连接。其他方法在两种模式下均可使用。
@@ -54,11 +54,12 @@ v0.0.1 的 core 不发送 `cause`：请视为 `unknown`。
 | 1 | CREDIT | u32 LE：接收方已消费的字节数 |
 | 2 | CLOSE | 通道结束；由 core 发来时携带一个 JSON 原因 |
 | 3 | RESIZE | 查看端 → core：u16 LE cols、u16 LE rows |
-| 4 | FOCUS | 查看端 → core：1 获得焦点，0 失去焦点 |
+| 4 | FOCUS | 查看端 → core：1 获得焦点，0 失去焦点。只有在没有其他查看端拥有焦点时，程序才会得知失去焦点。重新附着后需再次发送 |
 | 5 | FACTS | 查看端 → core：JSON 显示信息（schema 中的 `Display`） |
 | 6 | AUTOMATIC_INPUT | 查看端 → core：终端生成的回复字节，不属于人工操作 |
 | 7 | SIZE_CONTROL | core → 查看端：u16 LE cols、u16 LE rows、u8 flags（bit 0 表示该查看端为主控） |
 | 8 | SNAPSHOT | core → 查看端：终端快照的下一段；所有分段连接起来，就是其长度（u32 LE）加上快照字节 |
+| 9 | REATTACHED | 双向，u32 LE 编号与 u64 LE 程序已收到的字节数：见[跨重启的键入](#跨重启的键入) |
 
 通道 0 双向承载 JSON-RPC。其上的调用并发执行。
 
@@ -76,7 +77,7 @@ attach 中的 `display` 以及之后的 FACTS 说明查看端自己的终端是�
 | `palette` | 索引 `"0"` 到 `"255"` → `#rrggbb` 的对象 | OSC 4 |
 | `appearance` | `"light"` 或 `"dark"` | `CSI ? 996 n` |
 | `cell` | 以像素为单位的 `[width, height]` | `CSI 14 t`、`CSI 16 t`、`TIOCGWINSZ` |
-| `graphics` | `true`：该查看端显示 kitty 图像 | 由谁应答图形命令 |
+| `graphics` | `true`：该查看端显示 kitty 图像；`false`：它无法显示 | 由谁应答图形命令 |
 
 新的 `palette` 会替换之前的调色板。其中未列出的索引，以及没有给出调色板的主控端，使用 core 的默认颜色。没有 `appearance` 时由背景色决定。主控端没有给出 `fg`、`bg`、`cursor` 或 `cell` 时，沿用上一个主控端给出的值。任何颜色或明暗外观变化时，设置了 mode 2031 的程序会收到 `CSI ? 997 ; 1 n`（深色）或 `CSI ? 997 ; 2 n`（浅色）。
 
@@ -86,6 +87,7 @@ Kitty 图形命令会传给每个查看端。程序对每条命令最多得到�
 
 - 声明了 `graphics: true` 的查看端负责应答。请以 AUTOMATIC_INPUT 发送其应答。第一个应答有效，之后的会被丢弃。其他查看端的应答也会被丢弃。
 - 没有这样的查看端能够应答时，由 core 自己的终端应答：没有这样的查看端附着、它已离开、它落后太多而从未收到该命令，或它在 100 ms 内没有应答。因此，在无人附着时启动的程序也能得知图像可用。
+- 主控查看端或 `terminal.run` 给出 `graphics: false` 后，core 不作应答，程序就不会绘制没人能看到的图像。该查看端离开后仍然如此，直到某个主控查看端给出 `true`。
 - 该应答先于对 `CSI c` 或 `CSI 5 n` 的回复（程序会在查询之后发送后两者），也先于对之后命令的应答。
 - 查看端按顺序应答。如果它先应答了后面的命令，说明它对前面的命令没有应答。core 会立即应答前面的命令，除非另一个查看端仍能应答。
 - core 应答之后，查看端才给出的应答会被丢弃。重新回来的查看端（`resumed: true`）对之前问题的应答也会被丢弃。它最先发送的 AUTOMATIC_INPUT 可能是这种应答的剩余部分：第一个 ESC 之前最多 4 KB 会被丢弃，因为每个回复都以 ESC 开头。
@@ -120,7 +122,7 @@ core 会保留屏幕上及其历史中的图像，并在每次重绘时发送给
 
 1. 连接各帧的载荷。前四个字节是其后快照的长度（u32 LE）。这四个字节可能被拆到不同帧中。
 2. 收到相应数量的字节后，将其解码为一个新终端，替换旧终端。一帧绝不会包含两个快照的内容。
-3. 如果在结束之前，该通道上到达了其他类型的帧，说明快照被中断。丢弃已收到的部分。这会发生在与另一台机器的连接丢失时。该帧可能是不含任何字节的 DATA。
+3. 如果在结束之前，该通道上到达了 DATA、SIZE_CONTROL 或 CLOSE，说明快照被中断。CREDIT 和 REATTACHED 不会中断它。丢弃已收到的部分。这会发生在与另一台机器的连接丢失时。该帧可能是不含任何字节的 DATA。
 
 随后是 DATA：win32-input-mode、状态报告、程序尚未写完的序列的开头，然后是从该位置开始的实时字节。快照本身绝不会停在序列中间。使用 `size_control` 时，尺寸通知先于快照到达。
 
@@ -136,7 +138,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 在字节流中按 SIZE_CONTROL 所处的位置应用它，早于随后的 DATA。首条通知会在附着重绘内容之前给出实际的网格和控制状态。每次已应用的尺寸变更都会发送通知，即使程序没有任何输出。相同尺寸下的控制权交接会向原主控端和新主控端各发送一条通知。普通尺寸变更没有替换重绘内容。重连或输出丢失时，core 会先发送最新通知，随后发送恢复重绘内容。这些重绘内容会保留软换行，使查看端与 core 能按同一网格重排。通知不消耗 DATA 信用额度。
 
-查看端可以将 `"size":{"cols":80,"rows":24}` 与 FACTS 的显示字段一并附上。这会更新其偏好网格，而不会取得控制权。在该查看端为主控时，core 会应用该偏好。RESIZE、获得焦点以及人工 DATA 会取得控制权。附着时传入 `resumed: true` 可被动加入。被动查看端仅在以下情况下取得控制权：当前没有主控端，且终端尚未有显式指定或先前声明过的尺寸，或已与该查看端的网格一致。
+查看端可以将 `"size":{"cols":80,"rows":24}` 与 FACTS 的显示字段一并附上。这会更新其偏好网格，而不会取得控制权。在该查看端为主控时，core 会应用该偏好。RESIZE、获得焦点以及人工 DATA 会取得控制权。附着时传入 `resumed: true` 可被动加入。被动查看端仅在当前没有主控端且满足以下任一条件时取得控制权：终端尚未有显式指定或先前声明过的尺寸；终端已与该查看端的网格一致；主控端已关闭其流或已结束，且除观察者外没有其他查看端附着。core 崩溃或链路中断后，主控端可能还会回来。
 
 当存在主控端时，core 会在程序订阅时以及网格或单元格像素变化时发送 mode 2048 几何信息。当控制权空缺且至少有一个非观察者跟随端时，core 会以当前几何信息应答新的订阅。如果程序订阅时无人能够应答，core 会推迟报告，直到某个查看端取得控制权为止，即使几何尺寸相同也是如此。查看端应抑制本地生成的 mode 2048 回复。
 
@@ -145,6 +147,21 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 流初始拥有 256 KiB 信用额度。查看端针对已写出的字节发送 CREDIT。落后超过 4 MiB 的查看端会收到一次全新重绘，而非积压数据。只计算实时字节：重绘内容无论多大都会完整到达，已发送一部分的重绘内容会先发完，再发送新的重绘。其大小受回滚设置限制。阻塞的流绝不会阻塞通道 0 或其他流。
 
 查看端通过发送 CLOSE 分离。core 会丢弃排队中的输出并回复一个空的 CLOSE，在中继流上同样如此。程序结束时，core 会发送 CLOSE，载荷为 `{"reason":"exited","exit_code":0,"signal":null}`（`reason` 同终端记录中的取值：exited、killed、server_stop 等）。当其所在机器被暂停时，载荷为 `{"reason":"disconnected"}`；程序会继续运行。
+
+### 跨重启的键入
+
+不能丢失按键的查看端在 `terminal.attach` 中给出 `input_id`：它自己的随机名称，1 到 64 个字符，每次返回时都相同。回答中的 `input_received` 是程序到目前为止收到的该查看端 DATA 的字节数。查看端保留两样东西：已发送但未确认的字节，以及 `count`，即程序已收到的在这些字节之前的数量。`count` 的初始值是 `input_received`。
+
+- 对于已转交给程序的 DATA，core 会在该流上发送 CREDIT。丢弃相应数量的字节，并把它加到 `count`。
+- 连接结束后，用相同的 `input_id` 重新 attach。R 是新的 `input_received`。
+- 对于其他机器上的终端，可能只有通往那里的链路中断。链路恢复后，core 会发送 REATTACHED：一个 u32 LE 编号，以及 u64 LE 的 R。请用相同的帧回复。core 会丢弃该回复之前到达的内容。
+- 两种情况下，如果终端的 `pid` 未变，则丢弃前 R - `count` 个字节（为负时不丢弃），把 `count` 设为 R，并把其余内容发送一次。如果是另一个程序，则全部丢弃，并把 `count` 设为 R。
+- 使用相同 `input_id` 的 attach 会关闭较旧的流，因此不会再有内容从那里到达。
+- AUTOMATIC_INPUT 不计数。切勿再次发送。
+
+因此不会丢失或重复，即使中间隔着几台机器、链路反复中断，或 core 被强制终止。holder 会统计每个查看端输入的字节数，并在下一个 core 询问之前读完被终止的 core 留下的内容。core 在送入智能体消息期间暂存的内容，会在随后送入时得到确认。
+
+如果链路恢复时该终端中运行的是另一个程序，core 会关闭该流，而不是发送 REATTACHED。
 
 ## 运行选项
 
@@ -175,11 +192,11 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 - 每一步是非空的 `data` 或 `pause_ms`。共 1 到 16 步，数据合计最多 1 MiB，停顿合计最多 2 秒。core 会先检查所有步骤，再输入第一步。
 - 步骤之间不会插入任何其他输入。智能体会等待；人在查看端中输入的内容会被暂存，在最后一步之后送入。一旦开始，即使调用方离开，步骤也会继续。
 - 与 `terminal.send` 期间一样，焦点变化以及 core 自己对程序的应答仍可能出现在步骤之间。
-- `if_front: <pid>`：仅当该进程是前台进程时才输入，即终端 `foreground` 中的 `pid`。`if_not_blocked: true`：状态为 `blocked` 时不输入。两者也可与 `data` 一起使用。
+- `if_front: <pid>`：仅当该进程在前台时才输入：终端 `foreground` 中的 `pid`，或其进程组中的其他进程。`if_not_blocked: true`：状态为 `blocked` 时不输入。两者也可与 `data` 一起使用。`terminal.send` 也接受 `if_front`，不符合时拒绝且不输入任何内容。
+- `cat` 或 `read` 之类的程序按整行读取，由系统收集：macOS 上每行最多 1023 字节，Linux 上最多 4095 字节。对于这样的程序，`terminal.write` 和 `terminal.send` 会拒绝更长的行（`refused`），并且不输入任何内容，否则行尾会丢失。shell 和智能体自己读取每个按键，没有这个限制。
 - core 会在每一步之前（包括停顿之前）检查条件。如果条件不满足，或 core 无法得知前台是什么，调用会以 `refused` 失败，其余步骤不会送入。如果保留的终端在此期间换了新程序，即使没有条件也是如此。
 - 错误中的 `data.steps` 是已送入的步数，停顿也计算在内。程序或其 holder 消失时，`finished` 和 `unavailable` 也带有它。如果机器的链路中断，返回的 `unavailable` 不带它，表示无人知道送入了多少。
 - `turn` 是第一个字节送入之前终端的回合计数。`terminal.wait {terminal, after_turn: <turn>}` 会在更晚的回合结束时返回，即使它在等待开始之前就已结束；程序退出时也会返回。其他状态变化不会结束等待：如果程序在开始工作之前就处于 `blocked`，等待会继续。
-- 支持以上内容的 core 会在 `hello` 中列出特性 `write_steps`。如果终端所在机器的 core 较旧，步骤、条件和 `after_turn` 会以 `needs_update` 失败，且不会输入任何内容。
 
 `terminal.clear {terminal}` 清除回滚历史和主屏幕，只保留光标所在的行。该行连同它折行占用的所有行一起移到顶部。程序不会收到通知。每个查看端都会收到一次重绘，同时清空它自己的回滚历史（`CSI 3J`）。在备用屏幕上或在原点模式（`CSI ?6h`）下不做任何更改，回复 `{"cleared": false}`。该行中已进入回滚历史的部分会随之清除。core 绝不会把程序的序列切成两半：如果某个序列一秒后仍未结束，调用会以 `unavailable` 失败。无论是计划内的重启、断电还是 core 崩溃，已清除的文本都不会重新出现。崩溃后，屏幕会根据程序在清除之后的输出重建，因此光标所在的行会缺失，直到程序重新绘制它。在 Windows 上，以及在无法立即写入目录的文件系统上，如果清除后马上断电，文本仍可能重新出现。
 
@@ -195,7 +212,20 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 | `never` | 从不滚动：返回屏幕内容，并带有 `complete: false` |
 | `idle` | 仅在程序报告 `idle` 或 `done` 期间 |
 
-使用 `idle` 时，一旦状态改变，core 就会停止滚动并恢复原来的视图。此时返回屏幕内容，带有 `complete: false`，`why` 为新的状态。如果程序此时已恢复空闲，`why` 为 `changed`；如果程序没有报告状态，则为 `no_status`。支持 `rows` 和 `scroll` 的 core 会在 `hello` 中列出特性 `read_modes`。如果终端所在机器的 core 较旧，调用会以 `needs_update` 失败。
+使用 `idle` 时，一旦状态改变，core 就会停止滚动并恢复原来的视图。此时返回屏幕内容，带有 `complete: false`，`why` 为新的状态。如果程序此时已恢复空闲，`why` 为 `changed`；如果程序没有报告状态，则为 `no_status`。
+
+## 写入文件
+
+`file.write {path, data, on?, cwd?}` 会放入整个文件，无论原来有什么。
+如果别人也可能写入同一个文件（例如智能体的设置），请说明你预期的内容：
+
+- `create: true` 仅在该处还没有任何内容时写入。
+- `replaces` 是 base64 形式的完整旧内容，仅在文件仍与它完全相同时写入。
+
+否则调用会以 `conflict` 失败，并且不会写入任何内容：请重新读取文件，在现有内容上进行更改。
+如果两个调用方同时请求同一个 core，只有一个会成功。如果某个程序恰好在 core 查看与替换之间的瞬间自行写入该文件，则无法发现。
+
+`file.edit` 不需要这些：它会在写入时的文件中查找每个 `old`。
 
 ## 目录与路径
 
@@ -243,7 +273,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 |---|---|---|
 | `created` | 完整的 `Terminal` 记录 | 添加该记录 |
 | `lost` | `{reason, exit_code, signal, finished_ms: null, waiting}` | 保留终端仍为 `live`；设置这些字段，清除 `pid` 和 `progress`，并移除 `foreground` |
-| `waiting` | `{waiting}`：`terminal.recover` 开始时为 false，它失败时或终端从此刻起等待时为 true | 设置 `waiting` |
+| `waiting` | `{waiting, missing_folder?}`：`terminal.recover` 开始时为 false，它失败时或终端从此刻起等待时为 true | 设置这两项 |
 | `restarted` | 完整的 `Terminal` 记录 | 替换该记录；重新附着到新的 shell |
 | `keep` | `{keep, recovery, waiting, die_with_parent}` | 设置全部四个字段 |
 | `finished` | `{reason, exit_code, signal, finished_ms, waiting: false}` | 设置 `state: "finished"` 和这些字段，清除 `progress`，并移除 `foreground`；状态会在此前刚被清除（一条 `status` 事件） |
@@ -263,14 +293,15 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 本 core 添加的其他机器上的终端也在同一事件流中，按本地视角寻址（`rohan/t7`），并沿用相同的顺序和过滤条件（`terminal`、`children_of`、标签）。当某台机器的连接恢复时，期间发生变化的终端会再次以 `created` 到达（替换原记录），消失的终端则以 `removed` 到达；忘记或暂停该机器会移除其终端。
 
-`run --keep` 或 `terminal.keep {terminal, keep: true}` 会让丢失的终端在没有程序的情况下保持存活，直到它能在最后观测到的目录中恢复（随后依次回退到启动目录、主目录）：优先使用其继续命令（由程序通过 OSC 7577 报告，或通过 `terminal.resume` 设置），否则使用本机的 shell。原始命令绝不会被重新运行。丢失会以对应的原因关闭现有的附着流；等待 `restarted` 后再重新附着。带退出码的退出与显式终止仍为终态。对于保留终端，无退出码的信号终止属于丢失（`signaled`）；非保留终端的行为不变。Windows 不报告信号，因此 `signaled` 在该平台从不触发：原生终止通常会报告退出码。若替代程序被关机信号终止，它会再次进入丢失状态，而不会关闭其记录。连续失败会按 1.5、3、6、12、30 秒退避，之后永久保持 60 秒；存活至少 10 秒的程序会重置该延迟。恢复会在每个操作系统上经过一段宽限延迟后执行，但在 core 停止/重启期间，或 Windows 报告会话关机时不会执行。恢复期间，send/keys/interrupt/attach 会返回 `unavailable`："lost, waiting for its new shell"；请在 `restarted` 后重试。服务器停止会暂存保留终端；下次 core 启动时会以同样的方式恢复它们。客户端也可以自己决定这一切：参阅[手动恢复](#手动恢复)。等待操作在 `lost` 时会像在 `finished` 时一样结束：它们跟踪的是程序，而不是保留记录。
+`run --keep` 或 `terminal.keep {terminal, keep: true}` 会让丢失的终端在没有程序的情况下保持存活，直到它能在最后观测到的目录中恢复（随后依次回退到启动目录、主目录）：优先使用其继续命令（由程序通过 OSC 7577 报告，或通过 `terminal.resume` 设置），否则使用本机的 shell。原始命令绝不会被重新运行。丢失会以对应的原因关闭现有的附着流；等待 `restarted` 后再重新附着。带退出码的退出与显式终止仍为终态。唯一的例外：系统结束所有程序时，像 zsh 这样会捕获挂断信号的 shell 会在 core 得到通知之前以错误码退出。只要 core 知道系统正在关机，这样的终端即为丢失（`host_shutdown`），并在下次启动时恢复，无论 core 自身还会运行多久。在 Linux 上，当保留终端以错误码退出或被信号终止时，core 会询问 systemd：系统是否正在关机，或 core 所属的用户管理器是否正在结束？因此 `finished` 或 `lost` 事件会稍晚到达，最多晚一秒。在 Linux 上，退出码 0 仍为终态。Windows 和 macOS 会自行告知 core。如果 core 不知道有关机，则由时间决定：保留终端以错误码退出后 5 秒内 core 收到 SIGTERM，该终端同样为丢失。对于保留终端，无退出码的信号终止属于丢失（`signaled`）；非保留终端的行为不变。Windows 不报告信号，因此 `signaled` 在该平台从不触发：原生终止通常会报告退出码。若替代程序被关机信号终止，它会再次进入丢失状态，而不会关闭其记录。连续失败会按 1.5、3、6、12、30 秒退避，之后永久保持 60 秒；存活至少 10 秒的程序会重置该延迟。恢复会在每个操作系统上经过一段宽限延迟后执行，但在 core 停止/重启期间，或已知系统正在关机时不会执行。恢复期间，send/keys/interrupt/attach 会返回 `unavailable`："lost, waiting for its new shell"；请在 `restarted` 后重试。服务器停止会暂存保留终端；下次 core 启动时会以同样的方式恢复它们。客户端也可以自己决定这一切：参阅[手动恢复](#手动恢复)。等待操作在 `lost` 时会像在 `finished` 时一样结束：它们跟踪的是程序，而不是保留记录。
 
-`terminal.resume {terminal, argv, cwd?, how?, pid?}` 从外部设置继续命令，适用于由钩子或客户端得知应重新启动什么的智能体。它返回终端记录，其中不显示该命令。此时不会启动任何程序。
+`terminal.resume {terminal, argv, cwd?, how?, pid?, key?}` 从外部设置继续命令，适用于由钩子或客户端得知应重新启动什么的智能体。它返回终端记录，其中不显示该命令。此时不会启动任何程序。
 
-- `argv` 是程序及其参数，按原样运行。`null` 会忘记该命令，包括程序自己报告的命令。
+- `argv` 是程序及其参数，按原样运行。`null` 会忘记该命令，包括程序自己报告的命令。带有 `pid` 时，只有该进程仍在该终端中运行才会忘记，否则返回 `invalid_params`：那时下一个智能体可能已经设置了自己的命令。
 - `how: "shell"`（默认）启动一个 shell 并在其中运行该命令，命令结束后 shell 仍在。`"direct"` 直接启动程序本身：程序结束，终端也随之结束。
-- 指定 `pid`（该终端中的一个进程）时，该进程结束 2 秒后命令即被忘记。因此已关闭的智能体不会再次启动。
-- 未指定 `cwd` 时，在 `pid` 所在的目录启动，否则在终端最后所在的目录启动。如果恢复时 `cwd` 已不存在，则启动普通 shell。
+- 指定 `pid`（该终端中的一个进程）时，该进程结束 2 秒后命令即被忘记；如果此时前台已是另一个程序，则立即忘记。因此已关闭的智能体不会再次启动，下一个智能体也不会带着它的选项启动。
+- 指定 `key`（1 到 256 字节，由客户端自行定义，例如 `claude/<conversation>`）时，它是带有该键的唯一命令：原先带有该键的终端会在同一步中失去它。因此一个对话只会恢复一次。
+- 未指定 `cwd` 时，在 `pid` 所在的目录启动，否则在终端最后所在的目录启动。如果恢复时该目录已不存在，则不会用其他程序代替：终端保留屏幕和命令并等待，其记录带有 `waiting: true` 和 `missing_folder`。目录恢复后，core 会立即启动该命令。带有 `cwd` 或 `argv` 的 `terminal.recover` 可以提前启动它。
 - 以最后一次为准：之后的 OSC 7577 报告会替换它，它也会替换之前的报告。清除报告不会移除为另一个 `pid` 设置的命令。
 - `argv` 和 `cwd` 遵循 OSC 7577 的规则：1 到 64 个参数，合计不超过 8192 字节；程序用名称或绝对路径表示；目录为绝对路径；不含控制字符。其他情况返回 `invalid_params`。
 - 仅在恢复保留终端时使用。在 core 重启后仍存活的程序不会再次启动。恢复后 10 秒内又丢失的命令会被忘记，除非终端随后等待 `terminal.recover`。终止和退出也会忘记它。
@@ -300,7 +331,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 - 效果只在发生时告知。它们绝不会出现在快照中，不会在 `missed` 之后补发，也不会因 core 在计划重启或崩溃后重新读取输出而再次告知。
 - core 对每个终端每秒最多告知 10 个效果，其余的会被丢弃。
 - `effects` 只会增加你收到的内容，不会缩小范围。终端过滤器对它同样有效；仅指定文档或主题不会关闭它。
-- [其他机器](Machines-zh-CN)的效果也会到达。只有当本机有客户端请求时，机器才会发送它们；如果客户端指定了终端，则只发送这些终端的效果。较旧的 core 不会发送。上述上限对它们同样有效，core 会丢弃不属于这些种类和大小的内容。
+- [其他机器](Machines-zh-CN)的效果也会到达。只有当本机有客户端请求时，机器才会发送它们；如果客户端指定了终端，则只发送这些终端的效果。上述上限对它们同样有效，core 会丢弃不属于这些种类和大小的内容。
 - 查看者收到的内容不变：原始数据流中仍包含全部内容。
 - 不会告知的内容：进度（OSC 9;4）、Kitty 通知（OSC 99，Ghostty 的终端库不报告它）、读取剪贴板的请求、对 X 选区的写入，以及清空剪贴板的写入。`terminal.read` 滚动全屏程序期间的响铃也不会告知。
 
@@ -312,7 +343,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 按自己的规则恢复终端的客户端可以从 core 手中接管：
 
-- 使用带 `keep: true, recovery: "manual"` 的 `terminal.run`，或对正在运行的终端使用 `terminal.keep {terminal, recovery: "manual"}`。默认值为 `"auto"`：core 自行重新启动终端，如[上文](#事件)所述。没有 `recovery` 的记录来自较旧的 core：即 `auto`。
+- 使用带 `keep: true, recovery: "manual"` 的 `terminal.run`，或对正在运行的终端使用 `terminal.keep {terminal, recovery: "manual"}`。默认值为 `"auto"`：core 自行重新启动终端，如[上文](#事件)所述。
 - 凡是 `auto` 会重新启动的丢失，`manual` 终端都会等待。其记录带有 `waiting: true`，没有 `pid`，但名称、标签、屏幕和继续命令都还在。没有任何进程属于它。core 重启后它继续等待。只有 `terminal.recover` 会启动它。
 - 等待期间，`terminal.read` 显示它最后的屏幕。如果该屏幕是在程序运行期间保存的（例如断电之后），`complete` 为 false：最后的输出可能缺失。send、keys、attach 等调用返回 `unavailable`："waits for terminal.recover"。等待操作会立即结束。终止和 `terminal.rm` 会结束这种等待。
 - 对正在等待的终端设置 `recovery: "auto"`，core 会立即启动它，但 `terminal.park` 之后除外。
@@ -326,7 +357,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 | `env`：添加到运行时设置的变量之上，之后的恢复也会使用 | 运行时设置的变量 |
 | `screen`：true 将旧屏幕放在上方，false 不显示 | 配置中的 `restore_screen` |
 
-- `cwd` 不存在时，以 `spawn_failed` 和 `data.cause: "no_folder"` 失败。在此之后，以及在其他任何 `spawn_failed` 之后，终端保持不变并继续等待。
+- `cwd` 不存在时，或者未指定 `cwd` 和 `argv` 而恢复命令的目录不存在时，以 `spawn_failed` 和 `data.cause: "no_folder"` 失败。在此之后，以及在其他任何 `spawn_failed` 之后，终端保持不变并继续等待。
 - 一次只能有一个：如果终端已有程序、正在启动，或由 core 启动，调用会得到 `refused`。如果在调用期间另一个调用启动了它，即使那个程序已经再次结束，也同样如此。两次调用绝不会启动两个程序。如果中途崩溃，终端要么拥有该程序，要么重新等待。
 - holder 未及时应答时，错误带有 `data.started: "unknown"`。在 holder 说明结果之前，终端不处于等待状态。
 - 使用 `argv` 或 `line` 时，由 `terminal.resume` 设置的命令会留待下次使用。程序自己报告的命令则不会保留。
@@ -337,13 +368,13 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 `manual` 终端在暂存和 `server.stop` 之后仍保留其继续命令，即使程序因被要求结束而清除了它。
 
-退回 v0.0.1 会自动启动正在等待的终端：该版本不认识它们。
-
-以上全部适用于 `box/t7`。如果 `box` 上的 core 过旧而不支持，则返回 `needs_update`，那里不会发生任何变化。
+以上全部适用于 `box/t7`。
 
 ## 机器
 
 `machine.list` 为每台机器给出一条记录：`machine.add` 保存的内容、链路的状况（`state`、`since_ms`、`why`），以及你的网络中的设备的访问权限。
+
+`facts` 说明客户端从别处使用该机器时必须知道的内容：`os`、`arch`、`user`、`home`、`shell`（未指定程序的终端所启动的程序）和 `config_home`。它们是最近一次连接时的值。`hello` 和 `server.status` 会给出你所连接的 core 的同样内容。
 
 `events.subscribe {machines: true}` 可跟踪这些记录。快照以及 `missed` 中的快照会带有 `machines`，即与 `machine.list` 相同的记录。之后，每当有机器被添加、任一字段变更或被移除，就会到达一条 `machine` 事件。该事件没有 `terminal`。此选项是对其他订阅内容的补充，不会缩小范围。
 
@@ -366,7 +397,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 只有本 core 自己的客户端才能更新、暂停或取消暂停机器，以及跟踪机器。拨入的 core 或你的网络中的设备会收到 `denied`。
 
-无论是否已加入网络，`network.status` 都带有 `login_configured`：本 core 的配置中是否设置了 `cloud_url`，即 `network.login.start` 能否在不提供地址的情况下使用。它不会给出该地址，也不会向其发出请求。无法读取配置时同样为 false。较旧的 core 不带此字段。
+无论是否已加入网络，`network.status` 都带有 `login_configured`：本 core 的配置中是否设置了 `cloud_url`，即 `network.login.start` 能否在不提供地址的情况下使用。它不会给出该地址，也不会向其发出请求。无法读取配置时同样为 false。
 
 ## 进程
 
@@ -378,7 +409,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 - 在 Unix 上，列出的是该终端会话中的进程，以及已离开会话但环境中仍带有其标记的进程和它们启动的进程。在 Windows 上，列出的是其作业中的进程，以及已离开作业但带有标记的进程。其他终端的进程绝不会列出。
 - macOS 会隐藏系统自带程序（`/bin/sh`、`/bin/sleep`）的环境。这类程序离开会话后，只有当启动它的带标记进程仍在运行时才会列出。
-- 拥有终端的进程组中，每个进程的 `foreground` 都为 true。Windows 没有进程组：`group` 会省略，只有位于前台的那一个程序的 `foreground` 为 true。
+- 拥有终端的进程组中，每个进程的 `foreground` 都为 true。Windows 没有进程组：`group` 会省略，只有位于前台的那一个程序的 `foreground` 为 true：即 shell 最近启动的程序，仅用来启动它的其他 shell 和 `cmd /c` 不算。
 - `argv` 包含全部参数，包括第一个参数和空参数。非 UTF-8 的字节会变为 U+FFFD。只有当第一个参数不只是可执行文件名时，才会有 `argv0`。
 - `command_line` 是 Windows 上的原始文本。Unix 没有此字段。
 - `started_ms` 与 `pid` 一起使用，可以区分某个进程和后来使用同一编号的进程。
@@ -402,7 +433,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 ## 文档
 
-`doc.get {name, on?}` 读取不透明的 JSON 及其版本号。未写入过的名称会返回 `{value: null, version: 0}`。`doc.set {name, value, version, on?}` 仅在版本号匹配时写入，并返回新版本号。过期的写入会以 `conflict` 类型失败，并在消息中附带当前版本号；重试前请重新读取。写入 null 会删除值但保留版本号，使旧的写入方无法在无人察觉的情况下重新创建它。
+`doc.get {name, on?}` 读取不透明的 JSON 及其版本号。未写入过的名称会返回 `{value: null, version: 0}`。`doc.set {name, value, version, on?}` 仅在版本号匹配时写入，并返回新版本号。过期的写入会以 `conflict` 类型失败，并在消息中附带当前版本号；重试前请重新读取。写入 null 会删除值但保留版本号，使旧的写入方无法在无人察觉的情况下重新创建它。两种回答以及 `hello` 都带有 `now_ms`，即保存该文档的 core 的时钟：文档中的时间请使用它，因为两台机器的时钟并不一致。
 
 `doc.list {prefix?, on?}` 返回 `{docs: [{name, version}]}`：名称以 `prefix` 开头的文档，按名称排序，不含已删除的文档。
 
@@ -418,7 +449,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 | `unreadable` | 文件存在但读取失败，例如没有访问权限 | 在能够读取之前什么都没有 |
 
 - 损坏的文件绝不会被删除。它会被另存为 `docs.json.bad`，损坏的备份会被另存为 `docs.json.bak.bad`，`documents_why` 会列出它们。之后再出现的损坏文件会取代它们。
-- 使用的备份会立即重新成为 `docs.json`，因此较旧的 core 也能找到它。
+- 使用的备份会立即重新成为 `docs.json`。
 - `recovered` 和 `lost` 会一直保留，直到保存过文档后 core 再次启动。
 - 它们只说明本 core 自己的文档。其他机器的文档状态只在那台机器自己的 `server.status` 中。
 - 处于 `unreadable` 时，`doc.get`、`doc.list` 和 `doc.set`（包括临时文档）会以 `unavailable` 失败，core 不会更改任何文件。每次执行这些调用或 `server.status` 时，它都会重新检查。一旦能够读取，文档订阅者会收到 `missed`。
@@ -464,7 +495,7 @@ doc 事件上没有 `terminal` 字段。来自已添加机器的变更会在同�
 
 终端的状态就是其程序通过 OSC 7501，即程序状态协议（`idle`、`working`、`done`、`blocked`、`error` 等），或其钩子通过 `terminal.report` 所报告的内容，原样存储。apc 从不根据屏幕推断状态。两者都不使用的程序没有状态。
 
-shell 回到前台时，其中的程序已经结束，状态随之消失。但仅被挂起（Ctrl+Z）的程序会保留其状态、记录和继续命令，终端记录中会有 `suspended: true`。以下情况会结束挂起：
+shell 回到前台时，其中的程序已经结束，状态随之消失。如果程序已不存在，而另一个程序紧接着启动（`agent; make`），状态同样会消失。但仅被挂起（Ctrl+Z）的程序会保留其状态、记录和继续命令，终端记录中会有 `suspended: true`。以下情况会结束挂起：
 
 - 它回到前台（`fg`）：状态与之前相同；
 - 它结束，或转到后台继续运行：状态消失；
@@ -482,7 +513,7 @@ shell 回到前台时，其中的程序已经结束，状态随之消失。但�
 
 向有状态的终端发送的内容，是给调用到达时位于前台的程序的。发送可能需要等待，例如等待用户的草稿。如果到那时或在按下 Enter 之前，前台已是另一个程序或 shell，则返回 `refused`，不再输入任何内容。
 
-从未报告过状态的程序不是智能体：发送的内容照常到达其 shell。Windows 没有挂起的程序；其他机器上较旧的 core 不发送该字段：请视为 false。
+从未报告过状态的程序不是智能体：发送的内容照常到达其 shell。Windows 没有挂起的程序。
 
 `terminal.report {terminal, state, id?, app?, title?, message?, kind?, progress?, source?, seq?, weak?}` 等同于在终端中输出该报告：回合、等待、给父终端的通知和事件都由此产生。它返回 `{applied, terminal}`：是否有变更，以及终端记录。
 

@@ -106,16 +106,21 @@ pub(super) async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public
             t.die_with_parent = t.parent.is_some() && !outlive;
         }
         let lost = (!t.keep && t.holder.is_none()).then(|| t.reason.clone().unwrap_or_else(|| "holder_lost".into()));
+        let folder = t.missing_folder.is_some();
         match t.recovery {
-            Recovery::Manual if t.is_lost() => t.waiting = true,
+            Recovery::Manual if t.is_lost() => (t.waiting, t.missing_folder) = (true, None),
             // Parked: only the next start of core brings it back.
             Recovery::Auto if was == Recovery::Manual && t.reason.as_deref() != Some("parked") => {
-                t.waiting = false;
+                (t.waiting, t.missing_folder) = (false, None);
                 if let Some(before) = &mut t.before {
                     before.waiting = false; // if the recovery on its way fails
                 }
             }
             _ => {}
+        }
+        if folder && st.reg.terminals[&id].missing_folder.is_none() {
+            let waiting = st.reg.terminals[&id].waiting;
+            core.emit(&mut st, "waiting", id, json!({"waiting": waiting}));
         }
         let t = &st.reg.terminals[&id];
         let now =
@@ -155,11 +160,17 @@ pub(super) async fn terminal_recover(core: Ctx<'_>, p: RecoverParams) -> Result<
         (Some(line), argv) if argv.is_empty() => Some(crate::platform::shell_line(&line)),
         _ => return Err(RpcError::invalid_params("give argv or line, not both")),
     };
+    let as_it_says = argv.is_none() && p.cwd.is_none();
+    let its_folder = |t: &crate::terminals::Terminal| match t.folder_gone().filter(|_| as_it_says) {
+        Some(folder) => Err(no_folder(&folder)),
+        None => Ok(()),
+    };
     // Every start gives the terminal a new scope: with another one than now, somebody else's program
     // came and went meanwhile, and what it waits for is no longer what this caller saw.
     let scope = {
         let st = core.lock();
         waits(&st, id)?;
+        its_folder(&st.reg.terminals[&id])?;
         st.reg.terminals[&id].scope.clone()
     };
     if let Some(cwd) = p.cwd.clone() {
@@ -202,6 +213,7 @@ pub(super) async fn terminal_recover(core: Ctx<'_>, p: RecoverParams) -> Result<
             let message = format!("{} was started by another call meanwhile", crate::terminals::address(id));
             return Err(RpcError::new("refused", message, "it waits again; look at it before starting it once more"));
         }
+        its_folder(&st.reg.terminals[&id])?;
         if !core.claim(&mut st, id, &usual, lost, Some(by_hand)) {
             return Err(no_holder("it disconnected"));
         }
@@ -222,8 +234,12 @@ fn folder_is_there(cwd: &str) -> Result<(), RpcError> {
     match std::fs::metadata(cwd) {
         Err(e) if !matches!(e.kind(), NotFound | NotADirectory) => Ok(()), // its start says what is wrong
         Ok(folder) if folder.is_dir() => Ok(()),
-        _ => Err(not_started(proto::SpawnFailed::new(format!("no folder {cwd:?}"), proto::Cause::NoFolder))),
+        _ => Err(no_folder(cwd)),
     }
+}
+
+fn no_folder(folder: &str) -> RpcError {
+    not_started(proto::SpawnFailed::new(format!("no folder {folder:?}"), proto::Cause::NoFolder))
 }
 
 pub(super) async fn terminal_park(core: Ctx<'_>, p: ParkParams) -> Result<ParkResult, RpcError> {
@@ -250,7 +266,7 @@ pub(super) async fn terminal_park(core: Ctx<'_>, p: ParkParams) -> Result<ParkRe
         for id in &ids {
             st.unparking.remove(id);
             let t = st.reg.terminals.get_mut(id).expect("checked");
-            if t.waiting && t.reason.as_deref() == Some("parked") {
+            if t.waiting && t.missing_folder.is_none() && t.reason.as_deref() == Some("parked") {
                 continue;
             }
             t.parking = true;

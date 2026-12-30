@@ -1,6 +1,6 @@
 [package]
 name = "apollo-core"
-version = "0.0.2"
+version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -10,8 +10,9 @@ name = "apollo-core"
 path = "src/main.rs"
 
 [dependencies]
-aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys"] }
-base64 = "0.22"
+# With `=`: what connects machines. A new version is tried against the released cores before it is taken.
+aws-lc-rs = { version = "=1.20.0", default-features = false, features = ["aws-lc-sys"] }
+base64 = "0.23"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
@@ -21,17 +22,18 @@ noq = { version = "=1.7.0", default-features = false }
 n0-future = "0.3"
 netwatch = "0.20"
 qrcode = { version = "0.15", default-features = false }
-rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
 socket2 = "0.6"
 time = "0.3"
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs"] }
+unicode-width = "0.2"
 webpki-roots = "1"
 clap = { version = "4", features = ["derive"] }
 ghostty-vt = { path = "../ghostty-vt" }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "io-util", "process", "sync", "time", "macros", "signal"] }
 
@@ -39,7 +41,7 @@ tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "io-util", 
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Wdk_System_Threading",
     "Win32_Foundation",
     "Win32_Security",
@@ -64,7 +66,7 @@ windows-sys = { version = "0.61", features = [
 [dev-dependencies]
 hyper = { version = "1", features = ["server"] }
 iroh-relay = { version = "=1.7.0", default-features = false, features = ["server"] }
-rcgen = { version = "=0.14.10", default-features = false, features = ["aws_lc_rs"] }
+rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs"] }
 tokio = { version = "1", features = ["test-util"] }
 
 [lints]

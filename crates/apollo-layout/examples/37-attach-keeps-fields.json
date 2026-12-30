@@ -1,0 +1,263 @@
+{
+  "about": "An agent that gets a pane again has every field of its old one.",
+  "intent": {
+    "do": "attach",
+    "now_ms": 1000000,
+    "terminal": "t2",
+    "to": {
+      "beside": {
+        "before": false,
+        "pane": "w1:p3",
+        "ratio": 0.5,
+        "split": "down"
+      }
+    }
+  },
+  "layout": {
+    "closing": {},
+    "detached": [
+      {
+        "argv": [
+          "claude"
+        ],
+        "cwd": "/src/shop",
+        "label": "bot",
+        "pane": "w1:p2",
+        "plugin": {
+          "entrypoint": "main",
+          "plugin_id": "review"
+        },
+        "right_click": "pane",
+        "since_ms": 1000000,
+        "tab_name": "main",
+        "terminal": "t2",
+        "workspace": "w1"
+      }
+    ],
+    "moved": {},
+    "next_ws": 3,
+    "pending": {},
+    "schema": 1,
+    "workspaces": [
+      {
+        "cwd": "/src/shop",
+        "id": "w1",
+        "name": "shop",
+        "next_pane": 5,
+        "next_tab": 3,
+        "tabs": [
+          {
+            "id": "w1:t1",
+            "layout": {
+              "first": {
+                "pane": "w1:p1"
+              },
+              "ratio": 0.3,
+              "second": {
+                "pane": "w1:p3"
+              },
+              "split": "right"
+            },
+            "name": "main",
+            "panes": {
+              "w1:p1": {
+                "label": null,
+                "number": 1,
+                "plugin": null,
+                "right_click": "apollo",
+                "terminal": "t1"
+              },
+              "w1:p3": {
+                "label": null,
+                "number": 3,
+                "plugin": null,
+                "right_click": "apollo",
+                "terminal": "t3"
+              }
+            },
+            "root": "w1:p1"
+          },
+          {
+            "id": "w1:t2",
+            "layout": {
+              "pane": "w1:p4"
+            },
+            "name": null,
+            "panes": {
+              "w1:p4": {
+                "label": null,
+                "number": 4,
+                "plugin": null,
+                "right_click": "apollo",
+                "terminal": "t4"
+              }
+            },
+            "root": "w1:p4"
+          }
+        ],
+        "worktree": null
+      },
+      {
+        "cwd": "/src/api",
+        "id": "w2",
+        "name": null,
+        "next_pane": 2,
+        "next_tab": 2,
+        "tabs": [
+          {
+            "id": "w2:t1",
+            "layout": {
+              "pane": "w2:p1"
+            },
+            "name": null,
+            "panes": {
+              "w2:p1": {
+                "label": null,
+                "number": 1,
+                "plugin": null,
+                "right_click": "apollo",
+                "terminal": "t5"
+              }
+            },
+            "root": "w2:p1"
+          }
+        ],
+        "worktree": null
+      }
+    ]
+  },
+  "result": {
+    "kill": [],
+    "labels": {
+      "t2": {
+        "apollo.detached": null,
+        "apollo.pane-name": "bot",
+        "apollo.space": null,
+        "apollo.space-name": "shop",
+        "apollo.tab": null,
+        "where": "shop / main"
+      }
+    },
+    "layout": {
+      "closing": {},
+      "detached": [],
+      "moved": {},
+      "next_ws": 3,
+      "pending": {},
+      "schema": 1,
+      "workspaces": [
+        {
+          "cwd": "/src/shop",
+          "id": "w1",
+          "name": "shop",
+          "next_pane": 5,
+          "next_tab": 3,
+          "tabs": [
+            {
+              "id": "w1:t1",
+              "layout": {
+                "first": {
+                  "pane": "w1:p1"
+                },
+                "ratio": 0.3,
+                "second": {
+                  "first": {
+                    "pane": "w1:p3"
+                  },
+                  "ratio": 0.5,
+                  "second": {
+                    "pane": "w1:p2"
+                  },
+                  "split": "down"
+                },
+                "split": "right"
+              },
+              "name": "main",
+              "panes": {
+                "w1:p1": {
+                  "label": null,
+                  "number": 1,
+                  "plugin": null,
+                  "right_click": "apollo",
+                  "terminal": "t1"
+                },
+                "w1:p2": {
+                  "argv": [
+                    "claude"
+                  ],
+                  "cwd": "/src/shop",
+                  "label": "bot",
+                  "number": 2,
+                  "plugin": {
+                    "entrypoint": "main",
+                    "plugin_id": "review"
+                  },
+                  "right_click": "pane",
+                  "terminal": "t2"
+                },
+                "w1:p3": {
+                  "label": null,
+                  "number": 3,
+                  "plugin": null,
+                  "right_click": "apollo",
+                  "terminal": "t3"
+                }
+              },
+              "root": "w1:p1"
+            },
+            {
+              "id": "w1:t2",
+              "layout": {
+                "pane": "w1:p4"
+              },
+              "name": null,
+              "panes": {
+                "w1:p4": {
+                  "label": null,
+                  "number": 4,
+                  "plugin": null,
+                  "right_click": "apollo",
+                  "terminal": "t4"
+                }
+              },
+              "root": "w1:p4"
+            }
+          ],
+          "worktree": null
+        },
+        {
+          "cwd": "/src/api",
+          "id": "w2",
+          "name": null,
+          "next_pane": 2,
+          "next_tab": 2,
+          "tabs": [
+            {
+              "id": "w2:t1",
+              "layout": {
+                "pane": "w2:p1"
+              },
+              "name": null,
+              "panes": {
+                "w2:p1": {
+                  "label": null,
+                  "number": 1,
+                  "plugin": null,
+                  "right_click": "apollo",
+                  "terminal": "t5"
+                }
+              },
+              "root": "w2:p1"
+            }
+          ],
+          "worktree": null
+        }
+      ]
+    },
+    "made": {
+      "pane": "w1:p2",
+      "tab": "w1:t1",
+      "workspace": "w1"
+    }
+  }
+}

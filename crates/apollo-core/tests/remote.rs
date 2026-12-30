@@ -41,6 +41,61 @@ fn recording_ssh(local: &Session, remote: &Session) -> (String, std::path::PathB
 }
 
 #[test]
+fn a_machine_says_what_a_client_must_know_of_it() {
+    let (rohan, s) = with_rohan();
+    let facts = |s: &Session, name: &str| {
+        let machines = s.json(&["machine", "ls"])["machines"].clone();
+        machines.as_array().unwrap().iter().find(|m| m["name"] == name).unwrap()["facts"].clone()
+    };
+    let there = facts(&s, "rohan");
+    let home = rohan.root.display().to_string();
+    assert_eq!(
+        (there["os"].as_str(), there["arch"].as_str()),
+        (Some(std::env::consts::OS), Some(std::env::consts::ARCH))
+    );
+    assert_eq!((&there["home"], &there["config_home"]), (&json!(home), &json!(format!("{home}/config"))));
+    assert!(there["user"].is_string() && there["shell"].is_string(), "{there}");
+    assert_eq!(rohan.json(&["server", "status"])["facts"], there, "the same as it says itself");
+
+    // Settings changed there are known here once it is connected again.
+    std::fs::create_dir_all(rohan.root.join("config/apollo-core")).unwrap();
+    std::fs::write(rohan.root.join("config/apollo-core/config.toml"), "shell = [\"/bin/dash-or-so\", \"-l\"]\n")
+        .unwrap();
+    rohan.json(&["server", "restart"]);
+    wait_until("the new shell", || facts(&s, "rohan")["shell"] == "/bin/dash-or-so");
+}
+
+#[test]
+fn ssh_asks_a_program_of_the_client_without_a_terminal() {
+    let rohan = Session::new();
+    let mut s = Session::new();
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
+    let asked = s.root.join("asked");
+    let program =
+        |answer: &str| executable(&s, &format!("#!/bin/sh\necho \"$1\" >> {}\necho {answer}\n", asked.display()));
+
+    let (_, err) = s.err(&["machine", "add", "otp-rohan"]);
+    assert_eq!(err["error"]["kind"], "needs_login", "nobody to ask");
+    let (_, err) = s.err(&["machine", "add", "otp-rohan", "--askpass", &program("000000")]);
+    assert_eq!(err["error"]["kind"], "needs_login", "a wrong code");
+    let right = program("123456");
+    assert_eq!(
+        s.json(&["machine", "add", "otp-rohan", "--askpass", &right])["id"],
+        rohan.json(&["server", "status"])["core"]["id"]
+    );
+    let list = br#"{"jsonrpc":"2.0","id":7,"method":"terminal.list","params":{}}"#;
+    let out = s.apc_input(&["connect", "--on", "otp-rohan"], &[list.as_slice(), b"\n"].concat());
+    assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap()["id"], 7, "a client rides that login");
+    std::fs::remove_file(s.root.join("otp-ok")).unwrap();
+    assert_eq!(s.err(&["connect", "--on", "otp-rohan"]).1["error"]["kind"], "needs_login");
+    assert_eq!(s.json(&["machine", "login", "otp-rohan", "--askpass", &right])["name"], "otp-rohan");
+    assert_eq!(std::fs::read_to_string(asked).unwrap().matches("Verification code:").count(), 3);
+
+    let (_, err) = s.err(&["machine", "add", "noapc", "--askpass", &right]);
+    assert_eq!(err["error"]["kind"], "apc_missing", "it never asks about an install");
+}
+
+#[test]
 fn a_helper_on_another_machine_gets_the_terminal_type_an_app_gave_its_starter() {
     let (rohan, s) = with_rohan();
     let env = json!({"TERM_PROGRAM": "kitty", "TERM_PROGRAM_VERSION": "apollo 1"});
@@ -311,8 +366,12 @@ fn listing_an_unknown_machine_reports_the_routing_error() {
     assert_eq!(error["error"]["kind"], "machine_unknown");
 }
 
+#[path = "remote/clients.rs"]
+mod clients;
 #[path = "remote/peers.rs"]
 mod peers;
+#[path = "remote/viewers.rs"]
+mod viewers;
 
 #[test]
 fn two_machines_that_added_each_other_list_at_once() {
@@ -413,6 +472,17 @@ fn removing_a_live_remote_terminal_suggests_killing_it_there() {
 
 /// A local agent (it reports status; what is typed into it shows on its
 /// screen) that starts `child` on rohan; returns both addresses.
+#[test]
+fn a_parent_on_the_same_machine_goes_by_either_address() {
+    let (_rohan, s) = with_rohan();
+    let parent = s.json(&["run", "--bg", "--on", "rohan", "sleep", "100"])["address"].as_str().unwrap().to_owned();
+    assert!(parent.starts_with("rohan/"), "{parent}");
+    for given in [parent.as_str(), parent.trim_start_matches("rohan/")] {
+        let child = s.json(&["run", "--bg", "--on", "rohan", "--parent", given, "sleep", "100"]);
+        assert_eq!(child["parent"], parent.as_str(), "{child}");
+    }
+}
+
 fn parent_with_child_on_rohan(s: &Session, child: &str) -> (String, String) {
     let parent = run(s, &["sh", "-c", &script(s, "r state=idle; cat")]);
     wait_until("the parent reports", || get(s, &parent)["reported"] == true);
@@ -542,7 +612,9 @@ fn a_child_on_another_machine_reports_back_to_its_parent() {
 
     let said = rohan.cmd().env("APC_TERMINAL_ID", "t1").args(["send", &parent_there, "hi-parent"]).output().unwrap();
     assert!(said.status.success(), "{}", String::from_utf8_lossy(&said.stderr));
-    wait_until("the child's message", || text(&s, &parent).contains(&format!("<apc from=\"{child}\">hi-parent</apc>")));
+    wait_until("the child's message", || {
+        text(&s, &parent).contains(&format!("<apc from=\"sh\" id=\"{child}\">hi-parent</apc>"))
+    });
 
     let other = run(&s, &["sh", "-c", &script(&s, "r state=idle; cat")]);
     let prefix = parent_there.split('/').next().unwrap();
@@ -551,7 +623,7 @@ fn a_child_on_another_machine_reports_back_to_its_parent() {
 
     touch(&s, "go");
     wait_until("the exit note", || {
-        text(&s, &parent).contains(&format!("<apc>{child} exited (exit 3). Read: apc read {child}</apc>"))
+        text(&s, &parent).contains(&format!("<apc>sh ({child}) exited (exit 3). Read: apc read {child}</apc>"))
     });
 }
 
@@ -612,7 +684,9 @@ fn a_remote_templates_readiness_wait_leaves_its_child_able_to_report_back() {
         let parent_there = get(&rohan, local)["parent"].as_str().unwrap().to_string();
         let said = rohan.cmd().env("APC_TERMINAL_ID", local).args(["send", &parent_there, name]).output().unwrap();
         assert!(said.status.success(), "{}", String::from_utf8_lossy(&said.stderr));
-        wait_until("child reports back", || text(&s, &parent).contains(&format!("<apc from=\"{child}\">{name}</apc>")));
+        wait_until("child reports back", || {
+            text(&s, &parent).contains(&format!("<apc from=\"{name}\" id=\"{child}\">{name}</apc>"))
+        });
     }
 }
 
@@ -679,7 +753,7 @@ fn a_note_made_while_the_line_is_down_arrives_when_it_is_back() {
     wait_until("it exited there", || get(&rohan, "t1")["state"] == "finished");
     rohan.apc(&["server", "restart"]); // the note is kept across a restart there too
     std::fs::remove_file(s.root.join("down")).unwrap();
-    wait_until("the exit note", || text(&s, &parent).contains(&format!("{child} exited (exit 4)")));
+    wait_until("the exit note", || text(&s, &parent).contains(&format!("sh ({child}) exited (exit 4)")));
 }
 
 /// The next event's params for which `pick` holds.
@@ -753,162 +827,6 @@ fn a_shell_or_a_shell_line_there_uses_that_machines_own_shell() {
     assert_eq!(r["argv"], json!(["sh", "-c", line]));
     let both = conn.call(3, "terminal.run", json!({"argv": ["true"], "line": "true"}));
     assert_eq!(both["error"]["data"]["kind"], "invalid_params", "{both}");
-}
-
-#[test]
-fn attaching_to_a_terminal_on_another_machine() {
-    let (rohan, s) = with_rohan();
-    let t = run(&s, &["--on", "rohan", "sh", "-c", "echo ready; read l; echo got-$l; read l"]);
-    let size = |s: &Session, t: &str| (get(s, t)["cols"].as_u64(), get(s, t)["rows"].as_u64());
-
-    let mut v = Viewer::attach(&s, &t, 100, 30, json!({}));
-    v.shows("ready");
-    assert_eq!(size(&rohan, "t1"), (Some(100), Some(30)), "the viewer's size reaches the program there");
-    v.typed(b"hi\r");
-    v.shows("got-hi");
-    v.conn.send(v.channel, wire::CLOSE, b"");
-    v.until("the relay closed", |v| v.closed.is_some());
-    let mut v = Viewer::attach(&s, &t, 80, 24, json!({"size_control": true, "resumed": true}));
-    v.shows("got-hi");
-    assert_eq!((v.leads, v.screen.size()), (Some(false), (100, 30)));
-    v.typed(b"bye\r");
-    v.until("the end", |v| v.closed.is_some());
-}
-
-#[test]
-fn remote_observer_receives_grid_and_paint_including_after_reconnect() {
-    let (rohan, s) = with_rohan();
-    let t = run(&s, &["--on", "rohan", "sh", "-c", "echo retained; exec sleep 100"]);
-    wait_until("retained", || text(&rohan, "t1").contains("retained"));
-    let mut leader = Viewer::attach(&rohan, "t1", 12, 24, json!({}));
-    let mut observer = Viewer::attach(&s, &t, 11, 10, json!({"observe": true, "size_control": true}));
-    observer.shows("retained");
-    assert_eq!(observer.screen.size(), (12, 24));
-    leader.conn.send(leader.channel, wire::RESIZE, &[80, 0, 24, 0]);
-    observer.until("the new grid", |v| v.screen.size() == (80, 24));
-    std::fs::write(s.root.join("down"), "").unwrap();
-    rohan.json(&["server", "restart"]);
-    wait_until("remote disconnected", || s.json(&["machine", "ls"])["machines"][0]["state"] == "unreachable");
-    observer.shows("[line to rohan lost; reconnecting...]");
-    let mut leader = Viewer::attach(&rohan, "t1", 90, 30, json!({}));
-    std::fs::remove_file(s.root.join("down")).unwrap();
-    observer.until("the grid and paint after the reconnect", |v| {
-        v.screen.size() == (90, 30) && v.text().contains("retained") && !v.text().contains("reconnecting")
-    });
-    leader.conn.send(leader.channel, wire::RESIZE, &[100, 0, 40, 0]);
-    observer.until("the next grid", |v| v.screen.size() == (100, 40));
-}
-
-#[test]
-fn a_viewer_there_keeps_up_past_one_window_of_output() {
-    let (_rohan, s) = with_rohan();
-    let t = run(&s, &["--on", "rohan", "sh", "-c", "read l; seq 1 100000; echo all-done; sleep 100"]);
-    let mut v = Viewer::attach(&s, &t, 100, 30, json!({}));
-    v.typed(b"go\r");
-    v.shows("all-done");
-    assert!(v.received > apollo_core::wire::WINDOW, "more than a stream starts with");
-}
-
-#[test]
-fn reconnect_preserves_a_viewers_scrollback() {
-    let (rohan, s) = with_rohan();
-    let script = r"echo ready; read l; printf '\033[2J\033[Htop-row\nsecond-row\nthird-row\nfourth-row\nbottom-row'; exec sleep 100";
-    let t = run(&s, &["--on", "rohan", "sh", "-c", script]);
-    let mut viewer = Viewer::attach(&s, &t, 12, 5, json!({}));
-    viewer.shows("ready");
-    viewer.typed(b"start\r");
-    viewer.shows("bottom-row");
-    let before = viewer.text();
-    assert_eq!(before.matches("top-row").count(), 1, "{before:?}");
-
-    let down = s.root.join("down");
-    std::fs::write(&down, "").unwrap();
-    rohan.apc(&["server", "restart"]);
-    wait_until("rohan unreachable", || s.json(&["machine", "ls"])["machines"][0]["state"] == "unreachable");
-    viewer.shows("[line lost]");
-    assert_eq!(viewer.text(), before.replace("bottom-row", "[line lost]"));
-    let notice_end = viewer.raw.len();
-
-    std::fs::remove_file(down).unwrap();
-    viewer.until("the screen replays", |v| String::from_utf8_lossy(&v.raw[notice_end..]).contains("bottom-row"));
-    let after = viewer.text();
-    eprintln!("Before reconnect: {before:?}\nAfter reconnect: {after:?}");
-    assert_eq!(after, before, "the reconnect must not add the old screen or notice to history");
-}
-
-#[test]
-fn a_viewer_rides_out_a_dropped_line_without_reattaching() {
-    let (rohan, s) = with_rohan();
-    let t = run(&s, &["--on", "rohan", "sh", "-c", "echo ready; while read l; do echo got-$l; done"]);
-    let mut v = Viewer::attach(&s, &t, 100, 30, json!({}));
-    v.shows("ready");
-    std::fs::write(s.root.join("down"), "").unwrap();
-    rohan.apc(&["server", "restart"]); // the line drops; the program keeps running there
-    wait_until("rohan unreachable", || s.json(&["machine", "ls"])["machines"][0]["state"] == "unreachable");
-    v.shows("lost"); // the viewer hears it, and stays open
-    assert!(v.closed.is_none(), "the stream stays open while the line is down");
-    std::fs::remove_file(s.root.join("down")).unwrap();
-    // A live machine line does not mean this viewer has been reattached yet.
-    // Probe until input reaches the program through this viewer's stream.
-    wait_until("the viewer's input back", || {
-        v.typed(b"probe\r");
-        text(&rohan, "t1").contains("got-probe")
-    });
-    v.typed(b"after\r");
-    v.shows("got-after"); // same viewer, typing and output both ways again
-}
-
-#[test]
-fn returning_viewers_keep_the_last_active_viewers_size() {
-    let (rohan, s) = with_rohan();
-    let mark = rohan.root.join("mark");
-    let body = format!("while :; do cat {} 2>/dev/null; sleep 0.05; done", mark.display());
-    let t = run(&s, &["--on", "rohan", "sh", "-c", &body]);
-    let mut viewers: Vec<_> = (0..8).map(|_| Viewer::attach(&s, &t, 200, 120, json!({}))).collect();
-    let size = || (get(&rohan, "t1")["cols"].as_u64().unwrap(), get(&rohan, "t1")["rows"].as_u64().unwrap());
-    let active = &mut viewers[0];
-    active.conn.send(active.channel, apollo_core::wire::RESIZE, &[109, 0, 33, 0]);
-    wait_until("the visible viewer leads", || size() == (109, 33));
-
-    std::fs::write(s.root.join("down"), "").unwrap();
-    rohan.apc(&["server", "restart"]);
-    wait_until("rohan unreachable", || s.json(&["machine", "ls"])["machines"][0]["state"] == "unreachable");
-    std::fs::remove_file(s.root.join("down")).unwrap();
-    wait_until("rohan back", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
-    std::fs::write(&mark, "MARK-restored\n").unwrap();
-    for viewer in &mut viewers {
-        viewer.shows("MARK-restored");
-    }
-    assert_eq!(size(), (109, 33), "a hidden viewer must not take the size on recovery");
-}
-
-#[test]
-fn a_viewer_back_after_a_dropped_line_does_not_take_the_size() {
-    let (rohan, s) = with_rohan();
-    let mark = rohan.root.join("mark");
-    let shows_mark = format!("while :; do cat {} 2>/dev/null; sleep 0.05; done", mark.display());
-    let t = run(&s, &["--on", "rohan", "sh", "-c", &shows_mark]);
-    let size = |t: &str| (get(&rohan, t)["cols"].as_u64().unwrap(), get(&rohan, t)["rows"].as_u64().unwrap());
-    let mut away = Viewer::attach(&s, &t, 100, 30, json!({}));
-    away.conn.send(away.channel, apollo_core::wire::RESIZE, &[120, 0, 40, 0]);
-    wait_until("its latest size there", || size("t1") == (120, 40));
-
-    std::fs::write(s.root.join("down"), "").unwrap();
-    rohan.apc(&["server", "restart"]);
-    wait_until("rohan unreachable", || s.json(&["machine", "ls"])["machines"][0]["state"] == "unreachable");
-    let mut here = Viewer::attach(&rohan, "t1", 80, 24, json!({}));
-    assert_eq!(size("t1"), (80, 24));
-    std::fs::remove_file(s.root.join("down")).unwrap();
-    wait_until("rohan back", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
-    std::fs::write(&mark, "MARK-back\n").unwrap();
-    away.shows("MARK-back"); // reattached there
-    assert_eq!(size("t1"), (80, 24), "coming back is not activity");
-
-    here.conn.send(here.channel, wire::CLOSE, b"");
-    here.until("the far-end viewer detached", |v| v.closed.is_some());
-    assert_eq!(size("t1"), (80, 24), "leaving keeps the last grid");
-    away.conn.send(away.channel, wire::FOCUS, &[1]);
-    wait_until("focus claims the preferred grid", || size("t1") == (120, 40));
 }
 
 #[test]

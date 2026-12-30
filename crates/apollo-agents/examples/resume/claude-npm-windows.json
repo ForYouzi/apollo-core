@@ -1,0 +1,36 @@
+{
+  "agent": "claude",
+  "argv": [
+    "C:\\Program Files\\nodejs/node.exe",
+    "C:\\npm\\prefix/node_modules/@anthropic-ai/claude-code/cli.js",
+    "--model",
+    "opus",
+    "--resume",
+    "other",
+    "fix it"
+  ],
+  "conversation": "claude/98eb3f24-ff28-46d9-b8ef-923a94959ad1",
+  "folder": "",
+  "os": "windows",
+  "owner": {
+    "pid": 812,
+    "started_ms": 1798610951200
+  },
+  "result": {
+    "key": "claude/98eb3f24-ff28-46d9-b8ef-923a94959ad1",
+    "label": "{\"agent\":\"claude\",\"pid\":812,\"started_ms\":1798610951200,\"argv\":[\"claude\",\"--model\",\"opus\",\"--resume\",\"{conversation}\"]}",
+    "resume": [
+      "claude",
+      "--model",
+      "opus",
+      "--resume",
+      "98eb3f24-ff28-46d9-b8ef-923a94959ad1"
+    ],
+    "start": [
+      "claude",
+      "--model",
+      "opus"
+    ],
+    "why": null
+  }
+}

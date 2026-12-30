@@ -788,3 +788,19 @@ fn core_says_whether_it_can_keep_a_command_to_resume() {
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o750)).unwrap();
     assert_eq!(says(), (json!(false), json!(false)), "others can open its state folder");
 }
+
+#[test]
+fn kept_terminals_come_along_to_another_machine() {
+    let s = Session::new();
+    let t = run(&s, &["--keep", "--name", "work", "--cwd", s.root.to_str().unwrap(), "sleep", "100"]);
+    let id = s.json(&["server", "status"])["core"]["id"].clone();
+    s.json(&["server", "stop"]);
+    let core = s.root.join("state/apollo-core/test/core.json");
+    let mut identity: Value = serde_json::from_slice(&std::fs::read(&core).unwrap()).unwrap();
+    identity["machine_id"] = "the old one".into();
+    std::fs::write(&core, identity.to_string()).unwrap();
+    s.json(&["server", "start"]);
+    assert_ne!(s.json(&["server", "status"])["core"]["id"], id);
+    wait_until("it is back", || get(&s, &t)["pid"].is_number());
+    assert_eq!(get(&s, &t)["name"], "work");
+}

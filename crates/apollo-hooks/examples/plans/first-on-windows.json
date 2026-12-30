@@ -1,0 +1,85 @@
+{
+  "about": "The same on a computer with Windows.",
+  "document": {
+    "value": null,
+    "version": 0
+  },
+  "result": {
+    "is_set": false,
+    "plan": [
+      {
+        "put": {
+          "before": null,
+          "bytes": "{\"written_ms\":1790000000000,\n\"hooks\":[{\"about\":\"{\\\"argv\\\":[\\\"note.cmd\\\",\\\"it's %HOME%\\\"],\\\"client\\\":\\\"app\\\",\\\"event\\\":\\\"tab.created\\\",\\\"place\\\":0,\\\"plugin\\\":\\\"example.notes\\\",\\\"root\\\":\\\"/home/me/app/mods/example.notes\\\"}\",\"argv\":[\"note.cmd\",\"it's %HOME%\"],\"bin\":\"\",\"config\":\"/home/me/app/data/example.notes\",\"event\":\"tab.created\",\"id\":\"example.notes\",\"name\":\"example.notes-tab.created-0\",\"root\":\"/home/me/app/mods/example.notes\",\"state\":\"/home/me/app/state/example.notes\"}]}\n",
+          "path": "C:\\Users\\me\\AppData\\Local\\apollo.hooks\\sessions\\default\\tables\\app"
+        }
+      },
+      {
+        "note": {
+          "value": {
+            "wants": [
+              "tab.created"
+            ]
+          },
+          "version": 0
+        }
+      },
+      {
+        "start": {
+          "again": [
+            "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "C:\\Users\\me\\AppData\\Local\\apollo.hooks\\hooks-1.ps1",
+            "follow"
+          ],
+          "labels": {
+            "apollo.hooks": "1",
+            "apollo.hooks.app": "d445517a7a7bbc06"
+          },
+          "run": {
+            "argv": [
+              "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+              "-NoLogo",
+              "-NoProfile",
+              "-NonInteractive",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-File",
+              "C:\\Users\\me\\AppData\\Local\\apollo.hooks\\hooks-1.ps1",
+              "follow"
+            ],
+            "history_mb": 0.1,
+            "keep": true,
+            "labels": {
+              "apollo.hooks": "0"
+            },
+            "literal": true,
+            "name": "apollo-hooks",
+            "no_notify": true,
+            "no_parent": true,
+            "rm": true
+          }
+        }
+      }
+    ]
+  },
+  "tables": {},
+  "terminal": null,
+  "wanted": [
+    {
+      "os": "windows",
+      "text": [
+        "id = \"example.notes\"",
+        "[[events]]",
+        "on = \"tab.created\"",
+        "command = [\"note.cmd\", \"it's %HOME%\"]"
+      ]
+    }
+  ],
+  "windows": true
+}

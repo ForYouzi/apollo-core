@@ -259,7 +259,7 @@ if ($request.method -ne 'hello') { exit 2 }
     assert_eq!(std::fs::read_to_string(s.root.join("console-window.txt")).unwrap(), "0");
 }
 
-/// A release folder like the zip: apollo-core.exe, a copy called apc.exe for v0.0.1, and conpty.
+/// A release folder like the zip: apollo-core.exe, a copy called apc.exe, and conpty.
 /// The exe is marked with `mark` at its end (a PE runs with bytes appended).
 fn release(dir: &Path, mark: &str) -> PathBuf {
     let built = Path::new(BIN).parent().unwrap();
@@ -695,6 +695,24 @@ fn exec_returns_exact_bytes_and_ends_what_it_started_at_its_timeout() {
 }
 
 #[test]
+fn a_restart_does_not_wait_for_a_background_program_that_holds_an_execs_pipes() {
+    let s = Session::new();
+    let pid_file = s.root.join("kept-pid.txt");
+    let kept = format!("$PID | Out-File -Encoding ascii '{}'; Start-Sleep 60", pid_file.display());
+    let kept = s.file("kept.ps1", &kept);
+    let line = format!("start /b powershell -NoProfile -ExecutionPolicy Bypass -File {kept} & echo ok");
+    let out = cmd(&s.name, &s.root).args(["exec", "--keep-background", &line]).output().unwrap();
+    assert_eq!((out.stdout.as_slice(), out.status.code()), (&b"ok\r\n"[..], Some(0)), "{out:?}");
+    let pid = || std::fs::read_to_string(&pid_file).ok()?.trim().parse::<u64>().ok();
+    wait_until("the background program", || pid().is_some());
+    let pid = pid().unwrap();
+    s.json(&["server", "restart"]);
+    let ran_on = alive(pid);
+    let _ = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output();
+    assert!(ran_on, "core started again before it ended, and it goes on");
+}
+
+#[test]
 fn a_shell_line_runs_in_cmd_quotes_and_all_and_no_program_is_powershell() {
     let s = Session::new();
     let (code, out) = s.out(&["run", "--timeout", "20", "echo \"hi  there\" & exit 3"]);
@@ -819,6 +837,67 @@ fn what_a_shell_runs_is_in_front_until_it_ends() {
     let stop = s.json(&["interrupt", &t, "--timeout", "10"]);
     assert_eq!(stop["outcome"], "stopped", "the shell got the terminal back: {stop}");
     wait_until("the shell in front again", || front() == "cmd.exe");
+    // Past what only starts it, as npm's `claude.cmd` is started; a script stays what the person started.
+    s.out(&["send", &t, "cmd /c cmd /c ping -n 60 127.0.0.1"]);
+    wait_until("ping in front of two shells", || front() == "ping.exe");
+    s.json(&["interrupt", &t, "--timeout", "10"]);
+    let script = s.file("script.ps1", "ping -n 60 127.0.0.1");
+    s.out(&["send", &t, &format!("powershell -NoProfile -ExecutionPolicy Bypass -File {script}")]);
+    wait_until("the script's ping", || {
+        s.json(&["ps", &t])["processes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "PING.EXE" || p["name"] == "ping.exe")
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(front(), "powershell.exe");
+    // What Git's sh starts has another parent, which is gone.
+    let sh = r"C:\Program Files\Git\bin\sh.exe";
+    if Path::new(sh).exists() {
+        let t = s.bg(&[sh, "-c", "bash -c 'ping -n 60 127.0.0.1; true'; true"]);
+        let front = || s.json(&["get", &t])["foreground"]["name"].as_str().unwrap_or_default().to_lowercase();
+        let start = Instant::now();
+        while front() != "ping.exe" {
+            assert!(start.elapsed() < Duration::from_secs(20), "{}", s.json(&["ps", &t]));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// Git's sh starts programs outside the job of the terminal.
+#[test]
+fn what_gits_sh_started_ends_with_its_terminal() {
+    let sh = r"C:\Program Files\Git\bin\sh.exe";
+    if !Path::new(sh).exists() {
+        return;
+    }
+    let s = Session::new();
+    let start = || {
+        let t = s.bg(&["--keep", sh, "-c", "bash -c 'ping -n 60 127.0.0.1; true'; true"]);
+        let mut pid = 0;
+        wait_until("ping in front", || {
+            let front = s.json(&["get", &t])["foreground"].clone();
+            pid = front["pid"].as_u64().unwrap_or_default();
+            front["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case("ping.exe"))
+        });
+        (t, pid)
+    };
+    let (t, ping) = start();
+    s.json(&["kill", &t]);
+    wait_until("the program of a killed terminal ended", || !alive(ping));
+
+    let (t, ping) = start();
+    let old = s.json(&["get", &t])["pid"].clone();
+    let status = s.json(&["server", "status"]);
+    let pid = |of: &Value| of.as_u64().unwrap().to_string();
+    let (core, holder) = (pid(&status["pid"]), pid(&status["holder"]["pid"]));
+    Command::new("taskkill").args(["/F", "/PID", &core, "/PID", &holder]).output().unwrap();
+    wait_until("the terminal is back", || {
+        let now = s.json(&["get", &t])["pid"].clone();
+        now.is_u64() && now != old
+    });
+    assert!(!alive(ping), "what ran in it goes on beside the new program");
 }
 
 #[test]

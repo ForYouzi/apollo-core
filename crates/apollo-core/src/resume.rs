@@ -12,9 +12,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
+use std::sync::Arc;
 
 pub(crate) const TOKEN: &str = "OSC7577_TOKEN";
 const EXIT_GRACE_MS: u64 = 2000;
+/// How long the system's word that it shuts down counts without asking again.
+const SHUTDOWN_COUNTS: std::time::Duration = std::time::Duration::from_secs(10);
 const RAPID_LOSS_MS: u64 = 10_000;
 
 pub(crate) fn prepare_state(state: &std::path::Path, registry: &mut crate::terminals::Registry) {
@@ -92,11 +95,16 @@ pub(crate) struct Asked {
     owner: Option<Identity>,
     owner_cwd: Option<String>,
     gone_since: Option<u64>,
+    /// What it brings back: no other terminal has a command with the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 /// Its owner is `gone` or not: whether the grace after that is over, `None` if nothing changed.
-fn grace_over(gone_since: &mut Option<u64>, gone: bool, now: u64) -> Option<bool> {
+/// There is none once `another` program is in front: it must not come back as the one before.
+fn grace_over(gone_since: &mut Option<u64>, gone: bool, another: bool, now: u64) -> Option<bool> {
     match *gone_since {
+        _ if gone && another => return Some(true),
         Some(ms) if gone && now.saturating_sub(ms) >= EXIT_GRACE_MS => return Some(true),
         Some(_) if !gone => *gone_since = None,
         None if gone => *gone_since = Some(now),
@@ -140,18 +148,30 @@ impl Resume {
         let (owner, owner_cwd) = match pid {
             None => (None, None),
             Some(pid) => {
-                let (owner, _, cwd) =
-                    self.owner(pid).ok_or_else(|| format!("no process {pid} of yours runs in this terminal"))?;
+                let (owner, _, cwd) = self.runs(pid)?;
                 (Some(owner), cwd)
             }
         };
-        Ok(Asked { argv, cwd, direct, owner, owner_cwd, gone_since: None })
+        Ok(Asked { argv, cwd, direct, owner, owner_cwd, gone_since: None, key: None })
+    }
+
+    fn runs(&self, pid: u32) -> Result<(Identity, Vec<Identity>, Option<String>), String> {
+        self.owner(pid).ok_or_else(|| format!("no process {pid} of yours runs in this terminal"))
+    }
+
+    /// Whether `pid` may take the command back: one that ended since could take that of the next one.
+    pub(crate) fn may_forget(&self, pid: u32) -> Result<(), String> {
+        self.runs(pid).map(drop)
     }
 
     /// The last word on what to start again (`None`: nothing), until a program reports a newer one.
     pub(crate) fn ask(&mut self, asked: Option<Asked>) {
         self.words.values_mut().for_each(|word| word.record = None);
         self.asked = asked;
+    }
+
+    pub(crate) fn has_command(&self) -> bool {
+        self.asked.is_some() || self.choice().is_some()
     }
 
     pub(crate) fn token(&self) -> &str {
@@ -185,7 +205,7 @@ impl Resume {
             if p.identity.pid == root.pid || p.parent == 0 || ancestors.len() == 128 {
                 return None;
             }
-            let ProcessState::Alive(next) = platform::resume_process(p.parent) else { return None };
+            let ProcessState::Alive(next) = platform::resume_parent(p, pid, root) else { return None };
             if next.identity.start > p.identity.start || next.identity.pid == p.identity.pid {
                 return None;
             }
@@ -255,6 +275,15 @@ impl Resume {
             .map(|(_, record)| record)
     }
 
+    /// Where its command starts, if that is known.
+    pub(crate) fn folder(&self) -> Option<&str> {
+        let folder = match &self.asked {
+            Some(asked) => asked.cwd.as_ref().or(asked.owner_cwd.as_ref()),
+            None => self.choice().and_then(|r| r.reported_cwd.as_ref().or(r.owner_cwd.as_ref())),
+        };
+        folder.map(String::as_str)
+    }
+
     /// `given`: somebody chose `cwd`, whatever the command says.
     pub(crate) fn prepare(
         &self,
@@ -293,15 +322,16 @@ impl Resume {
         reported.chain(self.asked.as_ref().and_then(|asked| asked.owner))
     }
 
-    fn check_exit(&mut self, owner: Identity, gone: bool, now: u64) -> bool {
+    fn check_exit(&mut self, owner: Identity, gone: bool, front: Option<Identity>, now: u64) -> bool {
+        let another = front.is_some_and(|front| front.start > owner.start);
         if let Some(asked) = self.asked.as_mut().filter(|a| a.owner == Some(owner)) {
-            let over = grace_over(&mut asked.gone_since, gone, now);
+            let over = grace_over(&mut asked.gone_since, gone, another, now);
             self.asked.take_if(|_| over == Some(true));
             return over.is_some();
         }
         let Some(word) = self.words.get_mut(&owner.pid) else { return false };
         let Some(record) = word.record.as_mut().filter(|r| r.owner == owner) else { return false };
-        let over = grace_over(&mut record.gone_since, gone, now);
+        let over = grace_over(&mut record.gone_since, gone, another, now);
         word.record.take_if(|_| over == Some(true));
         over.is_some()
     }
@@ -335,19 +365,26 @@ impl Core {
         }
     }
 
-    pub(crate) fn reconcile_resume(&self, id: u32) {
+    /// Forgets the command of a program that ended while its terminal goes on.
+    pub(crate) fn reconcile_resume(self: &Arc<Self>, id: u32) {
+        self.reconcile(id, !platform::HOST_SHUTDOWN_IS_ASKED);
+    }
+
+    /// `sure`: this is no shutdown that ended the program before its shell.
+    fn reconcile(self: &Arc<Self>, id: u32, sure: bool) {
         let healthy = |st: &State| {
             !st.stopping
+                && st.shutdown_told.is_none_or(|at| at.elapsed() > SHUTDOWN_COUNTS)
                 && !st.killing.contains(&id)
                 && st.link(id).is_some()
                 && !self.restart.load(std::sync::atomic::Ordering::SeqCst)
                 && !platform::host_shutdown_in_progress()
         };
-        let (scope, owners) = {
+        let (scope, owners, front) = {
             let st = self.lock();
             let Some(t) = st.reg.terminals.get(&id).filter(|t| !t.parking && healthy(&st)) else { return };
             let Some(resume) = &t.resume else { return };
-            (t.scope.clone(), resume.owners().collect::<Vec<_>>())
+            (t.scope.clone(), resume.owners().collect::<Vec<_>>(), t.front)
         };
         let observations = owners
             .into_iter()
@@ -363,6 +400,10 @@ impl Core {
         if observations.is_empty() {
             return;
         }
+        let front = front.and_then(|leader| match platform::resume_process(leader as u32) {
+            ProcessState::Alive(p) => Some(p.identity),
+            _ => None,
+        });
         let mut st = self.lock();
         if !healthy(&st) {
             return;
@@ -370,12 +411,31 @@ impl Core {
         let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| !t.parking && t.scope == scope) else { return };
         let Some(resume) = &mut t.resume else { return };
         let now = crate::runtime::now_ms();
+        let mut next = resume.clone();
         let mut changed = false;
         for (owner, gone) in observations {
-            changed |= resume.check_exit(owner, gone, now);
+            changed |= next.check_exit(owner, gone, front, now);
         }
-        if changed {
+        if !changed {
+            return;
+        }
+        let forgets = t.keep && next.owners().count() < resume.owners().count();
+        if sure || !forgets {
+            *resume = next;
             self.save(&st);
+        } else if st.asking_resume.insert(id) {
+            let core = self.clone();
+            std::thread::spawn(move || {
+                let shutdown = platform::ask_host_shutdown();
+                let mut st = core.lock();
+                st.asking_resume.remove(&id);
+                if shutdown {
+                    st.shutdown_told = Some(std::time::Instant::now());
+                } else {
+                    drop(st);
+                    core.reconcile(id, true);
+                }
+            });
         }
     }
 }
@@ -400,7 +460,7 @@ mod tests {
 
     fn asked(owner: Option<Identity>) -> Option<Asked> {
         let argv = vec!["asked-command".into()];
-        Some(Asked { argv, cwd: None, direct: false, owner, owner_cwd: None, gone_since: None })
+        Some(Asked { argv, cwd: None, direct: false, owner, owner_cwd: None, gone_since: None, key: None })
     }
 
     #[test]
@@ -461,10 +521,10 @@ mod tests {
         let mut s = state();
         let owner = owner(1, 1);
         set(&mut s, 10, 60, owner, &[]);
-        assert!(s.check_exit(owner, true, 60_000));
-        assert!(!s.check_exit(owner, true, 61_999));
+        assert!(s.check_exit(owner, true, None, 60_000));
+        assert!(!s.check_exit(owner, true, None, 61_999));
         assert!(s.choice().is_some(), "loss during the grace can resume");
-        assert!(s.check_exit(owner, true, 62_000));
+        assert!(s.check_exit(owner, true, None, 62_000));
         assert!(s.choice().is_none());
 
         set(&mut s, 11, 60, owner, &[]);

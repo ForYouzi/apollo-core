@@ -121,6 +121,35 @@ fn exec_ends_everything_it_started_when_it_exits_or_times_out() {
 }
 
 #[test]
+fn a_command_may_leave_its_background_programs_running() {
+    let s = Session::new();
+    let start = Instant::now();
+    let line = format!("{} echo ok", stubborn(&s, "kept"));
+    let out = s.apc(&["exec", "--keep-background", "sh", "-c", &line]);
+    assert_eq!((out.stdout.as_slice(), out.status.code()), (&b"ok\n"[..], Some(0)));
+    assert!(start.elapsed() < Duration::from_secs(8), "it answers though the other one holds the pipe");
+    let kept = pid_in(&s, "kept");
+    let restart = Instant::now();
+    s.json(&["server", "restart"]);
+    assert!(restart.elapsed() < Duration::from_secs(20), "core doesn't wait for whoever holds its pipes");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(running(kept), "it goes on, also when core starts again");
+    unsafe { libc::kill(kept as i32, libc::SIGKILL) };
+
+    let out = s.apc(&[
+        "exec",
+        "--keep-background",
+        "--timeout",
+        "1",
+        "sh",
+        "-c",
+        &format!("{} sleep 100", stubborn(&s, "slow")),
+    ]);
+    assert_eq!(out.status.code(), Some(124));
+    gone(pid_in(&s, "slow"));
+}
+
+#[test]
 fn exec_keeps_running_past_the_output_cap_and_says_it_cut() {
     let s = Session::new();
     let r = s.json(&["exec", "sh", "-c", "head -c 9437184 /dev/zero; echo done >&2"]);
@@ -217,4 +246,11 @@ fn exec_left_by_a_crashed_core_ends_at_its_next_start() {
     wait_until("the core is gone", || !pid_alive(core));
     s.json(&["server", "status"]);
     gone(pid);
+}
+
+#[test]
+fn a_command_may_be_given_an_hour_and_no_more() {
+    let s = Session::new();
+    assert_eq!(s.apc(&["exec", "--timeout", "3600", "echo", "in time"]).stdout, b"in time\n");
+    assert_eq!(s.err(&["exec", "--timeout", "3601", "echo", "no"]).1["error"]["kind"], "invalid_params");
 }

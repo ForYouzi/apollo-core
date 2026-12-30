@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+/// Between two programs that core brings back to where they were.
+const BETWEEN_RESUMES: std::time::Duration = std::time::Duration::from_millis(100);
+
 impl Terminal {
     pub(crate) fn schedule_restart(&mut self, now: u64) {
         let stable = self.program_started_ms.is_some_and(|at| now.saturating_sub(at) >= 10_000);
@@ -59,13 +62,18 @@ impl Core {
         if sweep {
             self.sweep_in_background(t.scope.clone().into_iter().collect());
         }
-        let (waiting, stays) = (t.waiting, t.keep && !st.killing.contains(&id));
+        let (waiting, folder) = (t.waiting, t.missing_folder.clone());
+        let stays = t.keep && !st.killing.contains(&id);
         if let Some(old) = st.set_aside.remove(&id) {
             st.screens.remove(&id);
             st.screens.extend(old.map(|screen| (id, screen)));
         }
         if stays && waiting {
-            self.emit(st, "waiting", id, json!({"waiting": true}));
+            let mut told = json!({"waiting": true});
+            if let Some(folder) = folder {
+                told["missing_folder"] = folder.into();
+            }
+            self.emit(st, "waiting", id, told);
         }
         stays
     }
@@ -103,11 +111,21 @@ impl Core {
                 self.kill(&unfinished).await;
             }
         }
+        self.folders_back().await;
         let pending = self.lock().reg.terminals.values().any(Terminal::comes_back);
         if !pending || crate::platform::host_shutdown_in_progress() {
             return;
         }
         if self.sweeps.load(Ordering::SeqCst) != 0 || self.lock().stopping || self.restart.load(Ordering::SeqCst) {
+            return;
+        }
+        let due = |st: &crate::runtime::State| -> Vec<u32> {
+            let due = |t: &&Terminal| t.comes_back() && (startup || t.restart_after_ms <= now_ms());
+            st.reg.terminals.values().filter(due).map(|t| t.id()).collect()
+        };
+        // What the shutdown ended waits for the next start.
+        let some_due = !due(&self.lock()).is_empty();
+        if some_due && tokio::task::spawn_blocking(crate::platform::ask_host_shutdown).await.unwrap_or(false) {
             return;
         }
         let waiting = || {
@@ -134,12 +152,8 @@ impl Core {
         };
         logs::ended("kept: shell");
         let base_env = self.program_env().await;
-        let due = |st: &crate::runtime::State| -> Vec<u32> {
-            let due = |t: &&Terminal| t.comes_back() && (startup || t.restart_after_ms <= now_ms());
-            st.reg.terminals.values().filter(due).map(|t| t.id()).collect()
-        };
         // Read and rebuilt without the lock: that can be a hundred megabytes.
-        let (mut ids, losing) = {
+        let (ids, losing) = {
             let st = self.lock();
             let ids = due(&st);
             let losing = if restore_screen { self.losing(&st, &ids) } else { Vec::new() };
@@ -149,21 +163,64 @@ impl Core {
         let lost = move || losing.iter().map(|losing| (losing.id, core.lost_screen(losing))).collect();
         let mut lost: std::collections::HashMap<u32, Lost> =
             tokio::task::spawn_blocking(lost).await.unwrap_or_default();
-        let mut st = self.lock();
-        if st.stopping
-            || self.restart.load(Ordering::SeqCst)
-            || self.sweeps.load(Ordering::SeqCst) != 0
-            || crate::platform::host_shutdown_in_progress()
-        {
-            return;
-        }
-        let still = due(&st);
-        ids.retain(|id| still.contains(id));
         let usual = Usual { shell: &shell, env: &base_env, restore_screen };
         for id in ids {
-            if !self.claim(&mut st, id, &usual, lost.remove(&id), None) {
-                break;
+            let resumes = {
+                let mut st = self.lock();
+                if st.stopping
+                    || self.restart.load(Ordering::SeqCst)
+                    || self.sweeps.load(Ordering::SeqCst) != 0
+                    || crate::platform::host_shutdown_in_progress()
+                {
+                    return;
+                }
+                if !due(&st).contains(&id) {
+                    continue;
+                }
+                let resume = st.reg.terminals[&id].resume.as_ref();
+                if let Some(folder) = st.reg.terminals[&id].folder_gone() {
+                    let t = st.reg.terminals.get_mut(&id).expect("due");
+                    logs::info!("{} waits: the folder of its command is gone", logs::terminal(t));
+                    (t.waiting, t.missing_folder) = (true, Some(folder.clone()));
+                    self.emit(&mut st, "waiting", id, json!({"waiting": true, "missing_folder": folder}));
+                    self.save(&st);
+                    continue;
+                }
+                let resumes = resume.is_some_and(crate::resume::Resume::has_command);
+                if !self.claim(&mut st, id, &usual, lost.remove(&id), None) {
+                    return;
+                }
+                resumes
+            };
+            // Twenty agents that load their conversations at the same moment would stall the machine.
+            if resumes {
+                tokio::time::sleep(BETWEEN_RESUMES).await;
             }
+        }
+    }
+
+    /// What waits for its folder is due again once that is there.
+    async fn folders_back(&self) {
+        let missing = |t: &Terminal| t.missing_folder.clone().filter(|_| t.is_lost());
+        let all: Vec<_> = self.lock().reg.terminals.values().filter_map(|t| Some((t.id(), missing(t)?))).collect();
+        if all.is_empty() {
+            return;
+        }
+        let there = move || all.into_iter().filter(|(_, dir)| std::path::Path::new(dir).is_dir()).collect::<Vec<_>>();
+        for (id, folder) in tokio::task::spawn_blocking(there).await.unwrap_or_default() {
+            let mut st = self.lock();
+            if st.reg.terminals.get(&id).and_then(missing).as_ref() == Some(&folder) {
+                self.look_for_folder(&mut st, id);
+                self.save(&st);
+            }
+        }
+    }
+
+    /// One that waits for a folder is started again, or waits for the folder of its command now.
+    pub(crate) fn look_for_folder(&self, st: &mut State, id: u32) {
+        if let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.missing_folder.is_some()) {
+            (t.waiting, t.missing_folder) = (false, None);
+            self.emit(st, "waiting", id, json!({"waiting": false}));
         }
     }
 
@@ -226,7 +283,7 @@ impl Core {
         t.resume = resume;
         t.scope = Some(scope);
         t.holder = Some(instance);
-        t.waiting = false;
+        (t.waiting, t.missing_folder) = (false, None);
         t.abandoned = false;
         t.argv = command;
         t.cwd = cwd.clone();

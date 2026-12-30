@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{self, Read};
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 const MAX_PAYLOAD: usize = 16 << 20;
 
 // core → holder
@@ -21,6 +21,8 @@ pub const GOODBYE: u8 = 7;
 pub const FOREGROUND: u8 = 8;
 /// An older build: take no new terminals, exit once the last one is gone.
 pub const DRAIN: u8 = 9;
+/// INPUT of viewers that count theirs, see `typed`.
+pub const TYPED: u8 = 10;
 // holder → core
 pub const WELCOME: u8 = 101;
 pub const TAIL: u8 = 102;
@@ -95,9 +97,6 @@ pub struct Welcome {
     pub draining: bool,
     /// How the previous core left: "none", "handover" or "crash".
     pub previous: String,
-    /// It opens its log again after the core moved it aside.
-    #[serde(default)]
-    pub follows_log: bool,
     pub terminals: Vec<HeldTerminal>,
 }
 
@@ -113,6 +112,35 @@ pub struct HeldTerminal {
     pub raw_offset: u64,
     /// Raw stream position up to which the handover snapshot covers output.
     pub saved_offset: u64,
+    /// How much its program got from each viewer that counts.
+    #[serde(default)]
+    pub typed: Counts,
+}
+
+/// How much each viewer typed, by its `input_id`, the latest last.
+pub type Counts = Vec<(String, u64)>;
+
+/// `bytes` for the program, and how much of what each viewer sent is done with them. The holder does
+/// both in one step, so after a crash of core its count is what the program has.
+pub fn typed(id: u32, counts: &[(String, u64)], bytes: &[u8]) -> Vec<u8> {
+    let counts = serde_json::to_vec(counts).expect("names and numbers");
+    frame(TYPED, id, &[&(counts.len() as u32).to_le_bytes(), &counts[..], bytes].concat())
+}
+
+pub fn read_typed(payload: &[u8]) -> io::Result<(Counts, &[u8])> {
+    let bad = || io::Error::new(io::ErrorKind::InvalidData, "a broken frame of typing");
+    let (len, rest) = payload.split_first_chunk().ok_or_else(bad)?;
+    let (counts, bytes) = rest.split_at_checked(u32::from_le_bytes(*len) as usize).ok_or_else(bad)?;
+    Ok((parse(counts)?, bytes))
+}
+
+/// Adds to a viewer's count. The one that typed last stands last, and too many lose the first.
+pub fn count(typed: &mut Counts, input: &str, bytes: u64) {
+    let before = typed.iter().position(|(of, _)| of == input).map_or(0, |at| typed.remove(at).1);
+    if typed.len() >= 256 {
+        typed.remove(0);
+    }
+    typed.push((input.to_owned(), before + bytes));
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -136,8 +164,6 @@ pub struct Spawned {
 #[derive(Serialize, Deserialize)]
 pub struct SpawnFailed {
     pub error: String,
-    /// A holder of v0.0.1 sends none.
-    #[serde(default)]
     pub cause: Cause,
     /// No holder said so: core can't tell whether the program started.
     #[serde(skip)]
@@ -154,7 +180,7 @@ impl SpawnFailed {
 }
 
 /// Why a program could not start.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Cause {
     /// The program isn't there, or its interpreter isn't.
@@ -163,7 +189,6 @@ pub enum Cause {
     NoFolder,
     /// The program can't be run, or the folder can't be entered.
     Denied,
-    #[default]
     Unknown,
 }
 
@@ -224,17 +249,4 @@ pub fn read(r: &mut impl Read) -> io::Result<Option<(u8, u32, Vec<u8>)>> {
 
 pub fn parse<T: serde::de::DeserializeOwned>(payload: &[u8]) -> io::Result<T> {
     serde_json::from_slice(payload).map_err(|e| crate::logs::invalid("a frame", &e))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_failed_start_from_a_holder_of_v0_0_1_has_an_unknown_cause() {
-        let old: SpawnFailed = parse(br#"{"error":"cannot start"}"#).unwrap();
-        assert_eq!((old.error.as_str(), old.cause, old.uncertain), ("cannot start", Cause::Unknown, false));
-        let now = SpawnFailed::new("x", Cause::NoProgram);
-        assert_eq!(serde_json::to_string(&now).unwrap(), r#"{"error":"x","cause":"no_program"}"#);
-    }
 }

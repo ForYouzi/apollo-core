@@ -8,6 +8,9 @@
 - [Agent templates](Templates)
 - [Security and trust](Security)
 - [API](API)
+- [Layout](Layout)
+- [Agents](Agents)
+- [Hooks](Hooks)
 - [Development](Development)
 
 <details>
@@ -21,6 +24,9 @@
 - [智能体模板](Templates-zh-CN)
 - [安全与信任](Security-zh-CN)
 - [API](API-zh-CN)
+- [布局](Layout-zh-CN)
+- [智能体](Agents-zh-CN)
+- [钩子](Hooks-zh-CN)
 - [开发](Development-zh-CN)
 
 </details>

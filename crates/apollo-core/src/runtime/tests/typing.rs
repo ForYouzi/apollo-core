@@ -84,7 +84,7 @@ impl Rig {
 
     fn send(&self, force: bool) -> tokio::task::JoinHandle<Result<crate::input::Sent, RpcError>> {
         let (core, id) = (self.core.clone(), self.id);
-        tokio::spawn(async move { core.send(id, "text", force, None).await })
+        tokio::spawn(async move { core.send(id, "text", force, None, None).await })
     }
 
     fn end(self) {
@@ -114,6 +114,25 @@ async fn an_agent_in_front_gets_the_text_and_its_enter() {
     send.await.unwrap().unwrap();
     assert_eq!(rig.typed().len(), 4);
     rig.end();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_send_can_say_for_which_process_it_is() {
+    for status in [Some("idle"), None] {
+        let rig = Rig::new(status);
+        for force in [false, true] {
+            let refused = rig.core.send(rig.id, "text", force, None, Some(OTHER as u32)).await.err().unwrap();
+            assert_eq!(refused.kind, "refused", "{refused:?}");
+        }
+        assert!(rig.typed().is_empty());
+        rig.core.send(rig.id, "text", false, None, Some(AGENT as u32)).await.unwrap();
+        rig.once_typed(2).await;
+        assert_eq!(rig.typed(), ["text", "\r"]);
+        rig.put_in_front(OTHER);
+        assert!(rig.core.send(rig.id, "text", true, None, Some(AGENT as u32)).await.is_err());
+        assert_eq!(rig.typed().len(), 2);
+        rig.end();
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -186,7 +205,7 @@ async fn a_call_given_up_during_the_look_types_nothing() {
     let rig = Rig::new(Some("idle"));
     let turn = rig.hold_turn().await;
     let (core, id) = (rig.core.clone(), rig.id);
-    let (send, cancel) = crate::server::as_send(async move { core.send(id, "text", false, None).await });
+    let (send, cancel) = crate::server::as_send(async move { core.send(id, "text", false, None, None).await });
     let send = tokio::spawn(send);
     a_moment().await;
     let looks = rig.looks();
@@ -255,7 +274,7 @@ async fn an_interrupt_looks_when_its_turn_to_type_comes() {
     let rig = Rig::new(Some("working"));
     let turn = rig.hold_turn().await;
     let (core, id) = (rig.core.clone(), rig.id);
-    let interrupt = tokio::spawn(async move { core.interrupt(id, Duration::from_millis(10)).await.map(drop) });
+    let interrupt = tokio::spawn(async move { core.interrupt(id, None, Duration::from_millis(10)).await.map(drop) });
     a_moment().await;
     assert_eq!(rig.looks(), 0, "it is not its turn");
     drop(turn);

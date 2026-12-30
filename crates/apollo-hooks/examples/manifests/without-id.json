@@ -1,0 +1,23 @@
+{
+  "about": "The id is the name of the folder.",
+  "os": "linux",
+  "result": {
+    "hooks": [
+      {
+        "argv": [
+          "true"
+        ],
+        "event": "workspace.created",
+        "place": 0
+      }
+    ],
+    "id": "notes",
+    "say": [],
+    "version": null
+  },
+  "text": [
+    "[[events]]",
+    "on = \"workspace.created\"",
+    "command = [\"true\"]"
+  ]
+}

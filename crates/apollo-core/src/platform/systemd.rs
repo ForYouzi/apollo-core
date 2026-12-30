@@ -5,12 +5,14 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::iter::Peekable;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::str::Bytes;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 /// What the login session decides. Programs get it from the user manager as
 /// it is now; a service takes the caller's only when the caller isn't an ssh
@@ -151,7 +153,7 @@ pub fn spawn(cmd: &Command, log: &Path, clean: bool) -> Option<io::Result<()>> {
     Some(started)
 }
 
-// The guard stays active across core upgrades, and keeps its name: holders of v0.0.1 are ordered by it. On shutdown, reversing the
+// The guard stays active across core upgrades, and keeps its name: running holders are ordered by it. On shutdown, reversing the
 // holder -> guard -> core start order saves the core before shells can exit.
 fn shutdown_guard(log: &Path) -> String {
     let hash = log
@@ -190,6 +192,35 @@ fn ensure_shutdown_guard(run: &Path, log: &Path) -> io::Result<()> {
     } else {
         Err(io::Error::other(format!("systemd shutdown guard: {}", String::from_utf8_lossy(&out.stderr).trim())))
     }
+}
+
+/// Whether the system is shutting down, or only this user's manager, which core runs under: at a logout
+/// without lingering, or `systemctl --user exit`. No answer within a second, or no systemd, is a no.
+pub(super) fn stopping() -> bool {
+    let (answer, answers) = mpsc::channel();
+    // Read elsewhere: what a stuck one started can hold its pipe for ever.
+    let ask = |manager: &str, run: Option<PathBuf>| {
+        let mut command = Command::new("systemctl");
+        command.args([manager, "is-system-running"]).envs(run.map(|run| ("XDG_RUNTIME_DIR", run)));
+        let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        let (answer, mut out) = (answer.clone(), child.stdout.take()?);
+        std::thread::spawn(move || {
+            let mut said = String::new();
+            let _ = out.read_to_string(&mut said);
+            let _ = answer.send(said.trim() == "stopping");
+        });
+        Some(child)
+    };
+    let user = manager().ok().and_then(|run| ask("--user", Some(run)));
+    let asked: Vec<_> = ask("--system", None).into_iter().chain(user).collect();
+    let until = Instant::now() + Duration::from_secs(1);
+    let next = || answers.recv_timeout(until.saturating_duration_since(Instant::now()));
+    let stopping = (0..asked.len()).any(|_| next() == Ok(true));
+    for mut child in asked {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    stopping
 }
 
 /// EnvironmentFile uses double-quote escaping, not shell evaluation. Literal

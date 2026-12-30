@@ -1,0 +1,393 @@
+[
+  {
+    "color": null,
+    "command": "pi",
+    "command_on_windows": "pi",
+    "hook": true,
+    "hook_tells_state": true,
+    "icon": "U+F03FF",
+    "label": "pi",
+    "name": "Pi",
+    "programs": [
+      "pi"
+    ],
+    "programs_on_windows": [
+      "pi"
+    ]
+  },
+  {
+    "color": "#d97757",
+    "command": "claude",
+    "command_on_windows": "claude",
+    "hook": true,
+    "hook_tells_state": false,
+    "icon": "U+EC82",
+    "label": "claude",
+    "name": "Claude Code",
+    "programs": [
+      "claude"
+    ],
+    "programs_on_windows": [
+      "claude"
+    ]
+  },
+  {
+    "color": "#7a9dff",
+    "command": "codex",
+    "command_on_windows": "codex",
+    "hook": true,
+    "hook_tells_state": false,
+    "icon": "U+EC81",
+    "label": "codex",
+    "name": "Codex",
+    "programs": [
+      "codex"
+    ],
+    "programs_on_windows": [
+      "codex"
+    ]
+  },
+  {
+    "color": "#3186ff",
+    "command": "gemini",
+    "command_on_windows": "gemini",
+    "hook": false,
+    "hook_tells_state": false,
+    "icon": "U+F0AE2",
+    "label": "gemini",
+    "name": "Gemini",
+    "programs": [
+      "gemini"
+    ],
+    "programs_on_windows": [
+      "gemini"
+    ]
+  },
+  {
+    "color": null,
+    "command": "cursor-agent",
+    "command_on_windows": "cursor-agent.cmd",
+    "hook": true,
+    "hook_tells_state": false,
+    "icon": "U+EC5C",
+    "label": "cursor",
+    "name": "Cursor",
+    "programs": [
+      "cursor-agent",
+      "agent"
+    ],
+    "programs_on_windows": [
+      "cursor-agent",
+      "agent"
+    ]
+  },
+  {
+    "color": "#3969ca",
+    "command": "devin",
+    "command_on_windows": "devin",
+    "hook": true,
+    "hook_tells_state": false,
+    "icon": "U+EC20",
+    "label": "devin",
+    "name": "Devin",
+    "programs": [
+      "devin"
+    ],
+    "programs_on_windows": [
+      "devin"
+    ]
+  },
+  {
+    "color": "#3186ff",
+    "command": "agy",
+    "command_on_windows": "agy",
+    "hook": true,
+    "hook_tells_state": false,
+    "icon": "U+F0018",
+    "label": "agy",
+    "name": "Antigravity",
+    "programs": [
+      "agy"
+    ],
+    "programs_on_windows": [
+      "agy"
+    ]
+  },
+  {
+    "color": null,
+    "command": "cline",
+    "command_on_windows": "cline",
+    "hook": false,
+    "hook_tells_state": false,
+    "icon": "U+F07B7",
+    "label": "cline",
+    "name": "Cline",
+    "programs": [
+      "cline"
+    ],
+    "programs_on_windows": [
+      "cline"
+    ]
+  },
+  {
+    "color": null,
+    "command": "omp",
+    "command_on_windows": "omp",
+    "hook": true,
+    "hook_tells_state": true,
+    "icon": "U+EBD2",
+    "label": "omp",
+    "name": "oh-my-pi",
+    "programs": [
+      "omp"
+    ],
+    "programs_on_windows": [
+      "omp"
+    ]
+  },
+  {
+    "color": null,
+    "command": "mastracode",
+    "command_on_windows": "mastracode",
+    "hook": true,
+    "hook_tells_state": true,
+    "icon": "U+F0628",
+    "label": "mastracode",
+    "name": "Mastra Code",
+    "programs": [
+      "mastracode"
+    ],
+    "programs_on_windows": [
+      "mastracode"
+    ]
+  },
+  {
+    "color": null,
+    "command": "opencode",
+    "command_on_windows": "opencode",
+    "hook": true,
+    "hook_tells_state": true,
+    "icon": "U+F1CB",
+    "label": "opencode",
+    "name": "OpenCode",
+    "programs": [
+      "opencode"
+    ],
+    "programs_on_windows": [
+      "opencode"
+    ]
+  },
+  {
+    "color": "#8534f3",
+    "command": "copilot",
+    "command_on_windows": "copilot",
+    "hook": true,
+    "hook_tells_state": false,
+    "icon": "U+EC1E",
+    "label": "copilot",
+    "name": "Copilot",
+    "programs": [
+      "copilot"
+    ],
+    "programs_on_windows": [
+      "copilot"
+    ]
+  },
+  {
+    "color": "#1783ff",
+    "command": "kimi",
+    "command_on_windows": "kimi",
+    "hook": true,
+    "hook_tells_state": true,
+    "icon": "U+F0B12",
+    "label": "kimi",
+    "name": "Kimi",
+    "programs": [
+      "kimi"
+    ],
+    "programs_on_windows": [
+      "kimi"
+    ]
+  },
+  {
+    "color": "#9046ff",
+    "command": "kiro-cli",
+    "command_on_windows": "kiro-cli",
+    "hook": false,
+    "hook_tells_state": false,
+    "icon": "U+EBCF",
+    "label": "kiro",
+    "name": "Kiro",
+    "programs": [
+      "kiro-cli"
+    ],
+    "programs_on_windows": [
+      "kiro-cli"
+    ]
+  },
+  {
+    "color": null,
+    "command": "droid",
+    "command_on_windows": "droid",
+    "hook": true,
+    "hook_tells_state": false,
+    "icon": "U+F0032",
+    "label": "droid",
+    "name": "Droid",
+    "programs": [
+      "droid"
+    ],
+    "programs_on_windows": [
+      "droid"
+    ]
+  },
+  {
+    "color": "#f34e3f",
+    "command": "amp",
+    "command_on_windows": "amp",
+    "hook": false,
+    "hook_tells_state": false,
+    "icon": "U+F0241",
+    "label": "amp",
+    "name": "Amp",
+    "programs": [
+      "amp"
+    ],
+    "programs_on_windows": [
+      "amp"
+    ]
+  },
+  {
+    "color": null,
+    "command": "grok",
+    "command_on_windows": "grok",
+    "hook": true,
+    "hook_tells_state": false,
+    "icon": "U+EA61",
+    "label": "grok",
+    "name": "Grok",
+    "programs": [
+      "grok"
+    ],
+    "programs_on_windows": [
+      "grok"
+    ]
+  },
+  {
+    "color": null,
+    "command": "hermes",
+    "command_on_windows": "hermes",
+    "hook": true,
+    "hook_tells_state": false,
+    "icon": "U+F06D3",
+    "label": "hermes",
+    "name": "Hermes",
+    "programs": [
+      "hermes"
+    ],
+    "programs_on_windows": [
+      "hermes"
+    ]
+  },
+  {
+    "color": "#f8f676",
+    "command": "kilo",
+    "command_on_windows": "kilo",
+    "hook": true,
+    "hook_tells_state": true,
+    "icon": "U+F029A",
+    "label": "kilo",
+    "name": "Kilo Code",
+    "programs": [
+      "kilo",
+      "kilo-code"
+    ],
+    "programs_on_windows": [
+      "kilo",
+      "kilo-code"
+    ]
+  },
+  {
+    "color": "#2adb5c",
+    "command": "qodercli",
+    "command_on_windows": "qodercli",
+    "hook": true,
+    "hook_tells_state": false,
+    "icon": "U+F0432",
+    "label": "qodercli",
+    "name": "Qoder",
+    "programs": [
+      "qodercli"
+    ],
+    "programs_on_windows": [
+      "qodercli",
+      "qoder",
+      "qoderclicn",
+      "qodercn"
+    ]
+  },
+  {
+    "color": "#082dff",
+    "command": "qwen",
+    "command_on_windows": "qwen",
+    "hook": true,
+    "hook_tells_state": false,
+    "icon": "U+F1B3",
+    "label": "qwen",
+    "name": "Qwen Code",
+    "programs": [
+      "qwen"
+    ],
+    "programs_on_windows": [
+      "qwen"
+    ]
+  },
+  {
+    "color": null,
+    "command": "letta",
+    "command_on_windows": "letta",
+    "hook": true,
+    "hook_tells_state": false,
+    "icon": "U+F01A7",
+    "label": "letta",
+    "name": "Letta",
+    "programs": [
+      "letta"
+    ],
+    "programs_on_windows": [
+      "letta"
+    ]
+  },
+  {
+    "color": null,
+    "command": "maki",
+    "command_on_windows": "maki",
+    "hook": false,
+    "hook_tells_state": false,
+    "icon": "U+EBD5",
+    "label": "maki",
+    "name": "Maki",
+    "programs": [
+      "maki"
+    ],
+    "programs_on_windows": [
+      "maki"
+    ]
+  },
+  {
+    "color": null,
+    "command": "muse",
+    "command_on_windows": "muse",
+    "hook": false,
+    "hook_tells_state": false,
+    "icon": "U+EC1B",
+    "label": "muse",
+    "name": "Muse",
+    "programs": [
+      "muse"
+    ],
+    "programs_on_windows": [
+      "muse"
+    ]
+  }
+]

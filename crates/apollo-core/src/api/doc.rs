@@ -28,14 +28,16 @@ pub(super) fn readable(core: &Core, st: &mut State) -> Result<(), RpcError> {
     Ok(())
 }
 
-pub(super) async fn doc_get(core: Ctx<'_>, p: DocGetParams) -> Result<DocGetResult, RpcError> {
+pub(super) async fn doc_get(core: Ctx<'_>, p: DocGetParams) -> Result<DocAnswer, RpcError> {
     crate::addr::check_doc_name(&p.name)?;
     let mut st = core.lock();
+    let now_ms = now_ms();
     if let Some(doc) = st.ephemeral_docs.get(&p.name) {
-        return if from_afar(core) { Err(own_clients_only("this document is")) } else { Ok(doc.clone()) };
+        let answer = DocAnswer { doc: doc.clone(), now_ms };
+        return if from_afar(core) { Err(own_clients_only("this document is")) } else { Ok(answer) };
     }
     readable(core, &mut st)?;
-    Ok(st.docs.get(&p.name).cloned().unwrap_or_default())
+    Ok(DocAnswer { doc: st.docs.get(&p.name).cloned().unwrap_or_default(), now_ms })
 }
 
 pub(super) async fn doc_set(core: Ctx<'_>, p: DocSetParams) -> Result<DocSetResult, RpcError> {
@@ -97,7 +99,7 @@ pub(super) async fn doc_set(core: Ctx<'_>, p: DocSetParams) -> Result<DocSetResu
     for Emit { topic, data } in &p.emit {
         core.topic_event(st, topic, data);
     }
-    Ok(DocSetResult { version })
+    Ok(DocSetResult { version, now_ms: now_ms() })
 }
 
 pub(super) async fn doc_list(core: Ctx<'_>, p: DocListParams) -> Result<DocListResult, RpcError> {

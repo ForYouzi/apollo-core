@@ -1,0 +1,15 @@
+{
+  "about": "An error names the file and the field.",
+  "os": "macos",
+  "result": {
+    "error": "/mods/notes/apollo-plugin.toml: events[0].command: it is missing"
+  },
+  "text": [
+    "[[events]]",
+    "on = \"tab.created\"",
+    "",
+    "[[events]]",
+    "on = \"tab.closed\"",
+    "command = [\"true\"]"
+  ]
+}

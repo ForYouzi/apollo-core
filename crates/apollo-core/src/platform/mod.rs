@@ -2,6 +2,8 @@
 //! surface: connections, terminals, process trees, the console, files.
 //! Everything above it is shared.
 
+mod facts;
+pub use facts::{Facts, facts};
 mod session;
 pub use session::{LoginSession, holder_current};
 
@@ -27,9 +29,9 @@ pub use unix_processes::*;
 #[cfg(windows)]
 mod windows_processes;
 #[cfg(windows)]
-pub use windows_processes::terminal_processes;
+pub(crate) use windows_processes::{end_process, environ, job_members, processes, startup};
 #[cfg(windows)]
-pub(crate) use windows_processes::{environ, job_members, processes, startup};
+pub use windows_processes::{group_lives, group_of, line_limit, terminal_processes};
 
 #[cfg(unix)]
 mod unix_resume;
@@ -75,15 +77,10 @@ pub(crate) fn resume_executable() -> std::io::Result<std::path::PathBuf> {
         use std::os::unix::ffi::OsStrExt;
         if let Some(path) = exe.as_os_str().as_bytes().strip_suffix(b" (deleted)") {
             let path = std::path::Path::new(std::ffi::OsStr::from_bytes(path));
-            let path = crate::names::present(path.to_path_buf());
             if path.is_file() {
-                return Ok(path);
+                return Ok(path.to_path_buf());
             }
         }
-    }
-    let exe = crate::names::present(exe);
-    if exe.is_file() {
-        return Ok(exe);
     }
     Err(std::io::ErrorKind::NotFound.into())
 }
@@ -348,15 +345,6 @@ pub fn core_executable(exe: &std::path::Path) -> std::path::PathBuf {
     exe.to_path_buf()
 }
 
-/// The links called `apc` that lead right into the macOS bundle `exe` is in: where an install put them.
-#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-pub(crate) fn links_to(exe: &std::path::Path) -> Vec<std::path::PathBuf> {
-    #[cfg(target_os = "macos")]
-    return macos_bundle::links_to(exe, crate::names::SHORT);
-    #[cfg(not(target_os = "macos"))]
-    Vec::new()
-}
-
 pub fn prefer_release_bundle() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -429,7 +417,7 @@ mod windows_foreground;
 #[cfg(windows)]
 mod windows_session;
 
-/// Whether the host is shutting down (Windows also includes logout).
+/// Whether the host is shutting down (Windows also includes logout), as far as this process knows.
 pub fn host_shutdown_in_progress() -> bool {
     #[cfg(windows)]
     {
@@ -444,6 +432,22 @@ pub fn host_shutdown_in_progress() -> bool {
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         false
+    }
+}
+
+/// Whether only asking tells it: `ask_host_shutdown`.
+pub const HOST_SHUTDOWN_IS_ASKED: bool = cfg!(target_os = "linux");
+
+/// Like `host_shutdown_in_progress`, also where the system has to be asked, which can take a second:
+/// never on core's thread.
+pub fn ask_host_shutdown() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        systemd::stopping()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        host_shutdown_in_progress()
     }
 }
 

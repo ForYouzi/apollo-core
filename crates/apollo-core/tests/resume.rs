@@ -417,12 +417,12 @@ fn owner_exit_grace_and_rapid_resume_loss() {
 }
 
 #[test]
-fn long_gone_owner_missing_cwd_missing_executable_and_kill() {
+fn long_gone_owner_missing_executable_and_kill() {
     if !can_resume() {
         return;
     }
     std::thread::scope(|scope| {
-        for mode in ["long-gone", "missing-cwd", "missing-exe", "kill"] {
+        for mode in ["long-gone", "missing-exe", "kill"] {
             scope.spawn(move || {
                 let f = Fixture::new(bash());
                 let s = &f.session;
@@ -433,7 +433,6 @@ fn long_gone_owner_missing_cwd_missing_executable_and_kill() {
                         s.json(&["keys", &t, "enter"]);
                         wait_until("owner's grace expires", || !f.has_word(&t));
                     }
-                    "missing-cwd" => fs::remove_dir(&f.cwd).unwrap(),
                     "kill" => {
                         assert_eq!(s.json(&["kill", &t])["reason"], "killed");
                         assert!(f.reg_record(&t)["resume"].is_null());
@@ -447,6 +446,85 @@ fn long_gone_owner_missing_cwd_missing_executable_and_kill() {
             });
         }
     });
+}
+
+#[test]
+fn a_terminal_waits_for_the_folder_of_its_command() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let s = &f.session;
+    let (back, elsewhere) = (f.start("normal", false), f.plain());
+    f.set(&elsewhere, json!({"argv": ["sh", "-c", "pwd -P; echo HERE; read l"]}));
+    wait_until("saved command", || f.has_word(&back));
+    let mut events = s.connect();
+    events.call(1, "events.subscribe", json!({"terminal": back}));
+    fs::remove_dir(&f.cwd).unwrap();
+    let holder = s.json(&["server", "status"])["holder"]["pid"].as_i64().unwrap();
+    assert_eq!(unsafe { libc::kill(holder as i32, libc::SIGKILL) }, 0);
+    let folder = f.cwd.to_str().unwrap();
+    let told = next_event(&mut events, |e| e["params"]["type"] == "waiting");
+    assert_eq!(told["params"]["data"], json!({"waiting": true, "missing_folder": folder}));
+    wait_until("both wait", || [&back, &elsewhere].iter().all(|t| get(s, t)["missing_folder"] == folder));
+
+    // Nobody starts a shell in its place, but a person can start it elsewhere.
+    s.json(&["server", "restart"]);
+    let refused = s.connect().call(1, "terminal.recover", json!({"terminal": elsewhere}));
+    assert_eq!(refused["error"]["data"]["cause"], "no_folder", "{refused}");
+    let recovered = s.json(&["recover", &elsewhere, "--cwd", s.root.to_str().unwrap()]);
+    assert_eq!((&recovered["waiting"], &recovered["missing_folder"]), (&json!(false), &Value::Null));
+    wait_until("its command, elsewhere", || text(s, &elsewhere).contains("HERE"));
+    assert_eq!(get(s, &back)["waiting"], true);
+
+    fs::create_dir(&f.cwd).unwrap();
+    f.verify_resume(&back);
+    assert!(get(s, &back)["missing_folder"].is_null());
+}
+
+#[test]
+fn what_waits_for_a_folder_follows_its_command_and_whoever_takes_over() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let s = &f.session;
+    let [other, taken, parked] = [f.plain(), f.plain(), f.plain()];
+    let command = |t: &str, cwd: &std::path::Path| {
+        let argv = ["sh", "-c", "pwd -P; echo HERE; read l"];
+        s.connect().call(1, "terminal.resume", json!({"terminal": t, "argv": argv, "cwd": cwd}))
+    };
+    let all = [&other, &taken, &parked];
+    all.iter().for_each(|t| drop(command(t, &f.cwd)));
+    fs::remove_dir(&f.cwd).unwrap();
+    let holder = s.json(&["server", "status"])["holder"]["pid"].as_i64().unwrap();
+    assert_eq!(unsafe { libc::kill(holder as i32, libc::SIGKILL) }, 0);
+    wait_until("they wait", || all.iter().all(|t| get(s, t)["missing_folder"].is_string()));
+
+    let free = f.plain();
+    let keyed = json!({"terminal": free, "argv": ["cat"], "key": "of another conversation"});
+    assert!(s.connect().call(1, "terminal.resume", keyed)["error"].is_null());
+    assert!(all.iter().all(|t| get(s, t)["missing_folder"].is_string()), "it is none of theirs");
+
+    command(&other, &s.root);
+    wait_until("the new command, where that folder is", || text(s, &other).contains("HERE"));
+    assert_eq!(s.json(&["keep", &taken, "--recovery", "manual"])["missing_folder"], Value::Null);
+    for _ in 0..2 {
+        s.json(&["server", "stop"]);
+        s.json(&["server", "start"]);
+        wait_until("it looks for the folder again", || get(s, &parked)["missing_folder"].is_string());
+        let park = s.connect().call(1, "terminal.park", json!({"terminals": [parked]}));
+        assert_eq!(park["result"]["terminals"][0]["reason"], "parked", "{park}");
+        assert_eq!(get(s, &parked)["missing_folder"], Value::Null);
+    }
+
+    fs::create_dir(&f.cwd).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2500)); // twice as long as core needs to look
+    assert_eq!([&taken, &parked].map(|t| get(s, t)["waiting"].clone()), [json!(true), json!(true)]);
+    assert_eq!(s.json(&["recover", &taken])["waiting"], false, "a person starts it");
+    s.json(&["server", "stop"]);
+    s.json(&["server", "start"]);
+    wait_until("the next start", || get(s, &parked)["waiting"] == false);
 }
 
 #[test]
@@ -494,6 +572,83 @@ fn a_command_set_by_api_is_what_recovery_starts() {
 }
 
 #[test]
+fn many_agents_come_back_one_after_the_other() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let all: Vec<String> = (0..5).map(|_| f.plain()).collect();
+    let started = |t: &String| f.reg_record(t)["program_started_ms"].as_u64();
+    let before: Vec<_> = all.iter().map(started).collect();
+    for t in &all {
+        let set = f.set(t, json!({"argv": ["/bin/cat"], "how": "direct"}));
+        assert_eq!(set["result"]["address"], t.as_str(), "{set}");
+    }
+    f.holder_loss(&all[0]);
+    let again = || all.iter().zip(&before).filter_map(|(t, was)| started(t).filter(|at| Some(*at) != *was));
+    wait_until("all are back", || again().count() == all.len());
+    let mut times: Vec<u64> = again().collect();
+    times.sort();
+    assert!(times.windows(2).all(|two| two[1] - two[0] > 50), "each about 100 ms after the last: {times:?}");
+}
+
+#[test]
+fn one_conversation_comes_back_in_one_terminal() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let (first, second) = (f.plain(), f.plain());
+    for t in [&first, &second] {
+        let set = f.set(t, json!({"key": "agent/one"}));
+        assert_eq!(set["result"]["address"], t.as_str(), "{set}");
+    }
+    assert!(f.reg_record(&first)["resume"]["asked"].is_null(), "the last one has it, in one step");
+    assert_eq!(f.reg_record(&second)["resume"]["asked"]["key"], "agent/one");
+    let other = f.set(&first, json!({"key": "agent/two"}));
+    assert_eq!(other["result"]["address"], first.as_str(), "{other}");
+    assert_eq!(f.reg_record(&second)["resume"]["asked"]["key"], "agent/one", "another key takes nothing");
+    assert_eq!(f.set(&first, json!({"key": ""}))["error"]["code"], -32602);
+}
+
+/// The system ends the shell of the first terminal, which exits with an error, right before core.
+#[test]
+fn a_conversation_that_moved_right_before_a_shutdown_comes_back_once() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let s = &f.session;
+    let second = f.plain();
+    let shell = "trap 'exit 1' HUP; echo READY; while :; do sleep 0.05; done";
+    let first = run(s, &["--keep", "--", "/bin/sh", "-c", shell]);
+    wait_until("its trap", || text(s, &first).contains("READY"));
+    let launches = s.root.join("launches");
+    let argv = json!(["/bin/sh", "-c", format!("echo started >> {}; exec cat", launches.display())]);
+    let take = |t: &str| {
+        let set = f.set(t, json!({"argv": argv, "how": "direct", "key": "agent/one"}));
+        assert_eq!(set["result"]["address"], t, "{set}");
+    };
+    take(&first);
+    assert_eq!(unsafe { libc::kill(get(s, &first)["pid"].as_i64().unwrap() as i32, libc::SIGHUP) }, 0);
+    wait_until("its end", || get(s, &first)["state"] == "finished");
+    take(&second);
+
+    let status = s.json(&["server", "status"]);
+    let [core, holder] = [&status["pid"], &status["holder"]["pid"]].map(|pid| pid.as_i64().unwrap() as i32);
+    assert_eq!(unsafe { libc::kill(core, libc::SIGTERM) }, 0);
+    wait_until("core gone", || !s.connect_ok());
+    assert_eq!(unsafe { libc::kill(holder, libc::SIGKILL) }, 0);
+    assert_eq!(get(s, &first)["reason"], "host_shutdown", "it is lost too, and gets a shell");
+    wait_until("both are back", || [&first, &second].iter().all(|t| get(s, t)["pid"].is_number()));
+    f.verify_shell(&first);
+    let launched = || fs::read_to_string(&launches).unwrap_or_default().lines().count();
+    wait_until("the conversation", || launched() > 0);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(launched(), 1);
+}
+
+#[test]
 fn a_command_set_for_a_process_is_forgotten_once_that_process_ended() {
     if !can_resume() {
         return;
@@ -523,6 +678,82 @@ fn a_command_set_for_a_process_is_forgotten_once_that_process_ended() {
             });
         }
     });
+}
+
+#[test]
+fn a_command_does_not_wait_out_its_grace_behind_another_program() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let s = &f.session;
+    s.json(&["server", "start"]);
+    let t = run(s, &["--keep", "--cwd", s.root.to_str().unwrap(), "--", "/bin/bash", "-i"]);
+    s.json(&["send", &t, "sleep 301; sleep 302"]);
+    wait_until("the first is in front", || get(s, &t)["foreground"]["argv"][1] == "301");
+    let first = get(s, &t)["foreground"]["pid"].as_i64().unwrap();
+    assert!(f.set(&t, json!({"pid": first}))["error"].is_null());
+    let ended = std::time::Instant::now();
+    assert_eq!(unsafe { libc::kill(first as i32, libc::SIGKILL) }, 0);
+    wait_until("the command is forgotten", || f.reg_record(&t)["resume"]["asked"].is_null());
+    assert!(ended.elapsed() < std::time::Duration::from_millis(1900), "{:?}", ended.elapsed());
+}
+
+#[test]
+fn an_agent_that_ended_takes_no_command_back() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let s = &f.session;
+    s.json(&["server", "start"]);
+    let t = run(s, &["--keep", "--cwd", s.root.to_str().unwrap(), "--", "/bin/bash", "-i"]);
+    s.json(&["send", &t, "sleep 301; sleep 302"]);
+    let front = |seconds: &str| {
+        wait_until("it is in front", || get(s, &t)["foreground"]["argv"][1] == seconds);
+        get(s, &t)["foreground"]["pid"].as_i64().unwrap()
+    };
+    let forget = |pid: i64| {
+        let none = json!({"terminal": t, "argv": null, "pid": pid});
+        s.connect().call(1, "terminal.resume", none)["error"]["data"]["kind"].clone()
+    };
+    let stored = || !f.reg_record(&t)["resume"]["asked"].is_null();
+    let first = front("301");
+    assert_eq!(unsafe { libc::kill(first as i32, libc::SIGKILL) }, 0);
+    let second = front("302");
+    assert!(f.set(&t, json!({"pid": second}))["error"].is_null());
+    assert_eq!(forget(first), "invalid_params");
+    assert!(stored(), "the next one keeps its own");
+    assert_eq!(forget(second), Value::Null);
+    assert!(!stored());
+}
+
+/// In a shutdown an agent ends long before a shell that ignores the signal.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_command_outlives_an_agent_that_a_shutdown_ended_before_its_shell() {
+    let mut f = Fixture::new(bash());
+    let bin = f.session.root.join("fakebin");
+    fake_systemctl(&bin, "echo running");
+    f.session.env.push(("PATH".into(), format!("{}:/usr/bin:/bin", bin.display())));
+    let s = &f.session;
+    s.json(&["server", "start"]);
+    let ends = |f: &Fixture, seconds: &str| {
+        let t = run(s, &["--keep", "--cwd", s.root.to_str().unwrap(), "--", "/bin/bash", "-i"]);
+        s.json(&["send", &t, &format!("sleep {seconds}")]);
+        wait_until("the agent is in front", || get(s, &t)["foreground"]["argv"][1] == seconds);
+        let agent = get(s, &t)["foreground"]["pid"].as_i64().unwrap();
+        assert!(f.set(&t, json!({"pid": agent}))["error"].is_null());
+        assert_eq!(unsafe { libc::kill(agent as i32, libc::SIGTERM) }, 0);
+        t
+    };
+    let asked = |t: &str| f.reg_record(t)["resume"]["asked"].clone();
+    let before = ends(&f, "301");
+    wait_until("the command is forgotten", || asked(&before).is_null());
+    fake_systemctl(&bin, "echo stopping; exit 1");
+    let t = ends(&f, "302");
+    std::thread::sleep(std::time::Duration::from_millis(4500)); // twice the grace, and the question
+    assert!(!asked(&t).is_null(), "it was the shutdown that ended it");
 }
 
 #[test]

@@ -104,7 +104,8 @@ fn plain_mode_speaks_json_rpc_lines() {
     let hello = conn.call(1, "hello", json!({}));
     let result = &hello["result"];
     assert_eq!(hello["id"], 1);
-    assert_eq!(result["generation"], 1);
+    assert_eq!(result["generation"], 2);
+    assert_eq!(conn.call(1, "hello", json!({"generation": 1}))["error"]["data"]["kind"], "unsupported_generation");
     assert_eq!(result["core"]["id"].as_str().unwrap().len(), 32);
 
     let discover = conn.call(2, "rpc.discover", json!({}));
@@ -251,7 +252,10 @@ fn apc_carries_the_license_of_everything_it_includes() {
             assert!(notices.contains(&text), "{} missing or stale: run just notices", path.display());
         }
     }
-    for component in ["uucode", "Jacob Sandlund", "1991-2025 Unicode", "Rich Felker", "Rust 1.95.0"] {
+    let toolchain = include_str!("../../../rust-toolchain.toml");
+    let rust = toolchain.lines().find_map(|l| l.strip_prefix("channel = \"")?.strip_suffix('"')).unwrap();
+    let rust = format!("Rust {rust} standard library notices");
+    for component in ["uucode", "Jacob Sandlund", "1991-2025 Unicode", "Rich Felker", &rust] {
         assert!(notices.contains(component), "{component} missing: run just notices");
     }
     assert!(!notices.contains("the crate ships no license text"), "license texts must be supplied");
@@ -298,8 +302,7 @@ fn a_refused_stream_is_json_with_all_the_error_says() {
             if lines.next().is_none() {
                 continue;
             }
-            let features = json!({"features": ["network_stream_v1"]});
-            writeln!(&stream, "{}", json!({"jsonrpc": "2.0", "id": 1, "result": features})).unwrap();
+            writeln!(&stream, "{}", json!({"jsonrpc": "2.0", "id": 1, "result": {}})).unwrap();
             lines.next().unwrap();
             let data = json!({"kind": "spawn_failed", "hint": "h", "cause": "no_folder"});
             let error = json!({"code": -32000, "message": "m", "data": data});

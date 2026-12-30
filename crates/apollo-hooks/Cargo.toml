@@ -1,0 +1,16 @@
+[package]
+name = "apollo-hooks"
+version = "0.1.0"
+description = "How Apollo TUI and the Apollo app run the hooks of plugins"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.23"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"

@@ -4,16 +4,28 @@ use super::*;
 use crate::api::{
     MachineAccessParams, MachineAddParams, MachineBlockParams, MachineParams, MachineRenameParams, MachineRmParams,
 };
+use std::io;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 #[derive(Subcommand)]
 pub(super) enum MachineCmd {
     /// Add a machine you reach with ssh: apc machine add vps.
-    Add(MachineAddParams),
+    Add {
+        #[command(flatten)]
+        machine: MachineAddParams,
+        #[command(flatten)]
+        ask: Ask,
+    },
     /// List machines.
     Ls,
     /// Log in again (a password or code) after the machine says it needs one.
     /// On Windows: reconnect once its SSH keys work.
-    Login(MachineParams),
+    Login {
+        #[command(flatten)]
+        machine: MachineParams,
+        #[command(flatten)]
+        ask: Ask,
+    },
     /// Connect to a machine now, and end its pause.
     Connect(MachineParams),
     /// Pause a machine: close the line and don't dial it until `apc machine connect`.
@@ -31,6 +43,14 @@ pub(super) enum MachineCmd {
     /// Block or unblock a network device locally on this core.
     #[command(hide = true)]
     Block(MachineBlockParams),
+}
+
+#[derive(clap::Args)]
+pub(super) struct Ask {
+    /// Let ssh ask this program for a password, a code or a new host key, instead of this terminal: it
+    /// gets the question as its argument and prints the answer (SSH_ASKPASS). Not on Windows.
+    #[arg(long, value_name = "PROGRAM")]
+    askpass: Option<std::path::PathBuf>,
 }
 
 pub(super) fn linger_user(m: &Value) -> String {
@@ -52,6 +72,80 @@ fn reach_of(m: &Value) -> crate::machines::Reach<'_> {
     crate::machines::Reach { target: m["target"].as_str().unwrap_or_default(), via: m["via"] == true }
 }
 
+/// Copies bytes between stdin/stdout and the core of a machine this core has. Returns only when it can't.
+pub(super) fn connect_on(
+    paths: &Paths,
+    on: &str,
+    json: bool,
+    call: impl Fn(&str, Value) -> Result<Value, RpcError>,
+) -> RpcError {
+    let machines = match call("machine.list", json!({})) {
+        Ok(list) => list["machines"].as_array().cloned().unwrap_or_default(),
+        Err(e) => return e,
+    };
+    let Some(m) = machines.iter().find(|m| m["name"] == on).or_else(|| machines.iter().find(|m| m["id"] == on)) else {
+        return RpcError::new("machine_unknown", format!("unknown machine {on:?}"), "see `apc machine ls`");
+    };
+    let name = m["name"].as_str().unwrap_or_default();
+    if m["state"] == "disconnected" {
+        return crate::remote::disconnected(name);
+    }
+    let (session, windows) = (m["session"].as_str(), m["facts"]["os"] == "windows");
+    if m["network"] == true {
+        let line = vec![crate::machines::connect_line(session, windows)];
+        match Paths::from_env() {
+            Ok(paths) => super::streams::run(json, super::streams::command(paths, name.into(), None, line)),
+            Err(e) => return e,
+        }
+    }
+    if windows {
+        crate::machines::note_windows(reach_of(m).target);
+    }
+    super::streams::run(json, relay(paths, m))
+}
+
+/// The client's hello is what the machine is dialed with. Nothing else it says goes there before
+/// the core that answers is known to be the one that was added; from then on every byte goes through as it is.
+async fn relay(paths: &Paths, m: &Value) -> io::Result<i32> {
+    let mut stdin = BufReader::new(tokio::io::stdin());
+    let mut first = Vec::new();
+    stdin.read_until(b'\n', &mut first).await?;
+    let hello = serde_json::from_slice::<Value>(&first).ok().filter(|r| r["method"] == "hello" && !r["id"].is_null());
+    let (to, session) = (reach_of(m), m["session"].as_str());
+    let dialed = match &hello {
+        Some(hello) => crate::machines::dial_saying(paths, to, session, hello).await,
+        None => crate::machines::dial(paths, to, session, json!({})).await,
+    };
+    let crate::machines::Dialed { child, stdin: mut there, mut stdout, stderr, hello: answer, .. } =
+        dialed.map_err(|e| io::Error::other(*e.error))?;
+    if answer["core"]["id"] != m["id"] {
+        let (name, id) = (m["name"].as_str().unwrap_or_default(), answer["core"]["id"].as_str().unwrap_or("?"));
+        return Err(io::Error::other(RpcError::new(
+            "unreachable",
+            format!("another core answers at {}: {id}, not the one added as {name}", to.target),
+            format!("if that is right: apc machine rm {name}, then add it again"),
+        )));
+    }
+    let (mut child, mut stderr) = (child.expect("its own"), stderr.expect("its own"));
+    let mut out = tokio::io::stdout();
+    match hello {
+        Some(hello) => {
+            let answer = json!({"jsonrpc": "2.0", "id": hello["id"], "result": answer});
+            out.write_all(format!("{answer}\n").as_bytes()).await?;
+            out.flush().await?;
+        }
+        None => there.write_all(&first).await?,
+    }
+    let said = tokio::spawn(async move { tokio::io::copy(&mut stderr, &mut tokio::io::stderr()).await });
+    // The other way alone ends nothing: who is done asking still gets the answers.
+    tokio::spawn(async move { tokio::io::copy(&mut stdin, &mut there).await });
+    // Not `copy_buf`: that leaves what doesn't end a line in stdout's buffer.
+    tokio::io::copy(&mut stdout, &mut out).await?;
+    let soon = std::time::Duration::from_secs(1);
+    let (status, _) = tokio::join!(tokio::time::timeout(soon, child.wait()), tokio::time::timeout(soon, said));
+    Ok(status.ok().and_then(Result::ok).and_then(|status| status.code()).unwrap_or(1))
+}
+
 pub(super) fn machine(
     paths: &Paths,
     action: MachineCmd,
@@ -59,15 +153,16 @@ pub(super) fn machine(
 ) -> Result<Out, RpcError> {
     let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
     Ok(match action {
-        MachineCmd::Add(p) => {
+        MachineCmd::Add { machine: p, ask } => {
             let target =
                 p.via.clone().or_else(|| p.target.clone().map(crate::machines::ssh_target)).unwrap_or_default();
             let reach = crate::machines::Reach { target: &target, via: p.via.is_some() };
-            if at_terminal() {
-                crate::machines::login(paths, reach)?;
+            let person = ask.askpass.is_none() && at_terminal();
+            if person || ask.askpass.is_some() {
+                crate::machines::login(paths, reach, ask.askpass.as_deref())?;
             }
             let m = match call("machine.add", to(&p)) {
-                Err(e) if (p.install || at_terminal()) && matches!(e.kind.as_str(), "apc_missing" | "incompatible") => {
+                Err(e) if (p.install || person) && matches!(e.kind.as_str(), "apc_missing" | "incompatible") => {
                     let what = if e.kind == "apc_missing" { "has no apc" } else { "has an apc too old to talk to" };
                     if !p.install {
                         eprint!("{target} {what}. Copy this apc ({}) there? [Y/n] ", env!("CARGO_PKG_VERSION"));
@@ -147,12 +242,12 @@ pub(super) fn machine(
             };
             Out { json: r, human }
         }
-        MachineCmd::Login(p) => {
-            if !at_terminal() {
+        MachineCmd::Login { machine: p, ask } => {
+            if ask.askpass.is_none() && !at_terminal() {
                 return Err(RpcError::new(
                     "usage",
                     "logging in needs a terminal",
-                    "a person types the password or code",
+                    "a person types the password or code, or --askpass names a program that asks",
                 ));
             }
             let r = call("machine.list", json!({}))?;
@@ -169,7 +264,7 @@ pub(super) fn machine(
                 let human = format!("{}: {}", p.machine, line_state(&m));
                 return Ok(Out { json: m, human });
             }
-            crate::machines::login(paths, reach_of(m))?;
+            crate::machines::login(paths, reach_of(m), ask.askpass.as_deref())?;
             let m = call("machine.connect", to(&p))?;
             let human = format!("logged in to {}: {}", p.machine, line_state(&m));
             Out { json: m, human }
@@ -238,7 +333,8 @@ mod tests {
             let remote = json!({"name":"cloud", "target":"user@cloud", "version":"test",
                 "keeps_running_after_logout":state, "logout_linger_user":"-remote-user"});
             let params = serde_json::from_value(json!({"via":"ssh user@cloud", "name":"cloud"})).unwrap();
-            let added = machine(&paths, MachineCmd::Add(params), |_, _| Ok(remote.clone())).unwrap();
+            let add = MachineCmd::Add { machine: params, ask: Ask { askpass: None } };
+            let added = machine(&paths, add, |_, _| Ok(remote.clone())).unwrap();
             assert_eq!(added.json, remote);
             assert_eq!(added.human.contains("warning:"), state == false);
             if state == false {

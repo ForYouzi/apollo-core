@@ -1,3 +1,186 @@
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::path::Path;
+
+const OPEN: &[u8] = b"\x1b]7577;";
+pub(super) const LIMIT: usize = 8192;
+
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Stream {
+    offset: u64,
+    frame: Frame,
+    body: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Frame {
+    #[default]
+    Ground,
+    Escape {
+        report: bool,
+    },
+    Osc(usize),
+    Body,
+    Discard {
+        bel: bool,
+    },
+}
+
+impl Stream {
+    pub(super) fn at(offset: u64) -> Self {
+        Self { offset, ..Self::default() }
+    }
+
+    pub(super) fn feed(&mut self, mut bytes: &[u8]) -> Vec<(u64, Vec<u8>)> {
+        let mut reports = Vec::new();
+        loop {
+            if matches!(self.frame, Frame::Ground) {
+                let skip = bytes.iter().position(|&byte| byte == 0x1b).unwrap_or(bytes.len());
+                self.offset += skip as u64;
+                bytes = &bytes[skip..];
+            }
+            let Some((&byte, rest)) = bytes.split_first() else { break };
+            bytes = rest;
+            self.offset += 1;
+            let frame = self.frame;
+            if matches!((frame, byte), (Frame::Escape { report: true }, b'\\') | (Frame::Body, 7)) {
+                let terminator_len = if byte == 7 { 1 } else { 2 };
+                if OPEN.len() + self.body.len() + terminator_len <= LIMIT {
+                    reports.push((self.offset, std::mem::take(&mut self.body)));
+                }
+                self.body.clear();
+                self.frame = Frame::Ground;
+                continue;
+            }
+            if matches!(frame, Frame::Escape { .. }) || matches!(byte, 7 | 0x18 | 0x1a) {
+                self.body.clear();
+            }
+            self.frame = match (frame, byte) {
+                (_, 0x1b) => Frame::Escape { report: matches!(frame, Frame::Body) },
+                (Frame::Escape { .. }, b']') => Frame::Osc(2),
+                (Frame::Escape { .. }, b'P' | b'X' | b'^' | b'_') => Frame::Discard { bel: false },
+                (Frame::Ground | Frame::Escape { .. }, _) | (_, 0x18 | 0x1a) => Frame::Ground,
+                (Frame::Discard { bel: false }, _) => frame,
+                (_, 7) => Frame::Ground,
+                (Frame::Osc(i), byte) if byte == OPEN[i] && i + 1 == OPEN.len() => Frame::Body,
+                (Frame::Osc(i), byte) if byte == OPEN[i] => Frame::Osc(i + 1),
+                (Frame::Body, byte) if OPEN.len() + self.body.len() + 1 < LIMIT => {
+                    self.body.push(byte);
+                    Frame::Body
+                }
+                _ => Frame::Discard { bel: true },
+            };
+        }
+        reports
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Action {
+    Clear,
+    Set { argv: Vec<String>, cwd: Option<String> },
+}
+
+pub(super) struct Report {
+    pub pid: u32,
+    pub time: u64,
+    pub action: Option<Action>,
+}
+
+fn mac(body: &[u8], token: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(body);
+    hash.update(b":");
+    hash.update(token);
+    crate::network::chain::hex_encode(&hash.finalize())
+}
+
+fn number<T: std::str::FromStr>(s: &[u8]) -> Option<T> {
+    if s.first().is_none_or(|b| !matches!(b, b'1'..=b'9')) || !s.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(s).ok()?.parse().ok()
+}
+
+fn envelope<'a>(body: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    let mut values = body.split(|b| *b == b':').filter_map(|pair| pair.strip_prefix(key));
+    let first = values.next()?;
+    values.all(|value| value == first).then_some(first)
+}
+
+pub(super) fn authenticate(body: &[u8], token: &str, now: u64) -> Option<Report> {
+    let end = body.len().checked_sub(b":mac=".len() + 64)?;
+    let (body, suffix) = body.split_at(end);
+    let sent = suffix.strip_prefix(b":mac=")?;
+    let expected = mac(body, token);
+    if sent.iter().zip(expected.bytes()).fold(0, |diff, (a, b)| diff | (a ^ b)) != 0 {
+        return None;
+    }
+    let time: u64 = number(envelope(body, b"time=")?)?;
+    if now.abs_diff(time) > 60 {
+        return None;
+    }
+    let pid = number(envelope(body, b"pid=")?)?;
+    Some(Report { pid, time, action: std::str::from_utf8(body).ok().and_then(parse) })
+}
+
+fn decode(text: &str) -> Option<String> {
+    let bytes = crate::put::decode(text)?;
+    let canonical = crate::put::encode(&bytes);
+    if text != canonical && text != canonical.trim_end_matches('=') {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// What recovery may start, whoever says it: a program by name or absolute path, never two lines.
+pub(super) fn runnable(argv: &[String], cwd: Option<&str>) -> bool {
+    let clean = |text: &str| !text.chars().any(char::is_control);
+    (1..=64).contains(&argv.len())
+        && command(&argv[0])
+        && argv.iter().all(|arg| clean(arg))
+        && cwd.is_none_or(|dir| clean(dir) && Path::new(dir).is_absolute())
+}
+
+fn command(text: &str) -> bool {
+    let path = Path::new(text);
+    path.is_absolute()
+        || (!text.starts_with('-')
+            && !text.chars().any(std::path::is_separator)
+            && matches!(path.components().next(), Some(std::path::Component::Normal(_))))
+}
+
+fn parse(body: &str) -> Option<Action> {
+    const KEYS: &[&str] = &["pid", "time", "mac", "argv", "cwd", "clear", "need"];
+    let mut keys = HashSet::from(["mac"]);
+    let (mut argv, mut cwd, mut clear) = (None, None, false);
+    for pair in body.split(':') {
+        let (key, value) = pair.split_once('=')?;
+        if key.is_empty()
+            || !key.bytes().all(|b| b.is_ascii_lowercase())
+            || !keys.insert(key)
+            || !value.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.,+/=-".contains(&b))
+        {
+            return None;
+        }
+        match key {
+            "argv" => {
+                argv = Some(value.split(',').take(65).map(decode).collect::<Option<Vec<_>>>()?);
+            }
+            "cwd" => cwd = Some(decode(value)?),
+            "clear" if value == "1" => clear = true,
+            "clear" => return None,
+            "need" if !value.split(',').all(|key| KEYS.contains(&key)) => return None,
+            _ => {}
+        }
+    }
+    match (clear, argv) {
+        (true, None) => Some(Action::Clear),
+        (false, Some(argv)) if runnable(&argv, cwd.as_deref()) => Some(Action::Set { argv, cwd }),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,187 +282,5 @@ mod tests {
         let args = format!("argv=Yg{}", ",YQ".repeat(63));
         assert!(parse(&args).unwrap().action.is_some());
         assert_eq!(parse(&format!("{args},YQ")).unwrap().action, None);
-    }
-}
-use sha2::{Digest, Sha256};
-use std::collections::HashSet;
-use std::path::Path;
-
-const OPEN: &[u8] = b"\x1b]7577;";
-pub(super) const LIMIT: usize = 8192;
-
-#[derive(Clone, Default, PartialEq)]
-pub(super) struct Stream {
-    offset: u64,
-    frame: Frame,
-    body: Vec<u8>,
-}
-
-#[derive(Clone, Copy, Default, PartialEq)]
-enum Frame {
-    #[default]
-    Ground,
-    Escape {
-        report: bool,
-    },
-    Osc(usize),
-    Body,
-    Discard {
-        bel: bool,
-    },
-}
-
-impl Stream {
-    pub(super) fn at(offset: u64) -> Self {
-        Self { offset, ..Self::default() }
-    }
-
-    pub(super) fn feed(&mut self, mut bytes: &[u8]) -> Vec<(u64, Vec<u8>)> {
-        let mut reports = Vec::new();
-        loop {
-            if matches!(self.frame, Frame::Ground) {
-                let skip = bytes.iter().position(|&byte| byte == 0x1b).unwrap_or(bytes.len());
-                self.offset += skip as u64;
-                bytes = &bytes[skip..];
-            }
-            let Some((&byte, rest)) = bytes.split_first() else { break };
-            bytes = rest;
-            self.offset += 1;
-            let frame = self.frame;
-            if matches!((frame, byte), (Frame::Escape { report: true }, b'\\') | (Frame::Body, 7)) {
-                let terminator_len = if byte == 7 { 1 } else { 2 };
-                if OPEN.len() + self.body.len() + terminator_len <= LIMIT {
-                    reports.push((self.offset, std::mem::take(&mut self.body)));
-                }
-                self.body.clear();
-                self.frame = Frame::Ground;
-                continue;
-            }
-            if matches!(frame, Frame::Escape { .. }) || matches!(byte, 7 | 0x18 | 0x1a) {
-                self.body.clear();
-            }
-            self.frame = match (frame, byte) {
-                (_, 0x1b) => Frame::Escape { report: matches!(frame, Frame::Body) },
-                (Frame::Escape { .. }, b']') => Frame::Osc(2),
-                (Frame::Escape { .. }, b'P' | b'X' | b'^' | b'_') => Frame::Discard { bel: false },
-                (Frame::Ground | Frame::Escape { .. }, _) | (_, 0x18 | 0x1a) => Frame::Ground,
-                (Frame::Discard { bel: false }, _) => frame,
-                (_, 7) => Frame::Ground,
-                (Frame::Osc(i), byte) if byte == OPEN[i] && i + 1 == OPEN.len() => Frame::Body,
-                (Frame::Osc(i), byte) if byte == OPEN[i] => Frame::Osc(i + 1),
-                (Frame::Body, byte) if OPEN.len() + self.body.len() + 1 < LIMIT => {
-                    self.body.push(byte);
-                    Frame::Body
-                }
-                _ => Frame::Discard { bel: true },
-            };
-        }
-        reports
-    }
-}
-
-#[derive(Debug, PartialEq)]
-pub(super) enum Action {
-    Clear,
-    Set { argv: Vec<String>, cwd: Option<String> },
-}
-
-pub(super) struct Report {
-    pub pid: u32,
-    pub time: u64,
-    pub action: Option<Action>,
-}
-
-fn mac(body: &[u8], token: &str) -> String {
-    let mut hash = Sha256::new();
-    hash.update(body);
-    hash.update(b":");
-    hash.update(token);
-    format!("{:x}", hash.finalize())
-}
-
-fn number<T: std::str::FromStr>(s: &[u8]) -> Option<T> {
-    if s.first().is_none_or(|b| !matches!(b, b'1'..=b'9')) || !s.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    std::str::from_utf8(s).ok()?.parse().ok()
-}
-
-fn envelope<'a>(body: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
-    let mut values = body.split(|b| *b == b':').filter_map(|pair| pair.strip_prefix(key));
-    let first = values.next()?;
-    values.all(|value| value == first).then_some(first)
-}
-
-pub(super) fn authenticate(body: &[u8], token: &str, now: u64) -> Option<Report> {
-    let end = body.len().checked_sub(b":mac=".len() + 64)?;
-    let (body, suffix) = body.split_at(end);
-    let sent = suffix.strip_prefix(b":mac=")?;
-    let expected = mac(body, token);
-    if sent.iter().zip(expected.bytes()).fold(0, |diff, (a, b)| diff | (a ^ b)) != 0 {
-        return None;
-    }
-    let time: u64 = number(envelope(body, b"time=")?)?;
-    if now.abs_diff(time) > 60 {
-        return None;
-    }
-    let pid = number(envelope(body, b"pid=")?)?;
-    Some(Report { pid, time, action: std::str::from_utf8(body).ok().and_then(parse) })
-}
-
-fn decode(text: &str) -> Option<String> {
-    let bytes = crate::put::decode(text)?;
-    let canonical = crate::put::encode(&bytes);
-    if text != canonical && text != canonical.trim_end_matches('=') {
-        return None;
-    }
-    String::from_utf8(bytes).ok()
-}
-
-/// What recovery may start, whoever says it: a program by name or absolute path, never two lines.
-pub(super) fn runnable(argv: &[String], cwd: Option<&str>) -> bool {
-    let clean = |text: &str| !text.chars().any(char::is_control);
-    (1..=64).contains(&argv.len())
-        && command(&argv[0])
-        && argv.iter().all(|arg| clean(arg))
-        && cwd.is_none_or(|dir| clean(dir) && Path::new(dir).is_absolute())
-}
-
-fn command(text: &str) -> bool {
-    let path = Path::new(text);
-    path.is_absolute()
-        || (!text.starts_with('-')
-            && !text.chars().any(std::path::is_separator)
-            && matches!(path.components().next(), Some(std::path::Component::Normal(_))))
-}
-
-fn parse(body: &str) -> Option<Action> {
-    const KEYS: &[&str] = &["pid", "time", "mac", "argv", "cwd", "clear", "need"];
-    let mut keys = HashSet::from(["mac"]);
-    let (mut argv, mut cwd, mut clear) = (None, None, false);
-    for pair in body.split(':') {
-        let (key, value) = pair.split_once('=')?;
-        if key.is_empty()
-            || !key.bytes().all(|b| b.is_ascii_lowercase())
-            || !keys.insert(key)
-            || !value.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.,+/=-".contains(&b))
-        {
-            return None;
-        }
-        match key {
-            "argv" => {
-                argv = Some(value.split(',').take(65).map(decode).collect::<Option<Vec<_>>>()?);
-            }
-            "cwd" => cwd = Some(decode(value)?),
-            "clear" if value == "1" => clear = true,
-            "clear" => return None,
-            "need" if !value.split(',').all(|key| KEYS.contains(&key)) => return None,
-            _ => {}
-        }
-    }
-    match (clear, argv) {
-        (true, None) => Some(Action::Clear),
-        (false, Some(argv)) if runnable(&argv, cwd.as_deref()) => Some(Action::Set { argv, cwd }),
-        _ => None,
     }
 }

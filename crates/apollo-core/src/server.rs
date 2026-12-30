@@ -85,9 +85,6 @@ pub fn serve() -> io::Result<()> {
     // Where we listen, for clients whose env points elsewhere.
     lock.set_len(0)?;
     io::Write::write_all(&mut lock, paths.socket.as_os_str().as_encoded_bytes())?;
-    if let Ok(exe) = crate::client::exe() {
-        crate::names::complete(&exe);
-    }
     // The winning serve is still single-threaded, including when launched by an old holder.
     let _ = platform::login_session();
     unsafe { crate::restart::restore(&paths) };
@@ -102,7 +99,8 @@ pub fn serve() -> io::Result<()> {
     let bound = AsyncListener::bind(&socket)?;
 
     let mut starts = None;
-    let stopped = tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let stopped = runtime.block_on(async {
         let mut listener = AsyncListener::serve(bound)?;
         crate::logs::started(&core.paths);
         platform::start_logout_linger();
@@ -164,6 +162,7 @@ pub fn serve() -> io::Result<()> {
             starts = crate::client::hold_starts(&core.paths).await;
         }
         platform::remove_endpoint(&socket);
+        drop(listener); // On Windows this is what removes it: who comes now waits for the next core.
         // Programs that outlive a restart still have it as their agent.
         if !core.restart.load(std::sync::atomic::Ordering::SeqCst) {
             platform::remove_endpoint(&core.paths.ssh_agent());
@@ -172,6 +171,9 @@ pub fn serve() -> io::Result<()> {
         crate::network::stop(&core).await;
         finished
     });
+    // All that must be saved is saved. On Windows a thread may still read the pipe of a background program
+    // that an exec left running, for as long as that runs.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(1));
     if starts_next(&core) {
         drop(lock); // The pipe closed with the runtime.
         let unelevated_clients = !core.restart_fresh.load(std::sync::atomic::Ordering::SeqCst);
@@ -191,6 +193,10 @@ fn starts_next(core: &Core) -> bool {
 /// Finish queued registry work before the runtime cancels its tasks (which still own Core).
 pub(crate) async fn finish(core: &Core) -> io::Result<()> {
     if core.restart.load(std::sync::atomic::Ordering::SeqCst) {
+        // What clients typed goes on to the programs before the holders are let go, and nothing more is
+        // taken: a client sees its connection end at once, and keeps what comes after for the next core.
+        core.leaving.send_replace(true);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), core.leaving.closed()).await;
         core.handover().await.inspect_err(|e| error!("the last changes are not saved: {e}"))?;
     }
     if let Err(e) = core.flush_saved().await {
@@ -208,15 +214,13 @@ struct Identity {
     machine_id: Option<String>,
 }
 
-/// What a copy of another machine's disk must not bring along: that
-/// machine's terminals, screens, files, execs and the cores that dialed it.
-/// Kept: the machines it reaches and the clients' docs (settings, not life).
-const CLONE_FORGETS: &[&str] = &["terminals.json", "peers.json", "screens", "files", "execs"];
+/// What stays behind when the disk is in another machine now: the cores that dialed that one, and
+/// what it was in the middle of. Its kept terminals come back as after a shutdown.
+const LEFT_BEHIND: &[&str] = &["peers.json", "files", "execs"];
 
 /// Permanent core identity: created on first start, kept until state is
 /// wiped, or until the disk turns up under another machine id (a snapshot,
-/// an image): then this is a new machine, with a new id and none of the
-/// old one's life. A hostname change is no clone: people rename machines.
+/// a new computer): then this is a new machine, with a new id. A hostname change is no clone: people rename machines.
 /// A file from before machine ids adopts the current one; with none
 /// readable, the id stays.
 fn load_identity(state: &Path, machine_id: Option<String>) -> io::Result<CoreInfo> {
@@ -224,11 +228,9 @@ fn load_identity(state: &Path, machine_id: Option<String>) -> io::Result<CoreInf
     let saved: Option<Identity> = crate::paths::read_state(&path)?;
     let info = match saved {
         Some(saved) if saved.machine_id.is_some() && machine_id.is_some() && saved.machine_id != machine_id => {
-            info!(
-                "this disk came from another machine: core has a new identity, and that machine's terminals are gone"
-            );
+            info!("this disk came from another machine: core has a new identity");
             // All gone before the new identity is written, or the next start tries again.
-            for name in CLONE_FORGETS {
+            for name in LEFT_BEHIND {
                 let p = state.join(name);
                 let gone = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
                 if let Err(e) = gone.or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) {
@@ -414,10 +416,11 @@ pub(crate) async fn framed_connection(
         return Ok(());
     }
     let mut writer = tokio::spawn(write_frames(conn.clone(), write));
+    let mut leaving = core.leaving.subscribe();
     // It ends when it closes, can't be written to, or stopped reading so long
     // that its replies passed `MAX_CONTROL`.
     let result = tokio::select! {
-        result = read_frames(&core, &conn, &mut read, network) => result,
+        result = read_frames(&core, &conn, &mut read, network, &mut leaving) => result,
         () = crate::network::peer_closed(network) => Ok(()),
         _ = &mut writer => Ok(()),
         () = conn.end.notified() => Ok(()),
@@ -426,6 +429,17 @@ pub(crate) async fn framed_connection(
             Ok(())
         }
     };
+    if *leaving.borrow() {
+        // The next core has its terminals: here nothing changes any more. The last replies go out.
+        conn.last.store(true, std::sync::atomic::Ordering::SeqCst);
+        conn.wake.notify_one();
+        let half_a_second = std::time::Duration::from_millis(500);
+        if !writer.is_finished() && tokio::time::timeout(half_a_second, &mut writer).await.is_err() {
+            writer.abort();
+            let _ = writer.await;
+        }
+        return result;
+    }
     core.detach(&conn, None);
     crate::remote::conn_gone(&core, &conn);
     crate::remote::peer_left(&core, &conn);
@@ -535,6 +549,9 @@ async fn write_frames(conn: Arc<Conn>, mut write: impl tokio::io::AsyncWrite + U
                 None => break,
             }
         }
+        if conn.last.load(std::sync::atomic::Ordering::SeqCst) {
+            return write.flush().await;
+        }
     }
 }
 
@@ -543,10 +560,16 @@ async fn read_frames(
     conn: &Arc<Conn>,
     read: &mut (impl tokio::io::AsyncRead + Unpin),
     network: Option<&crate::network::Peer>,
+    leaving: &mut tokio::sync::watch::Receiver<bool>,
 ) -> io::Result<()> {
     let u16_at = |p: &[u8], i: usize| u16::from_le_bytes([p[i], p[i + 1]]);
     let mut inflight = Inflight::default();
-    while let Some(frame) = wire::read_frame_or_start(read).await? {
+    // Once core leaves, nothing more is taken: a viewer that is counted (`input_id`) sends it to the next.
+    while let Some(frame) = tokio::select! {
+        biased;
+        _ = leaving.wait_for(|leaving| *leaving) => None,
+        frame = wire::read_frame_or_start(read) => frame?,
+    } {
         let (channel, kind, payload) = match frame {
             Ok(frame) => frame,
             Err(start) => {
@@ -621,8 +644,12 @@ async fn read_frames(
                 });
             }
             (0, _) => {}
-            (ch, wire::DATA) => core.viewer_input(conn, ch, &payload, false),
-            (ch, wire::AUTOMATIC_INPUT) => core.viewer_input(conn, ch, &payload, true),
+            (ch, wire::DATA) => {
+                core.viewer_input(conn, ch, &payload, false);
+            }
+            (ch, wire::AUTOMATIC_INPUT) => {
+                core.viewer_input(conn, ch, &payload, true);
+            }
             (ch, wire::CREDIT) if payload.len() == 4 => {
                 let n = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
                 conn.with(|out| out.credit(ch, n));
@@ -642,6 +669,9 @@ async fn read_frames(
             }
             _ => {}
         }
+    }
+    if *leaving.borrow() {
+        std::mem::forget(inflight); // nobody cancelled them: they end with this core
     }
     Ok(())
 }
@@ -907,7 +937,7 @@ mod tests {
     }
 
     #[test]
-    fn a_disk_under_another_machine_id_is_a_new_machine_without_the_old_ones_life() {
+    fn a_disk_in_another_machine_brings_everything_but_what_was_under_way() {
         let dir = std::env::temp_dir().join(format!("apc-identity-{}", platform::random_hex()));
         std::fs::create_dir_all(dir.join("screens")).unwrap();
         let id = |m: Option<&str>| load_identity(&dir, m.map(String::from)).unwrap().id;
@@ -922,8 +952,8 @@ mod tests {
         assert_ne!(copy, first, "a copy is another machine");
         assert_eq!(id(Some("b")), copy);
         let left = |f: &str| dir.join(f).exists();
-        assert!(!left("terminals.json") && !left("peers.json") && !left("screens"), "its life forgotten");
-        assert!(left("machines.json") && left("docs.json"), "its settings kept");
+        assert!(!left("peers.json"), "who dialed the other one");
+        assert!(["terminals.json", "screens", "machines.json", "docs.json"].iter().all(|f| left(f)));
 
         // A core.json from before machine ids adopts the current one, same id.
         std::fs::write(dir.join("core.json"), r#"{"id":"old","name":"x"}"#).unwrap();

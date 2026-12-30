@@ -38,8 +38,9 @@ fn resize_drags_serialize_no_paints() {
         size: (80, 24),
         display: Display::default(),
         resumed: false,
+        input_id: None,
     };
-    let channel = core.attach(&leader, id, request(false)).unwrap();
+    let (channel, _) = core.attach(&leader, id, request(false)).unwrap();
     core.attach(&Arc::new(Conn::default()), id, request(true)).unwrap();
     PAINTS.set(0);
     for cols in 81..100 {
@@ -118,8 +119,9 @@ impl Rig {
             size: (80, 24),
             display,
             resumed,
+            input_id: None,
         };
-        let channel = self.core.attach(&conn, self.id, request).unwrap();
+        let (channel, _) = self.core.attach(&conn, self.id, request).unwrap();
         conn.with(|out| out.resume(channel));
         let vt = ghostty_vt::Terminal::new(80, 24, 1 << 20);
         let mut screen = Screen {
@@ -662,6 +664,44 @@ fn replies_keep_their_order_while_an_agent_types() {
 }
 
 #[test]
+fn typing_that_waits_for_an_agents_input_is_confirmed_when_it_goes_in() {
+    let rig = Rig::new();
+    let conn = Arc::new(Conn::default());
+    let attach = || {
+        let request = AttachRequest {
+            caller: None,
+            observe: false,
+            size_control: false,
+            snapshot: false,
+            history: 0,
+            size: (80, 24),
+            display: Display::default(),
+            resumed: false,
+            input_id: Some("a view".into()),
+        };
+        rig.core.attach(&conn, rig.id, request).unwrap()
+    };
+    let confirmed = || {
+        let frames = std::iter::from_fn(|| conn.outbox().next_frame());
+        let credits = frames.filter(|frame| frame[4] == wire::CREDIT);
+        credits.map(|frame| u32::from_le_bytes(frame[wire::HEADER..].try_into().unwrap())).sum::<u32>()
+    };
+    let (channel, received) = attach();
+    assert_eq!(received, Some(0));
+    rig.core.viewer_input(&conn, channel, b"ab", false);
+    assert_eq!(confirmed(), 2);
+    rig.core.lock().gates.entry(rig.id).or_default().set_busy(true);
+    rig.core.viewer_input(&conn, channel, b"cde", false);
+    assert_eq!(confirmed(), 0, "a crash now would lose it");
+    assert_eq!(attach().1, Some(5), "who comes back must not send it again");
+    assert_eq!(rig.core.lock().release(rig.id), b"cde");
+    let given: Vec<_> = rig.holder.try_iter().filter(|frame| frame[0] == proto::TYPED).collect();
+    let given: Vec<_> = given.iter().map(|frame| proto::read_typed(&frame[9..]).unwrap()).collect();
+    assert_eq!(given, [(vec![("a view".into(), 2)], &b"ab"[..]), (vec![("a view".into(), 3)], &b"cde"[..])]);
+    assert_eq!(attach().1, Some(5));
+}
+
+#[test]
 fn an_image_without_a_place_can_still_get_one_on_a_later_viewer() {
     for snapshot in [false, true] {
         let rig = Rig::new();
@@ -677,25 +717,6 @@ fn an_image_without_a_place_can_still_get_one_on_a_later_viewer() {
         assert_eq!(at(&viewer.vt).len(), 2, "snapshot: {snapshot}");
         assert_eq!(at(&viewer.vt), at(&core.screens[&rig.id]), "snapshot: {snapshot}");
     }
-}
-
-#[test]
-fn an_answer_among_typed_keys_goes_with_the_program_it_was_for() {
-    let rig = Rig::new();
-    let viewer = rig.attach(true, false);
-    rig.input();
-    let held = || {
-        let mut st = rig.core.lock();
-        let gate = st.gates.get_mut(&rig.id).unwrap();
-        gate.forget_replies();
-        String::from_utf8(gate.set_busy(false)).unwrap()
-    };
-    // An agent's text is going in, and the program ends before the end of it.
-    rig.core.lock().gates.entry(rig.id).or_default().set_busy(true);
-    rig.prints(format!("{QUERY}\x1b[c"));
-    rig.types(&viewer, &format!("a{OK}b"));
-    assert_eq!(rig.input(), "");
-    assert_eq!(held(), "ab");
 }
 
 #[test]
@@ -838,7 +859,7 @@ fn an_effect_comes_after_what_was_before_it_and_moves_nothing_else() {
     };
     let (working, done) = ("\x1b]7501;state=working\x07", "\x1b]7501;state=done\x07");
     for (said, plain, all) in [
-        // A title is told after every status of the same read, as in v0.0.1.
+        // A title is told after every status of the same read.
         (format!("\x1b]2;one\x07\x07{working}"), vec!["status", "title"], vec!["status", "title", "bell"]),
         (format!("\x07\x1b]2;two\x07{done}"), vec!["status", "turn", "title"], vec!["bell", "status", "turn", "title"]),
         (format!("\x1b]9;4;1;40\x07\x07{working}"), vec!["status", "progress"], vec!["status", "progress", "bell"]),

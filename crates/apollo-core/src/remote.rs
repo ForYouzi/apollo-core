@@ -22,6 +22,8 @@ struct Stream {
     sink: Sink,
     /// The last grid forwarded to a size-following viewer.
     remote_cols: Option<u16>,
+    /// A REATTACHED that came before the viewer here was in `relayed`.
+    early: Option<Vec<u8>>,
 }
 
 /// A pending reply and where a stream it opens goes.
@@ -41,8 +43,8 @@ pub use route::*;
 use route::{deadline_for, line, line_lost, localize_error, localize_in, map_addresses};
 use run::forward_once;
 pub(crate) use run::grant_key;
-use viewers::reattach;
 pub use viewers::{Relayed, attach, conn_gone, relay_in};
+use viewers::{confirmed, reattach, reattached_there};
 
 #[cfg(test)]
 mod tests;
@@ -65,12 +67,6 @@ pub struct Line {
     /// The effects that subscription asks for.
     effects: Mutex<Value>,
     network_peer: Option<crate::network::Peer>,
-    /// The core there knows `rows` and `scroll` of `terminal.read`; an older one would ignore them.
-    read_modes: AtomicBool,
-    /// The core there knows `recovery` and `outlive_parent` of `terminal.keep`; an older one would ignore them.
-    recovery: AtomicBool,
-    /// It knows `steps` and conditions of `terminal.write`, and `after_turn` of `terminal.wait`.
-    write_steps: AtomicBool,
     closed: AtomicBool,
     /// Closed for good: what still answers on it is too late.
     over: AtomicBool,
@@ -87,9 +83,6 @@ impl Line {
         Arc::new(Line {
             network_peer,
             frames,
-            read_modes: AtomicBool::new(false),
-            recovery: AtomicBool::new(false),
-            write_steps: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             over: AtomicBool::new(false),
             version: Default::default(),
@@ -103,8 +96,8 @@ impl Line {
         })
     }
 
-    /// Asks the other core for effects: `on`, and for which `terminals` if not for all. An older one
-    /// ignores it. Until its subscription is answered nothing goes out: whoever takes the answer asks again.
+    /// Asks the other core for effects: `on`, and for which `terminals` if not for all.
+    /// Until its subscription is answered nothing goes out: whoever takes the answer asks again.
     pub(crate) fn ask_for_effects(&self, asked: Value) {
         let Some(channel) = lock(&self.mirror).1 else { return };
         let mut effects = lock(&self.effects);
@@ -130,21 +123,13 @@ impl Line {
         let Some((waiter, sink)) = reply["id"].as_u64().and_then(|id| lock(&self.pending).remove(&id)) else { return };
         if let (Some(sink), Some(there)) = (sink, reply["result"]["channel"].as_u64()) {
             sink.0.with(|out| out.reattached(sink.1));
-            lock(&self.streams).insert(there as u32, Stream { sink, remote_cols: None });
+            lock(&self.streams).insert(there as u32, Stream { sink, remote_cols: None, early: None });
         }
         let _ = waiter.send(reply);
     }
 
     fn message(&self, message: &Value) {
         let _ = self.frames.send(wire::encode(0, wire::DATA, message.to_string().as_bytes()));
-    }
-
-    /// What the core there can do, by its hello.
-    fn learn(&self, hello: &Value) {
-        let known = |name: &str| hello["features"].as_array().is_some_and(|all| all.iter().any(|f| f == name));
-        self.read_modes.store(known("read_modes"), Ordering::Relaxed);
-        self.recovery.store(known("recovery"), Ordering::Relaxed);
-        self.write_steps.store(known("write_steps"), Ordering::Relaxed);
     }
 
     /// A call bounded by its deadline and the line's health.
@@ -155,42 +140,6 @@ impl Line {
         params: Value,
         deadline: Duration,
     ) -> Result<Value, RpcError> {
-        let modes = params["rows"] == true || params["scroll"].as_str().is_some_and(|scroll| scroll != "auto");
-        if method == "terminal.read" && modes && !self.read_modes.load(Ordering::Relaxed) {
-            return Err(RpcError::new(
-                "needs_update",
-                format!("{machine}'s apc is older: it can't read rows, nor leave a program unscrolled"),
-                "update apc there, or read without `rows` and `scroll`",
-            ));
-        }
-        let recovery = match method {
-            "terminal.run" => !params["recovery"].is_null(),
-            "terminal.keep" => !params["recovery"].is_null() || !params["outlive_parent"].is_null(),
-            _ => false,
-        };
-        if recovery && !self.recovery.load(Ordering::Relaxed) {
-            return Err(RpcError::new(
-                "needs_update",
-                format!(
-                    "{machine}'s apc is older: it knows neither recovery by hand nor outlive_parent of a running one"
-                ),
-                "update apc there; nothing was changed",
-            ));
-        }
-        let steps = match method {
-            "terminal.write" => {
-                params["steps"].is_array() || !params["if_front"].is_null() || params["if_not_blocked"] == true
-            }
-            "terminal.wait" => !params["after_turn"].is_null(),
-            _ => false,
-        };
-        if steps && !self.write_steps.load(Ordering::Relaxed) {
-            return Err(RpcError::new(
-                "needs_update",
-                format!("{machine}'s apc is older: it knows no steps or conditions of a write, nor the turn after it"),
-                "nothing was typed; update apc there",
-            ));
-        }
         self.call_into(machine, method, params, None, deadline).await
     }
 
@@ -418,19 +367,22 @@ async fn supervise(core: Arc<Core>, mut id: String) {
                 core.changed.notify_waiters();
             }
         };
-        let hello = json!({"framed": true, "core": core.info, "calls_you": m.name, "features": crate::api::FEATURES});
+        let hello = json!({"framed": true, "core": core.info, "calls_you": m.name});
         let network_before_dial = m.is_network().then(|| core.network()).flatten();
         let wake_token = network_before_dial.as_ref().map_or((None, 0), |n| n.peer_link_token(&m.target));
         let allow_fallback =
             attempt == 0 || (backoff >= NETWORK_RECONNECT_MAX && attempt.is_multiple_of(NETWORK_FALLBACK_INTERVAL));
         let dialed = if m.is_network() {
             match &network_before_dial {
-                Some(network) => network.dial(&core, &m, hello, allow_fallback).await.map_err(|error| {
-                    crate::machines::Unreached { known: crate::network::known_dial_failure(&error).into(), error }
-                }),
+                Some(network) => {
+                    network.dial(&core, &m, hello, allow_fallback).await.map_err(|error| crate::machines::Unreached {
+                        known: crate::network::known_dial_failure(&error).into(),
+                        error: error.into(),
+                    })
+                }
                 None => {
                     let error = RpcError::new("unavailable", "network is unavailable", "see core.log");
-                    Err(crate::machines::Unreached { known: "the network is off".into(), error })
+                    Err(crate::machines::Unreached { known: "the network is off".into(), error: error.into() })
                 }
             }
         } else {
@@ -458,14 +410,18 @@ async fn supervise(core: Arc<Core>, mut id: String) {
                 }
                 backoff = Duration::from_millis(250);
                 login_backoff = Duration::ZERO;
-                // It may have been updated since it was added.
-                if let Some(v) = d.hello["version"].as_str().filter(|v| *v != m.version) {
+                // It may have been updated since it was added, or got other settings.
+                {
+                    let version = d.hello["version"].as_str().unwrap_or(&m.version);
+                    let facts = serde_json::from_value(d.hello["facts"].clone()).ok();
                     let mut st = core.lock();
-                    if let Some(saved) = st.machines.iter_mut().find(|x| x.id == id) {
-                        saved.version = v.into();
-                    }
-                    if d.network.is_none() {
-                        crate::machines::save(&core.paths.state, &st.machines);
+                    if let Some(saved) = st.machines.iter_mut().find(|x| x.id == id)
+                        && (saved.version != version || saved.facts != facts)
+                    {
+                        (saved.version, saved.facts) = (version.into(), facts);
+                        if d.network.is_none() {
+                            crate::machines::save(&core.paths.state, &st.machines);
+                        }
                     }
                 }
                 hold(&core, &m, d).await;
@@ -534,7 +490,6 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     if let Some(version) = d.hello["version"].as_str() {
         let _ = line.version.set(version.into());
     }
-    line.learn(&d.hello);
     {
         let mut st = core.lock();
         st.lines.insert(m.id.clone(), LineState::Connected(line.clone()));
@@ -676,6 +631,10 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
                     conn.with(|out| out.size_marker(*here, &payload));
                 }
             }
+            (there, wire::CREDIT) if payload.len() == 4 => {
+                confirmed(core, &line, there, u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize);
+            }
+            (there, wire::REATTACHED) => reattached_there(core, &line, there, payload),
             (there, wire::CLOSE) => {
                 let mut st = core.lock();
                 if let Some(Stream { sink: (conn, here), .. }) = lock(&line.streams).remove(&there) {
@@ -962,12 +921,8 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
         "turn" => set(record, &["turn"]),
         "title" => set(record, &["title"]),
         "labels" => set(record, &["labels"]),
-        "waiting" => set(record, &["waiting"]),
-        // A core of v0.0.1 only tells `keep`.
-        "keep" => ["keep", "recovery", "waiting", "die_with_parent"]
-            .iter()
-            .filter(|k| data.get(**k).is_some())
-            .for_each(|k| record[*k] = data[*k].clone()),
+        "waiting" => set(record, &["waiting", "missing_folder"]),
+        "keep" => set(record, &["keep", "recovery", "waiting", "die_with_parent"]),
         "size" => set(record, &["cols", "rows"]),
         "foreground" => record["foreground"] = data.clone(),
         "progress" => record["progress"] = crate::progress::told(data),

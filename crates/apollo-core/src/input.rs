@@ -41,9 +41,9 @@ pub struct Gate {
     /// An agent's input is going in right now: viewer input waits.
     busy: bool,
     held: Vec<u8>,
+    /// Whose that is, by how much.
+    pub(crate) held_of: Vec<crate::runtime::Receipt>,
     held_human: bool,
-    /// Which of the held bytes answer the program.
-    held_replies: Vec<std::ops::Range<usize>>,
     held_reply: bool,
     draft: usize,
     /// How much of the draft was there before the agent's input.
@@ -63,6 +63,8 @@ pub struct SavedGate {
     #[serde(default)]
     held: Vec<u8>,
     #[serde(default)]
+    held_of: Vec<(String, u64)>,
+    #[serde(default)]
     held_human: bool,
     draft: usize,
     pasting: bool,
@@ -81,6 +83,7 @@ impl Gate {
                 crate::runtime::now_ms().saturating_sub(elapsed)
             }),
             held: self.held.clone(),
+            held_of: self.held_of.iter().filter_map(|of| Some((of.input.clone()?, of.bytes))).collect(),
             held_human: self.held_human,
             draft: self.draft,
             pasting: self.pasting,
@@ -94,6 +97,11 @@ impl Gate {
         Self {
             last_human: Instant::now().checked_sub(elapsed),
             held: saved.held,
+            held_of: saved
+                .held_of
+                .into_iter()
+                .map(|(input, bytes)| crate::runtime::Receipt::counted(input, bytes))
+                .collect(),
             held_human: saved.held_human,
             draft: saved.draft,
             pasting: saved.pasting,
@@ -286,6 +294,19 @@ impl Gate {
         }
     }
     /// A person pressed keys while an agent's input was going in.
+    /// Whether viewer input waits now; then `of` tells whose it is.
+    pub(crate) fn holds(&mut self, of: &mut Vec<crate::runtime::Receipt>) -> bool {
+        if self.busy {
+            self.held_of.append(of);
+        }
+        self.busy
+    }
+
+    /// How much of what waits here a viewer typed.
+    pub(crate) fn held_for(&self, input: &str) -> u64 {
+        self.held_of.iter().filter(|of| of.input.as_deref() == Some(input)).map(|of| of.bytes).sum()
+    }
+
     pub fn has_held(&self) -> bool {
         self.held_human
     }
@@ -298,7 +319,6 @@ impl Gate {
             Vec::new()
         } else {
             self.held_human = false;
-            self.held_replies.clear();
             self.held_reply = false;
             std::mem::take(&mut self.held)
         }
@@ -321,12 +341,9 @@ impl Gate {
         self.held_reply
     }
 
-    /// The program is gone: replies held for it must not reach the next one. Typing may.
-    pub(crate) fn forget_replies(&mut self) {
-        self.held_reply = false;
-        for replies in std::mem::take(&mut self.held_replies).into_iter().rev() {
-            self.held.drain(replies);
-        }
+    /// The program is gone: nothing held for it may reach the next one, which has no draft of a person either.
+    pub(crate) fn forget_held(&mut self) {
+        *self = Gate { busy: self.busy, ..Gate::default() };
     }
 
     /// An answer about an image, DA1 or `0n`: what programs read in order.
@@ -345,9 +362,6 @@ impl Gate {
         }
         if self.busy {
             self.held_human |= human && !bytes.is_empty();
-            if !human {
-                self.held_replies.push(self.held.len()..self.held.len() + bytes.len());
-            }
             self.held.extend_from_slice(bytes);
             Vec::new()
         } else {
@@ -408,6 +422,19 @@ fn check_running(t: &Terminal) -> Result<(), RpcError> {
 /// of the terminal itself is no shell when it is in front: then it is the one that ran the other.
 fn has_terminal(t: &Terminal, group: i32) -> bool {
     !t.suspended && (t.front == Some(group) || (t.front.is_some() && t.front == t.pid.map(|pid| pid as i32)))
+}
+
+/// No line may be longer than the program can read: it would lose its end, or never get one.
+pub(crate) fn check_lines(t: &Terminal, text: &[u8]) -> Result<(), RpcError> {
+    let longest = text.split(|b| matches!(b, b'\n' | b'\r')).map(<[u8]>::len).max().unwrap_or(0);
+    // Below the smallest limit of any system there is no need to look.
+    let looks = longest > 1023 && t.is_live();
+    let Some(limit) = t.pid.filter(|_| looks).and_then(crate::platform::line_limit).filter(|limit| longest > *limit)
+    else {
+        return Ok(());
+    };
+    let message = format!("the program in {} reads lines of at most {limit} bytes, one has {longest}", t.address);
+    Err(RpcError::new("refused", message, "nothing was typed; send shorter lines, or put it into a file"))
 }
 
 /// Whether the Enter may follow a text that went to the program `pid`, meant for `group` in it.
@@ -487,10 +514,7 @@ struct BusyGuard<'a> {
 impl Drop for BusyGuard<'_> {
     fn drop(&mut self) {
         let mut st = self.core.lock();
-        let held = st.gates.entry(self.id).or_default().set_busy(false);
-        if let Some(link) = st.link(self.id) {
-            link.input(self.id, &held);
-        }
+        st.release(self.id);
     }
 }
 
@@ -661,12 +685,20 @@ impl Core {
 
     /// Paste + Enter, after a person has paused typing. Refuses a suspended
     /// program and a blocked one (typing would answer its dialog) unless `force`.
-    pub async fn send(&self, id: u32, text: &str, force: bool, only_if: Option<&str>) -> Result<Sent, RpcError> {
-        self.send_message(id, text, force, only_if, false).await
+    /// `front`: only for this process.
+    pub async fn send(
+        &self,
+        id: u32,
+        text: &str,
+        force: bool,
+        only_if: Option<&str>,
+        front: Option<u32>,
+    ) -> Result<Sent, RpcError> {
+        self.send_message(id, text, force, only_if, front, false).await
     }
 
     pub(crate) async fn send_first_task(&self, id: u32, text: &str) -> Result<Sent, RpcError> {
-        self.send_message(id, text, false, None, true).await
+        self.send_message(id, text, false, None, None, true).await
     }
 
     async fn send_message(
@@ -675,16 +707,27 @@ impl Core {
         text: &str,
         force: bool,
         only_if: Option<&str>,
+        front: Option<u32>,
         first_task: bool,
     ) -> Result<Sent, RpcError> {
         if let Some(t) = self.lock().reg.terminals.get(&id) {
             t.check_program()?;
         }
-        // What is forced is for whatever is there.
-        let to = if force { To::Agent(None) } else { self.meant(id).await };
+        let front = front.map(crate::platform::group_of);
+        let to = match front {
+            Some(group) => To::Agent(Some(group)),
+            // What is forced is for whatever is there.
+            None if force => To::Agent(None),
+            None => self.meant(id).await,
+        };
         self.settle(id).await?;
         let (status, turn, reported, to_shell) = self
             .type_in(id, quiet(), true, to, |st, t| {
+                // Whom an agent may have handed the terminal to is not who was asked for.
+                if front.is_some_and(|group| t.front != Some(group)) {
+                    let message = format!("another process is in front in {}", t.address);
+                    return Err(RpcError::new("refused", message, "nothing was typed"));
+                }
                 let to_shell = check_running(t);
                 if !force {
                     to_shell.clone()?;
@@ -721,6 +764,7 @@ impl Core {
                     None => b"\r".to_vec(),
                 };
                 let gap = t.paste_gap_ms.map_or(PASTE_GAP, Duration::from_millis);
+                check_lines(t, text.as_bytes())?;
                 let bytes = paste(screen.dec_mode(2004), text);
                 let paste = if first_task { Step::FirstTask(bytes) } else { Step::Write(bytes) };
                 let steps = vec![paste, Step::Pause(gap), Step::Submit(submit)];
@@ -789,44 +833,51 @@ impl Core {
         .await
     }
 
-    /// Esc for programs that report status, else ctrl+c; then watch what happens.
-    pub async fn interrupt(&self, id: u32, timeout: Duration) -> Result<(Interrupted, String), RpcError> {
-        let (reported, pid) = {
+    /// Presses `key`, or esc for a program with a status, else ctrl+c; then watches what happens.
+    pub async fn interrupt(
+        &self,
+        id: u32,
+        key: Option<String>,
+        timeout: Duration,
+    ) -> Result<(Interrupted, String), RpcError> {
+        let (watches_front, pid) = {
             let st = self.lock();
             let t = st.reg.terminals.get(&id).ok_or_else(|| RpcError::new("not_found", "terminal removed", ""))?;
             t.check_program()?;
-            (t.reported, t.pid.unwrap_or(0) as i32)
+            (!crate::status::stands(t), t.pid.unwrap_or(0) as i32)
         };
-        let before = if reported { -1 } else { self.foreground(id).await };
-        let key = self
+        let had_job = watches_front && self.foreground(id).await != pid;
+        let (key, has_status, was_working) = self
             .type_in(id, Duration::ZERO, false, To::Agent(None), |st, t| {
                 check_running(t)?;
-                let default = if reported { "esc" } else { "ctrl+c" };
-                let key = t.stop.clone().unwrap_or_else(|| default.into());
+                let has_status = crate::status::stands(t);
+                let default = if has_status { "esc" } else { "ctrl+c" };
+                let key = key.or_else(|| t.stop.clone()).unwrap_or_else(|| default.into());
                 let screen = st.screens.get(&id).expect("live terminal has a screen");
                 let bytes = crate::keys::encode(screen, &key)?;
-                Ok((key, vec![Step::Write(bytes)]))
+                Ok(((key, has_status, working(t)), vec![Step::Write(bytes)]))
             })
             .await?;
         let live = |st: &State| st.reg.terminals.get(&id).is_some_and(|t| t.is_live());
-        if reported {
+        if has_status {
             let settled = |st: &State| st.reg.terminals.get(&id).is_none_or(|t| !t.is_live() || !working(t));
             self.wait_for(timeout, settled).await;
             let st = self.lock();
             let outcome = match st.reg.terminals.get(&id) {
                 Some(t) if !t.is_live() => Interrupted::Exited,
                 Some(t) if working(t) => Interrupted::StillWorking,
-                _ => Interrupted::Stopped,
+                _ if was_working => Interrupted::Stopped,
+                _ => Interrupted::Unknown,
             };
             return Ok((outcome, key));
         }
-        // No status reports: a shell that gets the terminal back has stopped its job.
+        // No status: a shell that gets the terminal back has stopped its job.
         let deadline = Instant::now() + timeout;
         loop {
             if !live(&self.lock()) {
                 return Ok((Interrupted::Exited, key));
             }
-            if before != pid && self.foreground(id).await == pid {
+            if had_job && self.foreground(id).await == pid {
                 return Ok((Interrupted::Stopped, key));
             }
             if Instant::now() >= deadline {

@@ -1,6 +1,6 @@
 //! The independently signed core bundle. Installation never downloads on startup.
 
-use crate::names::{NAME, Place, SHORT, look, plan};
+use crate::names::{NAME, SHORT, look, plan};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,9 +17,9 @@ fn bundle(exe: &Path) -> Option<&Path> {
     (ours && root.file_name()? == "Apollo Core.app").then_some(root)
 }
 
-/// The program in the bundle at `root`. One from before v0.0.2 only has `apc`.
+/// The program in the bundle at `root`.
 pub fn executable(root: &Path) -> PathBuf {
-    crate::names::present(root.join(PROGRAMS).join(NAME))
+    root.join(PROGRAMS).join(NAME)
 }
 
 /// The folders an install or a person puts links to core in.
@@ -33,20 +33,6 @@ fn folders() -> Vec<PathBuf> {
         }
     }
     dirs
-}
-
-/// The links called `name` that lead right into the bundle `exe` is in: not those that lead to such a link.
-pub fn links_to(exe: &Path, name: &str) -> Vec<PathBuf> {
-    let Some(programs) = exe.canonicalize().ok().filter(|exe| bundle(exe).is_some()) else { return Vec::new() };
-    let mut dirs = folders();
-    if let Some(dir) = exe.parent().filter(|dir| !dirs.iter().any(|d| d == dir)) {
-        dirs.push(dir.into());
-    }
-    let inside = |entry: &PathBuf| {
-        let target = std::fs::read_link(entry).ok().filter(|to| to.is_absolute());
-        target.and_then(|to| to.parent()?.canonicalize().ok()).as_deref() == programs.parent()
-    };
-    dirs.into_iter().map(|dir| dir.join(name)).filter(inside).collect()
 }
 
 fn checked(program: &str, args: &[&std::ffi::OsStr]) -> io::Result<()> {
@@ -211,7 +197,6 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
     }
     let source = bundle(source).ok_or_else(|| io::Error::other("source is not a core app bundle"))?;
     verify(source)?;
-    let short_only = !source.join(PROGRAMS).join(NAME).is_file();
     let enclosing_app = dest.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"));
     if let Some(app) = enclosing_app {
         if bundle(dest) != Some(app) {
@@ -220,7 +205,7 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
         verify(app)?;
     }
     let in_bundle = bundle(dest).is_some();
-    let names = if in_bundle { None } else { Some(plan(dest, short_only, look)?) };
+    let names = if in_bundle { None } else { Some(plan(dest, look)?) };
     let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("HOME is unset"))?;
     let home = PathBuf::from(home);
     let base = if let Some(root) = bundle(dest) {
@@ -252,29 +237,16 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
         Ok(live)
     });
     let _ = reclaim(&versions, live);
-    // Each name leads to the one inside: v0.0.1 has only `apc` there, and takes over with that link as it is.
-    let inside = |name: &str| current.join(PROGRAMS).join(name);
+    // Each name leads to the one inside.
     let entry = |path: PathBuf| {
-        let name = path.file_name().and_then(|name| name.to_str()).filter(|name| [NAME, SHORT].contains(name));
-        let target = name.map_or_else(|| inside(if short_only { SHORT } else { NAME }), inside);
-        (target, path)
+        let name = if path.file_name().is_some_and(|name| name == SHORT) { SHORT } else { NAME };
+        (current.join(PROGRAMS).join(name), path)
     };
     let mut entries: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let mut gone = Vec::new();
-    let mut placed = active.join(PROGRAMS).join(if short_only { SHORT } else { NAME });
+    let mut placed = executable(&active);
     if let Some(names) = names {
         placed = names.file.clone();
         entries.extend(std::iter::once(names.file).chain(names.link).map(entry));
-        gone.extend(names.remove);
-    } else if short_only {
-        gone = links_to(dest, NAME);
-        for short in gone.iter().map(|name| name.with_file_name(SHORT)) {
-            if look(&short) == Place::Taken {
-                let why = format!("{} is another program", short.display());
-                return Err(io::Error::new(io::ErrorKind::AlreadyExists, why));
-            }
-            entries.push(entry(short));
-        }
     } else if bundle(dest) != Some(active.as_path()) {
         // Links to active survive swaps; links to a retained version move to the new one.
         for path in folders().into_iter().flat_map(|dir| [NAME, SHORT].map(|name| dir.join(name))) {
@@ -328,11 +300,6 @@ pub fn install(source: &Path, dest: &Path, works: impl Fn(&Path) -> bool) -> io:
     // it, the first Local Network prompt names `apollo-core` with Apple's generic text.
     result?;
     let _ = Command::new(LSREGISTER).arg("-f").arg(&active).output();
-    for name in gone {
-        if let Err(e) = std::fs::remove_file(&name) {
-            crate::logs::error!("{} leads nowhere now and can't be removed: {e}", name.display());
-        }
-    }
     Ok(placed)
 }
 

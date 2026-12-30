@@ -1,0 +1,3 @@
+# Scripts are built into the program: a carriage return would break them on every other system.
+* text=auto eol=lf
+distribution/windows/Microsoft.* -text

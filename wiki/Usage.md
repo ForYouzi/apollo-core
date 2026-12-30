@@ -128,7 +128,7 @@ machine_timeout = 30 # seconds another machine gets to answer before its line is
 Core writes `core.log` and its holders write `holder.log`, both in [the state folder](Security#state-and-endpoints). Each entry is one line: the time in UTC, the level, who wrote it with its process ID, and what happened. A line of `apc` in `core.log` is from the command that was starting core.
 
 ```text
-2026-12-29T17:30:12.123Z info  core[4242]: started, apollo-core 0.0.2, session default
+2026-12-29T17:30:12.123Z info  core[4242]: started, apollo-core 0.1.0, session default
 2026-12-29T17:31:40.007Z error core[4242]: cannot save terminals: No space left on device
 2026-12-29T17:31:41.950Z debug holder[4250]: core connected
 2026-12-29T17:32:08.310Z error core[4242]: holder 4250 lost with 2 live terminals: t7 (web, agent "Fix login", pane "server", space "storefront"), t9
@@ -159,7 +159,6 @@ Line breaks and control characters in an entry are escaped.
 The logs never hold what a program prints or what you type, the arguments and variables of programs, documents, clipboard text, notes, keys, or invite and login codes. Of the labels they hold only the three that name a terminal.
 What ssh, a server or a broken file says can quote such things. So the logs hold only what kind of error it was, an exit code or HTTP status, or the line and column. `apc machine ls` shows all of what ssh said.
 They do hold terminal addresses and names, machine names, paths, and the names of programs.
-A holder of v0.0.1 writes its lines without a time and a level.
 
 ## Agents run agents
 
@@ -207,8 +206,18 @@ apc label t7 "apollo.name=Fix Login" apollo.name-kind=claude
 apc get t7
 ```
 
-Show the agent's name only while that kind of agent runs there. Write `apollo.name` and `apollo.name-kind` in one call, and both empty to remove the name.
-Core reads the three names only to write them into [its log](#logs). When a pane or a space gets another name, write the label again.
+Show the agent's name only while that kind of agent runs there. Write `apollo.name` and `apollo.name-kind` in one call, and both empty to remove the name. `apc ls` prints it as `agent_name`, beside the `agent` that runs now, whatever its kind, and `apollo.pane-name` as `pane_name`.
+Core reads the three names only for [its log](#logs), for `apc ls`, and to say who is speaking. When a pane or a space gets another name, write the label again.
+
+A message from one agent to another says who sent it:
+
+```text
+<apc from="Fix login" id="t7">tests pass</apc>
+```
+
+- `id` is the address (`box/t7` on another machine). Core never uses one twice, and it stays the same over a restart, an update and a recovery. Only the `box/` in front is your name for that machine: it follows when you rename the machine. Answer to the id: `apc send t7 ...`.
+- `from` is what it is called: `apollo.name`, else its `--name`, its template, `apollo.pane-name`, or its program. It can change, and two agents can have the same. `<`, `>`, `"`, invisible characters and everything after 60 characters are left out.
+- What core tells an agent about its children begins the same way: `Fix login (t7) is blocked`.
 
 ## The terminal type programs see
 

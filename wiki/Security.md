@@ -47,7 +47,6 @@ apc server start --allow-unelevated-clients
 - It is off by default, and no file or variable turns it on.
 - Another account, anything below a normal program (a browser's sandbox), and other sessions stay out. Holder pipes stay closed too.
 - It lasts through `apc server restart` and `apc update`, whoever asks for them. The core then starts the next one itself, elevated, from its own program file.
-- Going back to v0.0.1 while it is on leaves no core running: that version doesn't know the option. Stop the core first.
 - It ends when the core stops or crashes, and with `apc server restart --fresh`.
 - `server.status` has `unelevated_clients: true` while it is on.
 - It is refused with `usage` on Unix and in a terminal that isn't elevated, and with `refused` when a core already runs without it.
@@ -141,14 +140,13 @@ Keep Unix socket paths short; the OS limits their length.
 State includes terminal records, saved screens and history, machine connections, peer records, and API documents.
 Core and holder [logs](Usage#logs) also live there. They hold no terminal output, but other files there do. Treat the whole directory as private: terminal output and saved screens may contain secrets.
 A log over 8 MB is moved to `core.log.1` or `holder.log.1`, in place of the older one, and a new log begins. Core checks this when it starts and every five minutes, and moves a log at most once an hour. By then every holder has gone on to the new one. A holder that was stopped for longer than that can lose lines.
-A holder of v0.0.1 can't move to a new log. While one runs, or core can't reach one, `holder.log` stays as it is and can grow.
 State is not encrypted by core. Removing state is destructive, not a way to stop running programs safely.
 
 ## Updates and signing
 
 ```sh
 apc update
-apc update --version 0.0.1
+apc update --version 0.1.0
 ```
 
 The version form takes at least that version. It never goes back: a newer one stays.

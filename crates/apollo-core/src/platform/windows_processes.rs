@@ -77,6 +77,16 @@ pub(crate) fn processes() -> Vec<(i32, i32, u64)> {
     live().into_iter().map(|p| (p.pid as i32, p.parent as i32, p.started.unwrap_or(u64::MAX))).collect()
 }
 
+pub(crate) fn end_process(pid: i32) {
+    unsafe {
+        let process = OpenProcess(PROCESS_TERMINATE, 0, pid as u32);
+        if !process.is_null() {
+            let process = OwnedHandle::from_raw_handle(process);
+            TerminateProcess(process.as_raw_handle(), 1);
+        }
+    }
+}
+
 /// Every process of the machine, as one snapshot has them.
 pub(super) fn snapshot() -> Vec<PROCESSENTRY32W> {
     let mut all = Vec::new();
@@ -211,6 +221,20 @@ impl Memory {
         let peb: PEB = self.value(basic.PebBaseAddress.cast())?;
         Some(peb.ProcessParameters.cast_const().cast())
     }
+}
+
+/// There are no groups here: one process is in front.
+pub fn group_of(pid: u32) -> i32 {
+    pid as i32
+}
+
+pub fn group_lives(_group: i32) -> bool {
+    true
+}
+
+/// Nothing collects lines for a program here with a limit.
+pub fn line_limit(_pid: u32) -> Option<usize> {
+    None
 }
 
 #[cfg(test)]

@@ -1,0 +1,40 @@
+{
+  "about": "Only the hook for Windows is left.",
+  "os": "windows",
+  "result": {
+    "hooks": [
+      {
+        "argv": [
+          "say.cmd"
+        ],
+        "event": "pane.exited",
+        "place": 0
+      }
+    ],
+    "id": "example.notes",
+    "say": [],
+    "version": "1.2.0"
+  },
+  "text": [
+    "id = \"example.notes\"",
+    "version = \"1.2.0\"",
+    "platforms = [\"macos\", \"linux\"]",
+    "",
+    "[[startup]]",
+    "command = [\"./begin.sh\"]",
+    "",
+    "[[events]]",
+    "on = \"tab.created\"",
+    "command = [\"sh\", \"-c\", \"echo $APOLLO_TAB_ID\"]",
+    "",
+    "[[events]]",
+    "on = \"pane.exited\"",
+    "platforms = [\"windows\"]",
+    "command = [\"say.cmd\"]",
+    "",
+    "[[actions]]",
+    "id = \"open\"",
+    "title = \"Open\"",
+    "command = [\"./open.sh\"]"
+  ]
+}

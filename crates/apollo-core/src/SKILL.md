@@ -12,7 +12,9 @@ is another program, type `apollo-core` instead.
   `t7`, a name you choose, or `vps/t7` on another machine. It keeps running
   when you stop watching. `$APC_TERMINAL_ID` is your own address. In `apc ls`,
   the `where` field shows the app space/tab name (e.g. `app / tab`) when a
-  terminal has no explicit `name`.
+  terminal has no explicit `name`, `agent_name` what a person called the
+  agent (e.g. `Fix login`), and `pane_name` its pane (e.g. `shop #1`). Send to
+  the address or `name`, not to those.
   In `apc get` JSON, `cwd` is the launch folder and `foreground.cwd` is the
   current folder when known. On Linux, a local OSC 7 shell report can supply
   the current folder when the OS denies the lookup.
@@ -20,7 +22,9 @@ is another program, type `apollo-core` instead.
   a clear scope. Children end when you end.
 - **Talking.** You type into a terminal with `apc send`. A child answers you
   with `apc send <your address>`; its message arrives in your input as
-  `<apc from="t7 review">...</apc>`. apc also tells you on its own when a child
+  `<apc from="Fix login" id="t7">...</apc>`: `from` is what it is called, `id`
+  its address: it stays, only `box/` in front follows when that machine is
+  renamed. Answer to the id. apc also tells you on its own when a child
   finishes, gets stuck on a question, errors or exits.
 - **Status.** Agents report `working`, `idle`, `done`, `blocked` (needs a
   person) or `error`. Plain programs report nothing; they are just running or

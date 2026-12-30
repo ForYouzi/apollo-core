@@ -47,7 +47,6 @@ apc server start --allow-unelevated-clients
 - 默认关闭，任何文件或环境变量都不能开启它。
 - 其他账户、级别低于普通程序的进程（如浏览器沙箱）以及其他会话仍被拒绝。holder 的管道同样保持关闭。
 - 无论由谁发起，`apc server restart` 和 `apc update` 之后它仍然有效。此时由 core 自己用它的程序文件启动下一个提权的 core。
-- 该选项开启时退回 v0.0.1，之后将没有 core 在运行：该版本不认识这个选项。请先停止 core。
 - core 停止或崩溃，或执行 `apc server restart --fresh` 后，它即失效。
 - 开启期间，`server.status` 中有 `unelevated_clients: true`。
 - 在 Unix 上或未提权的终端中，会以 `usage` 拒绝；如果已有 core 在运行且未开启它，会以 `refused` 拒绝。
@@ -141,14 +140,13 @@ Unix 套接字路径应保持简短，操作系统对其长度有限制。
 状态目录包含终端记录、保存的屏幕与历史、机器连接、对等节点记录以及 API 文档。
 core 和 holder 的[日志](Usage-zh-CN#日志)也存放在这里。日志不含终端输出，但其他文件包含。请将整个目录视为私密数据：终端输出和保存的屏幕可能包含机密信息。
 超过 8 MB 的日志会移到 `core.log.1` 或 `holder.log.1`，替换其中更早的那份，然后开始新的日志。core 在启动时以及此后每五分钟检查一次，每份日志每小时最多移动一次。到那时，每个 holder 都已改用新日志。如果某个 holder 被暂停的时间超过一小时，它的日志可能会丢失几行。
-v0.0.1 的 holder 无法切换到新日志。只要还有这样的 holder 在运行，或有 core 连接不上的 holder，`holder.log` 就保持原样，并可能继续变大。
 core 不会对状态加密。删除状态目录具有破坏性，并不是安全停止运行中程序的方法。
 
 ## 更新与签名
 
 ```sh
 apc update
-apc update --version 0.0.1
+apc update --version 0.1.0
 ```
 
 指定版本表示至少使用该版本，绝不会降级：已安装的更新版本会保留。

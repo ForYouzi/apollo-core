@@ -50,11 +50,14 @@ Host box
 省略 `--name` 时，会取主机名的第一段作为名称（IP 地址保持完整），并截断至 32 个字符。
 已被占用或形似终端 ID 的名称会追加数字后缀：`t14` 会变成 `t14-2`。
 
+机器换了地址时，`apc machine add user@new-host --replace box` 会用它取代 `box`；除非另给名称，否则沿用原名。
+新地址有回应后，一步完成；如果出错，`box` 保持原样。它的终端视图会关闭，线路改连新地址。
+
 远端机器需要 core。在交互式终端中，如果远端缺少 apc 或版本过旧无法通信，add 会在复制前询问确认。
 在脚本中，使用 `apc machine add user@host --name box --install` 可直接复制而无需询问。
 已安装 apollo-core 的机器也可直接使用。当操作系统和 CPU 架构匹配时，会复制你当前的构建；否则（Windows 上始终如此）会使用该版本对应目标平台的发布构建。对于通过 `--via` 连接的 Windows 机器，请自行安装。
 
-SSH 密码、验证码和主机密钥提示需要有人在终端操作。
+SSH 密码、验证码和主机密钥提示需要有人在终端操作，或由一个程序来询问：`apc machine add user@host --askpass <program>`，`apc machine login` 也支持。SSH 把问题作为参数交给该程序，并把它打印的内容当作回答。此时不会询问是否安装：没有 core 的机器会以 `apc_missing` 失败，`--install` 则允许复制。
 在 Windows 上，请使用 SSH 密钥或 SSH 代理；apc 在 Windows 上不共享交互式密码登录。
 
 要访问同一主机上独立的 core 会话：
@@ -122,7 +125,6 @@ apc attach box/build
 
 返回的地址（如 `box/t3`）指向 box 上的某个终端。
 从本地发送输入、读取、等待或附着时，请使用完整地址。
-那里的 core 若为 v0.0.1，不会拒绝向挂起的智能体发送内容：请用 `apc machine update box` 更新它。
 按 Ctrl+\ 可退出附着的终端，而不会结束其程序。
 
 除非指定工作目录，否则远端路径默认从远端用户主目录开始。

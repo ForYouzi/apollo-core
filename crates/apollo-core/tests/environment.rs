@@ -224,7 +224,7 @@ fn a_restart_does_not_inherit_a_parent_panes_resume_token() {
     let mut note: serde_json::Value = serde_json::from_slice(&handoff).unwrap();
     let vars: Vec<(OsString, OsString)> = serde_json::from_value(note["vars"].clone()).unwrap();
     assert!(!vars.iter().any(|(key, _)| key == "OSC7577_TOKEN"));
-    // Old cores could leave the token in a handoff. The next core must discard it too.
+    // Not even one that is in there reaches a program.
     note["vars"]
         .as_array_mut()
         .unwrap()

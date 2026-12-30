@@ -111,6 +111,35 @@ fn api(s: &Session, method: &str, params: Value) -> Value {
     s.connect().call(1, method, params)
 }
 
+#[test]
+fn a_write_that_says_what_it_replaces_never_undoes_somebody_elses_here_and_on_a_machine() {
+    let (rohan, s) = with_rohan();
+    let (old, new, mine) = ("b2xk", "bmV3", "bWluZQ==");
+    for (on, home) in [(None, &s), (Some("rohan"), &rohan)] {
+        let path = home.root.join("sub/settings");
+        let write = |data: &str, more: Value| {
+            let mut params = json!({"on": on, "path": path, "data": data});
+            params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let r = api(&s, "file.write", params);
+            r["error"]["data"]["kind"].as_str().map(str::to_string)
+        };
+        let is = |text: &str| assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(write(mine, json!({"replaces": old})).as_deref(), Some("conflict"), "nothing is there");
+        assert_eq!(write(old, json!({"create": true})), None);
+        assert_eq!(write(mine, json!({"create": true})).as_deref(), Some("conflict"));
+        is("old");
+        assert_eq!(write(new, json!({"replaces": old})), None);
+        assert_eq!(write(mine, json!({"replaces": old})).as_deref(), Some("conflict"));
+        is("new");
+        std::fs::write(&path, "new and more").unwrap();
+        assert_eq!(write(mine, json!({"replaces": new})).as_deref(), Some("conflict"), "the whole file counts");
+        is("new and more");
+        assert_eq!(write(mine, json!({"replaces": new, "create": true})).as_deref(), Some("invalid_params"));
+        let left = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+        assert_eq!(left, 1, "nothing is left beside it");
+    }
+}
+
 fn names(list: &Value) -> Vec<&str> {
     list["result"]["entries"]
         .as_array()
