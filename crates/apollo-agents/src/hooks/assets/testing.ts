@@ -294,7 +294,12 @@ export function fakeApc() {
           process.kill(Number(pid), "SIGKILL");
         } catch {}
       }
-      rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+      } catch (error) {
+        // Windows can hold a program that has just ended for some seconds, and that says nothing about a hook.
+        if (!windows) throw error;
+      }
     },
   };
 }
