@@ -424,6 +424,20 @@ With `idle`, core stops when the state changes and puts the view back. You get t
 `complete: false` and the new state in `why`. It is `changed` if the program was idle again by then,
 and `no_status` if it reports no state.
 
+## Writing files
+
+`file.write {path, data, on?, cwd?}` puts a whole file in place, whatever was there.
+Say what you expect when somebody else may write the same file, as with the settings of an agent:
+
+- `create: true` writes only when nothing is there yet.
+- `replaces`, the whole old content in base64, writes only when the file still is exactly that.
+
+Else the call fails with `conflict` and nothing is written: read the file again and make your change on what is there now.
+Of two callers that ask one core at the same time, only one gets through. A program that writes the file
+itself in the very moment between core's look and the swap is not seen.
+
+`file.edit` needs none of this: it looks for each `old` in the file as it is when it writes.
+
 ## Folders and paths
 
 `file.list {path, on?, cwd?, limit?}` says what is in a folder, and

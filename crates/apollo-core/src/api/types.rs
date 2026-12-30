@@ -1186,6 +1186,14 @@ pub struct FileWriteParams {
     /// Its new content, base64, at most 8 MB raw (CLI: what is piped in).
     #[arg(skip)]
     pub data: String,
+    /// Only when nothing is there yet, else `conflict`.
+    #[arg(long)]
+    #[serde(default)]
+    pub create: bool,
+    /// Only when the file still is this, whole, in base64, else `conflict`.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]

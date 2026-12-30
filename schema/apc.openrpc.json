@@ -6969,7 +6969,7 @@
       }
     },
     {
-      "description": "Write a file here or on a machine (`on`), making missing folders. Swapped in whole: a reader sees old or new, never half. An existing file keeps its mode; a symlink is followed.",
+      "description": "Write a file here or on a machine (`on`), making missing folders. Swapped in whole: a reader sees old or new, never half. An existing file keeps its mode; a symlink is followed. With `create` or `replaces` nothing is written when somebody else was there first.",
       "errors": [
         {
           "code": -32602,
@@ -6977,6 +6977,13 @@
             "kind": "invalid_params"
           },
           "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "conflict"
+          },
+          "message": "conflict"
         },
         {
           "code": -32000,
@@ -7018,6 +7025,16 @@
       "paramStructure": "by-name",
       "params": [
         {
+          "description": "Only when nothing is there yet, else `conflict`.",
+          "name": "create",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Only when nothing is there yet, else `conflict`.",
+            "type": "boolean"
+          }
+        },
+        {
           "description": "Where a relative path starts (default: where apc runs; through the API,\nthe core's; with --on, that machine's home).",
           "name": "cwd",
           "required": false,
@@ -7058,6 +7075,18 @@
             "description": "The file: absolute, or from `cwd`.",
             "type": "string"
           }
+        },
+        {
+          "description": "Only when the file still is this, whole, in base64, else `conflict`.",
+          "name": "replaces",
+          "required": false,
+          "schema": {
+            "description": "Only when the file still is this, whole, in base64, else `conflict`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
         }
       ],
       "result": {
@@ -7068,7 +7097,7 @@
       }
     },
     {
-      "description": "Edit a text file here or on a machine (`on`): each `old` must be found exactly once in the file as it was, edits must not overlap; all are made or none. Written like file.write.",
+      "description": "Edit a text file here or on a machine (`on`): each `old` must be found exactly once in the file as it was, edits must not overlap; all are made or none. Written like file.write, on what the file is at that moment.",
       "errors": [
         {
           "code": -32602,
@@ -7076,6 +7105,13 @@
             "kind": "invalid_params"
           },
           "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "conflict"
+          },
+          "message": "conflict"
         },
         {
           "code": -32000,

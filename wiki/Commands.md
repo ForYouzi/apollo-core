@@ -312,6 +312,7 @@ Options:
       --json          JSON output even in a terminal
       --on <MACHINE>  On another machine (see `apc machine ls`)
       --cwd <CWD>     Where a relative path starts (default: where apc runs; through the API, the core's; with --on, that machine's home)
+      --create        Only when nothing is there yet, else `conflict`
   -h, --help          Print help
 ```
 

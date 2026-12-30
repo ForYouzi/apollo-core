@@ -214,11 +214,11 @@ methods! { Ctx<'_>;
         "Read a text file here or on a machine (`on`): lines from `offset`, at most `limit` and 8 MB, and how many it has.",
         errors ["invalid_params", "not_found", "not_text", "io", "machine_unknown", "unavailable", "needs_update", "denied"];
     "file.write" => file_write, FileWriteParams => FileResult,
-        "Write a file here or on a machine (`on`), making missing folders. Swapped in whole: a reader sees old or new, never half. An existing file keeps its mode; a symlink is followed.",
-        errors ["invalid_params", "io", "machine_unknown", "unavailable", "needs_update", "denied"];
+        "Write a file here or on a machine (`on`), making missing folders. Swapped in whole: a reader sees old or new, never half. An existing file keeps its mode; a symlink is followed. With `create` or `replaces` nothing is written when somebody else was there first.",
+        errors ["invalid_params", "conflict", "io", "machine_unknown", "unavailable", "needs_update", "denied"];
     "file.edit" => file_edit, FileEditParams => FileResult,
-        "Edit a text file here or on a machine (`on`): each `old` must be found exactly once in the file as it was, edits must not overlap; all are made or none. Written like file.write.",
-        errors ["invalid_params", "edit_failed", "not_found", "not_text", "io", "machine_unknown", "unavailable", "needs_update", "denied"];
+        "Edit a text file here or on a machine (`on`): each `old` must be found exactly once in the file as it was, edits must not overlap; all are made or none. Written like file.write, on what the file is at that moment.",
+        errors ["invalid_params", "conflict", "edit_failed", "not_found", "not_text", "io", "machine_unknown", "unavailable", "needs_update", "denied"];
     "file.list" => file_list, FileListParams => FileListResult,
         "What is in a folder here or on a machine (`on`): each name with its kind, size and time, folders first. `~` is the home folder of the machine asked. Changes nothing.",
         errors ["invalid_params", "not_found", "io", "machine_unknown", "unavailable", "needs_update", "denied"];
