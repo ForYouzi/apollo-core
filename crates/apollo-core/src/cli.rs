@@ -705,7 +705,13 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                 _ if restarted => client::connect_restarted(&paths)?,
                 _ => client::connect_or_start(&paths)?,
             };
-            let r = client::call(&stream, "server.status", json!({})).map_err(|e| client::explain_closed(&paths, e))?;
+            let status = |stream| client::call(&stream, "server.status", json!({}));
+            let r = match status(stream) {
+                // Its last moment: the pipe of the core that left was still there.
+                Err(_) if restarted => status(client::connect_restarted(&paths)?),
+                answer => answer,
+            }
+            .map_err(|e| client::explain_closed(&paths, e))?;
             let id = r["core"]["id"].as_str().unwrap_or("?");
             let mut human = format!(
                 "core {} ({}) running, pid {}, up {}s",

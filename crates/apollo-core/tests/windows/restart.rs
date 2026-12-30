@@ -255,25 +255,39 @@ fn stopping_the_server_ends_a_flooded_conpty_and_its_holder() {
     wait_until("core, holder and ConPTY program exit", || ![core, holder, program].into_iter().any(alive));
 }
 
-/// A client that doesn't read holds the core up while it leaves. Who comes meanwhile is for the next one.
+/// A client that doesn't read holds the core up while it leaves. One that comes back meanwhile, as each does
+/// whose connection ended, is for the next core.
 #[test]
 fn a_restart_takes_nobody_into_the_core_that_leaves() {
     use apollo_core::{platform, wire};
-    use std::io::Write;
+    use std::io::{BufRead, BufReader, Read, Write};
     let s = Session::new();
-    let flood = s.bg(&["cmd", "/c", "for /L %i in (0,0,1) do @echo ----------------------------------------"]);
+    s.json(&["server", "start"]);
     let (directory, prefix) = platform::endpoints(&s.root);
     let socket = directory.join(format!("{prefix}{}.sock", s.name));
+    let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "hello", "params": {"framed": true}});
+    // The answer, or None when the core went away without one.
+    let greet = |to: platform::Stream| {
+        let mut line = String::new();
+        let _ = (&to).write_all(format!("{hello}\n").as_bytes());
+        let _ = BufReader::new(&to).read_line(&mut line);
+        (!line.is_empty()).then_some(to)
+    };
     for _ in 0..5 {
-        let mut stuck = platform::connect(&socket).unwrap();
-        let call =
-            |id: u32, method: &str, params| json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        stuck.write_all(format!("{}\n", call(1, "hello", json!({"framed": true}))).as_bytes()).unwrap();
-        let attach = call(2, "terminal.attach", json!({"terminal": flood, "cols": 80, "rows": 24})).to_string();
-        stuck.write_all(&wire::encode(0, wire::DATA, attach.as_bytes())).unwrap();
-        std::thread::sleep(Duration::from_millis(500));
-        let out = cmd(&s.name, &s.root).args(["server", "restart"]).output().unwrap();
-        assert!(out.status.success(), "{out:?}");
+        let mut stuck = greet(platform::connect(&socket).unwrap()).unwrap();
+        // More than a pipe holds.
+        let big = json!({"jsonrpc": "2.0", "id": 2, "method": "rpc.discover", "params": {}}).to_string();
+        stuck.write_all(&wire::encode(0, wire::DATA, big.as_bytes())).unwrap();
+        let mut reads = greet(platform::connect(&socket).unwrap()).unwrap();
+        let mut restart = cmd(&s.name, &s.root).args(["server", "restart"]).spawn().unwrap();
+        let _ = reads.read_to_end(&mut Vec::new());
+        let mut next = None;
+        wait_until("a core to connect to", || {
+            next = platform::connect(&socket).ok();
+            next.is_some()
+        });
+        assert!(greet(next.unwrap()).is_some(), "connected to a core that is leaving");
+        assert!(restart.wait().unwrap().success());
     }
 }
 
