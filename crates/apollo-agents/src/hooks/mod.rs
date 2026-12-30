@@ -27,7 +27,7 @@ pub use version::{NeededVersion, needed_version};
 pub struct Machine {
     pub os: Os,
     pub home: String,
-    /// The variables that move the folder of an agent, those of [`VARIABLES`] that are set there.
+    /// Those of [`VARIABLES`] that are set there.
     pub env: BTreeMap<String, String>,
 }
 

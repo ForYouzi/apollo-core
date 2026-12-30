@@ -2,9 +2,9 @@
 
 use toml_edit::{DocumentMut, Item, Value, value};
 
+use super::Machine;
 use super::command::hook_command;
 use super::config_edit::{KIMI_CONFIG_BLOCK_BEGIN, KIMI_CONFIG_BLOCK_END, KIMI_HOOK_EVENTS};
-use crate::agent::Os;
 
 const MARK: char = '\u{feff}';
 
@@ -85,7 +85,11 @@ pub(super) fn build_codex_config_with_hooks(content: &str) -> Result<String, Str
 }
 
 /// The settings with a table for each event at their end, between two marks.
-pub(super) fn build_kimi_config_with_hooks(content: &str, os: Os, hook_path: &str) -> Result<String, String> {
+pub(super) fn build_kimi_config_with_hooks(
+    content: &str,
+    machine: &Machine,
+    hook_path: &str,
+) -> Result<String, String> {
     parse(content)?;
     let end = line_end(content);
     let mut after = remove_kimi_config_block(content)?.trim_end_matches(['\r', '\n']).to_owned();
@@ -95,7 +99,7 @@ pub(super) fn build_kimi_config_with_hooks(content: &str, os: Os, hook_path: &st
     }
     let mut block = format!("{KIMI_CONFIG_BLOCK_BEGIN}\n");
     for (event, matcher, action) in KIMI_HOOK_EVENTS {
-        block.push_str(&kimi_hook_table(event, matcher, os, hook_path, action));
+        block.push_str(&kimi_hook_table(event, matcher, machine, hook_path, action));
     }
     block.push_str(KIMI_CONFIG_BLOCK_END);
     block.push('\n');
@@ -106,8 +110,8 @@ pub(super) fn build_kimi_config_with_hooks(content: &str, os: Os, hook_path: &st
     }
 }
 
-fn kimi_hook_table(event: &str, matcher: Option<&str>, os: Os, hook_path: &str, action: &str) -> String {
-    let command = hook_command(os, hook_path, Some(action));
+fn kimi_hook_table(event: &str, matcher: Option<&str>, machine: &Machine, hook_path: &str, action: &str) -> String {
+    let command = hook_command(machine, hook_path, Some(action));
     let matcher = matcher.map(|matcher| format!("matcher = {}\n", toml_basic_string(matcher))).unwrap_or_default();
     format!(
         "[[hooks]]\nevent = {}\n{matcher}command = {}\ntimeout = 10\n\n",

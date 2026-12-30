@@ -276,11 +276,11 @@ fn must_be_an_object(what: &str, path: &str) -> String {
 }
 
 impl Commands {
-    fn command(&self, os: Os, path: &str, action: Option<&str>) -> String {
+    fn command(&self, machine: &Machine, path: &str, action: Option<&str>) -> String {
         match (self.shape, action) {
-            (Shape::Flat | Shape::Named, Some(action)) => encoded_hook_command(os, path, action),
-            (Shape::OwnFile, Some(action)) => plain_shell_command(os, path, action),
-            _ => hook_command(os, path, action),
+            (Shape::Flat | Shape::Named, Some(action)) => encoded_hook_command(machine, path, action),
+            (Shape::OwnFile, Some(action)) => plain_shell_command(machine, path, action),
+            _ => hook_command(machine, path, action),
         }
     }
 
@@ -348,14 +348,14 @@ impl Commands {
     }
 
     /// Takes every command of ours out. Whether there was one.
-    fn take_out(&self, os: Os, path: &str, events: &mut Map<String, Value>) -> Result<bool, String> {
+    fn take_out(&self, machine: &Machine, path: &str, events: &mut Map<String, Value>) -> Result<bool, String> {
         let mut removed = false;
         for (event, action) in self.events {
             let Some(entries) = events.get_mut(*event) else {
                 continue;
             };
             let entries = entries.as_array_mut().ok_or_else(|| format!("hook entries for {event} must be an array"))?;
-            let command = self.command(os, path, *action);
+            let command = self.command(machine, path, *action);
             let is_ours = |entry: &Value| ["command", "bash", "powershell"].iter().any(|field| entry[field] == command);
             let mut found = false;
             entries.retain_mut(|entry| {
@@ -380,15 +380,22 @@ impl Commands {
     }
 
     /// Writes ours in, each once, behind those of the person.
-    fn put_in(&self, agent: Agent, os: Os, path: &str, events: &mut Map<String, Value>) -> Result<(), String> {
+    fn put_in(
+        &self,
+        agent: Agent,
+        machine: &Machine,
+        path: &str,
+        events: &mut Map<String, Value>,
+    ) -> Result<(), String> {
+        let os = machine.os;
         let before = events.clone();
-        self.take_out(os, path, events)?;
+        self.take_out(machine, path, events)?;
         for (event, action) in self.events {
             // PowerShell needs about half a second, and Claude Code would wait for it after each tool.
             if (agent, os, *event) == (Agent::Claude, Os::Windows, "PostToolUse") {
                 continue;
             }
-            let entry = self.entry(os, event, &self.command(os, path, *action));
+            let entry = self.entry(os, event, &self.command(machine, path, *action));
             let entries = events
                 .entry(*event)
                 .or_insert_with(|| json!([]))
@@ -426,7 +433,7 @@ fn install_commands(agent: Agent, commands: &Commands, draft: &mut Draft<'_>) ->
     let Some(events) = commands.events_in(agent, &mut settings, &settings_path, true)? else {
         return Ok(());
     };
-    commands.put_in(agent, os, &path, events)?;
+    commands.put_in(agent, draft.machine, &path, events)?;
 
     draft.put(&path, &script(agent, os), true)?;
     write_json(draft, &settings_path, before, &settings)?;
@@ -442,7 +449,6 @@ fn install_commands(agent: Agent, commands: &Commands, draft: &mut Draft<'_>) ->
 
 /// Takes our commands out of a file of the person. Whether there was one.
 fn take_out_of(agent: Agent, commands: &Commands, draft: &mut Draft<'_>, settings_path: &str) -> Result<bool, String> {
-    let os = draft.machine.os;
     let path = hook_path(agent, draft.machine);
     let Some((text, mut settings)) = read_json(draft, settings_path)? else {
         return Ok(false);
@@ -450,7 +456,7 @@ fn take_out_of(agent: Agent, commands: &Commands, draft: &mut Draft<'_>, setting
     let Some(events) = commands.events_in(agent, &mut settings, settings_path, false)? else {
         return Ok(false);
     };
-    let removed = commands.take_out(os, &path, events)?;
+    let removed = commands.take_out(draft.machine, &path, events)?;
     // Without an event in it, it says nothing.
     if removed && events.is_empty() && !matches!(commands.shape, Shape::Flat) {
         settings.as_object_mut().into_iter().for_each(|root| drop(root.remove(commands.key())));
@@ -517,7 +523,7 @@ pub(super) fn install(agent: Agent, mut draft: Draft<'_>) -> Result<Plan, String
         }
         Agent::Kimi => {
             let before = draft.text(&settings[0])?.unwrap_or_default();
-            let after = build_kimi_config_with_hooks(&before, os, &path);
+            let after = build_kimi_config_with_hooks(&before, machine, &path);
             let after = after.map_err(|why| format!("{}: {why}", settings[0]))?;
             draft.put(&path, &script(agent, os), true)?;
             draft.change(&settings[0], after)?;

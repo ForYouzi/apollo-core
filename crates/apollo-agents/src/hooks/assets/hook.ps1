@@ -20,6 +20,8 @@ function Exit-Hook {
 }
 
 if ([string]::IsNullOrWhiteSpace($Terminal)) { Exit-Hook }
+# Anything else in it is below the current folder, and a project can have a program of any name.
+$env:PATH = ($env:PATH -split ";" | Where-Object { $_ -match '^"?([A-Za-z]:[\\/]|\\\\)' }) -join ";"
 # Another program can have the short name of core, so that comes last.
 $Apc = foreach ($name in "apollo-core", "$env:LOCALAPPDATA\Programs\apollo-core\apollo-core.exe", "apc") {
     $found = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1

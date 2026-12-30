@@ -181,7 +181,7 @@ fn status(agent: Agent) -> Hook {
 }
 
 fn hook_command(path: &Path, action: Option<&str>) -> String {
-    command::hook_command(Os::HERE, path.to_str().unwrap(), action)
+    command::hook_command(&machine(), path.to_str().unwrap(), action)
 }
 
 /// The events that the hook of an agent has.
@@ -191,13 +191,13 @@ fn events(agent: Agent) -> Vec<(&'static str, &'static str)> {
 }
 
 fn encoded(path: &Path, action: &str) -> String {
-    command::encoded_hook_command(Os::HERE, path.to_str().unwrap(), action)
+    command::encoded_hook_command(&machine(), path.to_str().unwrap(), action)
 }
 
 fn grok_config(path: &Path) -> Value {
     json!({"hooks": {"SessionStart": [{"hooks": [{
         "type": "command",
-        "command": command::plain_shell_command(Os::HERE, path.to_str().unwrap(), "session"),
+        "command": command::plain_shell_command(&machine(), path.to_str().unwrap(), "session"),
         "timeout": 10,
     }]}]}})
 }

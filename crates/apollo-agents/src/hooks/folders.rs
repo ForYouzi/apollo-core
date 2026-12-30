@@ -1,7 +1,7 @@
 use super::Machine;
 use crate::agent::{Agent, Os};
 
-/// The variables that move the folder of an agent.
+/// The variables that move the folder of an agent, and the one with the folder of Windows.
 pub const VARIABLES: &[&str] = &[
     "PI_CODING_AGENT_DIR",
     "PI_CONFIG_DIR",
@@ -23,10 +23,11 @@ pub const VARIABLES: &[&str] = &[
     "LOCALAPPDATA",
     "HOME",
     "USERPROFILE",
+    "SystemRoot",
 ];
 
 impl Machine {
-    fn variable(&self, name: &str) -> Option<&str> {
+    pub(super) fn variable(&self, name: &str) -> Option<&str> {
         let value = self.env.get(name)?;
         (!value.is_empty()).then_some(value)
     }
