@@ -409,7 +409,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 - 在 Unix 上，列出的是该终端会话中的进程，以及已离开会话但环境中仍带有其标记的进程和它们启动的进程。在 Windows 上，列出的是其作业中的进程，以及已离开作业但带有标记的进程。其他终端的进程绝不会列出。
 - macOS 会隐藏系统自带程序（`/bin/sh`、`/bin/sleep`）的环境。这类程序离开会话后，只有当启动它的带标记进程仍在运行时才会列出。
-- 拥有终端的进程组中，每个进程的 `foreground` 都为 true。Windows 没有进程组：`group` 会省略，只有位于前台的那一个程序的 `foreground` 为 true。
+- 拥有终端的进程组中，每个进程的 `foreground` 都为 true。Windows 没有进程组：`group` 会省略，只有位于前台的那一个程序的 `foreground` 为 true：即 shell 最近启动的程序，仅用来启动它的其他 shell 和 `cmd /c` 不算。
 - `argv` 包含全部参数，包括第一个参数和空参数。非 UTF-8 的字节会变为 U+FFFD。只有当第一个参数不只是可执行文件名时，才会有 `argv0`。
 - `command_line` 是 Windows 上的原始文本。Unix 没有此字段。
 - `started_ms` 与 `pid` 一起使用，可以区分某个进程和后来使用同一编号的进程。

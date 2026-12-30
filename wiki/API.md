@@ -779,7 +779,7 @@ record is only the leader of what is in front.
   started it and still runs.
 - `foreground` is true for each process of the group that has the terminal.
   Windows has no groups: `group` is left out, and `foreground` is true for the
-  one program in front.
+  one program in front: the newest that the shell started, past other shells and `cmd /c` that only start it.
 - `argv` has every argument, the first and empty ones too. Bytes that are not
   UTF-8 become U+FFFD. `argv0` is there only when the first argument is not
   just the executable's name.

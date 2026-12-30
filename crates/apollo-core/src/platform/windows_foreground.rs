@@ -1,6 +1,7 @@
 //! A pseudo console has no foreground process group. What stands in for one:
-//! the newest live program a known shell root started itself. A directly
-//! launched program keeps its place when it starts tools or helper processes.
+//! the newest live program a known shell root started itself, past the shells and
+//! the helper of core that are only there to start it. Any other program
+//! keeps its place when it starts tools or helper processes.
 
 use std::mem::{size_of, zeroed};
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
@@ -20,40 +21,77 @@ struct Proc {
 
 /// The pid in front of terminal `root`, whose job holds everything it started.
 pub(super) fn in_front(job: HANDLE, root: u32) -> u32 {
-    newest_child(root, &job_processes(job)).unwrap_or(root)
+    let argv = |pid| super::windows_processes::startup(pid).and_then(|s| s.argv()).unwrap_or_default();
+    past_starters(root, &job_processes(job), argv)
 }
 
-/// A known shell root's newest child, console hosts aside (Windows starts
-/// them for console programs; they are never what a person is using).
-fn newest_child(root: u32, procs: &[Proc]) -> Option<u32> {
-    let shell = |name: &str| {
-        let name = name.to_ascii_lowercase();
-        matches!(
-            name.strip_suffix(".exe").unwrap_or(&name),
-            "zsh"
-                | "bash"
-                | "fish"
-                | "sh"
-                | "dash"
-                | "nu"
-                | "pwsh"
-                | "powershell"
-                | "cmd"
-                | "elvish"
-                | "xonsh"
-                | "tcsh"
-                | "csh"
-                | "ksh"
-                | "ion"
-        )
-    };
-    if !procs.iter().any(|p| p.pid == root && shell(&p.name)) {
-        return None;
+/// From `root` down to the first program that is not only there to start the next one.
+fn past_starters(root: u32, procs: &[Proc], argv: impl Fn(u32) -> Vec<String>) -> u32 {
+    let mut at = root;
+    // Shells in shells: more than a few are none that a person started.
+    for _ in 0..8 {
+        let Some(name) = procs.iter().find(|p| p.pid == at).map(|p| stem(&p.name)) else { return at };
+        let starts = match name.as_str() {
+            "apollo-core" | "apc" => argv(at).get(1).is_some_and(|arg| arg == "__resume"),
+            shell if !is_shell(shell) => false,
+            shell => at == root || !runs_a_file(shell, &argv(at)),
+        };
+        match newest_child(at, procs).filter(|_| starts) {
+            Some(child) => at = child,
+            None => return at,
+        }
     }
+    at
+}
+
+fn stem(name: &str) -> String {
+    let name = name.to_ascii_lowercase();
+    name.strip_suffix(".exe").unwrap_or(&name).to_string()
+}
+
+/// A shell that works through a script is what a person started, and each program in it is not.
+fn runs_a_file(shell: &str, argv: &[String]) -> bool {
+    let args = argv.get(1..).unwrap_or_default();
+    match shell {
+        "cmd" => false, // it takes a `.cmd` only behind `/c`, as npm's programs have one
+        "pwsh" | "powershell" => {
+            args.iter().any(|arg| arg.len() > 1 && "-file".starts_with(&arg.to_ascii_lowercase()))
+                || args.first().is_some_and(|arg| !arg.starts_with('-'))
+        }
+        _ => {
+            args.iter().find(|arg| !arg.starts_with('-') || arg.ends_with('c')).is_some_and(|arg| !arg.starts_with('-'))
+        }
+    }
+}
+
+fn is_shell(name: &str) -> bool {
+    matches!(
+        name,
+        "zsh"
+            | "bash"
+            | "fish"
+            | "sh"
+            | "dash"
+            | "nu"
+            | "pwsh"
+            | "powershell"
+            | "cmd"
+            | "elvish"
+            | "xonsh"
+            | "tcsh"
+            | "csh"
+            | "ksh"
+            | "ion"
+    )
+}
+
+/// What `parent` started last, console hosts aside (Windows starts
+/// them for console programs; they are never what a person is using).
+fn newest_child(parent: u32, procs: &[Proc]) -> Option<u32> {
     let host = |name: &str| ["conhost.exe", "OpenConsole.exe"].iter().any(|h| name.eq_ignore_ascii_case(h));
     procs
         .iter()
-        .filter(|p| p.parent == root && p.pid != root && !host(&p.name))
+        .filter(|p| p.parent == parent && p.pid != parent && !host(&p.name))
         .max_by_key(|p| p.started)
         .map(|p| p.pid)
 }
@@ -123,27 +161,64 @@ unsafe fn about(pid: u32) -> Option<Proc> {
 mod tests {
     use super::*;
 
+    /// The one in front of a shell with the pid 10, of `(pid, parent, name, arguments)`. A later pid is newer.
+    fn front(procs: &[(u32, u32, &str, &str)]) -> u32 {
+        let list: Vec<Proc> = procs
+            .iter()
+            .map(|&(pid, parent, name, _)| Proc { pid, parent, started: pid as u64, name: name.into() })
+            .collect();
+        let argv = |pid| {
+            let of = procs.iter().find(|p| p.0 == pid).unwrap();
+            [of.2].into_iter().chain(of.3.split_whitespace()).map(String::from).collect()
+        };
+        past_starters(10, &list, argv)
+    }
+
     #[test]
     fn the_newest_program_the_shell_started_is_in_front() {
-        let p = |pid, parent, started, name: &str| Proc { pid, parent, started, name: name.into() };
-        let shell = p(10, 1, 1, "powershell.exe");
-        assert_eq!(newest_child(10, &[p(10, 1, 1, "powershell.exe")]), None, "only the shell: it is in front");
-        let procs = [
-            shell,
-            p(11, 10, 2, "node.exe"),
-            p(12, 10, 3, "claude.exe"),
-            p(13, 10, 4, "conhost.exe"),
-            p(14, 12, 5, "node.exe"), // the agent's own helper
-        ];
-        assert_eq!(newest_child(10, &procs), Some(12));
+        let shell = (10, 1, "powershell.exe", "-NoLogo");
+        assert_eq!(front(&[shell]), 10, "only the shell: it is in front");
+        let helper = (14, 12, "node.exe", "");
+        let agent = [shell, (11, 10, "node.exe", ""), (12, 10, "claude.exe", ""), (13, 10, "conhost.exe", ""), helper];
+        assert_eq!(front(&agent), 12, "and not what it started itself");
+        assert_eq!(front(&[]), 10);
     }
 
     #[test]
     fn a_direct_program_keeps_its_place_when_it_starts_a_helper() {
-        let p = |pid, parent, name: &str| Proc { pid, parent, started: pid as u64, name: name.into() };
-        assert_eq!(newest_child(10, &[p(10, 1, "node.exe"), p(11, 10, "ping.exe")]), None);
+        assert_eq!(front(&[(10, 1, "node.exe", ""), (11, 10, "ping.exe", "")]), 10);
         for shell in ["cmd.exe", "PwSh.EXE", "powershell.exe", "nu.exe", "bash", "sh.exe"] {
-            assert_eq!(newest_child(10, &[p(10, 1, shell), p(11, 10, "node.exe")]), Some(11), "{shell}");
+            assert_eq!(front(&[(10, 1, shell, ""), (11, 10, "node.exe", "")]), 11, "{shell}");
         }
+    }
+
+    #[test]
+    fn what_only_starts_a_program_is_not_in_front_of_it() {
+        let node = |parent| (20, parent, "node.exe", "cli.js");
+        for (name, args) in [
+            ("cmd.exe", "/c claude.cmd"),
+            ("cmd.exe", ""),
+            ("bash.exe", ""),
+            ("bash.exe", "--login -i"),
+            ("sh.exe", "-lic codex"),
+            ("pwsh.exe", "-NoLogo"),
+            ("powershell.exe", "-NoProfile -Command claude"),
+            ("apollo-core.exe", "__resume resume-1.json"),
+            ("apc.exe", "__resume resume-1.json"),
+        ] {
+            assert_eq!(front(&[(10, 1, "pwsh.exe", ""), (11, 10, name, args), node(11)]), 20, "{name} {args}");
+        }
+        for (name, args) in [
+            ("bash.exe", "build.sh -c"),
+            ("sh.exe", "-e build.sh"),
+            ("powershell.exe", "-NoProfile -File build.ps1"),
+            ("pwsh.exe", "build.ps1"),
+            ("apollo-core.exe", "attach t1"),
+        ] {
+            assert_eq!(front(&[(10, 1, "pwsh.exe", ""), (11, 10, name, args), node(11)]), 11, "{name} {args}");
+        }
+        let resumed =
+            [(10, 1, "pwsh.exe", ""), (11, 10, "apollo-core.exe", "__resume x"), (12, 11, "cmd.exe", "/c x"), node(12)];
+        assert_eq!(front(&resumed), 20);
     }
 }

@@ -837,6 +837,21 @@ fn what_a_shell_runs_is_in_front_until_it_ends() {
     let stop = s.json(&["interrupt", &t, "--timeout", "10"]);
     assert_eq!(stop["outcome"], "stopped", "the shell got the terminal back: {stop}");
     wait_until("the shell in front again", || front() == "cmd.exe");
+    // Past what only starts it, as npm's `claude.cmd` is started; a script stays what the person started.
+    s.out(&["send", &t, "cmd /c cmd /c ping -n 60 127.0.0.1"]);
+    wait_until("ping in front of two shells", || front() == "ping.exe");
+    s.json(&["interrupt", &t, "--timeout", "10"]);
+    let script = s.file("script.ps1", "ping -n 60 127.0.0.1");
+    s.out(&["send", &t, &format!("powershell -NoProfile -ExecutionPolicy Bypass -File {script}")]);
+    wait_until("the script's ping", || {
+        s.json(&["ps", &t])["processes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "PING.EXE" || p["name"] == "ping.exe")
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(front(), "powershell.exe");
 }
 
 #[test]
