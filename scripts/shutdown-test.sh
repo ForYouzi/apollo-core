@@ -57,6 +57,23 @@ keep() { # <name> <program>
   user mkdir -p "/home/tester/at/$1"
   user "$apc" --json run --bg --keep --name "$1" --label "apollo.space-name=$way" --cwd "/home/tester/at/$1" "${@:2}" > /dev/null
 }
+# An agent that ends as soon as it is asked to, 6 s before the program it runs in.
+agent() {
+  docker exec -i -u tester -w /home/tester "$box" sh -c 'cat > agent && chmod 755 agent' << 'END'
+#!/bin/sh
+echo "$1" >> said
+echo "$$" > pid
+trap 'exit 0' TERM HUP
+while :; do sleep 0.1; done
+END
+  keep agent sh -c '/home/tester/agent first & trap "" TERM HUP; wait; sleep 6; exit 1'
+  soon 10 "the agent" user test -s at/agent/pid
+  local pid command
+  pid=$(user cat at/agent/pid)
+  command='{"terminal":"agent","argv":["/home/tester/agent","again"],"pid":'$pid'}'
+  user sh -c "echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"terminal.resume\",\"params\":$command}' | $apc connect" \
+    | jq -e .result > /dev/null
+}
 place='{address, name, labels, cwd}'
 answers() { user "$apc" read "$1" | grep back:42 > /dev/null; }
 
@@ -78,6 +95,7 @@ for way in linger login exit; do
   fi
 
   keep failed sh -c 'exit 3'
+  agent
   back=(inside) closed=()
   for sh in sh bash dash zsh; do
     keep "idle-$sh" "$sh"
@@ -119,6 +137,7 @@ for way in linger login exit; do
       soon 10 "an answer in $t" answers "$t"
     fi
   done
+  soon 10 "the agent, again" user grep -q again at/agent/said
   for t in failed "${closed[@]}"; do is "$t" '.state == "finished"' || wrong "$t is back"; done
   after=$(each "$place")
   [ "$after" = "$before" ] || { wrong "not at their places"; diff <(echo "$before") <(echo "$after") || :; }
