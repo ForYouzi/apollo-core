@@ -110,9 +110,29 @@ fn known(pid: u32) -> Option<Known> {
 }
 
 #[cfg(target_os = "linux")]
+fn booted(stat: &str) -> Option<u64> {
+    stat.lines().find_map(|line| line.strip_prefix("btime ")?.trim().parse().ok())
+}
+
+/// How much earlier than it was `started_ms` says that a process began: the kernel tells its own start
+/// in whole seconds.
+#[cfg(target_os = "linux")]
+pub(crate) fn starts_early_ms() -> u64 {
+    let read = |path| std::fs::read_to_string(path).unwrap_or_default();
+    let up = read("/proc/uptime").split(' ').next().and_then(|up| up.parse::<f64>().ok());
+    let Some((booted, up)) = booted(&read("/proc/stat")).zip(up) else { return 0 };
+    crate::runtime::now_ms().saturating_sub((up * 1000.0) as u64).saturating_sub(booted * 1000).min(999)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn starts_early_ms() -> u64 {
+    0
+}
+
+#[cfg(target_os = "linux")]
 fn reader() -> impl Fn(u32) -> Option<ProcessInfo> {
     let stat = std::fs::read_to_string("/proc/stat").unwrap_or_default();
-    let booted: Option<u64> = stat.lines().find_map(|l| l.strip_prefix("btime ")?.trim().parse().ok());
+    let booted = booted(&stat);
     let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64;
     move |pid| {
         let Known { parent, group, name, started, .. } = known(pid)?;

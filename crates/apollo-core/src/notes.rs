@@ -226,7 +226,9 @@ impl Core {
             let name = speaker([record.and_then(|t| t["names"]["agent"].as_str()), from_name, Some(&*afar)]);
             return tag(&name, &afar, "", text);
         }
-        match sender.filter(|s| [Some(*s), target].iter().all(|t| t.is_some_and(crate::status::is_known))) {
+        // A guess counts while it stands: after it, a shell can be there.
+        let agent = |t: Option<&Terminal>| t.is_some_and(|t| t.reported || t.status.is_some());
+        match sender.filter(|s| agent(Some(s)) && agent(target)) {
             Some(s) => {
                 let more = format!(" reach=\"apc send {} when done or stuck\"", s.address);
                 tag(&speaker([Some(&*s.names.agent)]), &s.address, if reach { &more } else { "" }, text)

@@ -104,6 +104,8 @@ struct Watch {
     quiet_until: Option<Instant>,
     /// How far the output had come that was read last, and what it said.
     read: Option<u64>,
+    /// How often in a row it had printed more by the time it was read.
+    stale: u32,
     state: AgentState,
     /// It worked, and looks idle since then.
     settling: Option<Instant>,
@@ -120,6 +122,7 @@ impl Watch {
             had_agent: false,
             quiet_until: None,
             read: None,
+            stale: 0,
             state: AgentState::Unknown,
             settling: None,
         }
@@ -149,6 +152,7 @@ impl Watch {
     /// What to say after its screen was read. None: nothing new.
     fn shows(&mut self, seen: AgentDetection, now: Instant) -> Option<AgentState> {
         if seen.skip_state_update {
+            self.settling = None;
             return None;
         }
         let only_quiet = self.state == AgentState::Working && seen.state == AgentState::Idle && !seen.visible_idle;
@@ -305,8 +309,10 @@ impl Core {
             let seen = seen.unwrap_or(AgentDetection::UNKNOWN);
             let mut st = self.lock();
             // It went on meanwhile: what isn't there any more must end no turn.
+            // One that never stops printing is working, if that is what each copy says.
             let stale = st.output_seq.get(&page.id).copied().unwrap_or_default() != page.output;
-            if stale && seen.state != AgentState::Working {
+            watch.stale = if stale { watch.stale + 1 } else { 0 };
+            if stale && (seen.state != AgentState::Working || watch.stale < 3) {
                 continue;
             }
             watch.read = Some(page.output);
@@ -436,13 +442,16 @@ impl Core {
     /// The screens that say something new, of agents whose state is not known or only guessed.
     fn pages(&self, watches: &mut HashMap<u32, Watch>) -> Vec<Page> {
         let (now, st) = (Instant::now(), self.lock());
-        let mut pages = Vec::new();
+        let (mut pages, early) = (Vec::new(), crate::platform::starts_early_ms());
         for (id, watch) in watches {
             let Some(t) = st.reg.terminals.get(id).filter(|t| t.is_live() && !t.suspended) else { continue };
             let Some((agent, owner)) = t.agent.as_ref().and_then(Found::known) else { continue };
             if !crate::status::is_guess(t) || crate::foreground::unsure(t) {
                 watch.starts_over();
                 continue;
+            }
+            if st.stitching.contains(id) {
+                continue; // core scrolls through its history to read it: that isn't now
             }
             if watch.quiet_until.is_some_and(|until| now < until) {
                 continue;
@@ -457,7 +466,7 @@ impl Core {
             }
             let Some(screen) = st.screens.get(id) else { continue };
             // One from before it began is of another program.
-            let title = if t.title_ms < owner.started_ms { String::new() } else { t.title.clone() };
+            let title = if t.title_ms < owner.started_ms + early { String::new() } else { t.title.clone() };
             let progress = t.progress.as_ref().map(|progress| progress.raw.clone()).unwrap_or_default();
             let rows: Vec<_> = screen.rows().iter().map(|row| row.text.trim_end().to_owned()).collect();
             let (screen, first) = (rows.join("\n").trim_end().to_owned(), watch.state == AgentState::Unknown);

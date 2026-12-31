@@ -245,10 +245,13 @@ impl Core {
                         Some("status") if !spec.only_turn => {
                             let new = crate::status::event_state(&event["data"]).map(String::from);
                             let stop = if spec.output.is_some() { stuck(new.as_deref()) } else { ends(prev.as_deref(), new.as_deref()) };
-                            // The first screen of a silent agent, whose first task it didn't begin yet.
+                            // The first screen of a silent agent, that didn't begin yet with what it was sent.
                             let early = || {
                                 let st = self.lock();
-                                st.reg.terminals.get(&id).is_some_and(|t| t.first_task_turn.is_some() && crate::status::is_guess(t))
+                                st.reg.terminals.get(&id).is_some_and(|t| {
+                                    let sent = t.first_task_turn.is_some() || (spec.after_turn.is_some() && prev.is_none());
+                                    sent && crate::status::is_guess(t)
+                                })
                             };
                             if stop && !(new.is_none() && gone()) && !(new.as_deref() == Some("idle") && early()) {
                                 return result(true, "status", Some(new));

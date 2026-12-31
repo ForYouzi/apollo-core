@@ -5865,7 +5865,7 @@
       }
     },
     {
-      "description": "Wait until the program is not working (any word but working, or it exited/was lost); already not working returns at once. A program that never reported status is working until it exits. After a send from the same caller, waits for the turn that send started. A message to the caller also ends it: ended false, reason message, from = sender. A timeout is a check-in: ended false, current status.",
+      "description": "Wait until the program is not working (any word but working, or it exited/was lost); already not working returns at once. A program whose status nobody knows is working until it exits. After a send from the same caller, waits for the turn that send started. A message to the caller also ends it: ended false, reason message, from = sender. A timeout is a check-in: ended false, current status.",
       "errors": [
         {
           "code": -32000,
@@ -7946,7 +7946,7 @@
       }
     },
     {
-      "description": "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, suspended, progress, turn, title, labels, size, foreground, doc, topic if named, machine with `machines`, and effect with `effects`) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Naming only documents or topics gives empty terminal snapshots.",
+      "description": "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, suspended, progress, turn, title, labels, size, agent, foreground, doc, topic if named, machine with `machines`, and effect with `effects`) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Naming only documents or topics gives empty terminal snapshots.",
       "errors": [
         {
           "code": -32000,

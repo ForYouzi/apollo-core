@@ -100,6 +100,28 @@ fn a_suspended_agent_keeps_what_was_read_and_its_shell_gets_no_message() {
 }
 
 #[test]
+fn its_first_screens_say_nothing_and_its_shell_gets_a_plain_line_after_it() {
+    let (mut s, amp) = with("amp");
+    s.env.retain(|(name, _)| name != "APC_AGENT_GRACE_MS");
+    s.env.push(("APC_AGENT_GRACE_MS".into(), "1500".into()));
+    std::fs::write(s.root.join("line"), script(&s, "echo 'esc to cancel'; w end")).unwrap();
+    let t = run(&s, &["sh", "-i"]);
+    s.json(&["send", &t, &format!("{amp} {}", s.root.join("line").display())]);
+    wait_until("the agent", || get(&s, &t)["agent"]["kind"] == "amp");
+    let start = std::time::Instant::now();
+    assert!(get(&s, &t)["status"].is_null());
+    wait_until("its screen", || said(&s, &t)[0] == "working");
+    assert!(start.elapsed() > std::time::Duration::from_millis(900), "{:?}", start.elapsed());
+    touch(&s, "end");
+    wait_until("the shell", || get(&s, &t)["agent"].is_null() && get(&s, &t)["status"].is_null());
+    let other = run(&s, &["sh", "-c", &script(&s, "r state=idle; w never")]);
+    wait_until("another agent", || get(&s, &other)["reported"] == true);
+    as_parent(&s, &other, &["send", &t, "echo typed-$((40+2))"]);
+    wait_until("the line", || text(&s, &t).contains("typed-42"));
+    assert!(!text(&s, &t).contains("<apc"), "{}", text(&s, &t));
+}
+
+#[test]
 fn a_question_of_a_child_takes_the_place_of_a_guess() {
     let (s, amp) = with("amp");
     let own = script(&s, "echo 'esc to cancel'; w ask; r id=trust:state=blocked:app=amp; w end");
