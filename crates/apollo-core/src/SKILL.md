@@ -10,13 +10,15 @@ is another program, type `apollo-core` instead.
 
 - **Terminal.** Every program runs in its own terminal with an address like
   `t7`, a name you choose, or `vps/t7` on another machine. It keeps running
-  when you stop watching. `$APC_TERMINAL_ID` is your own address. In `apc ls`,
-  the `where` field shows the app space/tab name (e.g. `app / tab`) when a
-  terminal has no explicit `name`, `agent_name` what a person called the
-  agent (e.g. `Fix login`), and `pane_name` its pane (e.g. `shop #1`). Send to
-  the address or `name`, not to those.
-  In `apc get` JSON, `cwd` is the launch folder and `foreground.cwd` is the
-  current folder when known. On Linux, a local OSC 7 shell report can supply
+  when you stop watching. `$APC_TERMINAL_ID` is your own address.
+- **Names.** People know an agent by its name, not by its address. `apc ls`
+  has both: `agent_name` (e.g. `Shop · Fix the login`), `tab_name`,
+  `workspace_name`, `folder`, and `cwd`, where it is now. When you speak to a
+  person about another agent, call it by its `agent_name`. Add the address
+  only when two have the same name, or when the person needs it for a command.
+  Commands take the address or `name`, never `agent_name`: that can change.
+  In `apc get` JSON, `names` has all of these, `cwd` is the launch folder and
+  `foreground.cwd` the current folder when known. On Linux, a local OSC 7 shell report can supply
   the current folder when the OS denies the lookup.
 - **Sub-agent.** An agent you start is your child. Give it one clear job and
   a clear scope. Children end when you end.
@@ -130,7 +132,7 @@ use apc for files there.
 ```sh
 apc machine add vps                       # an ssh host; --via <cmd>, --hidden for sandboxes
 apc run --on vps --cwd /srv/app cargo test
-apc ls --on vps                          # terminal addresses like vps/t7 (check `where` for app tabs)
+apc ls --on vps                          # terminal addresses like vps/t7, and what they are called
 apc exec --on vps git status             # short command, exact output
 apc file edit --on vps /srv/app/x.rs --old 'a' --new 'b'
 apc file ls --on vps '~/app'             # folders first; quote ~ or it is your own home

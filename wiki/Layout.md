@@ -31,8 +31,8 @@ The place of each pane is the same everywhere. Its size can differ a little, as 
 
 - An id is `w1` for a workspace, `w1:t2` for a tab and `w1:p3` for a pane. The document counts them, and none is used twice. A pane that moves to another workspace gets a new id. `moved` finds it by the old one.
 - `ratio` is the part of the first side, from 0.001 to 0.999, with up to six digits. More than two panes in a row are splits inside splits.
-- `number` is the smallest free one in the workspace. A pane keeps it until it closes or leaves the workspace. Its default name is `<workspace> #<number>`.
-- An empty name, `null` and no name mean the same: each client shows its own automatic name. `automatic` says that a client named the tab after what it started. A name given by a person ends that.
+- `number` is the smallest free one in the workspace. A pane keeps it until it closes or leaves the workspace. The number is in its default name, `<folder> #<number>`.
+- An empty name, `null` and no name mean the same: a client shows the [name that core works out](Usage#names). Where no terminal is, it shows one of its own. `automatic` says that a client named the tab after what it started. A name given by a person ends that.
 - A pane without a `terminal` has `app`: something that only one client can show. The other one keeps it, does not show it, and gives its place to the neighbour. A tab with only such panes is not listed there.
 - Every part keeps fields that a client does not know. `app` on a split or on a pane in the tree is for how one client draws that part. A pane that moves or trades places takes along what is on it in the tree.
 - `writes` has a mark for each of the last 32 writes, newest last: a random text of 16 hex digits. Whoever writes adds one, also a repair. When the answer to a write is lost, the client reads the layout. If its mark is there, the change is done, whoever wrote after it. If not, the client applies the change again. A client leaves entries of another form as they are. Not every client adds marks.
