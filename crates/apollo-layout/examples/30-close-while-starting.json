@@ -150,7 +150,14 @@
     "kill": [
       "t1"
     ],
-    "labels": {},
+    "labels": {
+      "t2": {
+        "apollo.order": "1.1"
+      },
+      "t3": {
+        "apollo.order": "1.2"
+      }
+    },
     "layout": {
       "closing": {
         "t1": {

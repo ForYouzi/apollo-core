@@ -110,7 +110,9 @@
     "kill": [],
     "labels": {
       "t3": {
-        "where": "shop"
+        "apollo.given-tab": null,
+        "apollo.order": "3.1",
+        "apollo.tab-id": "w1:t3"
       }
     },
     "layout": {

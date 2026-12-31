@@ -133,13 +133,16 @@
     "labels": {
       "t9": {
         "apollo.detached": null,
+        "apollo.given-pane": null,
+        "apollo.given-space": "shop",
+        "apollo.given-tab": null,
+        "apollo.order": "2.2",
         "apollo.pane": "w1:p5",
-        "apollo.pane-name": "shop #5",
+        "apollo.pane-number": "5",
         "apollo.sent-back": null,
         "apollo.space": null,
-        "apollo.space-name": "shop",
         "apollo.tab": null,
-        "where": "shop"
+        "apollo.tab-id": "w1:t2"
       }
     },
     "layout": {

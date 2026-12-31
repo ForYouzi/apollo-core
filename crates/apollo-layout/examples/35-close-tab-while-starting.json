@@ -152,7 +152,11 @@
       "t2",
       "t3"
     ],
-    "labels": {},
+    "labels": {
+      "t4": {
+        "apollo.order": "1.1"
+      }
+    },
     "layout": {
       "closing": {
         "t1": {

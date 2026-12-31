@@ -143,15 +143,24 @@
   "result": {
     "kill": [],
     "labels": {
+      "t2": {
+        "apollo.order": "1.3"
+      },
+      "t3": {
+        "apollo.order": "1.4"
+      },
       "t9": {
         "apollo.detached": null,
+        "apollo.given-pane": null,
+        "apollo.given-space": "shop",
+        "apollo.given-tab": "main",
+        "apollo.order": "1.2",
         "apollo.pane": "w1:p5",
-        "apollo.pane-name": "shop #5",
+        "apollo.pane-number": "5",
         "apollo.sent-back": null,
         "apollo.space": null,
-        "apollo.space-name": "shop",
         "apollo.tab": null,
-        "where": "shop / main"
+        "apollo.tab-id": "w1:t1"
       }
     },
     "layout": {

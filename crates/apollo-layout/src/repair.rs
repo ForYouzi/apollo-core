@@ -20,10 +20,16 @@ pub const DETACHED_LABEL: &str = "apollo.detached";
 pub const SENT_BACK_LABEL: &str = "apollo.sent-back";
 /// Which client started it, `app` or `tui`.
 pub const BY_LABEL: &str = "apollo.by";
-pub const PANE_NAME_LABEL: &str = "apollo.pane-name";
-pub const SPACE_NAME_LABEL: &str = "apollo.space-name";
-/// `<workspace> / <tab>`, for the lists of core.
-pub const WHERE_LABEL: &str = "where";
+/// Core works out from these what an agent, its tab and its workspace are called. They only say what
+/// is in the layout, never an automatic name: so everybody writes the same.
+pub const TAB_ID_LABEL: &str = "apollo.tab-id";
+pub const PANE_NUMBER_LABEL: &str = "apollo.pane-number";
+/// The place in the workspace, `2.1`: the tab, then the pane in it, both in the order of the screen.
+pub const ORDER_LABEL: &str = "apollo.order";
+/// The names that a person gave. Without one there is no label.
+pub const GIVEN_PANE_LABEL: &str = "apollo.given-pane";
+pub const GIVEN_TAB_LABEL: &str = "apollo.given-tab";
+pub const GIVEN_SPACE_LABEL: &str = "apollo.given-space";
 /// Whoever starts a program can ask for a workspace and a tab with these.
 pub const FOR_SPACE_LABEL: &str = "apollo.space";
 pub const FOR_TAB_LABEL: &str = "apollo.tab";
@@ -92,9 +98,9 @@ pub fn is_old(since_ms: u64, now_ms: u64) -> bool {
 
 pub type Labels = BTreeMap<&'static str, Option<String>>;
 
-/// The labels to change after a write: `None` removes one. A pane has its id, and for core's
-/// lists, log and messages its name and those of its workspace and tab; an agent without a pane has
-/// `apollo.detached`. A program that is in no layout any more, and does not end, loses all of them.
+/// The labels to change after a write: `None` removes one. A pane has its id,
+/// and what core needs to name it: its tab, number and place, and the names that a person gave. An
+/// agent without a pane has `apollo.detached`. A program that is in no layout any more, and does not end, loses all of them.
 pub fn label_changes(before: &Layout, after: &Layout) -> Vec<(String, Labels)> {
     let mut before = labels(before);
     let mut changes = Vec::new();
@@ -140,9 +146,12 @@ pub fn sent_back_labels(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> 
         DETACHED_LABEL,
         FOR_SPACE_LABEL,
         FOR_TAB_LABEL,
-        PANE_NAME_LABEL,
-        SPACE_NAME_LABEL,
-        WHERE_LABEL,
+        TAB_ID_LABEL,
+        PANE_NUMBER_LABEL,
+        ORDER_LABEL,
+        GIVEN_PANE_LABEL,
+        GIVEN_TAB_LABEL,
+        GIVEN_SPACE_LABEL,
         SENT_BACK_LABEL,
     ];
     let left = live.iter().filter_map(|terminal| {
@@ -192,33 +201,47 @@ pub fn start_labels(layout: &Layout, op: &str) -> BTreeMap<String, String> {
 }
 
 fn labels(layout: &Layout) -> BTreeMap<String, Labels> {
-    let panes = layout.panes().filter_map(|(space, tab, id, pane)| {
-        let space_name = space.shown_name();
-        let place = match tab.name.as_deref().filter(|name| !name.is_empty()) {
-            Some(tab) => format!("{space_name} / {tab}"),
-            None => space_name.to_owned(),
-        };
-        let labels = BTreeMap::from([
-            (PANE_LABEL, Some(id.to_owned())),
-            (DETACHED_LABEL, None),
-            (SENT_BACK_LABEL, None),
-            (FOR_SPACE_LABEL, None),
-            (FOR_TAB_LABEL, None),
-            (PANE_NAME_LABEL, Some(space.pane_name(pane))),
-            (SPACE_NAME_LABEL, Some(space_name.to_owned())),
-            (WHERE_LABEL, Some(place)),
-        ]);
-        Some((pane.terminal.clone()?, labels))
-    });
-    let detached = layout.detached.iter().map(|entry| {
+    let given = |name: &Option<String>| name.clone().filter(|name| !name.trim().is_empty());
+    let mut all = BTreeMap::new();
+    for space in &layout.workspaces {
+        for (tab_at, tab) in space.tabs.iter().enumerate() {
+            for (pane_at, id) in tab.layout.panes().into_iter().enumerate() {
+                let Some((pane, terminal)) = tab.panes.get(id).and_then(|pane| Some((pane, pane.terminal.clone()?)))
+                else {
+                    continue;
+                };
+                let labels = BTreeMap::from([
+                    (PANE_LABEL, Some(id.to_owned())),
+                    (DETACHED_LABEL, None),
+                    (SENT_BACK_LABEL, None),
+                    (FOR_SPACE_LABEL, None),
+                    (FOR_TAB_LABEL, None),
+                    (TAB_ID_LABEL, Some(tab.id.clone())),
+                    (PANE_NUMBER_LABEL, Some(pane.number.to_string())),
+                    (ORDER_LABEL, Some(format!("{}.{}", tab_at + 1, pane_at + 1))),
+                    (GIVEN_PANE_LABEL, given(&pane.label)),
+                    (GIVEN_TAB_LABEL, given(&tab.name).filter(|_| !tab.automatic)),
+                    (GIVEN_SPACE_LABEL, given(&space.name)),
+                ]);
+                all.insert(terminal, labels);
+            }
+        }
+    }
+    for entry in &layout.detached {
         let labels = BTreeMap::from([
             (PANE_LABEL, entry.pane.clone()),
             (DETACHED_LABEL, Some("1".to_owned())),
             (SENT_BACK_LABEL, None),
+            (TAB_ID_LABEL, None),
+            (PANE_NUMBER_LABEL, None),
+            (ORDER_LABEL, None),
+            (GIVEN_PANE_LABEL, given(&entry.label)),
+            (GIVEN_TAB_LABEL, None),
+            (GIVEN_SPACE_LABEL, None),
         ]);
-        (entry.terminal.clone(), labels)
-    });
-    panes.chain(detached).collect()
+        all.insert(entry.terminal.clone(), labels);
+    }
+    all
 }
 
 pub fn repair(layout: &Layout, seen: &Seen) -> Repaired {

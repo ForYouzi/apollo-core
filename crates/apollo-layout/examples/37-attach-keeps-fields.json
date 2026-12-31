@@ -131,11 +131,13 @@
     "labels": {
       "t2": {
         "apollo.detached": null,
-        "apollo.pane-name": "bot",
+        "apollo.given-space": "shop",
+        "apollo.given-tab": "main",
+        "apollo.order": "1.3",
+        "apollo.pane-number": "2",
         "apollo.space": null,
-        "apollo.space-name": "shop",
         "apollo.tab": null,
-        "where": "shop / main"
+        "apollo.tab-id": "w1:t1"
       }
     },
     "layout": {

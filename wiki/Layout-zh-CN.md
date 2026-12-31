@@ -70,6 +70,9 @@ Apollo TUI 和 Apollo app 使用同一个 apollo-core 时，显示相同的工�
 | `apollo.op` | 程序所属的那次启动 |
 | `apollo.detached` | 没有窗格而运行的智能体 |
 | `apollo.by` | 由谁启动：`app` 或 `tui` |
-| `apollo.pane-name`、`apollo.space-name`、`where` | 供 core 的列表和消息使用的名称 |
+| `apollo.tab-id` | 窗格所在的标签页 |
+| `apollo.pane-number` | 窗格的编号 |
+| `apollo.order` | 它在工作区中的位置，例如 `2.1`：先是标签页，再是窗格，按屏幕上的顺序 |
+| `apollo.given-pane`、`apollo.given-tab`、`apollo.given-space` | 人给出的名称。没有名称就没有标签。由客户端命名的标签页没有此标签 |
 
 每次写入后，crate 会给出要更改的标签。离开布局但继续运行的程序会失去所有这些标签。
