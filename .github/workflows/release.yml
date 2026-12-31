@@ -168,16 +168,7 @@ jobs:
           cat dist/SHA256SUMS
       - name: Notes
         run: |
-          {
-            echo '```sh'
-            echo "curl -fsSL https://github.com/$GH_REPO/releases/latest/download/install.sh | sh"
-            echo '```'
-            echo "Windows and updates: [Install](https://github.com/$GH_REPO/wiki/Install). macOS builds are signed ad hoc and Windows builds are not signed. \`SHA256SUMS\` has every file's checksum."
-            echo
-            echo '## Resolved issues'
-            echo
-            gh issue list --state closed --search "milestone:v$VERSION reason:completed" --limit 200 --json number,title --jq 'sort_by(.number)[] | "- #\(.number) \(.title)"'
-          } > notes.md
+          scripts/release-notes "$VERSION" "$GITHUB_SHA" > notes.md
           cat notes.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
