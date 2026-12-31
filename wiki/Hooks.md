@@ -64,7 +64,7 @@ It also has the variables that core gives a program, with the `PATH` of a login 
 
 At most 32 commands of plugins run at once in a session. One more is only noted. Each output is kept up to 64 KB, the beginning of it. The last 200 runs of each plugin stay in the list, for 30 days. Older ones go after every sixteenth command.
 
-When a hook gets more than its system allows, it fails, and the list has the reason. On Windows each variable has at most 32,766 characters.
+When a hook gets more than its system allows, it does not run. The list says so and why, and does not count it as a fault of the hook. All other hooks run. On Linux each variable has at most 131,071 bytes, with its name. On macOS all variables and arguments have at most 1 MB together. On Windows each variable has at most 32,766 characters.
 
 ## Events
 

@@ -1,6 +1,6 @@
 [package]
 name = "apollo-hooks"
-version = "0.0.1"
+version = "0.0.2"
 description = "How Apollo TUI and the Apollo app run the hooks of plugins"
 edition.workspace = true
 rust-version = "1.101"

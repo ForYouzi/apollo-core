@@ -2,7 +2,7 @@
 # The job and its arguments come as arguments, or as JSON in APOLLO_ARGS, where every text is safe.
 # This text itself comes in a variable of whoever runs it, or from its file. The number is that of
 # hooks.sh.
-$VERSION = 2
+$VERSION = 3
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $utf8 = New-Object System.Text.UTF8Encoding $false
@@ -368,8 +368,8 @@ function Start-Run($once, $plugin, $root, $config, $own, $bin, $about, [string[]
         # Windows allows no more in a variable. It would be the same at every try.
         elseif (@($variables.Values) + (ConvertTo-Json -Compress $words) | Where-Object { "$_".Length -ge 32767 }) { '126' }
     if ($refused) {
-        if ($refused -ne 'limit') {
-            Put "$run\err" "what this command gets is too long for a variable of Windows`n"
+        if ($refused -eq 'long') {
+            Put "$run\err" "what this command gets is too long for this system, so it did not run`n"
             Put "$run\ended" "$since`n"
         }
         Put "$run\code" "$refused`n"

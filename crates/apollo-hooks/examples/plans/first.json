@@ -28,17 +28,17 @@
         "start": {
           "again": [
             "/bin/sh",
-            "/home/me/.local/state/apollo.hooks/hooks-2.sh",
+            "/home/me/.local/state/apollo.hooks/hooks-3.sh",
             "follow"
           ],
           "labels": {
-            "apollo.hooks": "2",
+            "apollo.hooks": "3",
             "apollo.hooks.app": "72c5fdac710d8f41"
           },
           "run": {
             "argv": [
               "/bin/sh",
-              "/home/me/.local/state/apollo.hooks/hooks-2.sh",
+              "/home/me/.local/state/apollo.hooks/hooks-3.sh",
               "follow"
             ],
             "history_mb": 0.1,

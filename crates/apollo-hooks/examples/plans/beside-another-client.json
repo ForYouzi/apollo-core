@@ -48,13 +48,13 @@
     "foreground": {
       "argv": [
         "/bin/sh",
-        "/home/me/.local/state/apollo.hooks/hooks-2.sh",
+        "/home/me/.local/state/apollo.hooks/hooks-3.sh",
         "follow"
       ],
       "pid": 501
     },
     "labels": {
-      "apollo.hooks": "2",
+      "apollo.hooks": "3",
       "apollo.hooks.tui": "85b277883a5b3772"
     },
     "pid": 501,

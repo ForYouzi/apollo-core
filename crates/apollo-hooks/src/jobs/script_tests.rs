@@ -993,8 +993,12 @@ fn a_hook_that_gets_too_much_fails_once_and_stops_no_other() {
     let follow = alone.follows();
     assert_eq!(alone.ended("2"), "0\n");
     assert_eq!(alone.run("2/out").as_deref(), Some("workspace.focused\n"));
-    assert_ne!(alone.ended("1"), "0\n");
-    assert!(alone.run("1/err").unwrap().contains("too long"), "{:?}", alone.run("1/err"));
+    // It is not the hook that failed, and the list says so.
+    assert_eq!(alone.ended("1"), "long\n");
+    let why = "what this command gets is too long for this system, so it did not run\n";
+    assert_eq!((alone.run("1/out").unwrap_or_default().as_str(), alone.run("1/err").as_deref()), ("", Some(why)));
+    let said = alone.says(&["logs", "2", "9"]);
+    assert_eq!((said.split(' ').nth(3), said.ends_with(why)), (Some("long"), true), "{said}");
     std::thread::sleep(NEXT_LOOK);
     assert_eq!((alone.count("once"), alone.run("3/about")), (2, None));
     drop(follow);
@@ -1090,8 +1094,11 @@ fn core_is_asked_in_plain_text_when_the_console_has_utf_8() {
     alone.core(r#"{"seq":1,"terminals":[]}"#, "", "null", "null");
     alone.set(&[alone.plugin("a", "config", &["startup"], &does("", "exit 0"))]);
     alone.says(&["tables"]);
-    let words =
-        [powershell(), vec!["-File".into(), alone.path("s/apollo.hooks/hooks-1.ps1"), "follow".into()]].concat();
+    let words = [
+        powershell(),
+        vec!["-File".into(), alone.path(&format!("s/apollo.hooks/hooks-{VERSION}.ps1")), "follow".into()],
+    ]
+    .concat();
     let line = words.iter().map(|word| format!("\"{word}\"")).collect::<Vec<_>>().join(" ");
     alone.program("follow", "", &format!("@chcp 65001 >nul\r\n@{line}\r\n"));
     let mut own = Command::new("cmd.exe");

@@ -8,7 +8,7 @@
 # Clients of several versions can use one computer at the same time. So what is in the folder
 # `apollo.hooks` and in the documents `apollo.hooks` and `apollo.hooks.told`, and what a table of
 # hooks looks like, stays as it is or gets another name. Every change here needs a new number.
-VERSION=2
+VERSION=3
 
 job=$1
 shift
@@ -248,13 +248,8 @@ carry() {
         (
             umask "$mask"
             trap - PIPE
-            # Only here: when they are too long, no program at all starts with them.
-            export APOLLO_PLUGIN_ID APOLLO_PLUGIN_ROOT APOLLO_PLUGIN_CONFIG_DIR APOLLO_PLUGIN_STATE_DIR
-            export APOLLO_BIN_PATH APOLLO_ENV APOLLO_PLUGIN_EVENT APOLLO_PLUGIN_EVENT_JSON
-            export APOLLO_PLUGIN_CONTEXT_JSON APC_TERMINAL_ID APOLLO_WORKSPACE_ID APOLLO_TAB_ID APOLLO_PANE_ID
-            # `exec` takes only programs: no function of this script and no word of the shell.
             case $1 in -*) echo "$1: not found" >&2 && exit 127 ;; esac
-            exec "$@"
+            become "$@"
         ) >&8 2>&9 6<&- 7<&- 8>&- 9>&-
         code=$?
         exec 6<&- 7<&- 8>&- 9>&-
@@ -267,6 +262,10 @@ carry() {
             [ "$now" = "$had" ] || quiet=0
             had=$now tries=$((tries + 1)) quiet=$((quiet + 1))
         done
+        if [ "$code" -ne 0 ] && is_too_long "$@"; then
+            code=long
+            echo 'what this command gets is too long for this system, so it did not run' >"$run/err"
+        fi
     fi
     date +%s >"$run/ended"
     # What still comes goes into the old files, which nobody has any more.
@@ -279,6 +278,24 @@ carry() {
     rm -f "$going/${run##*/}"
     # Only now and then, as it looks at every run. Nobody waits for it here.
     [ $((${run##*/} % TIDY)) -ne 0 ] || forget
+}
+
+# Runs a program with all that a plugin gets, in place of this shell.
+become() {
+    # Only here: when they are too long, no program at all starts with them.
+    export APOLLO_PLUGIN_ID APOLLO_PLUGIN_ROOT APOLLO_PLUGIN_CONFIG_DIR APOLLO_PLUGIN_STATE_DIR
+    export APOLLO_BIN_PATH APOLLO_ENV APOLLO_PLUGIN_EVENT APOLLO_PLUGIN_EVENT_JSON
+    export APOLLO_PLUGIN_CONTEXT_JSON APC_TERMINAL_ID APOLLO_WORKSPACE_ID APOLLO_TAB_ID APOLLO_PANE_ID
+    # `exec` takes only programs: no function of this script and no word of the shell.
+    exec "$@"
+}
+
+# Whether this system starts no program at all with so much. The words of a shell for that depend on the
+# language, and the code on the shell. So another program gets the same.
+is_too_long() {
+    (become /bin/sh -c : "$@") >/dev/null 2>&1 </dev/null && return 1
+    # Else nothing starts at the moment, for another reason.
+    (exec /bin/sh -c :) >/dev/null 2>&1 </dev/null
 }
 
 # FILE: keeps the beginning of the input, each byte at once, and lets the rest go.

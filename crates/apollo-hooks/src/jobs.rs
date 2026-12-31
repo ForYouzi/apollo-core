@@ -15,7 +15,7 @@ pub(crate) const SCRIPT: &str = include_str!("hooks.sh");
 /// The same for Windows.
 pub(crate) const WINDOWS_SCRIPT: &str = include_str!("hooks.ps1");
 /// The version of the scripts. One that is newer on a computer stays there.
-pub const VERSION: u64 = 2;
+pub const VERSION: u64 = 3;
 /// PowerShell reads its arguments and the script from its input: a variable of Windows has at most
 /// 32,767 characters, and the script is longer.
 pub(crate) const LOAD: &str = "$APOLLO_ARGS, $APOLLO_SCRIPT = (New-Object System.IO.StreamReader(\
@@ -86,6 +86,8 @@ pub enum End {
     Lost,
     /// Too many ran, so it never did.
     Refused,
+    /// What it gets is too long for its system, so it never ran. That is no fault of the command.
+    TooLong,
 }
 
 /// What a command wrote.
@@ -334,6 +336,7 @@ impl<'a> Answer<'a> {
             end: match code {
                 "-" => End::Running,
                 "limit" => End::Refused,
+                "long" => End::TooLong,
                 code => code.parse().map_or(End::Lost, End::Code),
             },
             stdout,
@@ -410,6 +413,9 @@ mod tests {
         assert_eq!(answer.run().unwrap().end, End::Running);
         assert_eq!(answer.run().unwrap().end, End::Lost);
         assert!(answer.run().is_none());
+        for (code, end) in [("126", End::Code(126)), ("limit", End::Refused), ("long", End::TooLong)] {
+            assert_eq!(Answer(format!("1 1 1 {code} 0 0\n{{}}\n").as_bytes()).run().unwrap().end, end);
+        }
         let long = format!("1 1 1 0 {} 0\n{{}}\n{}", OUTPUT_MAX_BYTES + 1, "x".repeat(OUTPUT_MAX_BYTES + 1));
         let cut = Answer(long.as_bytes()).run().unwrap().stdout;
         assert!(cut.is_cut && cut.text.len() == OUTPUT_MAX_BYTES);
