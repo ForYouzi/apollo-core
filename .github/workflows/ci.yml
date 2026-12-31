@@ -1,5 +1,5 @@
-# Every master push and PR: native Linux x86_64, Windows and macOS
-# clippy/tests, plus upgrade from the last release and a real shutdown of a Linux. Both must keep terminals.
+# Every master push and PR: native Linux x86_64 and Windows clippy/tests (macOS: mac.yml), plus upgrade
+# from the last release and a real shutdown of a Linux. Both must keep terminals.
 #
 # Rust caches use the one toolchain and only master runs save, so PR
 # caches can't evict the ones everybody restores. Zig and old-release binary
@@ -93,7 +93,7 @@ jobs:
     timeout-minutes: 30
     env:
       CC_x86_64_unknown_linux_musl: ${{ github.workspace }}/scripts/zig-cc-cross.sh
-    steps: &tests
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
@@ -126,29 +126,7 @@ jobs:
           # The runner is gone afterwards: a new sshd may put sockets into its ~/.ssh/agent.
           APC_TEST_THROWAWAY_ACCOUNT: ${{ matrix.os == 'linux' && '1' || '0' }}
         run: |
-          # Full-screen scrolling tests are disabled on macOS CI because runner timing is unreliable.
-          only=($CORE)
-          if [ "${{ matrix.os }}" = macos ]; then
-            only=()
-            for t in crates/apollo-core/tests/*.rs; do
-              name=$(basename "$t" .rs)
-              [ "$name" = stitch ] || only+=(--test "$name")
-            done
-            only+=(-p apollo-core -p ghostty-vt --lib --bins --test network)
-          fi
-          cargo test --locked --no-fail-fast --target ${{ matrix.target }} "${only[@]}" -- --test-threads ${{ matrix.threads }}
-
-  # GitHub has too few Macs, so nothing waits for this one and it fails no run. What counts for macOS is
-  # the whole suite on a Mac of ours, on the same commit. 3 cores: fewer tests at once keep their timing.
-  mac-tests:
-    strategy:
-      matrix:
-        include:
-          - { os: macos, runner: macos-latest, target: aarch64-apple-darwin, threads: 2 }
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    continue-on-error: true
-    steps: *tests
+          cargo test --locked --no-fail-fast --target ${{ matrix.target }} $CORE -- --test-threads ${{ matrix.threads }}
 
   # From the last release: there is nothing to do before v0.1.0 is one.
   upgrade:
