@@ -58,7 +58,8 @@ pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendRe
         Ok(None)
     };
     core.flush_observed().await?;
-    Ok(SendResult { terminal: address, name, status: sent.status, turn: sent.turn, started: sent.started, wait: wait? })
+    let wait = wait?.map(|wait| WaitResult { name: wait.name.clone().or_else(|| Some(name.clone())), ..wait });
+    Ok(SendResult { terminal: address, name, status: sent.status, turn: sent.turn, started: sent.started, wait })
 }
 
 pub(super) async fn terminal_interrupt(core: Ctx<'_>, p: InterruptParams) -> Result<InterruptResult, RpcError> {

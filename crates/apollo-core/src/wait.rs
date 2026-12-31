@@ -189,8 +189,12 @@ impl Core {
             st.reg.terminals.get(&id).cloned()
         };
         let _registered = Registered { core: self, id, events: tx, output: out_tx };
-        let result =
-            |ended: bool, reason: &str, word: Option<Option<String>>| self.wait_result(id, ended, reason, word);
+        // One that ends with `--rm` can be gone when it is asked for.
+        let called = start.as_ref().map(|t| t.names.agent.clone());
+        let result = |ended: bool, reason: &str, word: Option<Option<String>>| {
+            let result = self.wait_result(id, ended, reason, word);
+            WaitResult { name: result.name.clone().or_else(|| called.clone()), ..result }
+        };
         let Some(start) = start.filter(|t| t.is_live() && !t.program_lost()) else {
             return result(true, "exit", None);
         };

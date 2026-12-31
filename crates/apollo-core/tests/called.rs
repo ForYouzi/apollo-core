@@ -349,4 +349,9 @@ fn a_waited_send_to_one_that_ends_at_once_still_says_to_whom() {
     wait_until("it reports", || get(&s, &t)["reported"] == true);
     let sent = s.connect().call(1, "terminal.send", json!({"terminal": t, "text": "go", "wait": true, "timeout": 10}));
     assert_eq!((&sent["result"]["terminal"], &sent["result"]["name"]), (&json!(t), &json!("short")), "{sent}");
+    assert_eq!(
+        (&sent["result"]["wait"]["terminal"], &sent["result"]["wait"]["name"]),
+        (&json!(t), &json!("short")),
+        "{sent}"
+    );
 }

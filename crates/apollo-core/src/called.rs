@@ -230,8 +230,13 @@ impl Terminal {
         self.named = self.labels.contains_key(NAME).then_some(Named { counts, app, front });
     }
 
+    /// The process group of the program that has the name, to look whether it is still there.
+    pub(crate) fn named_group(&self) -> Option<i32> {
+        self.named.as_ref()?.front.map(|(group, _)| group)
+    }
+
     /// Somebody looked what is in front (`front`; None: a shell's prompt), and when that started.
-    /// `over`: the program that ran before is.
+    /// `over`: the program that ran before is, or that of `named_group`.
     pub(crate) fn name_looked(&mut self, over: bool, started: Option<u64>) {
         let stopped = self.job.as_ref().map(|job| job.group);
         if over || (self.front.is_none() && stopped.is_none()) {
@@ -253,6 +258,7 @@ impl Terminal {
             (_, None) => Counts::No,
             (_, Some(process)) if its(process) => {
                 named.front = front;
+                named.app = named.app.take().or(app);
                 Counts::Now
             }
             // Started while it is stopped: what is known is still of the stopped one.
@@ -286,9 +292,8 @@ impl Terminal {
             (_, Some(_)) => named.counts = Counts::No,
             // One that ended before it said what it is can't come back.
             (Counts::No, None) => {}
-            (Counts::Now, None) if named.front.is_some_and(|(group, _)| !crate::platform::group_lives(group)) => {
-                named.counts = Counts::No;
-            }
+            // The next look says whether it is still the one that reported.
+            (Counts::Now, None) if named.front.is_some() => {}
             (Counts::Now | Counts::Next, None) => {
                 named.app = Some(app);
                 named.counts = Counts::Now;
@@ -665,11 +670,13 @@ mod tests {
         look(&mut reg, None, true);
         label(&mut reg, id, &[("apollo.name", "Next one")]);
         assert_eq!(names(&reg, id).agent, "shop · shop #1");
-        // Its process has to be there still when it says what it is: here it is that of this test.
-        let own = crate::platform::group_of(std::process::id());
-        look(&mut reg, Some(own), false);
-        says(&mut reg, id, Some("codex"));
+        runs(&mut reg, id, "codex", "/code/shop");
         assert_eq!(names(&reg, id).agent, "Next one");
+        look(&mut reg, Some(5), false); // the look after its report: it is still that one
+        look(&mut reg, None, true);
+        look(&mut reg, Some(40), false);
+        says(&mut reg, id, Some("codex"));
+        assert_eq!(names(&reg, id).agent, "Next one", "core knows what it was");
     }
 
     /// There no look says that a program is over, and its status stays until the next one reports.
@@ -685,6 +692,14 @@ mod tests {
         assert_eq!(names(&reg, id).agent, "shop · shop #1");
         says(&mut reg, id, Some("claude"));
         assert_eq!(names(&reg, id).agent, "Dev", "the same is back");
+        looked(&mut reg, id, Some(55), "claude.exe", "/code/shop", false);
+        // Another one took its place, and nobody saw the shell in between.
+        let t = reg.terminals.get_mut(&id).unwrap();
+        assert_eq!(t.named_group(), Some(55));
+        t.front = Some(66);
+        t.name_looked(true, None);
+        reg.name_all();
+        assert_eq!(names(&reg, id).agent, "shop · shop #1");
     }
 
     #[test]

@@ -224,6 +224,15 @@ pub(crate) fn still_suspended(t: &Terminal) -> bool {
     t.pid.zip(t.job.as_ref()).is_some_and(|(root, job)| job.left(root).contains(&true))
 }
 
+/// Whether nothing of a process group is left. Where there are none, it is the one program in front.
+fn is_over(group: i32) -> bool {
+    if crate::platform::foreground_tracks_jobs() {
+        !crate::platform::group_lives(group)
+    } else {
+        alive(group).is_none()
+    }
+}
+
 /// When the leader of a process group started, if that can be told.
 fn start_of(group: i32) -> Option<u64> {
     alive(group).map(|leader| leader.identity.start)
@@ -296,6 +305,8 @@ impl Core {
             known.is_none_or(|known| !known.is_of(&now.cwd)).then(|| crate::called::Checkout::of(&now.cwd))
         });
         let started = now.as_ref().and_then(|now| start_of(now.pid));
+        let named = self.lock().reg.terminals.get(&id).and_then(Terminal::named_group);
+        let named_over = named.is_some_and(|group| group != pgid && is_over(group));
         let known = |t: &Terminal| (t.pid, t.front, t.job.clone());
         let (root, before, was, holds, status_of) = {
             let st = self.lock();
@@ -367,7 +378,7 @@ impl Core {
         t.checkout = checkout.or(t.checkout.take());
         let named = t.named.clone();
         if seen {
-            t.name_looked(over, started);
+            t.name_looked(over || named_over, started);
         }
         let renamed = moved || t.named != named;
         if change.as_ref().is_some_and(|change| change.suspended) {
