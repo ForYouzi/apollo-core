@@ -142,6 +142,12 @@ fn a_different_viewer_cannot_finish_a_reply_string() {
     g.viewer_from(b"\x1b", true, Some((&first, 1)));
     g.viewer_from(b"]11;hi\x07", true, Some((&second, 1)));
     assert_eq!(g.draft, 5);
+
+    // Alt+[ of one and I of the other are no report of the focus.
+    let mut g = Gate::default();
+    g.viewer_from(b"\x1b[", true, Some((&first, 1)));
+    g.viewer_from(b"I", true, Some((&second, 1)));
+    assert!(g.last_human.is_some());
 }
 
 #[test]

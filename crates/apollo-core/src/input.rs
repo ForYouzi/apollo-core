@@ -218,6 +218,7 @@ impl Gate {
         };
         if !same_viewer {
             self.reply = None;
+            self.before = None;
             self.viewer = viewer.map(|(conn, channel)| (Arc::downgrade(conn), channel));
         }
 
