@@ -362,12 +362,13 @@ impl Core {
             t.last_cwd = Some(f.cwd.clone());
         }
         t.foreground = now.clone();
+        let moved = checkout.is_some(); // also when core only learns now what the folder is called
         t.checkout = checkout.or(t.checkout.take());
         let named = t.named.clone();
         if seen {
             t.name_looked(over);
         }
-        let renamed = t.named != named;
+        let renamed = moved || t.named != named;
         if change.as_ref().is_some_and(|change| change.suspended) {
             self.save(&st); // after a crash, it tells whose the reports in the holder's tail are
         } else if change.is_some() || foreground_changed {

@@ -400,9 +400,8 @@ fn all(terminals: &BTreeMap<u32, Terminal>) -> Vec<(u32, Names)> {
             let first = spaces.get(place.space).copied().unwrap_or(t);
             let workspace = t.label("apollo.given-space").unwrap_or_else(|| first.folder());
             names.tab = Some(t.label("apollo.given-tab").unwrap_or_else(|| match tabs.get(place.tab) {
-                Some((_, agents)) if !agents.is_empty() => own(agents[0]).0,
-                Some((first, _)) => program(first),
-                None => program(t),
+                Some((first, agents)) => own(agents.first().unwrap_or(first)).0,
+                None => own(t).0,
             }));
             if belongs {
                 names.agent = format!("{workspace} · {}", names.short);
@@ -561,7 +560,7 @@ mod tests {
         let shown =
             |reg: &Registry, id| (names(reg, id).workspace.clone().unwrap(), names(reg, id).tab.clone().unwrap());
         assert_eq!(shown(&reg, shell), ("shop".into(), "api #2".into()));
-        assert_eq!(shown(&reg, other), ("shop".into(), "zsh".into()));
+        assert_eq!(shown(&reg, other), ("shop".into(), "web #3".into()), "without an agent: its first terminal");
         assert_eq!(names(&reg, agent).agent, "shop · api #2");
         runs(&mut reg, shell, "", "/code/blog");
         assert_eq!(shown(&reg, other).0, "blog", "it went to another folder");

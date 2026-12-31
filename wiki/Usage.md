@@ -200,7 +200,7 @@ What an agent, its tab and its workspace are called is something else. Core work
 
 - **Agent:** the name a person gave it, its pane, or its tab when no other agent is in that tab. Else its `--name`. Else the workspace with the title of its session. Else the workspace with its folder and the number of its pane.
 - **Without a pane**, an agent has no workspace. Until its session has a title it is called by its template, else by its program.
-- **Tab:** the name a person gave it, else that of its first agent, without the workspace. With no agent in it, its program.
+- **Tab:** the name a person gave it, else that of its first agent, without the workspace. With no agent in it, that of its first terminal, such as `api #2`.
 - **Workspace:** the name a person gave it, else the folder of its first terminal.
 - **Folder:** the checkout it is in now, also from a folder inside it. Outside git the folder itself, and `~` for the home folder.
 - A title counts only when the program reports a status, and when it says more than a path or the name of the program. The spinner in front of it is left out.

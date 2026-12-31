@@ -297,3 +297,23 @@ fn a_parent_reads_the_names_of_its_children() {
         wait["result"]["children"].as_array().unwrap().iter().map(|child| child["name"].clone()).collect();
     assert_eq!(names, ["One", "Two"], "{wait}");
 }
+
+#[test]
+fn a_record_from_before_gets_the_name_of_its_checkout_by_itself() {
+    let s = session();
+    let folder = s.root.join("shop/src");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(s.root.join("shop/.git")).unwrap();
+    let t = run(&s, &["--cwd", &folder.display().to_string(), "sleep", "100"]);
+    wait_until("it was looked at", || get(&s, &t)["foreground"]["name"] == "sleep");
+    let core = s.json(&["server", "status"])["pid"].as_i64().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(3)); // saved a while after a change
+    unsafe { libc::kill(core as i32, libc::SIGKILL) };
+    wait_until("core is gone", || !s.connect_ok());
+    let file = s.root.join("state/apollo-core/test/terminals.json");
+    let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let record = saved["terminals"]["1"].as_object_mut().unwrap();
+    assert!(record.remove("checkout").is_some() && record.remove("names").is_some(), "{record:?}");
+    std::fs::write(&file, saved.to_string()).unwrap();
+    wait_until("its checkout", || get(&s, &t)["names"]["folder"] == "shop");
+}
