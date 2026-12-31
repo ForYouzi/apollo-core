@@ -150,37 +150,46 @@ async fn what_the_next_agent_reports_while_core_looks_is_not_cleared_with_the_on
     std::io::BufReader::new(shell.stdout.as_mut().unwrap()).read_line(&mut second).unwrap();
     let second: i32 = second.trim().parse().unwrap();
 
-    let (core, root) = test_core();
-    let (id, frames) = held_terminal(&core, shell.id());
-    {
-        let mut st = core.lock();
-        st.screens.insert(id, Screen::new(80, 24, 1 << 20));
-        let t = st.reg.terminals.get_mut(&id).unwrap();
-        t.status = serde_json::from_value(json!({"state": "working", "app": "first"})).unwrap();
-        (t.status_by, t.reported) = (Some("terminal".into()), true);
-        (t.front, t.status_of) = (Some(first), Some((first, Some(0))));
-    }
-    let look = tokio::spawn({
-        let core = core.clone();
-        async move { core.look_in_front(id).await }
-    });
-    let mut asked = 0;
-    while !look.is_finished() {
-        for _ in frames.try_iter() {
-            asked += 1;
+    let mut after = vec![];
+    // Its first report, or a late one of the hook before, which is too old to count.
+    for late in [false, true] {
+        let (core, root) = test_core();
+        let (id, frames) = held_terminal(&core, shell.id());
+        let hook = |seq| crate::status::Source { name: Some("hook".into()), seq: Some(seq), weak: false };
+        let report = |app: &str| {
+            let mut parser = ghostty_vt::Terminal::new(1, 1, 0);
+            parser.write(format!("\x1b]7501;state=working:app={app}\x1b\\").as_bytes());
+            parser.take_status_reports()
+        };
+        {
             let mut st = core.lock();
-            if asked == 2 {
-                core.output(&mut st, id, b"\x1b]7501;state=working:app=second\x1b\\");
-            }
-            st.foreground_is(id, proto::Foreground { pgid: second, members: vec![] });
+            st.screens.insert(id, Screen::new(80, 24, 1 << 20));
+            assert!(core.report_status(&mut st, id, &report("first"), Some(&hook(2))));
+            let t = st.reg.terminals.get_mut(&id).unwrap();
+            (t.front, t.status_of) = (Some(first), Some((first, Some(0))));
         }
-        tokio::task::yield_now().await;
+        let look = tokio::spawn({
+            let core = core.clone();
+            async move { core.look_in_front(id).await }
+        });
+        let mut asked = 0;
+        while !look.is_finished() {
+            for _ in frames.try_iter() {
+                asked += 1;
+                let mut st = core.lock();
+                if asked == 2 {
+                    let (app, source) = if late { ("first", Some(hook(1))) } else { ("second", None) };
+                    assert_eq!(core.report_status(&mut st, id, &report(app), source.as_ref()), !late);
+                }
+                st.foreground_is(id, proto::Foreground { pgid: second, members: vec![] });
+            }
+            tokio::task::yield_now().await;
+        }
+        after.push((asked, core.lock().reg.terminals[&id].status.clone().map(|s| s.app)));
+        drop(core);
+        remove_root(&root);
     }
-    let status = core.lock().reg.terminals[&id].status.clone();
     unsafe { libc::kill(second, libc::SIGKILL) };
     let _ = (shell.kill(), shell.wait());
-    drop(core);
-    remove_root(&root);
-    assert_eq!(asked, 2, "core asked again before it cleared anything");
-    assert_eq!(status.map(|s| s.app).as_deref(), Some("second"));
+    assert_eq!(after, [(2, Some("second".into())), (2, None)], "core asks twice before it clears anything");
 }
