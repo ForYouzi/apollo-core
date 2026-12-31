@@ -69,7 +69,7 @@ pub struct Reporter {
 }
 
 /// How a report from outside the terminal came (`terminal.report`).
-#[derive(Default)]
+#[derive(Default, Clone, Debug, PartialEq)]
 pub struct Source {
     pub name: Option<String>,
     /// Its order among this source's reports.

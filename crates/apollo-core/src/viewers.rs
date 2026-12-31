@@ -509,8 +509,9 @@ impl Core {
         source: Option<&crate::status::Source>,
     ) -> bool {
         let word = |st: &State| crate::status::state(&st.reg.terminals[&id]).map(String::from);
-        let (mut applied, mut said, mut word_changed) = (false, false, false);
+        let (mut applied, mut word_changed) = (false, false);
         let mut another = crate::foreground::from_another(&st.reg.terminals[&id], source);
+        crate::foreground::whose_is_open(st.reg.terminals.get_mut(&id).expect("live terminal"));
         for r in reports {
             let was = word(st);
             if another && r.state == "clear" {
@@ -531,12 +532,12 @@ impl Core {
                 },
             };
             applied = true;
-            said |= r.state != "clear"; // taking something back tells nothing about who is there now
+            if t.heard.len() == 256 {
+                t.heard.clear();
+            }
+            t.heard.push((r.clone(), source.cloned()));
             self.status_changed(st, id, change);
             word_changed |= word(st) != was;
-        }
-        if said {
-            crate::foreground::whose_is_open(st.reg.terminals.get_mut(&id).expect("live terminal"));
         }
         // Losing the holder too (a reboot) leaves no tail to replay: queue a new word,
         // and with it a turn or news, for immediate persistence. Messages and progress can wait.

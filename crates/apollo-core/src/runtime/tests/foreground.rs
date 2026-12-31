@@ -165,8 +165,7 @@ async fn what_the_next_agent_reports_while_core_looks_is_not_cleared_with_the_on
         };
         {
             let mut st = core.lock();
-            st.screens.insert(id, Screen::new(80, 24, 1 << 20));
-            for (said, seq) in [("state=working:app=first", 2), ("state=working:id=sub", 3)] {
+            for (said, seq) in [("state=working:app=first", 2), ("state=blocked:id=sub", 3)] {
                 assert!(core.report_status(&mut st, id, &report(said), Some(&hook(seq))));
             }
             let t = st.reg.terminals.get_mut(&id).unwrap();
@@ -189,11 +188,16 @@ async fn what_the_next_agent_reports_while_core_looks_is_not_cleared_with_the_on
             }
             tokio::task::yield_now().await;
         }
-        after.push((asked, core.lock().reg.terminals[&id].status.clone().map(|s| s.app)));
+        let mut st = core.lock();
+        let t = st.reg.terminals[&id].clone();
+        // Nothing is left of the one before: no child, its turn is over, and hooks count from their own start.
+        let next = core.report_status(&mut st, id, &report("state=working:id=new"), Some(&hook(1)));
+        after.push((asked, t.status.map(|s| s.app), t.records.len(), t.turn, next || seq == Some(4)));
+        drop(st);
         drop(core);
         remove_root(&root);
     }
     unsafe { libc::kill(second, libc::SIGKILL) };
     let _ = (shell.kill(), shell.wait());
-    assert_eq!(after, [(2, Some("second".into())), (2, None), (2, None)], "core asks twice before it clears anything");
+    assert_eq!(after, [(2, Some("second".into()), 0, 1, true), (2, None, 0, 1, true), (2, None, 0, 1, true)]);
 }
