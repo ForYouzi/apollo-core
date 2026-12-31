@@ -123,8 +123,13 @@ fn every_kill_of_an_rm_terminal_gets_its_last_record_and_nothing_stays() {
     let t = run(&s, &["--rm", "sh", "-c", "trap 'sleep 0.3; exit' HUP TERM; echo up; while :; do sleep 0.05; done"]);
     wait_until("the trap", || text(&s, &t).contains("up"));
     let ends = std::thread::scope(|scope| {
-        let kill = || s.connect().call(1, "terminal.kill", serde_json::json!({"terminal": t}));
-        let calls: Vec<_> = (0..6).map(|_| scope.spawn(kill)).collect();
+        // All are connected before the first one asks: the program ends soon after that.
+        let lines: Vec<_> = (0..6).map(|_| s.connect()).collect();
+        let kill = |mut line: Conn| {
+            let t = t.clone();
+            scope.spawn(move || line.call(1, "terminal.kill", serde_json::json!({"terminal": t})))
+        };
+        let calls: Vec<_> = lines.into_iter().map(kill).collect();
         calls.into_iter().map(|call| call.join().unwrap()).collect::<Vec<_>>()
     });
     assert!(ends.iter().all(|r| r["result"]["reason"] == "killed"), "{ends:#?}");
