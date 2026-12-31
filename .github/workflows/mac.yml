@@ -1,0 +1,54 @@
+# The tests on a Mac of GitHub. It has too few, and a run that gets none in 15 minutes ends as failed, so
+# this stands apart from ci and nothing waits for it. What counts for macOS is the whole suite on a Mac
+# of ours, on the same commit.
+name: mac
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    paths-ignore: [crates/apollo-layout/**, crates/apollo-agents/**, crates/apollo-hooks/**, wiki/**]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: "1"
+  CARGO_PROFILE_TEST_DEBUG: "1"
+  APC_TEST_WATCHDOG_S: "120"
+  APC_TEST_SLOW_RUNNER: "1"
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update # rust-toolchain.toml
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.16.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: aarch64-apple-darwin-dev
+          cache-workspace-crates: true
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # The timing of these runners is too unsteady for the tests of full-screen scrolling. 3 cores: fewer
+      # tests at once keep their timing.
+      - run: |
+          only=(--test network)
+          for t in crates/apollo-core/tests/*.rs; do
+            name=$(basename "$t" .rs)
+            [ "$name" = stitch ] || only+=(--test "$name")
+          done
+          cargo test --locked --no-fail-fast -p apollo-core -p ghostty-vt --lib --bins "${only[@]}" -- --test-threads 2
