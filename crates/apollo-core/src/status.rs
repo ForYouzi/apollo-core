@@ -165,6 +165,11 @@ fn by<'a>(t: &'a Terminal, id: &str) -> &'a str {
     t.reporters.get(id).map_or(PROGRAM, |r| r.by.as_str())
 }
 
+/// Nobody knows how it is: nothing was said, or only a guess.
+pub(crate) fn is_guess(t: &Terminal) -> bool {
+    t.status.is_none() || t.reporters.get("").is_some_and(|r| r.weak)
+}
+
 pub fn apply(t: &mut Terminal, r: &StatusReport) -> Change {
     changed(t, r.id.is_empty(), |t| replace(t, r))
 }

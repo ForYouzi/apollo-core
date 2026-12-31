@@ -255,6 +255,9 @@ pub struct Terminal {
     /// What runs in it right now and where (null once it has finished).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreground: Option<crate::foreground::Foreground>,
+    /// The agent that has the terminal, one of those that `apollo-agents` knows. Null: none of them.
+    #[serde(default)]
+    pub agent: Option<crate::agents::Found>,
     /// Machines (core ids) it started work on: they may call back to it.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub afar: std::collections::BTreeSet<String>,
@@ -540,6 +543,7 @@ impl Registry {
                 stop: new.template.as_ref().and_then(|t| t.stop.clone()),
                 paste_gap_ms: new.template.as_ref().and_then(|t| t.paste_gap_ms),
                 foreground: None,
+                agent: None,
                 afar: Default::default(),
                 reached: Default::default(),
                 template: new.template.map(|t| t.name),
@@ -604,6 +608,7 @@ impl Registry {
             t.reason = Some(reason.into());
             t.finished_ms = (!pending).then_some(now_ms);
             t.foreground = None;
+            t.agent = None;
             t.front = None;
             t.name_waits();
             t.progress = None;

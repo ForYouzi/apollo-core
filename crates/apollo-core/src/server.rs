@@ -121,6 +121,7 @@ pub fn serve() -> io::Result<()> {
             error!("the network is off: {}", crate::network::known(&err));
         }
         tokio::spawn(core.clone().watch_foreground());
+        tokio::spawn(core.clone().watch_agents());
         let agents = core.clone();
         tokio::spawn(async move { agents.ssh_agents.keep_looking().await });
         tokio::spawn(core.clone().save_when_due());

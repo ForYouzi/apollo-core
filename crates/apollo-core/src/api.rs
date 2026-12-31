@@ -37,6 +37,7 @@ use doc::*;
 pub use file::*;
 use machines::*;
 pub use machines::{MachineAddParams, MachineUpdateResult};
+pub(crate) use processes::processes_of;
 use processes::*;
 use put::*;
 pub use put::{begin_read, forget_puts};
@@ -322,6 +323,7 @@ async fn hello(core: Ctx<'_>, p: HelloParams) -> Result<HelloResult, RpcError> {
         keeps_running_after_logout,
         logout_linger_user,
         resume_commands: crate::resume::available(&core.paths.state),
+        agents: core.finds_agents(),
     })
 }
 

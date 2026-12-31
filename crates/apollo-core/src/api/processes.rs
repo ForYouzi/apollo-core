@@ -4,7 +4,11 @@ use super::*;
 const MOST: usize = 512;
 
 pub(super) async fn terminal_processes(core: Ctx<'_>, p: TerminalParams) -> Result<ProcessesResult, RpcError> {
-    let id = resolve(core, &p.terminal)?;
+    processes_of(core, resolve(core, &p.terminal)?).await
+}
+
+/// The processes of terminal `id`.
+pub(crate) async fn processes_of(core: &Core, id: u32) -> Result<ProcessesResult, RpcError> {
     let (root, scope) =
         {
             let st = core.lock();

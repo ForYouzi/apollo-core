@@ -10,6 +10,7 @@ name = "apollo-core"
 path = "src/main.rs"
 
 [dependencies]
+apollo-agents = { path = "../apollo-agents" }
 # With `=`: what connects machines. A new version is tried against the released cores before it is taken.
 aws-lc-rs = { version = "=1.20.0", default-features = false, features = ["aws-lc-sys"] }
 base64 = "0.23"

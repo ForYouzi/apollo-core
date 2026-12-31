@@ -881,7 +881,7 @@ fn mirror_event(core: &Core, m: &Machine, p: Value) {
                 None => return,
             },
             _ => {
-                if !data.is_object() && kind != "foreground" {
+                if !data.is_object() && !matches!(kind.as_str(), "foreground" | "agent") {
                     return;
                 }
                 let Some(record) = mirror.get_mut(&address) else { return };
@@ -915,6 +915,7 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
             record["waiting"] = (data["waiting"] == true).into();
             record.as_object_mut().map(|r| r.remove("foreground"));
             record["progress"] = Value::Null;
+            record.as_object_mut().and_then(|r| r.get_mut("agent")).map(Value::take);
         }
         "status" => set(record, &["status", "records", "reported", "status_by", "status_ms"]),
         "suspended" => set(record, &["suspended"]),
@@ -926,6 +927,7 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
         "keep" => set(record, &["keep", "recovery", "waiting", "die_with_parent"]),
         "size" => set(record, &["cols", "rows"]),
         "foreground" => record["foreground"] = data.clone(),
+        "agent" => record["agent"] = data.clone(),
         "progress" => record["progress"] = crate::progress::told(data),
         _ => {}
     }
