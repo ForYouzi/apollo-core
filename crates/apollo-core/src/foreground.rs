@@ -372,7 +372,7 @@ impl Core {
         let foreground_changed = t.foreground != now;
         // Its leader can be gone with the agent still there, as in a pipeline: the next look finds it again.
         let in_front = |agent: &crate::agents::Found| now.as_ref().is_some_and(|now| agent.is_in_front(now.pid));
-        let agent_over = seen && foreground_changed && t.agent.as_ref().is_some_and(|agent| !in_front(agent));
+        let agent_over = foreground_changed && t.agent.as_ref().is_some_and(|agent| !in_front(agent));
         if let Some(f) = &now {
             t.last_cwd = Some(f.cwd.clone());
         }

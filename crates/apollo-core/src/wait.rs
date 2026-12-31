@@ -206,8 +206,11 @@ impl Core {
         // idle then is the old turn's word.
         let now = crate::status::state(&start);
         let pending = spec.after_turn.is_some() && !stuck(now);
-        let already =
-            if spec.output.is_some() { stuck(now) } else { start.reported && !pending && ends(Some("working"), now) };
+        let already = if spec.output.is_some() {
+            stuck(now)
+        } else {
+            crate::status::is_known(&start) && !pending && ends(Some("working"), now)
+        };
         if already && !spec.only_turn {
             return result(true, "status", None);
         }

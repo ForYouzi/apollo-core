@@ -452,6 +452,16 @@ fn secrets_are_in_no_log_at_any_level() {
         assert!(holder.iter().any(|text| text.contains(&format!(": cannot start {program}: "))), "{holder:#?}");
     }
     s.apc(&["exec", "--env", "NAME=SECRET-variable", "true"]);
+    // An agent: its screen, title and conversation, and a file with rules for it.
+    std::fs::create_dir_all(s.root.join("config/apollo-core/agents")).unwrap();
+    std::fs::write(s.root.join("config/apollo-core/agents/amp.toml"), "id = [SECRET-rule").unwrap();
+    let amp = s.root.join("amp");
+    std::os::unix::fs::symlink("/bin/sh", &amp).unwrap();
+    let line = "printf '\\033]2;SECRET-title\\007SECRET-screen, esc to cancel\\n'; sleep 100; true";
+    let labels = ["--label", "apollo.conversation=amp/SECRET-conversation"];
+    let agent = run(&s, &[&labels[..], &[amp.to_str().unwrap(), "-c", line]].concat());
+    wait_until_for("its state", std::time::Duration::from_secs(20), || get(&s, &agent)["status"]["state"] == "working");
+    assert!(said(&s, "core.log", "error").iter().any(|text| text.contains("agents/amp.toml")), "the bad file is told");
     let mut c = s.connect();
     c.call(1, "doc.set", serde_json::json!({"name": "app", "value": "SECRET-document", "version": 0}));
     for code in ["SECRET-invite", "apc-invite-SECRET-invite"] {

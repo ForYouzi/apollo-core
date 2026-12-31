@@ -289,11 +289,11 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 | type | data | 应用方式 |
 |---|---|---|
 | `created` | 完整的 `Terminal` 记录 | 添加该记录 |
-| `lost` | `{reason, exit_code, signal, finished_ms: null, waiting}` | 保留终端仍为 `live`；设置这些字段，清除 `pid` 和 `progress`，并移除 `foreground` |
+| `lost` | `{reason, exit_code, signal, finished_ms: null, waiting}` | 保留终端仍为 `live`；设置这些字段，清除 `pid`、`progress` 和 `agent`，并移除 `foreground` |
 | `waiting` | `{waiting, missing_folder?}`：`terminal.recover` 开始时为 false，它失败时或终端从此刻起等待时为 true | 设置这两项 |
 | `restarted` | 完整的 `Terminal` 记录 | 替换该记录；重新附着到新的 shell |
 | `keep` | `{keep, recovery, waiting, die_with_parent}` | 设置全部四个字段 |
-| `finished` | `{reason, exit_code, signal, finished_ms, waiting: false}` | 设置 `state: "finished"` 和这些字段，清除 `progress`，并移除 `foreground`；状态会在此前刚被清除（一条 `status` 事件） |
+| `finished` | `{reason, exit_code, signal, finished_ms, waiting: false}` | 设置 `state: "finished"` 和这些字段，清除 `progress` 和 `agent`，并移除 `foreground`；状态会在此前刚被清除（一条 `status` 事件） |
 | `removed` | `{}` | 移除该记录 |
 | `status` | `{status, records, reported, status_ms, status_by}`：根状态（清除时为 null）、按键索引的全部记录、是否曾报告过状态、有效状态最后一次变更的时间（epoch 毫秒，或为 null），以及根状态由谁报告（`terminal`、某个来源，或为 null） | 替换全部五个字段 |
 | `suspended` | `{suspended}`：该状态所属的程序是否[停在 shell 后面](#状态) | 设置 `suspended` |
@@ -512,7 +512,7 @@ doc 事件上没有 `terminal` 字段。来自已添加机器的变更会在同�
 
 ## 状态
 
-终端的状态就是其程序通过 OSC 7501，即程序状态协议（`idle`、`working`、`done`、`blocked`、`error` 等），或其钩子通过 `terminal.report` 所报告的内容，原样存储。apc 从不根据屏幕推断状态。两者都不使用的程序没有状态。
+终端的状态就是其程序通过 OSC 7501，即程序状态协议（`idle`、`working`、`done`、`blocked`、`error` 等），或其钩子通过 `terminal.report` 所报告的内容，原样存储。如果[智能体](Agents-zh-CN#正在运行哪个智能体)两者都不使用，core 会读取屏幕，并自己添加一个弱报告；此时 `status_by` 为 `apollo.core-screen`，`reported` 仍为 false。其他两者都不使用的程序没有状态。
 
 shell 回到前台时，其中的程序已经结束，状态随之消失。如果程序已不存在，而另一个程序紧接着启动（`agent; make`），状态同样会消失。但仅被挂起（Ctrl+Z）的程序会保留其状态、记录和继续命令，终端记录中会有 `suspended: true`。以下情况会结束挂起：
 

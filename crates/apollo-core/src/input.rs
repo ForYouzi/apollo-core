@@ -768,7 +768,7 @@ impl Core {
                 let bytes = paste(screen.dec_mode(2004), text);
                 let paste = if first_task { Step::FirstTask(bytes) } else { Step::Write(bytes) };
                 let steps = vec![paste, Step::Pause(gap), Step::Submit(submit)];
-                Ok(((word, t.turn, t.reported, to_shell.is_err()), steps))
+                Ok(((word, t.turn, crate::status::is_known(t), to_shell.is_err()), steps))
             })
             .await?;
         if to_shell {

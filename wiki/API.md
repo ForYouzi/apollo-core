@@ -527,11 +527,11 @@ Each event's `data`, and how to apply it to a snapshot:
 | type | data | apply |
 |---|---|---|
 | `created` | the whole `Terminal` record | add it |
-| `lost` | `{reason, exit_code, signal, finished_ms: null, waiting}` | kept terminal remains `live`; set these, clear `pid` and `progress`, and drop `foreground` |
+| `lost` | `{reason, exit_code, signal, finished_ms: null, waiting}` | kept terminal remains `live`; set these, clear `pid`, `progress` and `agent`, and drop `foreground` |
 | `waiting` | `{waiting, missing_folder?}`: false when `terminal.recover` began, true when it failed or when the terminal waits from now on | set both |
 | `restarted` | the whole `Terminal` record | replace it; reattach to the new shell |
 | `keep` | `{keep, recovery, waiting, die_with_parent}` | set all four |
-| `finished` | `{reason, exit_code, signal, finished_ms, waiting: false}` | set `state: "finished"` and these, clear `progress`, and drop `foreground`; status is cleared just before (a `status` event) |
+| `finished` | `{reason, exit_code, signal, finished_ms, waiting: false}` | set `state: "finished"` and these, clear `progress` and `agent`, and drop `foreground`; status is cleared just before (a `status` event) |
 | `removed` | `{}` | drop it |
 | `status` | `{status, records, reported, status_ms, status_by}`: the root status (null when cleared), every record by key, whether it ever reported, when the effective state last changed (epoch ms, or null), and who reported the root status (`terminal`, a source, or null) | replace all five |
 | `suspended` | `{suspended}`: whether the program whose status this is stands [stopped behind the shell](#status) | set `suspended` |
@@ -948,8 +948,9 @@ From a shell: `apc emit tui.focus '{"pane":3}'` and `apc events --topic 'tui.*'`
 
 A terminal's status is whatever its program reported through OSC 7501, the
 Program Status Protocol (`idle`, `working`,
-`done`, `blocked`, `error`, ...), or its hook through `terminal.report`, stored as reported. apc never infers status
-from the screen. Programs that do neither have no status.
+`done`, `blocked`, `error`, ...), or its hook through `terminal.report`, stored as reported. For an [agent](Agents#which-agent-runs)
+that does neither, core reads the screen and adds a weak report of its own; `status_by` is
+`apollo.core-screen` then, and `reported` stays false. Other programs that do neither have no status.
 
 When the shell is in front again, its program is over and the status goes. It also goes when the
 program is gone and another one follows at once (`agent; make`). But a

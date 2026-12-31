@@ -53,7 +53,7 @@ Cursor is also called `agent`, like many other programs. It counts only when it 
 
 An agent from npm can run as `node <script>`, with a script that is only called `cli.js` or `index.js`. Then the package after the last `node_modules` in the path says which agent it is. Other scripts of the package, such as `install.cjs`, are no agent. The same list of packages says where the options of the agent begin when it comes back.
 
-Core reads the screen of an agent that says nothing about its state, and reports a guess: weak, from the source `apollo.core-screen`. It starts three seconds after the agent appears. It stops as soon as the agent or its hook says something, when the agent is suspended, and when it ends.
+Core reads the screen of an agent that says nothing about its state, and reports a guess: weak, from the source `apollo.core-screen`. It starts three seconds after the agent appears. It stops as soon as the agent or its hook says something, when the agent is suspended, and when it ends. A suspended one keeps the state that was read last.
 
 What a screen says is read with rules, one file for each agent. They come with core. A person can replace those of one agent with a file `agents/<label>.toml` beside core's `config.toml`; core reads it again when it changes, and uses its own rules while the file is not valid. Oh-my-pi and Mastra Code have none, because their hooks tell the state.
 

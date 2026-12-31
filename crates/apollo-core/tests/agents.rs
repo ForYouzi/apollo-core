@@ -38,7 +38,7 @@ fn a_silent_agent_is_found_and_has_the_state_that_its_screen_shows() {
     let mut conn = s.connect();
     assert_eq!(conn.call(1, "hello", json!({"generation": 2}))["result"]["agents"], true);
     conn.call(2, "events.subscribe", json!({"terminal": t}));
-    assert_eq!(get(&s, &t)["agent"], Value::Null, "a shell is no agent, and the field is there");
+    assert_eq!(get(&s, &t).get("agent"), Some(&Value::Null), "a shell is no agent, and the field is there");
 
     std::fs::write(s.root.join("line"), silent(&s)).unwrap();
     s.json(&["send", &t, &format!("{amp} {}", s.root.join("line").display())]);
@@ -81,6 +81,72 @@ fn what_an_agent_says_itself_always_wins() {
 }
 
 #[test]
+fn a_suspended_agent_keeps_what_was_read_and_its_shell_gets_no_message() {
+    let (s, amp) = with("amp");
+    std::fs::write(s.root.join("line"), script(&s, "echo 'waiting for approval'; w end")).unwrap();
+    let t = run(&s, &["sh", "-i"]);
+    s.json(&["send", &t, &format!("{amp} {}", s.root.join("line").display())]);
+    wait_until("its screen", || said(&s, &t) == [json!("blocked"), json!(BY)]);
+    assert_eq!(get(&s, &t)["reported"], false, "it said nothing itself");
+    s.json(&["keys", &t, "ctrl+z"]);
+    wait_until("suspended", || get(&s, &t)["suspended"] == true);
+    let now = get(&s, &t);
+    assert_eq!((&now["agent"], &now["status"]["state"]), (&Value::Null, &json!("blocked")), "{now}");
+    let (_, refused) = s.err(&["send", &t, "rm -rf everything"]);
+    assert_eq!(refused["error"]["kind"], "refused", "{refused}");
+    s.json(&["keys", &t, "f", "g", "Enter"]);
+    wait_until("back", || get(&s, &t)["agent"]["kind"] == "amp" && get(&s, &t)["suspended"] == false);
+    assert_eq!(said(&s, &t), [json!("blocked"), json!(BY)]);
+}
+
+#[test]
+fn a_question_of_a_child_takes_the_place_of_a_guess() {
+    let (s, amp) = with("amp");
+    let own = script(&s, "echo 'esc to cancel'; w ask; r id=trust:state=blocked:app=amp; w end");
+    std::fs::write(s.root.join("line"), own).unwrap();
+    let t = run(&s, &[&amp, s.root.join("line").to_str().unwrap()]);
+    wait_until("its screen", || said(&s, &t) == [json!("working"), json!(BY)]);
+    touch(&s, "ask");
+    wait_until("the question", || get(&s, &t)["records"]["trust"]["state"] == "blocked");
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    assert!(get(&s, &t)["status"].is_null(), "and it stays: {}", get(&s, &t));
+}
+
+#[test]
+fn a_conversation_belongs_to_the_agent_whose_hook_told_it() {
+    let (s, claude) = with("claude");
+    std::fs::write(s.root.join("line"), script(&s, "w end")).unwrap();
+    let t = run(&s, &["sh", "-i"]);
+    let line = format!("{claude} {}", s.root.join("line").display());
+    s.json(&["send", &t, &line]);
+    wait_until("the first", || get(&s, &t)["agent"]["kind"] == "claude");
+    let first = get(&s, &t)["agent"].clone();
+    let labels = json!({"apollo.conversation": "claude/one", "apollo.conversation-pid": first["pid"].to_string()});
+    let mut conn = s.connect();
+    conn.call(1, "hello", json!({"generation": 2}));
+    conn.call(2, "terminal.label", json!({"terminal": t, "labels": labels}));
+    wait_until("its conversation", || get(&s, &t)["agent"]["conversation"] == "one");
+    // Another one, while the first is suspended and lives.
+    s.json(&["keys", &t, "ctrl+z"]);
+    wait_until("suspended", || get(&s, &t)["suspended"] == true);
+    s.json(&["send", &t, "--force", &line]);
+    wait_until("the second", || {
+        let agent = get(&s, &t)["agent"].clone();
+        agent["kind"] == "claude" && agent["pid"] != first["pid"]
+    });
+    assert!(get(&s, &t)["agent"]["conversation"].is_null(), "{}", get(&s, &t)["agent"]);
+}
+
+#[test]
+fn codex_waits_for_its_first_message() {
+    let (s, codex) = with("codex");
+    let prompt = "printf '\\033[2J\\033[H\\342\\200\\272 Ask Codex to do anything\\n\\n  gpt-6 default \\302\\267 ~/x\\n'; w end";
+    std::fs::write(s.root.join("line"), script(&s, prompt)).unwrap();
+    let t = run(&s, &[&codex, s.root.join("line").to_str().unwrap()]);
+    wait_until("ready", || said(&s, &t) == [json!("idle"), json!(BY)]);
+}
+
+#[test]
 fn a_guess_of_an_older_client_is_taken_over() {
     let (s, amp) = with("amp");
     std::fs::write(s.root.join("line"), script(&s, "w show; echo 'waiting for approval'; w end")).unwrap();
@@ -104,9 +170,7 @@ fn a_person_can_have_other_rules_and_a_broken_file_harms_nothing() {
     wait_until("the person's rule", || said(&s, &t)[0] == "blocked");
 
     std::fs::write(folder.join("amp.toml"), "id = [broken").unwrap();
-    let again = run(&s, &[&amp, s.root.join("line").to_str().unwrap()]);
-    wait_until("the rule that core has", || said(&s, &again)[0] == "working");
-    assert_eq!(get(&s, &t)["state"], "live");
+    wait_until("the rule that core has, on a screen that didn't change", || said(&s, &t)[0] == "working");
 }
 
 #[test]

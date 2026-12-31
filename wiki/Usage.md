@@ -273,8 +273,8 @@ Programs and files stay on that machine. Your local core brings its terminals in
 ## Status comes from the program
 
 An agent can say it is working, done, blocked, or in error through OSC 7501, the Program Status Protocol.
-Core stores what it reports. It does not guess from screen text or recognize agent brands.
-A program that does not report status has none.
+Core stores what it reports. For an agent that reports nothing, core reads the screen ([Agents](Agents#which-agent-runs)); what the agent says itself always wins.
+Any other program that does not report status has none.
 An agent you suspend with Ctrl+Z keeps its status, marked `suspended`, until it ends or runs in the background.
 Messages and notes don't reach it before you bring it back with `fg`: `apc send` is refused, notes wait.
 A progress bar that a program reports with OSC 9;4 is in `apc get` as `progress`. It is not a status.

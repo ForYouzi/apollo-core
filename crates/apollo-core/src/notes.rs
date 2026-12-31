@@ -163,7 +163,7 @@ impl Core {
         let t = &st.reg.terminals[&id];
         // Any end the parent hasn't seen is news, a success too: a background
         // build that worked is what it waits to hear. A plain program's shows its last lines.
-        let last = match !t.is_live() && !t.reported {
+        let last = match !t.is_live() && !crate::status::is_known(t) {
             true => last_lines(&self.with_screen(st, id, |s, _| s.plain_text()).unwrap_or_default()),
             false => Vec::new(),
         };
@@ -226,7 +226,7 @@ impl Core {
             let name = speaker([record.and_then(|t| t["names"]["agent"].as_str()), from_name, Some(&*afar)]);
             return tag(&name, &afar, "", text);
         }
-        match sender.filter(|s| s.reported && target.is_some_and(|t| t.reported)) {
+        match sender.filter(|s| [Some(*s), target].iter().all(|t| t.is_some_and(crate::status::is_known))) {
             Some(s) => {
                 let more = format!(" reach=\"apc send {} when done or stuck\"", s.address);
                 tag(&speaker([Some(&*s.names.agent)]), &s.address, if reach { &more } else { "" }, text)

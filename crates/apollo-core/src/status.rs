@@ -165,13 +165,34 @@ fn by<'a>(t: &'a Terminal, id: &str) -> &'a str {
     t.reporters.get(id).map_or(PROGRAM, |r| r.by.as_str())
 }
 
-/// Nobody knows how it is: nothing was said, or only a guess.
+fn is_weak(t: &Terminal, id: &str) -> bool {
+    t.reporters.get(id).is_some_and(|r| r.weak)
+}
+
+/// Nobody knows how it is: nothing was said, or only a guess. A question of a child is no guess.
 pub(crate) fn is_guess(t: &Terminal) -> bool {
-    t.status.is_none() || t.reporters.get("").is_some_and(|r| r.weak)
+    let asks = t.records.iter().any(|(id, child)| child.state == "blocked" && !is_weak(t, id));
+    !asks && (t.status.is_none() || is_weak(t, ""))
+}
+
+/// Whether anything is known about its state, if only by a guess. `reported` says that it said so itself.
+pub(crate) fn is_known(t: &Terminal) -> bool {
+    t.reported || t.status.is_some()
 }
 
 pub fn apply(t: &mut Terminal, r: &StatusReport) -> Change {
-    changed(t, r.id.is_empty(), |t| replace(t, r))
+    changed(t, r.id.is_empty(), |t| {
+        replace(t, r);
+        question_wins(t, r);
+    })
+}
+
+/// A child that asks for a person takes the place of a guess about the whole.
+fn question_wins(t: &mut Terminal, r: &StatusReport) {
+    if !r.id.is_empty() && r.state == "blocked" && is_weak(t, "") {
+        t.status = None;
+        t.reporters.remove("");
+    }
 }
 
 /// A report from outside the terminal. `None`: it is late, less sure than what is there, or takes
@@ -203,15 +224,24 @@ pub fn apply_from(t: &mut Terminal, r: &StatusReport, source: &Source) -> Option
     }
     if only_own {
         let root = touched.iter().any(String::is_empty);
-        return Some(changed(t, root, |t| {
+        let reported = t.reported;
+        let change = changed(t, root, |t| {
             t.status.take_if(|_| root);
             t.records.retain(|id, _| !touched.contains(id));
-        }));
+        });
+        t.reported = reported || !source.weak;
+        return Some(change);
     }
-    Some(changed(t, r.id.is_empty(), |t| {
+    let reported = t.reported;
+    let change = changed(t, r.id.is_empty(), |t| {
         replace(t, r);
         t.reporters.insert(r.id.clone(), Reporter { by: name.into(), weak: source.weak });
-    }))
+        if !source.weak {
+            question_wins(t, r);
+        }
+    });
+    t.reported = reported || !source.weak;
+    Some(change)
 }
 
 fn replace(t: &mut Terminal, r: &StatusReport) {
