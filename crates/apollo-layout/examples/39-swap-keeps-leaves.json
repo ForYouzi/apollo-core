@@ -122,7 +122,14 @@
   },
   "result": {
     "kill": [],
-    "labels": {},
+    "labels": {
+      "t1": {
+        "apollo.order": "1.3"
+      },
+      "t3": {
+        "apollo.order": "1.1"
+      }
+    },
     "layout": {
       "closing": {},
       "detached": [],

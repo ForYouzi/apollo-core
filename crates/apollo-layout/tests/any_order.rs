@@ -131,7 +131,7 @@ impl World {
             return;
         }
         let labels = start_labels(&self.layout, &op);
-        assert!(labels.contains_key("apollo.pane-name"));
+        assert!(labels.contains_key("apollo.pane-number") && labels.contains_key("apollo.order"));
         let terminal = self.start(labels);
         if dies == Dies::AfterCall {
             return;

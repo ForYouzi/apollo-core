@@ -127,10 +127,14 @@
     "kill": [],
     "labels": {
       "t2": {
+        "apollo.given-space": null,
+        "apollo.given-tab": null,
+        "apollo.order": "2.1",
         "apollo.pane": "w2:p2",
-        "apollo.pane-name": "api #2",
-        "apollo.space-name": "api",
-        "where": "api"
+        "apollo.tab-id": "w2:t2"
+      },
+      "t3": {
+        "apollo.order": "1.2"
       }
     },
     "layout": {

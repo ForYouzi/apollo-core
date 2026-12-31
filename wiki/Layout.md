@@ -70,6 +70,9 @@ A program is never ended or lost because a client died in between. This is why s
 | `apollo.op` | The start that it belongs to |
 | `apollo.detached` | An agent that runs without a pane |
 | `apollo.by` | Who started it: `app` or `tui` |
-| `apollo.pane-name`, `apollo.space-name`, `where` | Names for the lists and messages of core |
+| `apollo.tab-id` | The tab of its pane |
+| `apollo.pane-number` | The number of its pane |
+| `apollo.order` | Its place in the workspace, as `2.1`: the tab, then the pane, in the order of the screen |
+| `apollo.given-pane`, `apollo.given-tab`, `apollo.given-space` | The names that a person gave. Without one there is no label. A tab that a client named has none |
 
 The crate gives the labels to change after each write. A program that leaves the layout and goes on loses all of them.

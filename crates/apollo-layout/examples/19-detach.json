@@ -118,7 +118,15 @@
     "kill": [],
     "labels": {
       "t2": {
-        "apollo.detached": "1"
+        "apollo.detached": "1",
+        "apollo.given-space": null,
+        "apollo.given-tab": null,
+        "apollo.order": null,
+        "apollo.pane-number": null,
+        "apollo.tab-id": null
+      },
+      "t3": {
+        "apollo.order": "1.2"
       }
     },
     "layout": {

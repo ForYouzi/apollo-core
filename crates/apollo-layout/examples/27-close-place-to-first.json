@@ -135,7 +135,11 @@
     "kill": [
       "t2"
     ],
-    "labels": {},
+    "labels": {
+      "t3": {
+        "apollo.order": "1.2"
+      }
+    },
     "layout": {
       "closing": {
         "t2": {
