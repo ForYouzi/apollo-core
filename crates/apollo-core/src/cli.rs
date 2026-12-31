@@ -493,8 +493,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             if p.wait && !asked {
                 return ran(&r);
             }
-            let address = r["address"].as_str().unwrap_or("?");
-            let mut human = format!("{address} started");
+            let mut human = format!("{} started", output::called(&r["names"]["agent"], &r["address"]));
             if let Some(first) = r.get("first_message") {
                 match first["sent"].as_bool() {
                     Some(true) => human.push_str("; first message sent"),

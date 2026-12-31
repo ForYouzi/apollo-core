@@ -31,7 +31,7 @@ pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendRe
             .and_then(|c| st.reg.terminals.get(&c))
             .map(|t| t.address.clone())
             .or_else(|| p.caller.clone().filter(|c| c.contains('/')));
-        st.messages.insert(id, from);
+        st.messages.insert(id, crate::wait::From { address: from, name: p.caller_name.clone() });
         drop(st);
         core.changed.notify_waiters();
     }
@@ -42,6 +42,9 @@ pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendRe
     {
         core.lock().last_send.insert((caller.clone(), id), sent.turn);
     }
+    // Before the wait: one that ends with `--rm` is gone after it.
+    let address = crate::terminals::address(id);
+    let name = core.lock().name_of(&address).unwrap_or_default();
     let wait = if p.wait && sent.started == Some(false) {
         Ok(Some(core.wait_result(id, false, "not_started", None)))
     } else if p.wait {
@@ -55,8 +58,6 @@ pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendRe
         Ok(None)
     };
     core.flush_observed().await?;
-    let address = crate::terminals::address(id);
-    let name = core.lock().name_of(&address).unwrap_or_default();
     Ok(SendResult { terminal: address, name, status: sent.status, turn: sent.turn, started: sent.started, wait: wait? })
 }
 

@@ -235,7 +235,7 @@ impl Core {
     /// matches gets the whole record with it, to add.
     pub fn emit_from(&self, st: &mut State, kind: &str, id: u32, data: Value, was: Option<&Terminal>) {
         // What only says how far it is, or how big, changes no name.
-        if !matches!(kind, "names" | "progress" | "size" | "turn") {
+        if !matches!(kind, "progress" | "size" | "turn") {
             st.reg.name_all();
         }
         if matches!(kind, "created" | "restarted") {
@@ -250,8 +250,8 @@ impl Core {
     /// Tells the names that changed: after what changed them.
     pub(crate) fn tell_names(&self, st: &mut State) {
         while let Some(id) = st.reg.renamed.pop_first() {
-            let Some(names) = st.reg.terminals.get(&id).map(|t| json!(t.names)) else { continue };
-            self.emit_from(st, "names", id, names, None);
+            let Some(t) = st.reg.terminals.get(&id).map(record) else { continue };
+            self.deliver(st, "names", &crate::terminals::address(id), t["names"].clone(), &t, None);
         }
     }
 

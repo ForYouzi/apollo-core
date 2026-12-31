@@ -10,9 +10,20 @@ use std::time::Duration;
 /// Output kept for `output` matching.
 const SEEN_MAX: usize = 64 * 1024;
 
+/// Who sent a message: nothing of a person.
+#[derive(Clone, Default)]
+pub struct From {
+    pub address: Option<String>,
+    pub name: Option<String>,
+}
+
 impl State {
-    pub(crate) fn take_message(&mut self, waiter: u32) -> Option<Option<String>> {
-        self.messages.remove(&waiter).map(|from| from.map(|address| crate::remote::display_address(self, &address)))
+    pub(crate) fn take_message(&mut self, waiter: u32) -> Option<From> {
+        self.messages.remove(&waiter).map(|from| {
+            let address = from.address.map(|address| crate::remote::display_address(self, &address));
+            let name = address.as_deref().and_then(|address| self.name_of(address)).or(from.name);
+            From { address, name }
+        })
     }
 }
 
@@ -205,7 +216,7 @@ impl Core {
             tokio::pin!(changed);
             changed.as_mut().enable();
             if let Some(from) = waiter.and_then(|w| self.lock().take_message(w)) {
-                return WaitResult { from, ..result(false, "message", None) };
+                return WaitResult { from: from.address, from_name: from.name, ..result(false, "message", None) };
             }
             // A turn that was counted while the holder was away has no event of its own.
             let ended =

@@ -188,7 +188,7 @@ pub(super) async fn wait_children_everywhere(
     // local side finishes with no busy children.
     let msg_fut = async {
         if !listen {
-            return std::future::pending::<Option<String>>().await;
+            return std::future::pending::<crate::wait::From>().await;
         }
         loop {
             let changed = core.changed.notified();
@@ -210,7 +210,7 @@ pub(super) async fn wait_children_everywhere(
                 let st = core.lock();
                 return Ok(WaitResult {
                     name: st.name_of(&address),
-                    from_name: from.as_deref().and_then(|from| st.name_of(from)),
+                    from_name: from.name,
                     terminal: address,
                     ended: false,
                     reason: "message".into(),
@@ -219,7 +219,7 @@ pub(super) async fn wait_children_everywhere(
                     exit_code: None,
                     signal: None,
                     children,
-                    from,
+                    from: from.address,
                 });
             }
             side = sides.join_next() => {
@@ -332,12 +332,11 @@ pub(super) async fn wait_children(
         };
         if let (None, Some(from)) = (&ready, &message) {
             let children = kids.iter().map(|t| as_is(t, !busy(t))).collect();
-            let from_name = from.as_deref().and_then(|from| core.lock().name_of(from));
             return Ok(WaitResult {
                 ended: false,
                 reason: "message".into(),
-                from: from.clone(),
-                from_name,
+                from: from.address.clone(),
+                from_name: from.name.clone(),
                 ..done(children)
             });
         }
@@ -348,8 +347,7 @@ pub(super) async fn wait_children(
                 if r.children.is_empty() {
                     r.reason = "message".into();
                 }
-                r.from_name = from.as_deref().and_then(|from| core.lock().name_of(from));
-                r.from = from;
+                (r.from, r.from_name) = (from.address, from.name);
             }
             return Ok(r);
         }

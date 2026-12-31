@@ -359,13 +359,8 @@ impl Core {
         t.foreground = now.clone();
         t.checkout = checkout.or(t.checkout.take());
         let named = t.named.clone();
-        if seen && t.job.is_none() {
-            if shell || over {
-                t.name_follows(Some(false));
-            }
-            if !shell {
-                t.name_follows(Some(true)); // after `over`, another one that took its place
-            }
+        if seen {
+            t.name_looked(over);
         }
         let renamed = t.named != named;
         if change.as_ref().is_some_and(|change| change.suspended) {

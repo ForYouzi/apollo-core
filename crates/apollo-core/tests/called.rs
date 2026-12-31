@@ -184,8 +184,77 @@ fn an_agent_on_another_machine_is_called_the_same_there_and_here() {
     let sent: Value = serde_json::from_slice(&sent.stdout).unwrap();
     assert_eq!((&sent["terminal"], &sent["name"]), (&json!(here), &json!("Fix the login")));
     wait_until("the message", || text(&rohan, &there).contains("got:<apc from=\"Boss\" id=\""));
+    // And back: an agent that this core started there tells the one that started it.
+    let body = format!("{AGENT}");
+    let args = ["--json", "run", "--bg", "--on", "rohan", "sh", "-c", &script(&rohan, &body)];
+    let child = s.cmd().env("APC_TERMINAL_ID", &boss).args(args).output().unwrap();
+    let child: Value = serde_json::from_slice(&child.stdout).unwrap();
+    let (child, parent) =
+        (child["address"].as_str().unwrap(), get(&rohan, "t2")["parent"].as_str().unwrap().to_string());
+    rohan.json(&["label", "t2", "apollo.name=Helper"]);
+    wait_until("its name is here", || name(child) == "Helper");
+    let back = rohan.cmd().env("APC_TERMINAL_ID", "t2").args(["send", &parent, "done"]).output().unwrap();
+    assert!(back.status.success(), "{}", String::from_utf8_lossy(&back.stderr));
+    let tag = format!("<apc from=\"Helper\" id=\"{child}\">done</apc>");
+    wait_until(&tag, || text(&s, &boss).replace('\n', "").contains(&tag));
     rohan.json(&["kill", &there]);
     let refused = s.apc(&["send", &here, "hi"]);
     let refused = String::from_utf8_lossy(&refused.stderr).into_owned();
     assert!(refused.contains(&format!("Fix the login ({here}) has finished")), "{refused}");
+}
+
+#[test]
+fn two_with_one_name_are_told_apart_by_their_address() {
+    let s = session();
+    let (boss, a, b) = (agent(&s, "/", &[]), agent(&s, "/", &[]), agent(&s, "/", &[]));
+    for t in [&a, &b] {
+        title(&s, t, "Fix the login");
+        let sent = s.cmd().env("APC_TERMINAL_ID", t).args(["--json", "send", &boss, "hi"]).output().unwrap();
+        assert!(sent.status.success());
+        let tag = format!("got:<apc from=\"Fix the login\" id=\"{t}\">hi</apc>");
+        wait_until(&tag, || text(&s, &boss).replace('\n', "").contains(&tag));
+    }
+}
+
+#[test]
+fn a_waited_call_and_a_snapshot_have_the_last_names() {
+    let s = session();
+    s.json(&["ls"]); // starts its core
+    let mut events = s.connect();
+    let body = "printf '\\033]7501;state=working:app=x\\033\\\\\\033]2;Fix the login\\007'; sleep 1; exit 3";
+    let run = json!({"argv": ["sh", "-c", body], "wait": true, "rm": true, "timeout": 20});
+    let run = events.call(1, "terminal.run", run)["result"].clone();
+    assert_eq!((&run["wait"]["exit_code"], &run["wait"]["name"]), (&json!(3), &json!("Fix the login")), "{run}");
+    assert_eq!(run["names"]["agent"], "Fix the login");
+    let t = agent(&s, "/", &[]);
+    title(&s, &t, "Another one");
+    let snapshot = events.call(2, "events.subscribe", json!({}))["result"].clone();
+    assert_eq!(snapshot["terminals"][0]["names"], get(&s, &t)["names"], "{snapshot}");
+    assert_eq!(snapshot["terminals"][0]["names"]["agent"], "Another one");
+    // A message cuts the wait short, and says from whom.
+    let boss = agent(&s, "/", &["--name", "boss"]);
+    title(&s, &t, "Busy");
+    s.connect().call(1, "terminal.report", json!({"terminal": t, "state": "working"}));
+    s.connect().call(1, "terminal.report", json!({"terminal": boss, "state": "working"}));
+    let wait =
+        s.cmd().env("APC_TERMINAL_ID", &t).args(["--json", "wait", &boss]).stdout(std::process::Stdio::piped()).spawn();
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    s.cmd().env("APC_TERMINAL_ID", &boss).args(["send", &t, "stop"]).output().unwrap();
+    let out = wait.unwrap().wait_with_output().unwrap();
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        (&said["from"], &said["from_name"], &said["name"]),
+        (&json!(boss), &json!("boss"), &json!("boss")),
+        "{said}"
+    );
+}
+
+#[test]
+fn nobody_can_make_up_the_name_of_somebody_elsewhere() {
+    let s = session();
+    let t = agent(&s, "/", &[]);
+    let send = json!({"terminal": t, "text": "hi", "caller": "box/t7", "caller_name": "Boss"});
+    s.connect().call(1, "terminal.send", send);
+    wait_until("the message", || text(&s, &t).contains("hi</apc>"));
+    assert!(text(&s, &t).contains("<apc from=\"box/t7\" id=\"box/t7\">hi</apc>"), "{}", text(&s, &t));
 }

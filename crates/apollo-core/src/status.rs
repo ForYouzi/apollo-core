@@ -221,7 +221,7 @@ fn replace(t: &mut Terminal, r: &StatusReport) {
         }
     } else if r.id.is_empty() {
         t.status = Some(Status::from(r));
-        t.name_follows(None);
+        t.name_reported();
     } else {
         // Over the limit, the record updated longest ago goes (approximated by first id).
         if !t.records.contains_key(&r.id) && t.records.len() >= MAX_RECORDS - 1 {
@@ -243,6 +243,7 @@ pub fn reset(t: &mut Terminal) -> Change {
     t.report_seqs.clear();
     t.job = None;
     t.status_of = None;
+    t.said_app = None;
     let suspended = std::mem::take(&mut t.suspended);
     stamp(t, was_word);
     Change { status: had, turn_ended: end_turn(t, was_working), suspended, ..Default::default() }

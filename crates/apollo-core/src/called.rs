@@ -5,7 +5,7 @@
 use crate::terminals::{Registry, Terminal};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 /// What to call a terminal, and where it is.
@@ -36,29 +36,45 @@ pub(crate) struct Checkout {
 }
 
 /// Whose name `apollo.name` is: it was given to a program, not to the terminal.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) enum Named {
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Named {
+    counts: Counts,
+    /// What that program says it is, once it said so: a later one that says the same has the name again.
+    app: Option<String>,
+    /// Its process group, once somebody looked.
+    front: Option<i32>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+enum Counts {
     /// Given at a shell's prompt, or before anybody looked what runs: the next program is meant.
+    #[default]
     Next,
-    /// That program runs. What it says it is, once it said so.
-    Runs(Option<String>),
-    /// It is over. A later one that says it is the same has the name again.
-    Over(Option<String>),
+    /// That program runs.
+    Now,
+    /// It is over, or another one is in front of it.
+    No,
 }
 
 const NAME: &str = "apollo.name";
 /// The most characters of one part of a name.
 const LONGEST: usize = 60;
 
+/// This account's home folder, asked for once: names are worked out under the lock of the state.
+fn home() -> Option<&'static Path> {
+    static HOME: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    HOME.get_or_init(std::env::home_dir).as_deref()
+}
+
 impl Checkout {
     /// Reads the disk: not under the lock of the state.
     pub(crate) fn of(cwd: &str) -> Self {
-        let home = std::env::home_dir();
+        let home = home();
         let path = Path::new(cwd);
         // Who keeps a home folder in git doesn't work on it in every folder below.
-        let above = path.ancestors().take_while(|dir| *dir == path || home.as_deref() != Some(*dir));
+        let above = path.ancestors().take_while(|dir| *dir == path || home != Some(*dir));
         let top = path.is_absolute().then(|| above.into_iter().find(|dir| dir.join(".git").exists())).flatten();
-        Self { cwd: cwd.into(), name: folder_name(top.unwrap_or(path), home.as_deref()) }
+        Self { cwd: cwd.into(), name: folder_name(top.unwrap_or(path)) }
     }
 
     pub(crate) fn is_of(&self, cwd: &str) -> bool {
@@ -66,11 +82,12 @@ impl Checkout {
     }
 }
 
-fn folder_name(path: &Path, home: Option<&Path>) -> String {
-    if home == Some(path) {
+fn folder_name(path: &Path) -> String {
+    if home() == Some(path) {
         return "~".into();
     }
-    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
+    let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+    plain(&name, LONGEST).unwrap_or_else(|| "?".into())
 }
 
 /// Whether a character says nothing by itself or changes how others are shown: invisible ones, and
@@ -156,8 +173,10 @@ fn base(path: &str) -> &str {
 }
 
 impl Terminal {
+    /// What its program says it is; a report can leave that out.
     fn app(&self) -> Option<&str> {
-        self.status.as_ref().map(|status| status.app.as_str()).filter(|app| !app.is_empty())
+        let now = self.status.as_ref().map(|status| status.app.as_str()).filter(|app| !app.is_empty());
+        now.or(self.said_app.as_deref())
     }
 
     /// Where its program is now, else was last.
@@ -170,7 +189,7 @@ impl Terminal {
         let cwd = self.now_in();
         match &self.checkout {
             Some(checkout) if checkout.is_of(cwd) => checkout.name.clone(),
-            _ => folder_name(Path::new(cwd), std::env::home_dir().as_deref()),
+            _ => folder_name(Path::new(cwd)),
         }
     }
 
@@ -198,25 +217,75 @@ impl Terminal {
 
     /// A person gave its agent a name, or takes it away.
     pub(crate) fn name_given(&mut self) {
-        self.named = self.labels.contains_key(NAME).then(|| {
-            let runs = self.front.is_some() || self.app().is_some();
-            if runs { Named::Runs(self.app().map(Into::into)) } else { Named::Next }
-        });
+        let app = self.app().map(String::from);
+        let counts = if self.front.is_some() || app.is_some() { Counts::Now } else { Counts::Next };
+        let front = self.front;
+        self.named = self.labels.contains_key(NAME).then_some(Named { counts, app, front });
     }
 
-    /// Its program said what it is, or another one is in front now, if `shell` is false. A shell's
-    /// prompt means that the program is over.
-    pub(crate) fn name_follows(&mut self, in_front: Option<bool>) {
-        let app = self.app().map(String::from);
-        self.named = self.named.take().map(|named| match (named, in_front) {
-            (Named::Runs(was), Some(false)) => Named::Over(was),
-            (Named::Next, Some(true)) => Named::Runs(app),
-            (Named::Next, None) if app.is_some() => Named::Runs(app),
-            (Named::Runs(None), None) => Named::Runs(app),
-            (Named::Runs(Some(was)), None) if app.as_ref().is_some_and(|app| *app != was) => Named::Over(Some(was)),
-            (Named::Over(Some(was)), None) if app.as_ref() == Some(&was) => Named::Runs(Some(was)),
-            (named, _) => named,
-        });
+    /// Somebody looked what is in front (`front`; None: a shell's prompt). `over`: the program that ran
+    /// before is.
+    pub(crate) fn name_looked(&mut self, over: bool) {
+        let stopped = self.job.as_ref().map(|job| job.group);
+        if over || (self.front.is_none() && stopped.is_none()) {
+            self.said_app = None;
+        }
+        let (front, app) = (self.front, self.app().map(String::from));
+        let Some(named) = &mut self.named else { return };
+        named.counts = match (named.counts, front) {
+            (Counts::Next, None) => Counts::Next,
+            (Counts::Next, Some(_)) => {
+                (named.app, named.front) = (app, front);
+                Counts::Now
+            }
+            // Stopped with Ctrl+Z it is still the one.
+            (_, None) if stopped.is_some() && stopped == named.front => Counts::Now,
+            (_, None) => Counts::No,
+            (_, Some(_)) if front == named.front => Counts::Now,
+            (Counts::Now, Some(_)) if named.front.is_none() && !over => {
+                named.front = front;
+                Counts::Now
+            }
+            // The same program again, or something that it put in front.
+            _ if app.is_some() && app == named.app => {
+                named.front = front;
+                Counts::Now
+            }
+            _ => Counts::No,
+        };
+    }
+
+    /// Its program reported.
+    pub(crate) fn name_reported(&mut self) {
+        let Some(app) = self.app().map(String::from) else { return };
+        self.said_app = Some(app.clone());
+        let Some(named) = &mut self.named else { return };
+        match (named.counts, &named.app) {
+            (_, Some(was)) if *was == app => {
+                // In front is what was there at the last look: the next one says what it is.
+                if named.counts == Counts::No {
+                    named.front = None;
+                }
+                named.counts = Counts::Now;
+            }
+            (_, Some(_)) => named.counts = Counts::No,
+            // One that ended before it said what it is can't come back.
+            (Counts::No, None) => {}
+            (Counts::Now, None) if named.front.is_some_and(|group| !crate::platform::group_lives(group)) => {
+                named.counts = Counts::No;
+            }
+            (Counts::Now | Counts::Next, None) => {
+                named.app = Some(app);
+                named.counts = Counts::Now;
+            }
+        }
+    }
+
+    /// Core starts its program again: it gets another process group.
+    pub(crate) fn name_waits(&mut self) {
+        if let Some(named) = &mut self.named {
+            named.front = None;
+        }
     }
 
     /// Its name and its address, for a person and for commands: `Fix login (t7)`.
@@ -246,11 +315,11 @@ fn place(t: &Terminal) -> Option<Place<'_>> {
 
 /// The name without the workspace, whether that belongs before it, and whether a person gave it.
 fn short(t: &Terminal, alone: bool) -> (String, bool, bool) {
-    let counts = match &t.named {
-        Some(Named::Runs(_)) => true,
-        Some(Named::Next) => t.foreground.is_none(),
-        _ => false,
-    };
+    let counts = t.named.as_ref().is_some_and(|named| match named.counts {
+        Counts::Now => true,
+        Counts::Next => t.foreground.is_none(),
+        Counts::No => false,
+    });
     let given = t.label(NAME).filter(|_| counts);
     // Without a pane it is what somebody forgot to take away.
     let pane = || t.label("apollo.given-pane").filter(|_| t.labels.contains_key("apollo.pane"));
@@ -265,7 +334,7 @@ fn short(t: &Terminal, alone: bool) -> (String, bool, bool) {
         return (title, true, false);
     }
     if place(t).is_some() {
-        let folder = plain(&t.folder(), LONGEST).unwrap_or_else(|| "?".into());
+        let folder = t.folder();
         let number = t.labels.get("apollo.pane-number").filter(|number| number.parse::<u32>().is_ok());
         return (number.map_or(folder.clone(), |number| format!("{folder} #{number}")), true, false);
     }
@@ -280,18 +349,25 @@ fn program(t: &Terminal) -> String {
 }
 
 fn all(terminals: &BTreeMap<u32, Terminal>) -> Vec<(u32, Names)> {
-    // One that ended, or is just ending, counts for no other, and keeps its last names.
-    let live: Vec<_> = terminals.iter().filter(|(_, t)| t.is_live() && !t.ending).collect();
-    let mut placed: Vec<_> = live.iter().filter_map(|(id, t)| Some((place(t)?, **id, *t))).collect();
+    // One that ended, or is just ending, counts for no other, and keeps its last names. One that
+    // ended before core had names gets them now.
+    let live = terminals.iter().filter(|(_, t)| t.is_live() && !t.ending);
+    let old = terminals.iter().filter(|(_, t)| !t.is_live() && t.names.agent.is_empty());
+    let mut placed: Vec<_> = live.clone().filter_map(|(id, t)| Some((place(t)?, *id, t))).collect();
     placed.sort_by_key(|(place, id, _)| (place.order, *id));
-    let agents = |tab: &str| -> Vec<&Terminal> {
-        placed.iter().filter(|(p, _, t)| p.tab == tab && t.status.is_some()).map(|(.., t)| *t).collect()
-    };
+    let (mut spaces, mut tabs) = (HashMap::new(), HashMap::<_, (&Terminal, Vec<&Terminal>)>::new());
+    for (place, _, t) in &placed {
+        spaces.entry(place.space).or_insert(*t);
+        let (_, agents) = tabs.entry(place.tab).or_insert((*t, Vec::new()));
+        if t.status.is_some() {
+            agents.push(*t);
+        }
+    }
     let own = |t: &Terminal| {
-        let alone = t.status.is_some() && place(t).is_some_and(|place| agents(place.tab).len() == 1);
-        short(t, alone)
+        let agents = place(t).and_then(|place| tabs.get(place.tab)).map_or(0, |(_, agents)| agents.len());
+        short(t, t.status.is_some() && agents == 1)
     };
-    let named = live.iter().map(|(id, t)| {
+    let named = live.chain(old).map(|(id, t)| {
         let (short, belongs, given) = own(t);
         let mut names = Names {
             agent: short.clone(),
@@ -302,20 +378,19 @@ fn all(terminals: &BTreeMap<u32, Terminal>) -> Vec<(u32, Names)> {
             ..Default::default()
         };
         if let Some(place) = place(t) {
-            let first = |same: &dyn Fn(&Place) -> bool| placed.iter().find(|(p, ..)| same(p)).map_or(*t, |(.., t)| *t);
-            let workspace = t.label("apollo.given-space").unwrap_or_else(|| {
-                plain(&first(&|p| p.space == place.space).folder(), LONGEST).unwrap_or_else(|| "?".into())
-            });
-            names.tab = Some(t.label("apollo.given-tab").unwrap_or_else(|| {
-                let agent = agents(place.tab).first().map(|agent| own(agent).0);
-                agent.unwrap_or_else(|| program(first(&|p| p.tab == place.tab)))
+            let first = spaces.get(place.space).copied().unwrap_or(t);
+            let workspace = t.label("apollo.given-space").unwrap_or_else(|| first.folder());
+            names.tab = Some(t.label("apollo.given-tab").unwrap_or_else(|| match tabs.get(place.tab) {
+                Some((_, agents)) if !agents.is_empty() => own(agents[0]).0,
+                Some((first, _)) => program(first),
+                None => program(t),
             }));
             if belongs {
                 names.agent = format!("{workspace} · {}", names.short);
             }
             names.workspace = Some(workspace);
         }
-        (**id, names)
+        (*id, names)
     });
     named.collect()
 }
@@ -343,6 +418,13 @@ impl crate::runtime::State {
 }
 
 impl Registry {
+    /// Records of a core that had no names yet: who has the name that a person gave?
+    pub(crate) fn name_old(&mut self) {
+        for t in self.terminals.values_mut().filter(|t| t.named.is_none()) {
+            t.name_given();
+        }
+    }
+
     /// Works the names out again. Those that changed are told with the next event.
     pub(crate) fn name_all(&mut self) {
         for (id, names) in all(&self.terminals) {
@@ -393,18 +475,29 @@ mod tests {
         };
         let t = reg.terminals.get_mut(&id).unwrap();
         t.status = app.map(status);
-        t.name_follows(None);
+        t.name_reported();
+        reg.name_all();
+    }
+
+    /// What somebody finds in front: a program with this process group, or the shell.
+    fn looked(reg: &mut Registry, id: u32, front: Option<i32>, name: &str, cwd: &str, over: bool) {
+        let t = reg.terminals.get_mut(&id).unwrap();
+        t.foreground = Some(Foreground { pid: 7, name: name.into(), argv: vec![name.into()], cwd: cwd.into() });
+        t.front = front;
+        if over {
+            crate::status::reset(t);
+        }
+        t.name_looked(over);
         reg.name_all();
     }
 
     /// `app` is in front in `cwd` and says so; an empty one is the shell.
     fn runs(reg: &mut Registry, id: u32, app: &str, cwd: &str) {
-        let name = if app.is_empty() { "zsh" } else { app.split('-').next().unwrap() };
-        let t = reg.terminals.get_mut(&id).unwrap();
-        t.foreground = Some(Foreground { pid: 7, name: name.into(), argv: vec![name.into()], cwd: cwd.into() });
-        t.front = (!app.is_empty()).then_some(7);
-        t.name_follows(Some(!app.is_empty()));
-        says(reg, id, (!app.is_empty()).then_some(app));
+        if app.is_empty() {
+            return looked(reg, id, None, "zsh", cwd, true);
+        }
+        looked(reg, id, Some(app.len() as i32), app.split('-').next().unwrap(), cwd, false);
+        says(reg, id, Some(app));
     }
 
     fn title(reg: &mut Registry, id: u32, title: &str) {
@@ -478,46 +571,132 @@ mod tests {
 
     #[test]
     fn a_name_belongs_to_the_program_it_was_given_to() {
+        const UNNAMED: &str = "shop · shop #1";
+        let mut reg = Registry::default();
+        let id = pane(&mut reg, "t1", 1, "1.1", "claude-code", "/code/shop");
+        let agent = |reg: &Registry| names(reg, id).agent.clone();
+        let look =
+            |reg: &mut Registry, front: Option<i32>, over: bool| looked(reg, id, front, "node", "/code/shop", over);
+        says(&mut reg, id, Some(""));
+        label(&mut reg, id, &[("apollo.name", "Dev")]);
+        assert_eq!(agent(&reg), "Dev", "its last report didn't say of whom");
+        look(&mut reg, None, true);
+        assert_eq!(agent(&reg), UNNAMED, "the shell");
+        look(&mut reg, Some(20), false);
+        assert_eq!(agent(&reg), UNNAMED, "another one that said nothing yet");
+        says(&mut reg, id, Some("codex"));
+        assert_eq!(agent(&reg), UNNAMED);
+        look(&mut reg, None, true);
+        look(&mut reg, Some(30), false);
+        says(&mut reg, id, Some("claude-code"));
+        assert_eq!(agent(&reg), "Dev", "the same is back");
+        look(&mut reg, Some(30), false);
+        assert_eq!(agent(&reg), "Dev");
+        // Nobody saw the shell in between.
+        look(&mut reg, Some(40), true);
+        assert_eq!(agent(&reg), UNNAMED, "another process, and nothing said");
+        look(&mut reg, None, true);
+        look(&mut reg, Some(50), false);
+        says(&mut reg, id, Some("claude-code"));
+        says(&mut reg, id, Some("codex"));
+        assert_eq!(agent(&reg), UNNAMED, "said before anybody looked");
+    }
+
+    #[test]
+    fn a_named_agent_that_is_stopped_or_has_an_editor_in_front_stays_the_one() {
         let mut reg = Registry::default();
         let id = pane(&mut reg, "t1", 1, "1.1", "claude-code", "/code/shop");
         label(&mut reg, id, &[("apollo.name", "Dev")]);
-        let agent = |reg: &Registry| names(reg, id).agent.clone();
-        assert_eq!(agent(&reg), "Dev");
-        says(&mut reg, id, Some(""));
-        assert_eq!(agent(&reg), "Dev", "a report that doesn't say of whom");
-        runs(&mut reg, id, "", "/code/shop");
-        assert_eq!(agent(&reg), "shop · shop #1", "the shell");
-        // Another program, before it says what it is.
-        let start = |reg: &mut Registry| {
-            let t = reg.terminals.get_mut(&id).unwrap();
-            t.front = Some(8);
-            t.name_follows(Some(true));
-            says(reg, id, None);
+        let own = reg.terminals[&id].front;
+        let look = |reg: &mut Registry, front: Option<i32>, stopped: Option<i32>| {
+            let job = stopped.map(|group| crate::foreground::Job { group, stopped: Vec::new() });
+            reg.terminals.get_mut(&id).unwrap().job = job;
+            looked(reg, id, front, "node", "/code/shop", false);
+            names(reg, id).agent.clone()
         };
-        start(&mut reg);
-        assert_eq!(agent(&reg), "shop · shop #1");
-        says(&mut reg, id, Some("codex"));
-        assert_eq!(agent(&reg), "shop · shop #1");
-        runs(&mut reg, id, "", "/code/shop");
-        start(&mut reg);
-        says(&mut reg, id, Some("claude-code"));
-        assert_eq!(agent(&reg), "Dev", "the same is back");
-        says(&mut reg, id, Some("codex"));
-        assert_eq!(agent(&reg), "shop · shop #1", "nobody saw the shell in between");
-        // Two that never say what they are share no name.
-        label(&mut reg, id, &[("apollo.name", "")]);
-        start(&mut reg);
+        assert_eq!(look(&mut reg, Some(77), None), "Dev", "its editor");
+        assert_eq!(look(&mut reg, own, None), "Dev");
+        // Stopped with Ctrl+Z, and something else is started meanwhile that says nothing.
+        reg.terminals.get_mut(&id).unwrap().status = None;
+        reg.terminals.get_mut(&id).unwrap().said_app = None;
+        assert_eq!(look(&mut reg, None, own), "Dev");
+        assert_eq!(look(&mut reg, Some(88), own), "shop · shop #1");
+        assert_eq!(look(&mut reg, own, None), "Dev", "back with fg");
+    }
+
+    #[test]
+    fn programs_that_never_say_what_they_are_share_no_name() {
+        let mut reg = Registry::default();
+        let id = pane(&mut reg, "t1", 1, "1.1", "", "/code/shop");
+        let look =
+            |reg: &mut Registry, front: Option<i32>, over: bool| looked(reg, id, front, "node.exe", "/code/shop", over);
+        look(&mut reg, Some(20), false);
         label(&mut reg, id, &[("apollo.name", "Quiet")]);
-        assert_eq!(agent(&reg), "Quiet");
-        runs(&mut reg, id, "", "/code/shop");
-        start(&mut reg);
-        assert_eq!(agent(&reg), "shop · shop #1");
+        assert_eq!(names(&reg, id).agent, "Quiet");
+        look(&mut reg, None, true);
+        look(&mut reg, Some(30), false);
+        assert_eq!(names(&reg, id).agent, "shop · shop #1");
+        says(&mut reg, id, Some("codex"));
+        assert_eq!(names(&reg, id).agent, "shop · shop #1", "it isn't the one, whatever it says");
         // Given at the prompt, for what comes.
-        runs(&mut reg, id, "", "/code/shop");
+        look(&mut reg, None, true);
         label(&mut reg, id, &[("apollo.name", "Next one")]);
-        assert_eq!(agent(&reg), "shop · shop #1");
-        runs(&mut reg, id, "codex", "/code/shop");
-        assert_eq!(agent(&reg), "Next one");
+        assert_eq!(names(&reg, id).agent, "shop · shop #1");
+        // Its process has to be there still when it says what it is: here it is that of this test.
+        let own = crate::platform::group_of(std::process::id());
+        look(&mut reg, Some(own), false);
+        says(&mut reg, id, Some("codex"));
+        assert_eq!(names(&reg, id).agent, "Next one");
+    }
+
+    #[test]
+    fn a_program_that_core_starts_again_keeps_its_name() {
+        let mut reg = Registry::default();
+        let id = pane(&mut reg, "t1", 1, "1.1", "claude-code", "/code/shop");
+        reg.terminals.get_mut(&id).unwrap().keep = true;
+        label(&mut reg, id, &[("apollo.name", "Dev")]);
+        crate::status::reset(reg.terminals.get_mut(&id).unwrap());
+        reg.finish(id, None, None, "holder_lost", 1);
+        reg.name_all();
+        looked(&mut reg, id, Some(99), "claude", "/code/shop", false);
+        assert_eq!(names(&reg, id).agent, "Dev");
+    }
+
+    #[test]
+    fn records_of_a_core_without_names_get_them() {
+        let mut reg = Registry::default();
+        let id = pane(&mut reg, "t1", 1, "1.1", "claude-code", "/code/shop");
+        let ended = pane(&mut reg, "t2", 2, "2.1", "codex", "/code/api");
+        for id in [id, ended] {
+            label(&mut reg, id, &[("apollo.name", "Dev")]);
+        }
+        reg.finish(ended, Some(0), None, "exited", 1);
+        for t in reg.terminals.values_mut() {
+            (t.names, t.named, t.said_app) = Default::default();
+        }
+        reg.name_old();
+        reg.name_all();
+        assert_eq!((&*names(&reg, id).agent, &*names(&reg, ended).agent), ("Dev", "Dev"));
+    }
+
+    #[test]
+    fn panes_that_trade_places_and_long_names_are_right_too() {
+        let mut reg = Registry::default();
+        let first = pane(&mut reg, "t1", 1, "1.1", "claude-code", "/code/shop");
+        let second = pane(&mut reg, "t1", 2, "1.2", "codex", "/code/api");
+        let shown =
+            |reg: &Registry| (names(reg, first).tab.clone().unwrap(), names(reg, first).workspace.clone().unwrap());
+        assert_eq!(shown(&reg), ("shop #1".into(), "shop".into()));
+        label(&mut reg, first, &[("apollo.order", "1.2")]);
+        label(&mut reg, second, &[("apollo.order", "1.1")]);
+        assert_eq!(shown(&reg), ("api #2".into(), "api".into()));
+        label(&mut reg, first, &[("apollo.tab-id", "w2:t1"), ("apollo.pane", "w2:p1"), ("apollo.order", "1.1")]);
+        assert_eq!(shown(&reg), ("shop #1".into(), "shop".into()), "in another workspace");
+        title(&mut reg, first, &"t".repeat(99));
+        label(&mut reg, first, &[("apollo.given-space", &"w".repeat(99))]);
+        assert_eq!(names(&reg, first).agent, format!("{} · {}", "w".repeat(60), "t".repeat(60)));
+        runs(&mut reg, second, "codex", &format!("/{}\u{1b}[2J", "f".repeat(99)));
+        assert_eq!(names(&reg, second).folder, "f".repeat(60));
     }
 
     #[test]

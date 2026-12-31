@@ -33,8 +33,11 @@ fn cwd(t: &Value) -> Option<&str> {
     t["foreground"]["cwd"].as_str().or_else(|| t["cwd"].as_str())
 }
 
-/// The last folder of a terminal's current cwd, `~` for home.
+/// What core calls the folder it is in, else the last part of that, `~` for home.
 pub(super) fn folder(t: &Value) -> String {
+    if let Some(folder) = name(t, "folder") {
+        return folder.into();
+    }
     let cwd = cwd(t).unwrap_or_default();
     let home = std::env::var("HOME").unwrap_or_default();
     if !home.is_empty() && cwd.trim_end_matches('/') == home.trim_end_matches('/') {
@@ -80,8 +83,9 @@ pub(super) fn name<'a>(t: &'a Value, which: &str) -> Option<&'a str> {
 
 /// Its name and its address: a person knows it by the one, commands take the other.
 pub(super) fn called(name: &Value, address: &Value) -> String {
-    let (name, address) = (name.as_str().unwrap_or_default(), address.as_str().unwrap_or("?"));
-    if name.is_empty() { address.into() } else { format!("{name} ({address})") }
+    // It can come from another machine: nothing in it may act in a terminal.
+    let name = crate::called::plain(name.as_str().unwrap_or_default(), 200).unwrap_or_default();
+    crate::called::called(&name, address.as_str().unwrap_or("?"))
 }
 
 /// One row per terminal, children under their parent: a status dot, the address, then what the agent,
@@ -90,12 +94,12 @@ pub(super) fn called(name: &Value, address: &Value) -> String {
 /// picker's rows speak for themselves).
 pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
     const TITLES: [&str; 5] = ["AGENT", "TAB", "WORKSPACE", "FOLDER", "PROGRAM"];
-    let shown = |text: &str| text.chars().filter(|c| !c.is_control()).collect::<String>();
+    let shown = |text: &str| crate::called::plain(text, 200).unwrap_or_default();
     let cells: Vec<[String; 5]> = terminals
         .iter()
         .map(|t| {
             let of = |which: &str| shown(name(t, which).unwrap_or_default());
-            [of("agent"), of("tab"), of("workspace"), folder(t), agent(t)]
+            [of("agent"), of("tab"), of("workspace"), shown(&folder(t)), shown(&agent(t))]
         })
         .collect();
     let widths: Vec<usize> = (0..5)

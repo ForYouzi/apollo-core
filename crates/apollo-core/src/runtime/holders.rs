@@ -46,6 +46,7 @@ impl Core {
         let prefix = self.paths.holder_prefix();
         let sockets = platform::holder_endpoints(&prefix)?;
         let mut adopted = HashSet::new();
+        self.lock().reg.name_old();
         for socket in sockets {
             let connected = match platform::connect(&socket) {
                 Err(err)
@@ -359,10 +360,10 @@ impl Core {
                 None => {}
             }
         }
+        st.reg.name_all(); // a title can be another one than before, and no event says so
         for (id, exit) in exited {
             self.finish(st, id, exit);
         }
-        st.reg.name_all(); // a title can be another one than before, and no event says so
         self.tell_names(st);
         self.screens_due.notify_one();
         (adopted, nudge)

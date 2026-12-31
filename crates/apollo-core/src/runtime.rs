@@ -106,7 +106,7 @@ pub struct State {
     pub waited_removals: HashSet<u32>,
     /// A message was typed into this agent while it worked (so it sits in its
     /// queue) and no wait of its has returned since: who sent it.
-    pub messages: HashMap<u32, Option<String>>,
+    pub messages: HashMap<u32, crate::wait::From>,
     /// Parents with a note delivery running.
     pub note_tasks: HashSet<u32>,
     /// When each terminal last printed anything, and how many times.

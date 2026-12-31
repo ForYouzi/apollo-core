@@ -38,6 +38,10 @@ pub struct Terminal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub(crate) named: Option<crate::called::Named>,
+    /// What its program last said it is (private).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) said_app: Option<String>,
     /// Its end is being recorded: its names stay as they are.
     #[serde(skip)]
     #[schemars(skip)]
@@ -465,6 +469,7 @@ impl Registry {
                 names: Default::default(),
                 checkout: new.checkout,
                 named: None,
+                said_app: None,
                 ending: false,
                 argv: new.argv,
                 cwd: new.cwd,
@@ -600,6 +605,7 @@ impl Registry {
             t.finished_ms = (!pending).then_some(now_ms);
             t.foreground = None;
             t.front = None;
+            t.name_waits();
             t.progress = None;
         }
     }
@@ -667,6 +673,7 @@ pub(crate) fn leaves_programs(reason: &str) -> bool {
 const PRIVATE: &[&str] = &[
     "checkout",
     "named",
+    "said_app",
     "parking",
     "abandoned",
     "before",
