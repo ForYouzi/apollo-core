@@ -71,7 +71,7 @@ flowchart LR
 
 The program is built and packed as `apollo-core`, with `apc` beside it: a link, on macOS also inside the app, and in the Windows zip a copy.
 
-Nothing is public before all four packages have been installed, run and updated on their own systems, and the draft holds the very same files. So an update never sees half of a release. A manual run of the workflow on a branch does all of this except publishing. Once a release is published, the workflow installs it on Linux, macOS and Windows with the commands from [Install](Install). Its notes list the issues of the milestone that were closed as completed. A tag is never moved, and a release is never replaced: a mistake is fixed in the next one.
+Nothing is public before all four packages have been installed, run and updated on their own systems, and the draft holds the very same files. So an update never sees half of a release. A manual run of the workflow on a branch does all of this except publishing. Once a release is published, the workflow installs it on Linux, macOS and Windows with the commands from [Install](Install). `scripts/release-notes` writes its page: what is new, the downloads, the issues of the milestone that were closed as completed, the changes since the last release, and how it was tested. What is new is the description of the milestone, so write that before the tag. A tag is never moved, and a release is never replaced: a mistake is fixed in the next one.
 
 ### The shared crates
 

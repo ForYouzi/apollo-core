@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# release-notes VERSION COMMIT: the page of a release, from GitHub. Apollo app and Apollo TUI have the same
+# sections. What is new is the description of the milestone; without one, that section is left out.
+# Everything is looked up before the first line: an answer that fails is no empty release.
+set -euo pipefail
+version=$1 commit=$2 repo=${GH_REPO:-apollo-dev-tools/apollo-core}
+url=https://github.com/$repo files=https://github.com/$repo/releases/download/v$version
+
+new=$(gh api "repos/$repo/milestones?state=all&per_page=100" --paginate --jq ".[] | select(.title == \"v$version\") | .description // \"\"")
+issues=$(gh issue list --repo "$repo" --state closed --search "milestone:v$version reason:completed" --limit 200 \
+    --json number,title,url --jq 'sort_by(.number)[] | "- [#\(.number)](\(.url)) \(.title)"')
+before=$(gh release list --repo "$repo" --exclude-drafts --exclude-pre-releases --limit 20 --json tagName \
+    --jq "[.[].tagName | select(. != \"v$version\")][0]")
+changes=$(gh api "repos/$repo/compare/$before...$commit" --jq '.commits[].commit.message | split("\n")[0] | "- " + .' |
+    sed -E "s,\(#([0-9]+)\)\$,([#\1]($url/pull/\1)),")
+
+[ -z "$new" ] || printf "## What's new\n\n%s\n\n" "$new"
+cat <<EOF
+## Downloads
+
+On macOS and Linux:
+
+\`\`\`sh
+curl -fsSL $url/releases/latest/download/install.sh | sh
+\`\`\`
+
+- macOS (Apple silicon): [apollo-core-macos-aarch64.tar.gz]($files/apollo-core-macos-aarch64.tar.gz)
+- Linux (x86_64): [apollo-core-linux-x86_64.tar.gz]($files/apollo-core-linux-x86_64.tar.gz)
+- Linux (ARM): [apollo-core-linux-aarch64.tar.gz]($files/apollo-core-linux-aarch64.tar.gz)
+- Windows (x86_64): [apollo-core-windows-x86_64.zip]($files/apollo-core-windows-x86_64.zip)
+- Checksums: [SHA256SUMS]($files/SHA256SUMS)
+
+Windows and updates: [Install]($url/wiki/Install). macOS builds are signed ad hoc, and Windows builds are not signed.
+
+## Resolved issues
+
+${issues:-None.}
+
+## Changes since $before
+
+$changes
+
+[Compare]($url/compare/$before...v$version)
+
+## Verification
+
+- CI passed on this commit: the tests on Linux and Windows, and an update from the last release that keeps running terminals.
+- Each of the four packages was installed, run and updated on its own system before this release was public.
+- The files here are the ones that were tried, compared byte by byte.
+EOF
