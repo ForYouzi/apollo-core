@@ -191,12 +191,12 @@ fn refuse_loop(st: &State, id: u32, caller: u32) -> Result<(), RpcError> {
     if !showing.contains(&id) {
         return Ok(());
     }
-    let address = crate::terminals::address(id);
+    let called = st.called(id);
     let message = if id == caller {
-        format!("{address} is the terminal you are in: attached to itself, it would show its own output forever")
+        format!("{called} is the terminal you are in: attached to itself, it would show its own output forever")
     } else {
         format!(
-            "{address} already shows the terminal you are in: attached to each other, they would repeat their output forever"
+            "{called} already shows the terminal you are in: attached to each other, they would repeat their output forever"
         )
     };
     Err(RpcError::new("refused", message, "attach from another terminal"))
@@ -220,7 +220,7 @@ impl Core {
         if !st.screens.contains_key(&id) {
             return Err(RpcError::new(
                 "finished",
-                format!("{} has finished", crate::terminals::address(id)),
+                format!("{} has finished", st.called(id)),
                 format!("read what it left: apc read {}", crate::terminals::address(id)),
             ));
         }

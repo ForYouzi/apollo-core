@@ -509,7 +509,7 @@ async fn terminal_rm(core: Ctx<'_>, p: TerminalParams) -> Result<RemoveResult, R
         if st.reg.terminals.get(&id).is_some_and(|t| t.is_live()) {
             return Err(RpcError::new(
                 "live",
-                format!("{} is still running", crate::terminals::address(id)),
+                format!("{} is still running", st.called(id)),
                 format!("kill it first: apc kill {}", crate::terminals::address(id)),
             ));
         }

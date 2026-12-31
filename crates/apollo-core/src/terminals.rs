@@ -27,6 +27,25 @@ pub struct Terminal {
     pub address: String,
     pub name: Option<String>,
     pub labels: BTreeMap<String, String>,
+    /// What to call it, its tab and its workspace, and where it is now: the same for everybody.
+    #[serde(default)]
+    pub names: crate::called::Names,
+    /// What the folder it is in is called (private).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) checkout: Option<crate::called::Checkout>,
+    /// The program that `apollo.name` was given to (private).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) named: Option<crate::called::Named>,
+    /// What its program last said it is (private).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) said_app: Option<String>,
+    /// Its end is being recorded: its names stay as they are.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) ending: bool,
     pub argv: Vec<String>,
     pub cwd: String,
     /// Recover a lost terminal in place using its resume command (OSC 7577 or `terminal.resume`) or a shell. Ordinary exits and kills are final.
@@ -318,21 +337,21 @@ impl Terminal {
         if let Some(folder) = self.missing_folder.as_ref().filter(|_| self.waiting) {
             return Err(RpcError::new(
                 "unavailable",
-                format!("{} has no program and waits for its folder {folder:?}", self.address),
+                format!("{} has no program and waits for its folder {folder:?}", self.called()),
                 "bring the folder back, or start it elsewhere: apc recover --cwd",
             ));
         }
         if self.waiting {
             return Err(RpcError::new(
                 "unavailable",
-                format!("{} has no program and waits for terminal.recover", self.address),
+                format!("{} has no program and waits for terminal.recover", self.called()),
                 "start one with apc recover",
             ));
         }
         if self.is_live() && self.pid.is_none() && self.reason.is_some() {
             return Err(RpcError::new(
                 "unavailable",
-                format!("{} is lost, waiting for its new shell", self.address),
+                format!("{} is lost, waiting for its new shell", self.called()),
                 "retry after the restarted event",
             ));
         }
@@ -393,6 +412,9 @@ pub struct Registry {
     pub drafts: BTreeMap<u32, crate::input::SavedGate>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub replies: BTreeMap<u32, Vec<u8>>,
+    /// Those whose names changed since subscribers last heard.
+    #[serde(skip)]
+    pub(crate) renamed: std::collections::BTreeSet<u32>,
 }
 
 #[derive(Default)]
@@ -412,6 +434,7 @@ pub struct NewTerminal {
     pub rows: u16,
     pub sized: bool,
     pub identity: String,
+    pub(crate) checkout: Option<crate::called::Checkout>,
 }
 
 impl Registry {
@@ -443,6 +466,11 @@ impl Registry {
                 address: address(id),
                 name: new.name,
                 labels: new.labels.into_iter().filter(|(_, v)| !v.is_empty()).collect(),
+                names: Default::default(),
+                checkout: new.checkout,
+                named: None,
+                said_app: None,
+                ending: false,
                 argv: new.argv,
                 cwd: new.cwd,
                 keep: new.keep,
@@ -519,6 +547,9 @@ impl Registry {
                 holder: None,
             },
         );
+        self.terminals.get_mut(&id).expect("just created").name_given();
+        self.name_all();
+        self.renamed.remove(&id); // it comes with its names
         Ok(id)
     }
 
@@ -574,6 +605,7 @@ impl Registry {
             t.finished_ms = (!pending).then_some(now_ms);
             t.foreground = None;
             t.front = None;
+            t.name_waits();
             t.progress = None;
         }
     }
@@ -584,12 +616,17 @@ impl Registry {
             check_label_key(key)?;
         }
         let t = self.terminals.get_mut(&id).expect("resolved id");
+        let name = |t: &Terminal| t.labels.get("apollo.name").cloned();
+        let was = name(t);
         for (k, v) in changes {
             if v.is_empty() {
                 t.labels.remove(k);
             } else {
                 t.labels.insert(k.clone(), v.clone());
             }
+        }
+        if name(t) != was {
+            t.name_given();
         }
         Ok(())
     }
@@ -634,6 +671,9 @@ pub(crate) fn leaves_programs(reason: &str) -> bool {
 
 /// The core's own bookkeeping in the record: saved with it, never shown.
 const PRIVATE: &[&str] = &[
+    "checkout",
+    "named",
+    "said_app",
     "parking",
     "abandoned",
     "before",

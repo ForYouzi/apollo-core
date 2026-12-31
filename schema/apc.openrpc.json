@@ -1197,6 +1197,52 @@
         ],
         "type": "object"
       },
+      "Names": {
+        "description": "What to call a terminal, and where it is.",
+        "properties": {
+          "agent": {
+            "description": "The whole name: `Fix login` that a person gave, else `shop · <title>` or `shop · api #2`.",
+            "type": "string"
+          },
+          "cwd": {
+            "description": "The folder it is in now, in full.",
+            "type": "string"
+          },
+          "folder": {
+            "description": "The checkout it is in, else its folder; `~` for the home folder.",
+            "type": "string"
+          },
+          "given": {
+            "description": "A person gave it.",
+            "type": "boolean"
+          },
+          "short": {
+            "description": "The same without the workspace, for where that is seen anyway.",
+            "type": "string"
+          },
+          "tab": {
+            "description": "Of a terminal in a pane: its tab and its workspace.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workspace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "agent",
+          "short",
+          "given",
+          "folder",
+          "cwd"
+        ],
+        "type": "object"
+      },
       "NetworkAccessResult": {
         "properties": {
           "admin": {
@@ -2147,6 +2193,17 @@
               "null"
             ]
           },
+          "names": {
+            "$ref": "#/components/schemas/Names",
+            "default": {
+              "agent": "",
+              "cwd": "",
+              "folder": "",
+              "given": false,
+              "short": ""
+            },
+            "description": "What to call it, its tab and its workspace, and where it is now: the same for everybody."
+          },
           "notify": {
             "default": false,
             "description": "Its parent gets notes about it (see `--no-notify`).",
@@ -2344,6 +2401,9 @@
       },
       "SendResult": {
         "properties": {
+          "name": {
+            "type": "string"
+          },
           "started": {
             "description": "Whether it went `working` within a few seconds; null when it doesn't\nreport status, so nobody can tell. False for a suspended program.",
             "type": [
@@ -2357,6 +2417,10 @@
               "string",
               "null"
             ]
+          },
+          "terminal": {
+            "description": "Who got it: its address and its name.",
+            "type": "string"
           },
           "turn": {
             "description": "The turn when the text went in.",
@@ -2377,6 +2441,8 @@
           }
         },
         "required": [
+          "terminal",
+          "name",
           "turn"
         ],
         "type": "object"
@@ -2777,6 +2843,17 @@
               "null"
             ]
           },
+          "names": {
+            "$ref": "#/components/schemas/Names",
+            "default": {
+              "agent": "",
+              "cwd": "",
+              "folder": "",
+              "given": false,
+              "short": ""
+            },
+            "description": "What to call it, its tab and its workspace, and where it is now: the same for everybody."
+          },
           "notify": {
             "default": false,
             "description": "Its parent gets notes about it (see `--no-notify`).",
@@ -2981,6 +3058,19 @@
               "null"
             ]
           },
+          "from_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "What `terminal` is called, and who sent the message.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "reason": {
             "description": "status, exit (including program loss in a kept terminal), output, timeout,\nor not_started (after a send: it did not start working; a plain wait\nstill follows that send's turn); with\n`children`: children; message (someone messaged the waiter, any\nwait); for each child in `children`: status, exit, or running (still\nworking).",
             "type": "string"
@@ -3070,7 +3160,7 @@
       "name": "Apache-2.0"
     },
     "title": "apollo-core",
-    "version": "0.1.1"
+    "version": "0.1.2"
   },
   "methods": [
     {
@@ -3769,6 +3859,18 @@
           "required": false,
           "schema": {
             "description": "Who is calling (`APC_TERMINAL_ID` inside a terminal).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "See `terminal.send`.",
+          "name": "caller_name",
+          "required": false,
+          "schema": {
+            "description": "See `terminal.send`.",
             "type": [
               "string",
               "null"
@@ -5269,6 +5371,18 @@
           "required": false,
           "schema": {
             "description": "Who is sending (`APC_TERMINAL_ID`, else the calling process's parent), so a\nbare wait from the same caller waits for this send's turn.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "What it is called: from the core of a caller on another machine, which adds it.",
+          "name": "caller_name",
+          "required": false,
+          "schema": {
+            "description": "What it is called: from the core of a caller on another machine, which adds it.",
             "type": [
               "string",
               "null"

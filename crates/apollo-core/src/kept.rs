@@ -303,6 +303,7 @@ impl Core {
         t.template = None;
         t.reported = false;
         if !resuming {
+            t.name_replaced();
             // They may not type into this program. Their helpers still end with the terminal.
             t.reached.append(&mut t.afar);
         }

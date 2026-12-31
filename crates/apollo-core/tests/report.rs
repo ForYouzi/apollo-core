@@ -51,7 +51,7 @@ fn a_report_by_api_ends_waits_tells_the_parent_and_counts_turns_like_one_printed
     // Stuck is what a parent gets a note about; a finished turn is the child's to tell.
     report(&s, json!({"terminal": t, "state": "blocked", "kind": "permission"}));
     wait_until("a note to the parent", || {
-        text(&s, &parent).contains(&format!("<apc>sleep ({t}) is blocked (permission)"))
+        text(&s, &parent).contains(&format!("<apc>claude ({t}) is blocked (permission)")) // as it said before
     });
 }
 

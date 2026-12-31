@@ -46,6 +46,8 @@ impl Core {
         let prefix = self.paths.holder_prefix();
         let sockets = platform::holder_endpoints(&prefix)?;
         let mut adopted = HashSet::new();
+        crate::called::Checkout::of("/"); // the home folder is known then, before anybody holds the lock
+        self.lock().reg.name_old();
         for socket in sockets {
             let connected = match platform::connect(&socket) {
                 Err(err)
@@ -116,6 +118,8 @@ impl Core {
             self.remove(&mut st, id);
         }
         self.prune(&mut st);
+        st.reg.name_all();
+        st.reg.renamed.clear(); // nobody listens yet
         self.save(&st);
         Ok(())
     }
@@ -357,9 +361,11 @@ impl Core {
                 None => {}
             }
         }
+        st.reg.name_all(); // a title can be another one than before, and no event says so
         for (id, exit) in exited {
             self.finish(st, id, exit);
         }
+        self.tell_names(st);
         self.screens_due.notify_one();
         (adopted, nudge)
     }
@@ -571,7 +577,8 @@ impl Core {
                 t.reason = None;
                 t.exit_code = None;
                 t.signal = None;
-                let created = t.clone();
+                st.reg.name_all();
+                let created = st.reg.terminals[&id].clone();
                 if let Some(before) = before {
                     // The new screen has the old one, or was asked to leave it out.
                     st.set_aside.remove(&id);

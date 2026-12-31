@@ -10,9 +10,20 @@ use std::time::Duration;
 /// Output kept for `output` matching.
 const SEEN_MAX: usize = 64 * 1024;
 
+/// Who sent a message: nothing of a person.
+#[derive(Clone, Default)]
+pub struct From {
+    pub address: Option<String>,
+    pub name: Option<String>,
+}
+
 impl State {
-    pub(crate) fn take_message(&mut self, waiter: u32) -> Option<Option<String>> {
-        self.messages.remove(&waiter).map(|from| from.map(|address| crate::remote::display_address(self, &address)))
+    pub(crate) fn take_message(&mut self, waiter: u32) -> Option<From> {
+        self.messages.remove(&waiter).map(|from| {
+            let address = from.address.map(|address| crate::remote::display_address(self, &address));
+            let name = address.as_deref().and_then(|address| self.name_of(address)).or(from.name);
+            From { address, name }
+        })
     }
 }
 
@@ -57,6 +68,11 @@ pub struct WaitResult {
     /// null when a person sent it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// What `terminal` is called, and who sent the message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_name: Option<String>,
 }
 
 /// Whether a status change from `prev` to `new` ends the wait.
@@ -150,6 +166,8 @@ impl Core {
             signal: t.and_then(|t| t.signal),
             children: Vec::new(),
             from: None,
+            name: st.name_of(&crate::terminals::address(id)),
+            from_name: None,
         }
     }
 
@@ -171,8 +189,12 @@ impl Core {
             st.reg.terminals.get(&id).cloned()
         };
         let _registered = Registered { core: self, id, events: tx, output: out_tx };
-        let result =
-            |ended: bool, reason: &str, word: Option<Option<String>>| self.wait_result(id, ended, reason, word);
+        // One that ends with `--rm` can be gone when it is asked for.
+        let called = start.as_ref().map(|t| t.names.agent.clone());
+        let result = |ended: bool, reason: &str, word: Option<Option<String>>| {
+            let result = self.wait_result(id, ended, reason, word);
+            WaitResult { name: result.name.clone().or_else(|| called.clone()), ..result }
+        };
         let Some(start) = start.filter(|t| t.is_live() && !t.program_lost()) else {
             return result(true, "exit", None);
         };
@@ -198,7 +220,7 @@ impl Core {
             tokio::pin!(changed);
             changed.as_mut().enable();
             if let Some(from) = waiter.and_then(|w| self.lock().take_message(w)) {
-                return WaitResult { from, ..result(false, "message", None) };
+                return WaitResult { from: from.address, from_name: from.name, ..result(false, "message", None) };
             }
             // A turn that was counted while the holder was away has no event of its own.
             let ended =

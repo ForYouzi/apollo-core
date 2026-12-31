@@ -114,6 +114,8 @@ pub(super) fn as_is(t: &Terminal, ended: bool) -> WaitResult {
         signal: t.signal,
         children: Vec::new(),
         from: None,
+        name: Some(t.names.agent.clone()),
+        from_name: None,
     }
 }
 
@@ -186,7 +188,7 @@ pub(super) async fn wait_children_everywhere(
     // local side finishes with no busy children.
     let msg_fut = async {
         if !listen {
-            return std::future::pending::<Option<String>>().await;
+            return std::future::pending::<crate::wait::From>().await;
         }
         loop {
             let changed = core.changed.notified();
@@ -205,7 +207,10 @@ pub(super) async fn wait_children_everywhere(
             biased;
             from = &mut msg_fut => {
                 let children = merged.map(|m| m.children).unwrap_or_default();
+                let st = core.lock();
                 return Ok(WaitResult {
+                    name: st.name_of(&address),
+                    from_name: from.name,
                     terminal: address,
                     ended: false,
                     reason: "message".into(),
@@ -214,7 +219,7 @@ pub(super) async fn wait_children_everywhere(
                     exit_code: None,
                     signal: None,
                     children,
-                    from,
+                    from: from.address,
                 });
             }
             side = sides.join_next() => {
@@ -258,16 +263,23 @@ pub(super) async fn wait_children(
     if p.output.is_some() {
         return Err(RpcError::invalid_params("children waits take no output; wait on one terminal for that"));
     }
-    let done = |children: Vec<WaitResult>| WaitResult {
-        terminal: crate::remote::display_address(&core.lock(), &key),
-        ended: true,
-        reason: "children".into(),
-        status: None,
-        turn: 0,
-        exit_code: None,
-        signal: None,
-        children,
-        from: None,
+    let done = |children: Vec<WaitResult>| {
+        let st = core.lock();
+        let terminal = crate::remote::display_address(&st, &key);
+        let name = st.name_of(&terminal);
+        WaitResult {
+            terminal,
+            name,
+            from_name: None,
+            ended: true,
+            reason: "children".into(),
+            status: None,
+            turn: 0,
+            exit_code: None,
+            signal: None,
+            children,
+            from: None,
+        }
     };
     let any = mode == "any";
     let caller = p.caller.clone();
@@ -320,7 +332,13 @@ pub(super) async fn wait_children(
         };
         if let (None, Some(from)) = (&ready, &message) {
             let children = kids.iter().map(|t| as_is(t, !busy(t))).collect();
-            return Ok(WaitResult { ended: false, reason: "message".into(), from: from.clone(), ..done(children) });
+            return Ok(WaitResult {
+                ended: false,
+                reason: "message".into(),
+                from: from.address.clone(),
+                from_name: from.name.clone(),
+                ..done(children)
+            });
         }
         if let Some(results) = ready {
             seen(&results.iter().map(|t| t.id()).collect::<Vec<_>>());
@@ -329,7 +347,7 @@ pub(super) async fn wait_children(
                 if r.children.is_empty() {
                     r.reason = "message".into();
                 }
-                r.from = from;
+                (r.from, r.from_name) = (from.address, from.name);
             }
             return Ok(r);
         }

@@ -454,8 +454,14 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                 Some(false) => "it did not start working",
                 None => "it doesn't report status",
             };
-            let mut human =
-                format!("sent at turn {} ({}); {started}", r["turn"], r["status"].as_str().unwrap_or("no status"));
+            let mut human = {
+                let to = output::called(&r["name"], &r["terminal"]);
+                format!(
+                    "sent to {to} at turn {} ({}); {started}",
+                    r["turn"],
+                    r["status"].as_str().unwrap_or("no status")
+                )
+            };
             if !r["wait"].is_null() {
                 human = format!("{human}\n{}", describe_wait(&r["wait"]));
             }
@@ -487,8 +493,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             if p.wait && !asked {
                 return ran(&r);
             }
-            let address = r["address"].as_str().unwrap_or("?");
-            let mut human = format!("{address} started");
+            let mut human = format!("{} started", output::called(&r["names"]["agent"], &r["address"]));
             if let Some(first) = r.get("first_message") {
                 match first["sent"].as_bool() {
                     Some(true) => human.push_str("; first message sent"),

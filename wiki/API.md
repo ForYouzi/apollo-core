@@ -357,10 +357,27 @@ none, the call fails with `unavailable`.
 Core saves `unset_env` and `history_mb` with the terminal. A recovered program,
 a restarted core and a saved screen use the same values.
 
-Labels are the clients' own: core keeps them and passes them on. It reads `apollo.name`,
-`apollo.pane-name` and `apollo.space-name`, the names of the agent, the pane and the space, to
-[name the terminal in its log](Usage#logs). Set them with `terminal.run` or `terminal.label`, and again
-when one changes.
+Labels are the clients' own: core keeps them and passes them on. It reads those that say where a
+terminal is and what a person called it, to work out its [names](#names). Three of them, `apollo.name`,
+`apollo.given-pane` and `apollo.given-space`, also [name the terminal in its log](Usage#logs). Set them
+with `terminal.run` or `terminal.label`, and again when one changes.
+
+## Names
+
+Every record of a terminal has `names`: what to call the agent in it, its tab and its workspace. [Usage](Usage#names) has the rules.
+
+```json
+{"names":{"agent":"Shop · api #2","short":"api #2","given":false,"tab":"api #2","workspace":"Shop","folder":"api","cwd":"/src/api/lib"}}
+```
+
+- `agent` is the whole name. `short` is the same without the workspace, for a place that shows the workspace anyway.
+- `given` is true when a person gave the name.
+- `tab` and `workspace` are there only for a terminal in a pane, which has the label `apollo.order`.
+- `folder` is the name of the checkout, `cwd` the folder it is in now. The record's own `cwd` stays the one it started in.
+- When one of them changes, a `names` event follows the event that caused it. Core works them out also when no client is open, and those of another machine come from the core there.
+- They are for people. A name can change, and two terminals can have the same: calls take the address. A title can be private, so don't log them.
+- `terminal.send` answers with `terminal` and `name`. `terminal.wait` has `name` for each terminal, and `from_name` beside `from`.
+- An error about a terminal begins with its name and its address: `Fix login (t7) has finished`.
 
 ## Exact input, clear, and styled reads
 
@@ -521,6 +538,7 @@ Each event's `data`, and how to apply it to a snapshot:
 | `progress` | `{state, percent?, raw}`: how far its program says it is, see [Progress](#progress) | set `progress`; to null when `raw` is empty |
 | `turn` | `{turn, state}`: the turn counter after a turn ended, and the word it ended on | set `turn` |
 | `title` | `{title}` | set `title` |
+| `names` | `{agent, short, given, tab?, workspace?, folder, cwd}`: what it is called now, see [Names](#names) | replace `names` |
 | `labels` | `{labels}`: all labels now; plus `record` (the whole `Terminal`) when it newly matches your filter | replace `labels`; with `record`, add it; with a label filter, a terminal that no longer matches leaves your view (you still get this event) |
 | `size` | `{cols, rows}` | set both |
 | `machine` | only with `machines: true`: the machine's whole record, or `{name, id, removed: true}` | replace or add it by `id`, or drop it |

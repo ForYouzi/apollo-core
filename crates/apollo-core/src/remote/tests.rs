@@ -1090,6 +1090,15 @@ async fn whoever_missed_changes_of_machines_gets_them_all_again() {
     let missed: Value = serde_json::from_str(&core.missed_line(&core.lock(), &filter)).unwrap();
     assert_eq!((&missed["method"], &missed["params"]["seq"]), (&json!("missed"), &json!(2)));
     assert_eq!(missed["params"]["machines"][0]["state"], "needs_login", "{missed}");
+    // Who fell behind gets the terminals with their names of now, without an event for those.
+    let new = crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
+    let id = core.lock().reg.create(new, 0).unwrap();
+    core.lock().reg.label(id, &[("apollo.name".into(), "Dev".into())].into()).unwrap();
+    core.emit(&mut core.lock(), "labels", id, json!({"labels": {"apollo.name": "Dev"}}));
+    let seq = core.lock().events.seq;
+    let missed: Value = serde_json::from_str(&core.missed_line(&core.lock(), &Filter::default())).unwrap();
+    assert_eq!(missed["params"]["terminals"][0]["names"]["agent"], "Dev", "{missed}");
+    assert_eq!((&missed["params"]["seq"], core.lock().events.seq), (&json!(seq), seq), "reading tells nothing");
     drop(core);
     let _ = std::fs::remove_dir_all(root);
 }

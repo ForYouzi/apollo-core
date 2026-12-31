@@ -85,7 +85,7 @@ pub(super) async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public
             return Err(RpcError::invalid_params("only live terminals can be kept"));
         }
         if p.outlive_parent == Some(true) && st.killing.contains(&id) {
-            let message = format!("{} is being ended already", crate::terminals::address(id));
+            let message = format!("{} is being ended already", st.called(id));
             return Err(RpcError::new("refused", message, "start it again with outlive_parent"));
         }
         let t = st.reg.terminals.get_mut(&id).expect("resolved");
@@ -140,10 +140,10 @@ pub(super) async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public
 /// Whether `terminal.recover` may start it now.
 fn waits(st: &crate::runtime::State, id: u32) -> Result<(), RpcError> {
     let t = st.reg.terminals.get(&id).ok_or_else(|| removed(id))?;
-    let refused = |why: &str, hint: &str| Err(RpcError::new("refused", format!("{} {why}", t.address), hint));
+    let refused = |why: &str, hint: &str| Err(RpcError::new("refused", format!("{} {why}", t.called()), hint));
     if !t.is_live() {
         let hint = format!("read what it left: apc read {}", t.address);
-        return Err(RpcError::new("finished", format!("{} has finished", t.address), hint));
+        return Err(RpcError::new("finished", format!("{} has finished", t.called()), hint));
     }
     match (t.waiting, t.pid, &t.holder) {
         (true, ..) => Ok(()),
@@ -210,7 +210,7 @@ pub(super) async fn terminal_recover(core: Ctx<'_>, p: RecoverParams) -> Result<
         }
         waits(&st, id)?;
         if st.reg.terminals[&id].scope != scope {
-            let message = format!("{} was started by another call meanwhile", crate::terminals::address(id));
+            let message = format!("{} was started by another call meanwhile", st.called(id));
             return Err(RpcError::new("refused", message, "it waits again; look at it before starting it once more"));
         }
         its_folder(&st.reg.terminals[&id])?;
@@ -252,7 +252,8 @@ pub(super) async fn terminal_park(core: Ctx<'_>, p: ParkParams) -> Result<ParkRe
         not_stopping(&st)?;
         for id in &ids {
             let t = st.reg.terminals.get(id).ok_or_else(|| removed(*id))?;
-            let refused = |why: &str, hint: String| Err(RpcError::new("refused", format!("{} {why}", t.address), hint));
+            let refused =
+                |why: &str, hint: String| Err(RpcError::new("refused", format!("{} {why}", t.called()), hint));
             if !t.is_live() {
                 return refused("has finished", format!("read what it left: apc read {}", t.address));
             }

@@ -5,10 +5,13 @@ use super::*;
 pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendResult, RpcError> {
     let timeout = wait_timeout(core, p.timeout)?; // checked before anything is typed
     let id = resolve(core, &p.terminal)?;
+    // Before it: one that ends at once with `--rm` is gone after it.
+    let address = crate::terminals::address(id);
+    let name = core.lock().name_of(&address).unwrap_or_default();
     if p.force {
         core.look_in_front(id).await; // a tag is for an agent, not for the shell of a suspended one
     }
-    let text = core.tagged(p.caller.as_deref(), id, &p.text, false);
+    let text = core.tagged(p.caller.as_deref(), p.caller_name.as_deref(), id, &p.text, false);
     let only_if = p.only_if.map(|w| word(&w));
     let sent = core.send(id, &text, p.force, only_if.as_deref(), p.if_front).await?;
     if let Some(child) = p.caller.as_deref().and_then(crate::terminals::parse_id).filter(|_| !sent.to_shell) {
@@ -31,7 +34,7 @@ pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendRe
             .and_then(|c| st.reg.terminals.get(&c))
             .map(|t| t.address.clone())
             .or_else(|| p.caller.clone().filter(|c| c.contains('/')));
-        st.messages.insert(id, from);
+        st.messages.insert(id, crate::wait::From { address: from, name: p.caller_name.clone() });
         drop(st);
         core.changed.notify_waiters();
     }
@@ -55,7 +58,8 @@ pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendRe
         Ok(None)
     };
     core.flush_observed().await?;
-    Ok(SendResult { status: sent.status, turn: sent.turn, started: sent.started, wait: wait? })
+    let wait = wait?.map(|wait| WaitResult { name: wait.name.clone().or_else(|| Some(name.clone())), ..wait });
+    Ok(SendResult { terminal: address, name, status: sent.status, turn: sent.turn, started: sent.started, wait })
 }
 
 pub(super) async fn terminal_interrupt(core: Ctx<'_>, p: InterruptParams) -> Result<InterruptResult, RpcError> {

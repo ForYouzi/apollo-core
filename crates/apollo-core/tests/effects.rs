@@ -67,7 +67,11 @@ fn a_terminal_nobody_looks_at_tells_its_effects_once_and_in_order_to_who_asked()
     touch(&s, "go");
     let heard = asked.each_mut().map(until_end);
     let kinds: Vec<&str> = heard[0].iter().map(|e| e["type"].as_str().unwrap()).collect();
-    assert_eq!(kinds, ["status", "effect", "status", "turn", "effect", "title", "effect", "effect"], "{heard:?}");
+    assert_eq!(
+        kinds,
+        ["status", "effect", "status", "turn", "effect", "title", "names", "effect", "effect"],
+        "{heard:?}"
+    );
     assert_eq!(effects(&heard[0]), all_kinds());
     assert_eq!(heard[0][1]["terminal"], t.as_str());
     let seqs = |events: &[Value]| -> Vec<u64> { events.iter().map(|e| e["seq"].as_u64().unwrap()).collect() };

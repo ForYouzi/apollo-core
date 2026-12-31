@@ -134,7 +134,7 @@ Core writes `core.log` and its holders write `holder.log`, both in [the state fo
 2026-12-29T17:32:08.310Z error core[4242]: holder 4250 lost with 2 live terminals: t7 (web, agent "Fix login", pane "server", space "storefront"), t9
 ```
 
-`core.log` names a terminal by its address and, in parentheses, by what you call it: its own name (`--name`), then the agent, the pane and the space, as far as they have [names](#names). Names are as they were when the line was written. One longer than 60 characters is cut and ends with `…`. A line about more than ten terminals names ten and counts the rest.
+`core.log` names a terminal by its address and, in parentheses, by what you call it: its own name (`--name`), then the names that a person gave the agent, the pane and the space, as far as there are [any](#names). Names are as they were when the line was written. One longer than 60 characters is cut and ends with `…`. A line about more than ten terminals names ten and counts the rest.
 `holder.log` knows only addresses.
 
 Choose how much is logged in the same config.toml:
@@ -156,7 +156,7 @@ What fails again and again is one line when it begins. Each further try is `debu
 A core that can't start says why once, not at each try.
 Line breaks and control characters in an entry are escaped.
 
-The logs never hold what a program prints or what you type, the arguments and variables of programs, documents, clipboard text, notes, keys, or invite and login codes. Of the labels they hold only the three that name a terminal.
+The logs never hold what a program prints or what you type, the arguments and variables of programs, documents, clipboard text, notes, keys, or invite and login codes. Of the labels they hold only the three with names that a person gave. The title of a session is never in them.
 What ssh, a server or a broken file says can quote such things. So the logs hold only what kind of error it was, an exit code or HTTP status, or the line and column. `apc machine ls` shows all of what ssh said.
 They do hold terminal addresses and names, machine names, paths, and the names of programs.
 
@@ -190,14 +190,33 @@ recreated.
 
 `--name` gives a terminal an address: `apc run --bg --name review ...`, then `apc send review ...`. It is 1 to 32 of `a-z 0-9 - _ .`, starts with a letter or digit, does not look like an address (`t7`), is unique among live terminals, and never changes.
 
-What a person calls an agent, a pane or a space is something else, and an app keeps it as labels on the terminal:
+What an agent, its tab and its workspace are called is something else. Core works it out for each terminal, so `apc ls`, messages and every client say the same.
+
+| In the workspace "Shop" | The agent is called |
+| --- | --- |
+| A new agent in `~/code/api`, in pane 2 | `Shop · api #2` |
+| Its session has the title "Fix the login" | `Shop · Fix the login` |
+| A person calls it "Backend" | `Backend` |
+
+- **Agent:** the name a person gave it, its pane, or its tab when no other agent is in that tab. Else its `--name`. Else the workspace with the title of its session. Else the workspace with its folder and the number of its pane.
+- **Without a pane**, an agent has no workspace. Until its session has a title it is called by its template, else by its program.
+- **Tab:** the name a person gave it, else that of its first agent, without the workspace. With no agent in it, that of its first terminal, such as `api #2`.
+- **Workspace:** the name a person gave it, else the folder of its first terminal.
+- **Folder:** the checkout it is in now, also from a folder inside it. Outside git the folder itself, and `~` for the home folder.
+- A title counts only when the program reports a status, and when it says more than a path or the name of the program. The spinner in front of it is left out.
+- A name for an agent belongs to the program it was given to. A shell or another program in that terminal does not get it. When the same program is back and has reported, it has the name again.
+- An agent that ended keeps the last names it had.
+
+`apc ls` prints them as AGENT, TAB, WORKSPACE and FOLDER, and as `agent_name`, `tab_name`, `workspace_name` and `folder`. Its `cwd` is the folder the program is in now. In the record of a terminal they are [`names`](API#names).
+
+The names that a person gave, and the place of a terminal, are labels that a client writes:
 
 | Label | Meaning |
 | --- | --- |
-| `apollo.name` | The name exactly as typed, in any language |
-| `apollo.name-kind` | The kind of agent it was given to, such as `claude` |
-| `apollo.pane-name` | The name of the pane that shows the terminal |
-| `apollo.space-name` | The name of the space it is in |
+| `apollo.name` | The name of the agent, exactly as typed, in any language |
+| `apollo.name-kind` | The kind of agent it was given to, such as `claude`. Only clients read it |
+| `apollo.given-pane`, `apollo.given-tab`, `apollo.given-space` | The names a person gave the pane, the tab and the workspace |
+| `apollo.pane`, `apollo.tab-id`, `apollo.pane-number`, `apollo.order` | Where it is, see [Layout](Layout#labels) |
 
 Core keeps labels with the terminal. They are still there after a restart, an update, a reboot, or the recovery of a kept terminal, and every client can read them:
 
@@ -206,8 +225,7 @@ apc label t7 "apollo.name=Fix Login" apollo.name-kind=claude
 apc get t7
 ```
 
-Show the agent's name only while that kind of agent runs there. Write `apollo.name` and `apollo.name-kind` in one call, and both empty to remove the name. `apc ls` prints it as `agent_name`, beside the `agent` that runs now, whatever its kind, and `apollo.pane-name` as `pane_name`.
-Core reads the three names only for [its log](#logs), for `apc ls`, and to say who is speaking. When a pane or a space gets another name, write the label again.
+Write `apollo.name` and `apollo.name-kind` in one call, and both empty to remove the name. When a person gives a pane, a tab or a workspace another name, write its label again.
 
 A message from one agent to another says who sent it:
 
@@ -216,8 +234,8 @@ A message from one agent to another says who sent it:
 ```
 
 - `id` is the address (`box/t7` on another machine). Core never uses one twice, and it stays the same over a restart, an update and a recovery. Only the `box/` in front is your name for that machine: it follows when you rename the machine. Answer to the id: `apc send t7 ...`.
-- `from` is what it is called: `apollo.name`, else its `--name`, its template, `apollo.pane-name`, or its program. It can change, and two agents can have the same. `<`, `>`, `"`, invisible characters and everything after 60 characters are left out.
-- What core tells an agent about its children begins the same way: `Fix login (t7) is blocked`.
+- `from` is what it is called. It can change, and two agents can have the same. `<`, `>`, `"` and invisible characters are left out, and of each part everything after 60 characters.
+- What core tells an agent about others begins the same way: `Fix login (t7) is blocked`. So do errors and the results of `apc send`, `apc wait` and `apc run`.
 
 ## The terminal type programs see
 

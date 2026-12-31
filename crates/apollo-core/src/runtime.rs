@@ -106,7 +106,7 @@ pub struct State {
     pub waited_removals: HashSet<u32>,
     /// A message was typed into this agent while it worked (so it sits in its
     /// queue) and no wait of its has returned since: who sent it.
-    pub messages: HashMap<u32, Option<String>>,
+    pub messages: HashMap<u32, crate::wait::From>,
     /// Parents with a note delivery running.
     pub note_tasks: HashSet<u32>,
     /// When each terminal last printed anything, and how many times.
@@ -662,6 +662,7 @@ impl Core {
                 crate::resume::remove_launch(&self.paths.state, resume.launch.take().as_deref());
             }
             t.first_task_turn = None;
+            t.ending = true; // it is called as it was when it ran
             let change = crate::status::reset(t);
             self.status_changed(st, id, change);
         }
@@ -671,7 +672,8 @@ impl Core {
             st.just_ended.push((Instant::now(), was));
         }
         st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
-        st.reg.terminals.get_mut(&id).expect("just finished").abandoned = abandoned;
+        let t = st.reg.terminals.get_mut(&id).expect("just finished");
+        (t.abandoned, t.ending) = (abandoned, false);
         if st.unparking.remove(&id)
             && let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.recovery == Recovery::Auto)
         {

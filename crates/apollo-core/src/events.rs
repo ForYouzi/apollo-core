@@ -234,8 +234,25 @@ impl Core {
     /// it `was` hear about it too, or they'd keep it forever. One it newly
     /// matches gets the whole record with it, to add.
     pub fn emit_from(&self, st: &mut State, kind: &str, id: u32, data: Value, was: Option<&Terminal>) {
-        let Some(t) = st.reg.terminals.get(&id).or(was).map(record) else { return };
-        self.deliver(st, kind, &crate::terminals::address(id), data, &t, was.map(record).as_ref());
+        // What only says how far it is, or how big, changes no name.
+        if !matches!(kind, "progress" | "size" | "turn") {
+            st.reg.name_all();
+        }
+        if matches!(kind, "created" | "restarted") {
+            st.reg.renamed.remove(&id); // its record is in the event
+        }
+        if let Some(t) = st.reg.terminals.get(&id).or(was).map(record) {
+            self.deliver(st, kind, &crate::terminals::address(id), data, &t, was.map(record).as_ref());
+        }
+        self.tell_names(st);
+    }
+
+    /// Tells the names that changed: after what changed them.
+    pub(crate) fn tell_names(&self, st: &mut State) {
+        while let Some(id) = st.reg.renamed.pop_first() {
+            let Some(t) = st.reg.terminals.get(&id).map(record) else { continue };
+            self.deliver(st, "names", &crate::terminals::address(id), t["names"].clone(), &t, None);
+        }
     }
 
     /// One fact change about the terminal at `address` to every subscriber it

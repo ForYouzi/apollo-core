@@ -168,8 +168,14 @@ pub(crate) fn wire_parent(st: &State, record: &mut Value) {
 }
 
 pub fn from_peer(core: &Core, conn: Option<&Arc<Conn>>, mut params: Value) -> Value {
-    let Some(conn) = conn else { return params };
+    // Only a core says what somebody of its own is called.
+    let nameless = |params: &mut Value| drop(params.as_object_mut().map(|params| params.remove("caller_name")));
+    let Some(conn) = conn else {
+        nameless(&mut params);
+        return params;
+    };
     let Some(id) = conn.peer_id.get() else {
+        nameless(&mut params);
         if conn.network {
             params["caller"] = Value::Null;
         }
@@ -182,6 +188,7 @@ pub fn from_peer(core: &Core, conn: Option<&Arc<Conn>>, mut params: Value) -> Va
         && (active.is_none() || caller.split_once('/').is_none_or(|(prefix, _)| prefix != id))
     {
         params["caller"] = Value::Null;
+        nameless(&mut params);
     }
     params
 }
@@ -431,6 +438,11 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
         None
     };
     let Some(to) = to else { return Ok(None) };
+    // It may not see our terminals, so it hears what the caller is called.
+    if matches!(method, "terminal.send" | "terminal.run") {
+        let caller = params["caller"].as_str().filter(|caller| crate::terminals::parse_id(caller).is_some());
+        params["caller_name"] = json!(caller.and_then(|caller| st.name_of(caller)));
+    }
     // Our callers travel by our id (the machine names them);
     // a peer names callers from here itself.
     if let To::Machine(_) = &to
@@ -677,6 +689,14 @@ pub fn localize(core: &Core, name: &str, aliases: &[&str], v: Value) -> Value {
 
 /// An error from the core called `name`. As in events, it speaks only for terminals of its own.
 pub(super) fn localize_error(name: &str, mut e: RpcError) -> RpcError {
+    // `Fix login (t7) has finished`: its commands need the address that it has here.
+    // The last one: a name can have the like in it.
+    let address = |at: &usize| {
+        e.message[at + 2..].split_once(')').is_some_and(|(it, _)| crate::terminals::parse_id(it).is_some())
+    };
+    if let Some(at) = e.message.rmatch_indices(" (t").map(|(at, _)| at).find(address) {
+        e.message.insert_str(at + 2, &format!("{name}/"));
+    }
     match e.more.remove("terminal") {
         Some(Value::String(t)) if crate::terminals::parse_id(&t).is_some() => e.with("terminal", format!("{name}/{t}")),
         _ => e,

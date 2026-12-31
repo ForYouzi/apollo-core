@@ -194,7 +194,7 @@ fn a_waited_run_with_rm_returns_output_and_exit_before_removing_the_terminal() {
     let s = Session::new();
     let (code, out) = apc(&s, &["run", "--rm", "sh", "-c", "echo finished; exit 7"]);
     assert_eq!(code, 7, "{out:?}");
-    assert_eq!(out.trim(), "finished\n[apc] t1 exited (exit 7)");
+    assert_eq!(out.trim(), "finished\n[apc] sh (t1) exited (exit 7)");
     assert!(!s.apc(&["get", "t1"]).status.success());
 }
 
@@ -252,7 +252,7 @@ fn a_program_that_says_it_stopped_working_returns_and_a_slow_one_keeps_running()
 
     let (code, out) = apc(&s, &["run", "--timeout", "0.5", "sh", "-c", "echo started; sleep 100"]);
     assert_eq!(code, 124, "timed out, like timeout(1)");
-    assert!(out.contains("started") && out.contains("still running as t2"), "{out:?}");
+    assert!(out.contains("started") && out.contains("still running as sh (t2)"), "{out:?}");
     assert_eq!(get(&s, "t2")["state"], "live");
 
     let started = s.json(&["run", "--bg", "sleep", "100"]);

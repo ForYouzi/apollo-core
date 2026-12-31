@@ -177,7 +177,24 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 
 `APC_*`、`TERM`、`PWD` 和 `OSC7577_TOKEN` 不能去掉：返回 `invalid_params`。去掉的 `COLORTERM` 或 `TERM_PROGRAM` 不会再出现：既不取自 core 的默认值，也不取自启动它的终端。core 会把 `unset_env` 和 `history_mb` 随终端一同保存。恢复的程序、重启后的 core 以及保存的屏幕都使用相同的值。
 
-标签属于客户端自己：core 只保存并转发它们。core 会读取 `apollo.name`、`apollo.pane-name` 和 `apollo.space-name`，即智能体、窗格和空间的名称，用来[在日志中指明终端](Usage-zh-CN#日志)。请用 `terminal.run` 或 `terminal.label` 设置它们，并在名称改变时重新设置。
+标签属于客户端自己：core 只保存并转发它们。它会读取说明终端位置和人给出名称的那些标签，用来算出终端的[名称](#名称)。其中三个，即 `apollo.name`、`apollo.given-pane` 和 `apollo.given-space`，还用来[在日志中指明终端](Usage-zh-CN#日志)。请用 `terminal.run` 或 `terminal.label` 设置它们，并在名称改变时重新设置。
+
+## 名称
+
+终端的每条记录都有 `names`：其中的智能体、它的标签页和工作区叫什么。规则见[使用](Usage-zh-CN#名称)。
+
+```json
+{"names":{"agent":"Shop · api #2","short":"api #2","given":false,"tab":"api #2","workspace":"Shop","folder":"api","cwd":"/src/api/lib"}}
+```
+
+- `agent` 是完整名称。`short` 是不带工作区的名称，用于已经显示工作区的地方。
+- 名称由人给出时，`given` 为 true。
+- `tab` 和 `workspace` 只在窗格中的终端上出现，这样的终端有标签 `apollo.order`。
+- `folder` 是检出目录的名称，`cwd` 是它当前所在的文件夹。记录自身的 `cwd` 仍是启动时的文件夹。
+- 其中一项改变时，`names` 事件会跟在引起改变的事件之后。没有打开客户端时 core 也会计算它们；另一台机器上的名称来自那里的 core。
+- 名称是给人看的。名称可以改变，两个终端也可以同名：调用时请使用地址。标题可能是私密的，因此不要写入日志。
+- `terminal.send` 的结果带有 `terminal` 和 `name`。`terminal.wait` 的结果中每个终端都有 `name`，`from` 旁边有 `from_name`。
+- 关于终端的错误以它的名称和地址开头：`Fix login (t7) has finished`。
 
 ## 原样输入、清屏与带样式读取
 
@@ -283,6 +300,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 | `progress` | `{state, percent?, raw}`：程序所说的进度，见[进度](#进度) | 设置 `progress`；`raw` 为空时设为 null |
 | `turn` | `{turn, state}`：回合结束后的回合计数，以及结束时的状态词 | 设置 `turn` |
 | `title` | `{title}` | 设置 `title` |
+| `names` | `{agent, short, given, tab?, workspace?, folder, cwd}`：它现在叫什么，参见[名称](#名称) | 替换 `names` |
 | `labels` | `{labels}`：当前的全部标签；当终端新匹配你的过滤条件时，还会附带 `record`（完整的 `Terminal`） | 替换 `labels`；带有 `record` 时添加该记录；使用标签过滤器时，不再匹配的终端会离开你的视图（你仍会收到此事件） |
 | `size` | `{cols, rows}` | 同时设置两者 |
 | `machine` | 仅在指定 `machines: true` 时：机器的完整记录，或 `{name, id, removed: true}` | 按 `id` 替换或添加该记录，或将其移除 |

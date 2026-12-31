@@ -5,17 +5,19 @@ const MOST: usize = 512;
 
 pub(super) async fn terminal_processes(core: Ctx<'_>, p: TerminalParams) -> Result<ProcessesResult, RpcError> {
     let id = resolve(core, &p.terminal)?;
-    let (root, scope) = {
-        let st = core.lock();
-        let t = st.reg.terminals.get(&id).filter(|t| t.is_live()).ok_or_else(|| {
-            RpcError::new("finished", format!("{} has finished", crate::terminals::address(id)), "see `apc ls`")
-        })?;
-        t.check_program()?;
-        let root = t.pid.ok_or_else(|| {
-            RpcError::new("unavailable", format!("{} is still starting", t.address), "try again in a moment")
-        })?;
-        (root, t.scope.clone())
-    };
+    let (root, scope) =
+        {
+            let st = core.lock();
+            let t =
+                st.reg.terminals.get(&id).filter(|t| t.is_live()).ok_or_else(|| {
+                    RpcError::new("finished", format!("{} has finished", st.called(id)), "see `apc ls`")
+                })?;
+            t.check_program()?;
+            let root = t.pid.ok_or_else(|| {
+                RpcError::new("unavailable", format!("{} is still starting", t.called()), "try again in a moment")
+            })?;
+            (root, t.scope.clone())
+        };
     let front = core.in_front(id).await;
     blocking(move || {
         let (pids, read) = crate::platform::terminal_processes(root, front.members, scope);

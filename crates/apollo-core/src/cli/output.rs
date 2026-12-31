@@ -33,8 +33,11 @@ fn cwd(t: &Value) -> Option<&str> {
     t["foreground"]["cwd"].as_str().or_else(|| t["cwd"].as_str())
 }
 
-/// The last folder of a terminal's current cwd, `~` for home.
+/// What core calls the folder it is in, else the last part of that, `~` for home.
 pub(super) fn folder(t: &Value) -> String {
+    if let Some(folder) = name(t, "folder") {
+        return folder.into();
+    }
     let cwd = cwd(t).unwrap_or_default();
     let home = std::env::var("HOME").unwrap_or_default();
     if !home.is_empty() && cwd.trim_end_matches('/') == home.trim_end_matches('/') {
@@ -59,8 +62,7 @@ pub(super) fn orders(terminals: &[Value]) -> Vec<(&'static str, Vec<Value>)> {
         }
     }
     fn label(t: &Value) -> String {
-        let name = t["name"].as_str().filter(|n| !n.is_empty()).map(String::from);
-        name.or_else(|| place(t)).unwrap_or_else(|| folder(t)).to_lowercase()
+        name(t, "agent").map_or_else(|| folder(t), Into::into).to_lowercase()
     }
     let by = |order: fn(&Value, &Value) -> std::cmp::Ordering| {
         let mut sorted = terminals.to_vec();
@@ -74,41 +76,30 @@ pub(super) fn orders(terminals: &[Value]) -> Vec<(&'static str, Vec<Value>)> {
     ]
 }
 
-/// The `where` label: where a viewer put it, in words ("apollo-core / review").
-pub(super) fn place(t: &Value) -> Option<String> {
-    t["labels"]["where"].as_str().filter(|w| !w.is_empty()).map(Into::into)
+/// One of its names, as core works them out (`names` of its record): of one line, whatever is in it.
+pub(super) fn name<'a>(t: &'a Value, which: &str) -> Option<&'a str> {
+    t["names"][which].as_str().filter(|name| !name.trim().is_empty())
 }
 
-/// The names clients keep in labels: what a person called the agent there, and its pane's name.
-const AGENT_NAME: &str = "apollo.name";
-const PANE_NAME: &str = "apollo.pane-name";
-
-fn called<'a>(t: &'a Value, label: &str) -> Option<&'a str> {
-    t["labels"][label].as_str().filter(|name| !name.trim().is_empty())
+/// Its name and its address: a person knows it by the one, commands take the other.
+pub(super) fn called(name: &Value, address: &Value) -> String {
+    // It can come from another machine: nothing in it may act in a terminal.
+    let name = crate::called::plain(name.as_str().unwrap_or_default(), 200).unwrap_or_default();
+    crate::called::called(&name, address.as_str().unwrap_or("?"))
 }
 
-/// One row per terminal, children under their parent: a status dot, the
-/// address, then name, what a person called it, agent, template and where (else folder) lined up, and
-/// the status. With `header`, a dim title row goes first (for `apc ls`; the
+/// One row per terminal, children under their parent: a status dot, the address, then what the agent,
+/// its tab and its workspace are called, its folder and its program lined up, and the status. A column
+/// that says nothing is left out. With `header`, a dim title row goes first (for `apc ls`; the
 /// picker's rows speak for themselves).
 pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
-    const TITLES: [&str; 5] = ["NAME", "CALLED", "AGENT", "TEMPLATE", "WHERE"];
+    const TITLES: [&str; 5] = ["AGENT", "TAB", "WORKSPACE", "FOLDER", "PROGRAM"];
+    let shown = |text: &str| crate::called::plain(text, 200).unwrap_or_default();
     let cells: Vec<[String; 5]> = terminals
         .iter()
         .map(|t| {
-            let place = place(t).unwrap_or_else(|| folder(t));
-            [
-                t["name"].as_str().unwrap_or_default().into(),
-                called(t, AGENT_NAME)
-                    .or(called(t, PANE_NAME))
-                    .unwrap_or_default()
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .collect(),
-                agent(t),
-                t["template"].as_str().unwrap_or_default().into(),
-                place,
-            ]
+            let of = |which: &str| shown(name(t, which).unwrap_or_default());
+            [of("agent"), of("tab"), of("workspace"), shown(&folder(t)), shown(&agent(t))]
         })
         .collect();
     let widths: Vec<usize> = (0..5)
@@ -118,7 +109,7 @@ pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
             w => w,
         })
         .collect();
-    // Template and folder are context: dimmed.
+    // Folder and program are context: dimmed.
     let line = |row: &[String], dim: [bool; 5], last: &str| {
         let mut rest = String::new();
         for (c, cell) in row.iter().enumerate().filter(|(c, _)| widths[*c] > 0) {
@@ -140,17 +131,12 @@ pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
     });
     let rows = terminals.iter().zip(cells).map(|(t, row)| {
         let (word, dot) = status(t);
-        let place = place(t).unwrap_or_else(|| format!("{} \u{b7} {}", row[2], row[4]));
-        let short = [row[0].as_str(), &row[1], &place]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" \u{b7} ");
+        let short = [&*row[0], &*row[3]].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
         picker::Item {
             value: t["address"].as_str().unwrap_or_default().into(),
             mark: dot.into(),
             head: t["address"].as_str().unwrap_or("?").into(),
-            rest: line(&row, [false, false, false, true, false], &word),
+            rest: line(&row, [false, false, false, true, true], &word),
             short,
             tail: format!("\x1b[2m{word}\x1b[22m"),
             parent: t["parent"].as_str().map(Into::into),
@@ -172,22 +158,27 @@ pub(super) fn short(t: &Value) -> Value {
     }
     // What and where, as a person's ls shows them: agents find each other this way.
     out.insert("agent".into(), agent(t).into());
-    for (key, label) in [("agent_name", AGENT_NAME), ("pane_name", PANE_NAME)] {
-        if let Some(name) = called(t, label) {
+    for (key, which) in [
+        ("agent_name", "agent"),
+        ("tab_name", "tab"),
+        ("workspace_name", "workspace"),
+        ("folder", "folder"),
+        ("cwd", "cwd"),
+    ] {
+        if let Some(name) = name(t, which) {
             out.insert(key.into(), name.into());
         }
-    }
-    if let Some(place) = place(t) {
-        out.insert("where".into(), place.into());
     }
     Value::Object(out)
 }
 
 pub(super) fn describe_wait(r: &Value) -> String {
-    let t = r["terminal"].as_str().unwrap_or("?");
+    let address = r["terminal"].as_str().unwrap_or("?");
+    let t = called(&r["name"], &r["terminal"]);
     let mut lines: Vec<String> = r["children"].as_array().into_iter().flatten().map(describe_wait).collect();
     if r["reason"] == "message" || !r["from"].is_null() {
-        lines.insert(0, format!("a message from {} (already in your input)", r["from"].as_str().unwrap_or("a person")));
+        let from = if r["from"].is_null() { "a person".into() } else { called(&r["from_name"], &r["from"]) };
+        lines.insert(0, format!("a message from {from} (already in your input)"));
         // A wait on one terminal, cut short: say where that one stands.
         if r["ended"] == false && lines.len() == 1 {
             let word = r["status"].as_str().unwrap_or("no status");
@@ -205,9 +196,11 @@ pub(super) fn describe_wait(r: &Value) -> String {
         Some("exit") => format!("{t} exited (exit {}, turn {})", r["exit_code"], r["turn"]),
         Some("timeout") => format!("{t} still running: {word}, turn {} (wait again to keep waiting)", r["turn"]),
         Some("output") => format!("{t} printed it ({word}, turn {})", r["turn"]),
-        Some("not_started") => format!("{t} hasn't started on it ({word}): apc read {t}, then apc wait {t}"),
+        Some("not_started") => {
+            format!("{t} hasn't started on it ({word}): apc read {address}, then apc wait {address}")
+        }
         Some("running") => format!("{t} still running: {word}, turn {}", r["turn"]),
-        _ => format!("{t} {word}, turn {}. Read: apc read {t}", r["turn"]),
+        _ => format!("{t} {word}, turn {}. Read: apc read {address}", r["turn"]),
     }
 }
 

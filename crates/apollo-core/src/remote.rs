@@ -921,6 +921,7 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
         "turn" => set(record, &["turn"]),
         "title" => set(record, &["title"]),
         "labels" => set(record, &["labels"]),
+        "names" => record["names"] = data.clone(),
         "waiting" => set(record, &["waiting", "missing_folder"]),
         "keep" => set(record, &["keep", "recovery", "waiting", "die_with_parent"]),
         "size" => set(record, &["cols", "rows"]),
