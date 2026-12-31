@@ -145,11 +145,11 @@ impl Gate {
     /// Common CSI-u and Win32 press forms; other terminal sequences type no text.
     fn escape(&mut self) {
         let seq = &self.sequence;
-        if reports(seq) {
-            if let Some((human, held)) = self.before.take() {
-                self.last_human = human;
-                self.held_human &= held;
-            }
+        if reports(seq)
+            && let Some((human, held)) = self.before.take()
+        {
+            self.last_human = human;
+            self.held_human &= held;
             return;
         } else if seq == b"\x1b[200~" {
             self.pasting = true;

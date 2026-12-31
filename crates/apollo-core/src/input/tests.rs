@@ -145,9 +145,11 @@ fn a_different_viewer_cannot_finish_a_reply_string() {
 
     // Alt+[ of one and I of the other are no report of the focus.
     let mut g = Gate::default();
+    g.viewer_from(b"hey\r", true, Some((&first, 1)));
+    let sent = g.last_human;
     g.viewer_from(b"\x1b[", true, Some((&first, 1)));
     g.viewer_from(b"I", true, Some((&second, 1)));
-    assert!(g.last_human.is_some());
+    assert!(g.last_human > sent && !g.draft_ended);
 }
 
 #[test]
