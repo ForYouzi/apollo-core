@@ -104,7 +104,7 @@ struct Watch {
     quiet_until: Option<Instant>,
     /// How far the output had come that was read last, and what it said.
     read: Option<u64>,
-    /// How often in a row it had printed more by the time it was read.
+    /// How often in a row a copy said that it works, and it had printed more by then.
     stale: u32,
     state: AgentState,
     /// It worked, and looks idle since then.
@@ -129,7 +129,7 @@ impl Watch {
     }
 
     fn starts_over(&mut self) {
-        (self.read, self.state, self.settling) = (None, AgentState::Unknown, None);
+        (self.read, self.stale, self.state, self.settling) = (None, 0, AgentState::Unknown, None);
     }
 
     /// When to look again, and what counts: one that looked like no agent for too long is gone.
@@ -250,6 +250,8 @@ struct Page {
     output: u64,
     screen: String,
     title: String,
+    /// How long after its start the title came. None: it is from before.
+    title_age: Option<u64>,
     progress: String,
     /// It had no state yet.
     first: bool,
@@ -300,7 +302,14 @@ impl Core {
         }
         // Away from everything else, on copies.
         let read = tokio::task::spawn_blocking(move || {
-            let seen: Vec<_> = pages.into_iter().map(|page| (shelf.read(&page), page)).collect();
+            let early = crate::platform::starts_early_ms();
+            let read = |mut page: Page| {
+                if page.title_age.is_none_or(|age| age < early) {
+                    page.title.clear(); // it is of another program
+                }
+                (shelf.read(&page), page)
+            };
+            let seen: Vec<_> = pages.into_iter().map(read).collect();
             (shelf, seen)
         });
         let Ok((shelf, seen)) = read.await else { return Shelf::new(folder.into()) };
@@ -311,8 +320,9 @@ impl Core {
             // It went on meanwhile: what isn't there any more must end no turn.
             // One that never stops printing is working, if that is what each copy says.
             let stale = st.output_seq.get(&page.id).copied().unwrap_or_default() != page.output;
-            watch.stale = if stale { watch.stale + 1 } else { 0 };
-            if stale && (seen.state != AgentState::Working || watch.stale < 3) {
+            let works = seen.state == AgentState::Working;
+            watch.stale = if stale && works { watch.stale + 1 } else { 0 };
+            if stale && (!works || watch.stale < 3) {
                 continue;
             }
             watch.read = Some(page.output);
@@ -442,7 +452,7 @@ impl Core {
     /// The screens that say something new, of agents whose state is not known or only guessed.
     fn pages(&self, watches: &mut HashMap<u32, Watch>) -> Vec<Page> {
         let (now, st) = (Instant::now(), self.lock());
-        let (mut pages, early) = (Vec::new(), crate::platform::starts_early_ms());
+        let mut pages = Vec::new();
         for (id, watch) in watches {
             let Some(t) = st.reg.terminals.get(id).filter(|t| t.is_live() && !t.suspended) else { continue };
             let Some((agent, owner)) = t.agent.as_ref().and_then(Found::known) else { continue };
@@ -465,12 +475,11 @@ impl Core {
                 continue;
             }
             let Some(screen) = st.screens.get(id) else { continue };
-            // One from before it began is of another program.
-            let title = if t.title_ms < owner.started_ms + early { String::new() } else { t.title.clone() };
+            let (title, title_age) = (t.title.clone(), t.title_ms.checked_sub(owner.started_ms));
             let progress = t.progress.as_ref().map(|progress| progress.raw.clone()).unwrap_or_default();
             let rows: Vec<_> = screen.rows().iter().map(|row| row.text.trim_end().to_owned()).collect();
             let (screen, first) = (rows.join("\n").trim_end().to_owned(), watch.state == AgentState::Unknown);
-            pages.push(Page { id: *id, agent, pid: owner.pid, output, screen, title, progress, first });
+            pages.push(Page { id: *id, agent, pid: owner.pid, output, screen, title, title_age, progress, first });
         }
         pages
     }
