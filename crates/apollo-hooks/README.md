@@ -37,4 +37,4 @@ After a release every change of a script needs a new `VERSION` in both and in `s
 several versions use one computer.
 
 The program `apollo-core` does not use it, and it uses nothing of the program. Both clients take it from
-this repository, at the commit of the core they are built for. Parts come from herdr: see `NOTICE`.
+crates.io, in a version of its own. Parts come from herdr: see `NOTICE`.

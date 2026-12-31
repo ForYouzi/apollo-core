@@ -120,6 +120,7 @@
         "apollo.detached": null,
         "apollo.pane": null,
         "apollo.pane-name": null,
+        "apollo.sent-back": null,
         "apollo.space": null,
         "apollo.space-name": null,
         "apollo.tab": null,

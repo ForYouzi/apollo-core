@@ -692,7 +692,8 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             Out { json: r, human }
         }
         Cmd::Schema => {
-            let r = call("rpc.discover", json!({}))?;
+            // Built in: a core that runs isn't asked, and none is started.
+            let r = crate::api::openrpc();
             let human = serde_json::to_string_pretty(&r).unwrap_or_default();
             Out { json: r, human }
         }

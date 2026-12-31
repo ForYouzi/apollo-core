@@ -17,6 +17,8 @@ pub const SCHEMA: u32 = 1;
 pub const MOVED_MAX: usize = 1000;
 /// How many places of ended programs are kept.
 pub const ENDED_MAX: usize = 500;
+/// How many marks of writes are kept.
+pub const WRITES_MAX: usize = 32;
 /// The part of a split that its first side can get. Each client draws no smaller than it can.
 pub const RATIO: std::ops::RangeInclusive<f32> = 0.001..=0.999;
 
@@ -52,6 +54,9 @@ pub struct Layout {
     /// a shell can end before core, and core gives its terminal back at the next start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ended: Vec<Ended>,
+    /// The marks of the last writes, newest last. See [`Layout::mark`].
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub writes: Value,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -326,6 +331,7 @@ impl Default for Layout {
             pending: BTreeMap::new(),
             closing: BTreeMap::new(),
             ended: Vec::new(),
+            writes: Value::Null,
             extra: Extra::new(),
         }
     }
@@ -492,6 +498,11 @@ impl Tab {
     }
 }
 
+fn is_mark(entry: &Value) -> bool {
+    let is_digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    entry.as_str().is_some_and(|text| text.len() == 16 && text.bytes().all(is_digit))
+}
+
 impl Layout {
     /// Read the document. `null` is a layout that was never written. What
     /// doesn't fit together is left out, so that one bad entry never locks a
@@ -587,6 +598,33 @@ impl Layout {
         if let Some(space) = self.space_mut(workspace) {
             space.next_pane = space.next_pane.max(number + 1);
         }
+    }
+
+    /// Marks the next write, once for each one. `random` has to be another number every time. When
+    /// the answer to that write is lost, [`Layout::has_mark`] tells for a newer layout whether it got
+    /// in, whoever wrote after it. What is no mark stays in the list: a later format can use it.
+    pub fn mark(&mut self, random: u64) -> String {
+        let mark = format!("{random:016x}");
+        if self.writes.is_null() {
+            self.writes = Value::Array(Vec::new());
+        }
+        // Something else than a list is of a later format, and stays as it is.
+        if let Value::Array(writes) = &mut self.writes {
+            writes.push(Value::from(mark.as_str()));
+            let mut over = writes.iter().filter(|entry| is_mark(entry)).count().saturating_sub(WRITES_MAX);
+            writes.retain(|entry| {
+                let goes = over > 0 && is_mark(entry);
+                over -= usize::from(goes);
+                !goes
+            });
+        }
+        mark
+    }
+
+    /// Whether the write with this mark is in this layout. `false` can also mean that more than
+    /// [`WRITES_MAX`] others came after it.
+    pub fn has_mark(&self, mark: &str) -> bool {
+        self.writes.as_array().is_some_and(|writes| writes.iter().any(|entry| entry == mark))
     }
 
     pub fn space(&self, id: &str) -> Option<&Space> {

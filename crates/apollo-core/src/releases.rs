@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const HOME: &str = "https://github.com/ForYouzi/apollo-core/releases";
+const HOME: &str = "https://github.com/apollo-dev-tools/apollo-core/releases";
 
 #[derive(Deserialize)]
 pub struct Manifest {

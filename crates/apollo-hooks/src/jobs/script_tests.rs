@@ -5,9 +5,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use super::{LOAD, OUTPUT_MAX_BYTES};
+use super::{LOAD, OUTPUT_MAX_BYTES, VERSION};
 use crate::manifest::Hook;
 use crate::table::{Plugin, Table};
+
+/// What the script hears from core.
+mod heard;
 
 const SCRIPT: &str = if cfg!(windows) { super::WINDOWS_SCRIPT } else { super::SCRIPT };
 /// What the client wants to have back with the run.
@@ -120,17 +123,26 @@ impl Alone {
 
     /// A stand-in for core that gives one event, and these answers about its terminals, what clients
     /// noted and the layout. It keeps what the script writes. The files `fail` and `refuse` make it do
-    /// that once.
+    /// that once, and it gives what is in the file `next` as one more event. A program from before it
+    /// began runs as long as there is no file `gone`. With the file `long` it began long ago, and with
+    /// `forgot` it does not know what clients noted.
     fn core(&self, event: &str, terminals: &str, noted: &str, layout: &str) {
         let answer = |value: &str| format!(r#"{{"result":{{"version":1,"now_ms":1000000,"value":{value}}}}}"#);
         let (noted, layout, clock) = (answer(noted), answer(layout), answer("null"));
         let list = format!(r#"{{"result":{{"terminals":[{terminals}]}}}}"#);
         let status = r#"{"result":{"uptime_ms":1}}"#;
+        let status_long = r#"{"result":{"uptime_ms":20000}}"#;
+        let old = r#"{"result":{"processes":[{"pid":7,"started_ms":5}]}}"#;
         let (written, conflict) = (r#"{"result":{"version":2}}"#, r#"{"error":{"message":"conflict"}}"#);
         let unix = format!(
             r#"#!/bin/sh
 case $1 in
-events) echo "${{0##*/}}" >>"$HOME/asked"; echo '{event}'; exec sleep 60 ;;
+events) echo "${{0##*/}}" >>"$HOME/asked"; echo '{event}'
+    for _ in $(seq 600); do
+        if [ -e "$HOME/next" ]; then cat "$HOME/next"; rm "$HOME/next"; fi
+        sleep 0.1
+    done
+    exit ;;
 connect) ;;
 *) echo 'apollo-core 0.1.0'; exit ;;
 esac
@@ -151,9 +163,10 @@ while read -r ask; do
         now=$((now + 1))
         echo "$now" >"$HOME/clock"
         printf '{{"result":{{"version":1,"now_ms":%s,"value":%s}}}}\n' "$now" "$told" ;;
-    *apollo.hooks*) echo '{noted}' ;;
+    *apollo.hooks*) if [ -e "$HOME/forgot" ]; then echo '{clock}'; else echo '{noted}'; fi ;;
     *apollo.layout*) echo '{layout}' ;;
-    *server.status*) echo '{status}' ;;
+    *server.status*) if [ -e "$HOME/long" ]; then echo '{status_long}'; else echo '{status}'; fi ;;
+    *terminal.processes*) if [ -e "$HOME/gone" ]; then echo '{{"result":{{"processes":[]}}}}'; else echo '{old}'; fi ;;
     *) echo '{clock}' ;;
     esac
 done
@@ -167,7 +180,13 @@ done
         if cfg!(windows) {
             let text = format!(
                 r#"param($what)
-if ($what -eq 'events') {{ Add-Content "$env:HOME\asked" 'apollo-core'; '{event}'; Start-Sleep 60; exit }}
+if ($what -eq 'events') {{ Add-Content "$env:HOME\asked" 'apollo-core'; '{event}'
+    for ($i = 0; $i -lt 600; $i++) {{
+        if (Test-Path "$env:HOME\next") {{ Get-Content "$env:HOME\next"; Remove-Item "$env:HOME\next" }}
+        Start-Sleep -Milliseconds 100
+    }}
+    exit
+}}
 if ($what -ne 'connect') {{ 'apollo-core 0.1.0'; exit }}
 if (Test-Path "$env:HOME\fail") {{ Remove-Item "$env:HOME\fail"; exit 1 }}
 while ($null -ne ($ask = [Console]::In.ReadLine())) {{
@@ -195,15 +214,26 @@ while ($null -ne ($ask = [Console]::In.ReadLine())) {{
         Set-Content "$env:HOME\clock" $now
         '{{"result":{{"version":1,"now_ms":' + $now + ',"value":' + $told + '}}}}'
     }}
-    elseif ($ask -match 'apollo\.hooks') {{ '{noted}' }}
+    elseif ($ask -match 'apollo\.hooks') {{ if (Test-Path "$env:HOME\forgot") {{ '{clock}' }} else {{ '{noted}' }} }}
     elseif ($ask -match 'apollo\.layout') {{ '{layout}' }}
-    elseif ($ask -match 'server\.status') {{ '{status}' }}
+    elseif ($ask -match 'server\.status') {{ if (Test-Path "$env:HOME\long") {{ '{status_long}' }} else {{ '{status}' }} }}
+    elseif ($ask -match 'terminal\.processes') {{ if (Test-Path "$env:HOME\gone") {{ '{{"result":{{"processes":[]}}}}' }} else {{ '{old}' }} }}
     else {{ '{clock}' }}
 }}
 "#
             );
             std::fs::write(self.path("bin/core.ps1"), text).unwrap();
         }
+    }
+
+    /// One more event of the stand-in for core.
+    fn tells(&self, event: &str) {
+        std::fs::write(self.path("next.new"), format!("{event}\n")).unwrap();
+        std::fs::rename(self.path("next.new"), self.path("next")).unwrap();
+    }
+
+    fn told(&self) -> Option<serde_json::Value> {
+        serde_json::from_str(&read(self.path("told"))?).ok()
     }
 
     /// Plugins whose hooks all run this for an event, each with its settings in this folder.
@@ -230,9 +260,8 @@ while ($null -ne ($ask = [Console]::In.ReadLine())) {{
     fn follows(&self) -> Follows {
         let mut follow = self.command(&["follow"]);
         follow.env_remove("APOLLO_SCRIPT");
-        // Any job puts it there.
-        self.says(&["tables"]);
-        let script = self.path(&format!("s/apollo.hooks/hooks-1.{EXTENSION}"));
+        self.says(&["tables"]); // puts it there
+        let script = self.path(&format!("s/apollo.hooks/hooks-{VERSION}.{EXTENSION}"));
         let mut own = if cfg!(windows) {
             self.powershell(&["-File"])
         } else {
@@ -550,7 +579,9 @@ fn a_command_starts_as_fast_after_many_runs() {
     }
     took("e4");
     let after = took("e5");
-    assert!(after < before + Duration::from_millis(400), "{before:?} and {after:?}");
+    // A start of PowerShell alone takes more than a second there, and never the same.
+    let more = if cfg!(windows) { 1500 } else { 400 };
+    assert!(after < before + Duration::from_millis(more), "{before:?} and {after:?}");
 }
 
 /// The environment, and names that differ only in their letters.
@@ -945,164 +976,4 @@ fn nothing_goes_on_when_the_folder_goes_at_the_start() {
         }
     }
     nothing_is_left(&alone);
-}
-
-/// PowerShell reads a path with brackets as a pattern, and that is the name of the other one.
-#[test]
-fn a_session_with_brackets_is_no_other() {
-    let alone = Alone::new("brackets");
-    let argv = does("echo $APOLLO_PLUGIN_ID", "$env:APOLLO_PLUGIN_ID");
-    let args = alone.start("e1", &alone.path("root"), &argv);
-    let args: Vec<_> = args.iter().map(String::as_str).collect();
-    let says = |session: &str, args: &[&str]| {
-        let output = alone.command(args).env("APC_SESSION", session).output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-        String::from_utf8(output.stdout).unwrap()
-    };
-    for session in ["s1", "s[1]"] {
-        let run = |file: &str| read(alone.path(&format!("s/apollo.hooks/sessions/{session}/runs/1/{file}")));
-        assert!(says(session, &args).starts_with("started 1 "));
-        wait("it ends", || run("code"));
-        assert_eq!(run("out").as_deref(), Some("x\n"));
-        std::fs::create_dir_all(alone.path(&format!("s/apollo.hooks/sessions/{session}/tables"))).unwrap();
-        std::fs::write(alone.path(&format!("s/apollo.hooks/sessions/{session}/tables/tui")), session).unwrap();
-        assert!(says(session, &["logs", "99", "9"]).starts_with("1 "));
-        assert!(says(session, &["tables"]).ends_with(session));
-    }
-    std::fs::write(alone.path("s/apollo.hooks/sessions/s[1]/tables/tui"), "").unwrap();
-    says("s[1]", &["leave", "tui"]);
-    assert_eq!(read(alone.path("s/apollo.hooks/sessions/s1/tables/tui")).as_deref(), Some("s1"));
-    assert!(!Path::new(&alone.path("s/apollo.hooks/sessions/s[1]/tables")).exists());
-}
-
-/// No system starts a program with so much, however often this tries.
-#[test]
-fn a_hook_that_gets_too_much_fails_once_and_stops_no_other() {
-    let alone = Alone::new("much");
-    let much = "a".repeat(if cfg!(windows) { 40_000 } else { 3_000_000 });
-    let event = |name: &str, more: &str| {
-        format!(r#"{{"event":{{"event":"{name}","data":{{"type":"{name}","workspace_id":"w1"{more}}}}}}}"#)
-    };
-    let noted = format!(
-        r#"{{"waiting":{{"1-a":{},"2-a":{}}}}}"#,
-        event("workspace_created", &format!(r#","text":"{much}""#)),
-        event("workspace_focused", "")
-    );
-    alone.core(r#"{"seq":1,"terminals":[]}"#, "", &noted, "null");
-    let events = ["workspace.created", "workspace.focused"];
-    alone.set(&[alone.plugin("a", "config", &events, &does("echo $APOLLO_PLUGIN_EVENT", "$env:APOLLO_PLUGIN_EVENT"))]);
-    let follow = alone.follows();
-    assert_eq!(alone.ended("2"), "0\n");
-    assert_eq!(alone.run("2/out").as_deref(), Some("workspace.focused\n"));
-    assert_ne!(alone.ended("1"), "0\n");
-    assert!(alone.run("1/err").unwrap().contains("too long"), "{:?}", alone.run("1/err"));
-    std::thread::sleep(NEXT_LOOK);
-    assert_eq!((alone.count("once"), alone.run("3/about")), (2, None));
-    drop(follow);
-    nothing_is_left(&alone);
-}
-
-#[test]
-fn plugins_whose_names_differ_in_their_case_both_run() {
-    let alone = Alone::new("case");
-    alone.core(r#"{"seq":1,"terminals":[]}"#, "", "null", "null");
-    let argv = does("echo $APOLLO_PLUGIN_ID", "$env:APOLLO_PLUGIN_ID");
-    alone.set(&[alone.plugin("foo", "config", &["startup"], &argv)]);
-    let table = Table::of("app", &[alone.plugin("Foo", "config", &["startup"], &argv)], cfg!(windows));
-    std::fs::write(alone.here("tables/app"), table.file(6)).unwrap();
-    let follow = alone.follows();
-    let mut said = ["1", "2"].map(|number| {
-        alone.ended(number);
-        alone.run(&format!("{number}/out")).unwrap()
-    });
-    said.sort();
-    assert_eq!(said, ["Foo\n", "foo\n"]);
-    drop(follow);
-}
-
-/// What core tells, while its list of terminals is always further.
-fn told(
-    name: &str,
-    events: &str,
-    terminals: &str,
-    layout: &str,
-    hooks: &[&str],
-    count: usize,
-) -> Vec<(String, String)> {
-    let alone = Alone::new(name);
-    alone.core(events, terminals, "null", layout);
-    let argv = does("printf %s \"$APOLLO_PLUGIN_EVENT_JSON\"", "[Console]::Write($env:APOLLO_PLUGIN_EVENT_JSON)");
-    alone.set(&[alone.plugin("a", "config", hooks, &argv)]);
-    let follow = alone.follows();
-    for number in 1..=count {
-        alone.ended(&number.to_string());
-    }
-    std::thread::sleep(NEXT_LOOK);
-    drop(follow);
-    let runs = (1..).map_while(|number| alone.run(&format!("{number}/out")));
-    let said = runs.map(|out| {
-        let event: serde_json::Value = serde_json::from_str(&out).unwrap();
-        let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_owned();
-        (text(&event["data"]["pane_id"]), text(&event["data"]["agent_status"]))
-    });
-    said.collect()
-}
-
-#[test]
-fn a_turn_ends_once_when_core_is_further_than_what_it_tells() {
-    let labels = r#""address":"t1","turn":1,"cwd":"/","labels":{"apollo.pane":"w1:p1"}"#;
-    let status = |state: &str| {
-        let status = format!(r#"{{"status":{{"state":"{state}","app":"claude"}}}}"#);
-        format!(r#"{{"params":{{"seq":2,"type":"status","terminal":"t1","data":{status}}}}}"#)
-    };
-    let events = [
-        format!(r#"{{"seq":1,"terminals":[{{{labels},"status":null}}]}}"#),
-        status("working"),
-        status("blocked"),
-        status("idle"),
-    ];
-    let now = format!(r#"{{{labels},"status":{{"state":"idle","app":"claude"}}}}"#);
-    let said = told("turn", &events.join("\n"), &now, "null", &["pane.agent_status_changed"], 3);
-    let said: Vec<_> = said.iter().map(|(_, status)| status.as_str()).collect();
-    assert_eq!(said, ["working", "blocked", "done"]);
-}
-
-/// Core forgot the terminal, and the client its pane.
-#[test]
-fn the_end_of_a_pane_with_an_agent_is_heard() {
-    let events = r#"{"seq":1,"terminals":[{"address":"t1","turn":1,"cwd":"/","labels":{"apollo.pane":"w1:p1"},"status":{"state":"idle","app":"claude"}},{"address":"t2","state":"finished","reason":"exited","cwd":"/","labels":{"apollo.pane":"w1:p2"}}]}
-{"params":{"seq":2,"type":"status","terminal":"t1","data":{"status":null}}}
-{"params":{"seq":3,"type":"finished","terminal":"t1","data":{"reason":"exited"}}}
-{"params":{"seq":4,"type":"finished","terminal":"t3","data":{"reason":"killed"}}}"#;
-    let said = told("end", events, "", r#"{"workspaces":[]}"#, &["pane.exited"], 1);
-    assert_eq!(said, [("w1:p1".to_owned(), String::new())]);
-    // The pane is still there, and no client has noted its terminal. gawk 5.3.2 broke here, which is
-    // the awk of Ubuntu 26.04.
-    let layout = r#"{"workspaces":[{"id":"w1","cwd":"/","tabs":[{"id":"w1:t1","panes":{"w1:p1":{}}}]}]}"#;
-    let said = told("end2", events, "", layout, &["pane.exited"], 1);
-    assert_eq!(said, [("w1:p1".to_owned(), String::new())]);
-}
-
-/// As when Windows uses UTF-8 for all programs. What .NET writes there begins with a mark.
-#[cfg(windows)]
-#[test]
-fn core_is_asked_in_plain_text_when_the_console_has_utf_8() {
-    let alone = Alone::new("mark");
-    alone.core(r#"{"seq":1,"terminals":[]}"#, "", "null", "null");
-    alone.set(&[alone.plugin("a", "config", &["startup"], &does("", "exit 0"))]);
-    alone.says(&["tables"]);
-    let words =
-        [powershell(), vec!["-File".into(), alone.path("s/apollo.hooks/hooks-1.ps1"), "follow".into()]].concat();
-    let line = words.iter().map(|word| format!("\"{word}\"")).collect::<Vec<_>>().join(" ");
-    alone.program("follow", "", &format!("@chcp 65001 >nul\r\n@{line}\r\n"));
-    let mut own = Command::new("cmd.exe");
-    own.args(["/d", "/c"]).arg(alone.path("follow.cmd"));
-    for (name, value) in alone.command(&["follow"]).get_envs() {
-        if let Some(value) = value {
-            own.env(name, value);
-        }
-    }
-    let follow = Follows(own.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
-    assert_eq!(alone.ended("1"), "0\n");
-    drop(follow);
 }

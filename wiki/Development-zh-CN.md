@@ -73,6 +73,10 @@ flowchart LR
 
 四个包都在各自的系统上安装、运行并更新过，且草稿中的文件与之完全相同之前，不会公开任何内容。因此更新过程不会看到不完整的发布版本。在分支上手动运行该工作流会完成除发布之外的所有步骤。发布后，工作流会用[安装](Install-zh-CN)中的命令在 Linux、macOS 和 Windows 上安装它。发布说明会列出该里程碑下以“已完成”状态关闭的 issue。标签绝不移动，发布版本绝不替换：若有失误，在下一个发布版本中修复。
 
+### 共享的 crate
+
+`apollo-layout`、`apollo-agents` 和 `apollo-hooks` 发布在 [crates.io](https://crates.io/crates/apollo-layout) 上，各有自己的版本号。请在单独的 pull request 中更改一个 crate，并在其中提高它的 `Cargo.toml` 中的版本号。工作流 `crates` 会在几分钟内在 Linux 和 Windows 上检查它，而不运行 core 的长测试。合并后，它会发布所有尚未发布的版本。这不需要发布新的 core，客户端可以在需要时采用新版本。已发布的版本无法替换。
+
 ## macOS 签名
 
 `scripts/mac-bundle` 用于组装 `Apollo Core.app`，`scripts/mac-sign` 则使用标识符 `io.github.foryouzi.apollo-core` 为其签名。没有证书时会采用临时签名（ad hoc），这也是当前发布版本的签名方式。如需使用 Developer ID 签名，请将以下密钥添加到 `release` 环境中，工作流即会自动签名并公证：

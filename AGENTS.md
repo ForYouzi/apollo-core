@@ -2,7 +2,7 @@
 
 `apollo-core` is a terminal runtime for coding agents: it runs programs in terminals, keeps them alive, relays raw bytes to any viewer, keeps the status programs report, and lets agents start, talk to, read, wait on and get notified by other agents. It draws nothing. It is the server for the Apollo app and Apollo TUI.
 
-`ForYouzi/apollo-core`, a fork of [herdr-core](https://github.com/herdrdev/herdr-core): README.md thanks it, NOTICE and LICENSE stay. This file holds the rules and the traps; the code is authoritative. [CLAUDE.md](CLAUDE.md) imports it. If AGENTS.local.md exists, read it too.
+`apollo-dev-tools/apollo-core`, a fork of [herdr-core](https://github.com/herdrdev/herdr-core): README.md thanks it, NOTICE and LICENSE stay. This file holds the rules and the traps; the code is authoritative. [CLAUDE.md](CLAUDE.md) imports it. If AGENTS.local.md exists, read it too.
 
 ## Who decides
 
@@ -19,7 +19,7 @@ Change only this project. Work for the Apollo app or Apollo TUI is an issue here
 - **The Apollo app and Apollo TUI can do everything they do today on core.** When one of them needs something every client would need, core gets it; what is about layout, looks or one agent stays in the client.
 - **One name, and one short for it.** The project, the program and its process are `apollo-core`. `apc` is a link to it, does the same, and is what examples use. Variables are `APC_*`, labels `apollo.*`. What finds the program looks for `apollo-core`, then `apc`. Another program called `apc` is never replaced. No third name; no `herdr`, no `hc`, no alias, no fallback for either. The exceptions are thanks, the license, and the protocol of herdr's relay and cloud servers, marked in `network/client.rs` and `network/chain.rs`.
 - **No legacy code.** From v0.1.0 on, a planned restart must keep terminals across our own releases, and that is all the compatibility there is.
-- **Core is a runtime, not a multiplexer.** The program knows no layout and no workspace: clients keep theirs with `doc.*`. What both clients share beyond that lives beside it, as `crates/apollo-layout`, `crates/apollo-agents` and `crates/apollo-hooks`: the program never uses these crates, and they use nothing of it.
+- **Core is a runtime, not a multiplexer.** The program knows no layout and no workspace: clients keep theirs with `doc.*`. What both clients share beyond that lives beside it, as `crates/apollo-layout`, `crates/apollo-agents` and `crates/apollo-hooks`: the program never uses these crates, and they use nothing of it. They are on crates.io with versions of their own, from 0.0.1 on: a change in one comes alone in a small pull request that raises its version. `crates.yml` checks it in a few minutes, and publishes it after the merge. A published version can not be taken back.
 - **Status is what a program or its hook reports**, by OSC 7501 or `terminal.report`. The program has no screen detection, no list of agents, no code for one vendor: that is in `crates/apollo-agents`.
 - **Labels are what apps say to each other.** Core keeps and passes them on; what they mean is not its business. It reads only its own `apc.run`, `where` for what `ls` prints, and `apollo.name`, `apollo.pane-name` and `apollo.space-name` for its log lines; `ls` prints the first two, and messages between agents begin with one.
 - **Every action reports what was observed**, never what was assumed.
@@ -43,6 +43,7 @@ Change only this project. Work for the Apollo app or Apollo TUI is an issue here
 - Tests with real agents cost money. Ask first.
 - A dependency change needs `just notices`. Rust and every library are always the newest stable release, the same in the Apollo app and Apollo TUI, and one Rust version is enough. `scripts/same-versions.py` compares the three.
 - CI and releases run on the latest images of GitHub (`ubuntu-latest`, `macos-latest`, `windows-latest`; ARM Linux has no such name, so its newest). There are no builds or tests for Intel Macs.
+- The repositories were at `ForYouzi` until v0.1.0. Two things stay from then: the identifier `io.github.foryouzi.apollo-core`, as the updater of v0.1.0 takes no other, and the redirects of GitHub, which end when somebody uses the old names.
 - `ac` is not our name: macOS has `/usr/sbin/ac`, and PowerShell's `ac` writes files.
 
 ## Delivering work

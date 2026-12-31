@@ -1,5 +1,5 @@
 blank_issues_enabled: true
 contact_links:
   - name: Security bug
-    url: https://github.com/ForYouzi/apollo-core/security/advisories/new
+    url: https://github.com/apollo-dev-tools/apollo-core/security/advisories/new
     about: Report vulnerabilities privately.

@@ -8,7 +8,7 @@
 # Clients of several versions can use one computer at the same time. So what is in the folder
 # `apollo.hooks` and in the documents `apollo.hooks` and `apollo.hooks.told`, and what a table of
 # hooks looks like, stays as it is or gets another name. Every change here needs a new number.
-VERSION=1
+VERSION=3
 
 job=$1
 shift
@@ -44,6 +44,8 @@ KEPT=200
 TIDY=16
 # This much of the output stays, and one byte more that says that there was more.
 OUTPUT=65537
+# So long after core began, in milliseconds, a program from before can still be one that a stop ends.
+ENDING=10000
 
 fail() {
     echo "$1" >&2
@@ -69,7 +71,10 @@ settle() {
     [ -n "$text" ] || return 0
     now=$(newest)
     [ "${now:-0}" -lt "$VERSION" ] || return 0
-    (
+    # Another client that leaves can remove the folder at this moment, so it is made again.
+    tries=1
+    until why=$(
+        exec 2>&1
         umask 077
         mkdir -p "$base" && printf '%s\n' "$text" >"$base/new.$$" &&
             mv -f "$base/new.$$" "$base/hooks-$VERSION.sh" &&
@@ -77,7 +82,11 @@ settle() {
                 "echo 'apollo is not on this computer: plugins here use apc' >&2" \
                 'exit 127' >"$base/new.$$" && chmod 700 "$base/new.$$" &&
             mv -f "$base/new.$$" "$base/apollo"
-    ) || fail "cannot write to $base"
+    ); do
+        [ "$tries" -lt 10 ] || fail "cannot write to $base: $why"
+        tries=$((tries + 1))
+        pause
+    done
     for old in "$base"/hooks-*.sh; do
         number=${old##*/hooks-}
         [ "${number%.sh}" -ge "$VERSION" ] 2>/dev/null || rm -f "$old"
@@ -241,13 +250,8 @@ carry() {
         (
             umask "$mask"
             trap - PIPE
-            # Only here: when they are too long, no program at all starts with them.
-            export APOLLO_PLUGIN_ID APOLLO_PLUGIN_ROOT APOLLO_PLUGIN_CONFIG_DIR APOLLO_PLUGIN_STATE_DIR
-            export APOLLO_BIN_PATH APOLLO_ENV APOLLO_PLUGIN_EVENT APOLLO_PLUGIN_EVENT_JSON
-            export APOLLO_PLUGIN_CONTEXT_JSON APC_TERMINAL_ID APOLLO_WORKSPACE_ID APOLLO_TAB_ID APOLLO_PANE_ID
-            # `exec` takes only programs: no function of this script and no word of the shell.
             case $1 in -*) echo "$1: not found" >&2 && exit 127 ;; esac
-            exec "$@"
+            become "$@"
         ) >&8 2>&9 6<&- 7<&- 8>&- 9>&-
         code=$?
         exec 6<&- 7<&- 8>&- 9>&-
@@ -260,6 +264,10 @@ carry() {
             [ "$now" = "$had" ] || quiet=0
             had=$now tries=$((tries + 1)) quiet=$((quiet + 1))
         done
+        if [ "$code" -ne 0 ] && is_too_long "$@"; then
+            code=long
+            echo 'what this command gets is too long for this system, so it did not run' >"$run/err"
+        fi
     fi
     date +%s >"$run/ended"
     # What still comes goes into the old files, which nobody has any more.
@@ -272,6 +280,24 @@ carry() {
     rm -f "$going/${run##*/}"
     # Only now and then, as it looks at every run. Nobody waits for it here.
     [ $((${run##*/} % TIDY)) -ne 0 ] || forget
+}
+
+# Runs a program with all that a plugin gets, in place of this shell.
+become() {
+    # Only here: when they are too long, no program at all starts with them.
+    export APOLLO_PLUGIN_ID APOLLO_PLUGIN_ROOT APOLLO_PLUGIN_CONFIG_DIR APOLLO_PLUGIN_STATE_DIR
+    export APOLLO_BIN_PATH APOLLO_ENV APOLLO_PLUGIN_EVENT APOLLO_PLUGIN_EVENT_JSON
+    export APOLLO_PLUGIN_CONTEXT_JSON APC_TERMINAL_ID APOLLO_WORKSPACE_ID APOLLO_TAB_ID APOLLO_PANE_ID
+    # `exec` takes only programs: no function of this script and no word of the shell.
+    exec "$@"
+}
+
+# Whether this system starts no program at all with so much. The words of a shell for that depend on the
+# language, and the code on the shell. So another program gets the same.
+is_too_long() {
+    (become /bin/sh -c : "$@") >/dev/null 2>&1 </dev/null && return 1
+    # Else nothing starts at the moment, for another reason.
+    (exec /bin/sh -c :) >/dev/null 2>&1 </dev/null
 }
 
 # FILE: keeps the beginning of the input, each byte at once, and lets the rest go.
@@ -434,18 +460,21 @@ function answer(s) { parse(s); if (V["result"] != "{") { BAD = 1; exit 1 } }
 
 # Finds out what hooks have to hear. A line each: the ids of the hooks that ran since the last time,
 # those whose change of the layout is not known yet with the time since when, the event of core or `-`,
-# what this script told last or `-`, and the answers about the terminals of now, `apollo.hooks.told`,
-# `apollo.hooks` and the layout. `begins`: a session does so now. `clients` has those with hooks.
+# what this script told last or `-`, the last answer about `apollo.hooks` or `-`, and the answers about
+# the terminals of now, `apollo.hooks.told`, `apollo.hooks` and the layout. `begins`: 1 when a session
+# does so now, `later` when nobody knows yet. `clients` has those with hooks.
 #
 # A session begins for a client when that comes for the first time. All start hooks of a session have
-# the same id for their marks, so a plugin that two clients have starts once.
+# the same id for their marks, so a plugin that two clients have starts once. As long as nobody knows
+# whether a session begins, `started` is false, and so is `begun` for the clients that wait for it.
 #
 # Core tells everything in its order, but the terminals of now can be further than the event. So an
 # event is only about its own terminal. The snapshot with which the events begin is about all.
 #
 # It prints what to write to `apollo.hooks.told`, and then the hooks to run. Those that this script
 # finds out itself wait there until they ran, so that none is lost with it. What a client noted waits
-# in `apollo.hooks`, which only clients write: they remove what is over.
+# in `apollo.hooks`, which only clients write: they remove what is over. When core died, both are gone,
+# and what a client noted before that goes on among what this script found out itself.
 # shellcheck disable=SC2016
 LOOK='
 # What the layout says about a pane, or else a tab or a workspace. Sets TAB and TERMINAL.
@@ -495,12 +524,14 @@ function field(at, what,    v) {
     if (v == "") v = text(at "|pane|" what "_id")
     return v
 }
-# Keeps what is in a list of events that wait.
+# Keeps what is in a list of events that wait. The last word about one counts.
 function waiting(all, own,    i, id, at, data) {
     for (i = 1; i <= COUNT[all]; i++) {
         id = KEYS[all, i]; at = all "|" id
-        IDS[++TOLD] = id; LAYOUT[id] = V[at "|layout"] + 0
-        if (own) OWN[id] = 1; else NOTED[id] = 1
+        if (own && id in OVER) continue
+        if (!(id in LAYOUT)) IDS[++TOLD] = id
+        LAYOUT[id] = V[at "|layout"] + 0
+        if (own) OWN[id] = 1; else { NOTED[id] = 1; delete OWN[id] }
         AT[id] = text(at "|terminal")
         CLIENT[id] = text(at "|client")
         if (V[at "|event"] != "{") continue
@@ -549,36 +580,45 @@ NR == 3 {
     next
 }
 NR == 4 { LAST = $0; next }
-NR == 5 { answer($0); if (!ALL) keep("result|terminals"); next }
-NR == 6 {
+NR == 5 { NOTES = $0; next }
+NR == 6 { answer($0); if (!ALL) keep("result|terminals"); next }
+NR == 7 {
     answer($0)
     version = V["result|version"] + 0; now = V["result|now_ms"] + 0
-    STARTED = V["result|value|started"] == "true"
+    STARTED = V["result|value|started"] == "true"; UNSURE = V["result|value|started"] == "false"
     # Core forgets the document when it dies. This script still has it, when it lived on.
+    FORGOT = V["result|value"] != "{"
     if (LAST == "-") CHANGED = 1
-    else if (V["result|value"] != "{") { parse("{\"result\":{\"value\":" LAST "}}"); CHANGED = 1 }
+    else if (FORGOT) { parse("{\"result\":{\"value\":" LAST "}}"); CHANGED = 1 }
     FIRST = V["result|value|agents"] != "{"
     for (at in V) {
         n = split(at, K, "|")
         if (n == 5 && K[3] == "agents") { ENTRY[K[4]] = 1; HEARD[K[4], K[5]] = text(at) }
         else if (n == 4 && K[3] == "panes") WAS[K[4]] = text(at)
         else if (n == 4 && K[3] == "over") OVER[text(at)] = 1
-        else if (n == 4 && K[3] == "begun") BEGUN[K[4]] = 1
+        else if (n == 4 && K[3] == "begun") BEGUN[K[4]] = V[at]
     }
     SESSION = text("result|value|session")
     waiting("result|value|waiting", 1)
     count = split(clients, HERE, " ")
-    if (!STARTED) {
+    if (!STARTED && !UNSURE) {
         CHANGED = 1; SESSION = sprintf("%013.0f-000000-script", now)
-        if (begins == 1) split("", BEGUN); else for (i = 1; i <= count; i++) BEGUN[HERE[i]] = 1
+        if (begins == 1) split("", BEGUN)
+        else for (i = 1; i <= count; i++) if (begins != "later") BEGUN[HERE[i]] = "true"
+            else if (!(HERE[i] in BEGUN)) BEGUN[HERE[i]] = "false"
+    } else if (!STARTED && begins != "later") {
+        CHANGED = 1
+        # Those that came meanwhile had their beginning.
+        for (k in BEGUN) if (begins != 1) BEGUN[k] = "true"; else if (BEGUN[k] == "false") delete BEGUN[k]
     }
+    if (FORGOT && NOTES != "-") { answer(NOTES); waiting("result|value|waiting", 1) }
     next
 }
-NR == 7 {
+NR == 8 {
     answer($0)
     waiting("result|value|waiting", 0)
     for (i = 1; i <= count; i++) if (!(HERE[i] in BEGUN)) {
-        BEGUN[HERE[i]] = 1; CHANGED = 1
+        BEGUN[HERE[i]] = "true"; CHANGED = 1
         # A client that was here before its hooks came noted that.
         if (V["result|value|began|" HERE[i]] == "true") continue
         id = sprintf("%013.0f-%06d-script", now, ++COUNTED)
@@ -590,7 +630,7 @@ NR == 7 {
 { answer($0) }
 END {
     if (BAD) exit 1
-    if (NR != 8) exit 1
+    if (NR != 9) exit 1
     if (TYPE == "status" && T in LIVE) { WORD[T] = SAID; if (SAID_APP != "") APP[T] = SAID_APP }
     for (a in ENTRY) if (!(a in LIVE)) { delete ENTRY[a]; CHANGED = 1 }
     for (a in LIVE) if (PANE[a] != "" && (ALL || a == T)) {
@@ -644,7 +684,7 @@ END {
         if (OWN[id]) {
             if (id in RAN) { CHANGED = 1; continue }
             own = own (own == "" ? "" : ",") "\"" id "\":{"
-            if (id in EVENT) own = own "\"terminal\":\"" AT[id] "\",\"event\":" EVENT[id] ",\"context\":" CONTEXT[id]
+            if (id in EVENT) own = own "\"terminal\":\"" AT[id] "\",\"event\":" EVENT[id] (id in CONTEXT ? ",\"context\":" CONTEXT[id] : "") (LAYOUT[id] ? ",\"layout\":" LAYOUT[id] : "")
             else own = own "\"client\":\"" CLIENT[id] "\""
             own = own "}"
         } else if (id in OVER) continue
@@ -669,8 +709,8 @@ END {
     if (CHANGED) {
         for (a in ENTRY) agents = agents (agents == "" ? "" : ",") "\"" a "\":{\"agent\":\"" HEARD[a, "agent"] "\",\"status\":\"" HEARD[a, "status"] "\"}"
         for (a in WAS) panes = panes (panes == "" ? "" : ",") "\"" a "\":\"" WAS[a] "\""
-        for (k in BEGUN) begun = begun (begun == "" ? "" : ",") "\"" k "\":true"
-        print "set\t" version "\t{\"started\":true,\"session\":\"" SESSION "\",\"begun\":{" begun "},\"agents\":{" agents "},\"panes\":{" panes "},\"waiting\":{" own "},\"over\":[" over "]}"
+        for (k in BEGUN) begun = begun (begun == "" ? "" : ",") "\"" k "\":" BEGUN[k]
+        print "set\t" version "\t{\"started\":" (begins == "later" ? "false" : "true") ",\"session\":\"" SESSION "\",\"begun\":{" begun "},\"agents\":{" agents "},\"panes\":{" panes "},\"waiting\":{" own "},\"over\":[" over "]}"
     }
     printf "waits\t%s\n%s%s", left, LABELS, HOOKS
 }
@@ -681,7 +721,9 @@ ask() {
 }
 
 # Whether a session begins: no terminal has a program that ran before this core did. It is no beginning
-# when core restarts or crashed and a program lived on, be it only this script. 2: core doesn't say.
+# when core restarts or crashed and a program lived on, be it only this script. 2: core doesn't say. 3:
+# nobody knows yet, as core just began: it can have died while it stopped, and then the last programs
+# still end. `unsure` is 1 when that is what this said before.
 begins() {
     # The time first: with it after, core would look younger than it is.
     facts=$({
@@ -693,28 +735,37 @@ begins() {
     step=0
     [ ! -r /proc/self/stat ] || step=1000
     # shellcheck disable=SC2016
-    old=$(printf '%s\n' "$facts" | awk "$JSON"'
+    old=$(printf '%s\n' "$facts" | awk -v ending="$ENDING" "$JSON"'
         { answer($0) }
         NR == 1 { now = V["result|now_ms"] }
         NR == 2 {
             start = now - V["result|uptime_ms"]
-            printf "%.0f\n", start
+            printf "%.0f %d\n", start, (V["result|uptime_ms"] + 0 < ending)
         }
         NR == 3 {
             for (i = 0; (at = "result|terminals|" i) in V; i++)
                 if (V[at "|pid"] ~ /^[0-9]/ && V[at "|address"] !~ /\// && V[at "|created_ms"] + 0 < start)
                     print text(at "|address"), V[at "|pid"]
         }') || return 2
-    start=$(printf '%s\n' "$old" | head -n 1)
-    printf '%s\n' "$old" | sed 1d | while read -r id pid; do
+    read -r start young <<END
+$old
+END
+    # shellcheck disable=SC2016
+    old=$(printf '%s\n' "$old" | sed 1d | while read -r id pid; do
         ask terminal.processes "{\"terminal\":\"$id\"}" | "$core" connect |
-            awk -v pid="$pid" -v step="$step" -v start="$start" "$JSON"'{
+            awk -v id="$id" -v pid="$pid" -v step="$step" -v start="$start" "$JSON"'{
                 answer($0)
                 for (i = 0; (at = "result|processes|" i) in V; i++)
-                    if (V[at "|pid"] == pid && V[at "|started_ms"] + step < start + 0) print "old"
+                    if (V[at "|pid"] == pid && V[at "|started_ms"] + step < start + 0) print id
             }'
-    done | grep -q old && return 1
-    return 0
+    done)
+    # By now a person can have ended the last one.
+    [ "$young" = 1 ] || [ "$unsure" = 0 ] || return 1
+    [ -n "$old" ] || return 0
+    # This script lived on, so nothing was stopped.
+    case $newline$old$newline in *"$newline${APC_TERMINAL_ID:--}$newline"*) return 1 ;; esac
+    [ "$young" = 0 ] || return 3
+    return 1
 }
 
 # Looks after EVENT, one of core or `-`, and runs the hooks that have to hear of anything. It ends when
@@ -730,21 +781,24 @@ hear() {
             ask doc.get '{"name":"apollo.hooks"}'
             ask doc.get '{"name":"apollo.layout"}'
         } | "$core" connect) || return
-        begins=0
+        begins=0 unsure=''
         case $(printf '%s\n' "$answers" | sed -n 2p) in
         *'"started":true'*) ;;
-        *)
-            begins
-            case $? in 0) begins=1 ;; 2) return 1 ;; esac
-            ;;
+        *'"started":false'*) unsure=1 ;;
+        *) unsure=0 ;;
         esac
+        if [ -n "$unsure" ]; then
+            begins
+            case $? in 0) begins=1 ;; 2) return 1 ;; 3) begins=later ;; esac
+        fi
         clients=
         for table in "$tables"/*; do [ ! -s "$table" ] || clients="$clients ${table##*/}"; done
-        found=$(printf '%s\n' "$ran" "$waits" "$event" "$last" "$answers" |
+        found=$(printf '%s\n' "$ran" "$waits" "$event" "$last" "$noted" "$answers" |
             awk -v begins="$begins" -v clients="$clients" "$JSON$LOOK") || return
         write=$(printf '%s\n' "$found" | sed -n "s/^set$tab//p")
+        [ -z "$write" ] || last=${write#*"$tab"}
+        noted=$(printf '%s\n' "$answers" | sed -n 3p)
         if [ -n "$write" ]; then
-            last=${write#*"$tab"}
             printf '{"jsonrpc":"2.0","id":1,"method":"doc.set","params":%s,"version":%s,"value":%s}}\n' \
                 '{"name":"apollo.hooks.told","ephemeral":true' "${write%%"$tab"*}" "$last" |
                 "$core" connect | grep -q '"result"' || return
@@ -838,7 +892,7 @@ tell() {
 # Runs the hooks until somebody ends its terminal: the client that takes the last hook away, or a
 # person.
 follow() {
-    waits='' last=-
+    waits='' last=- noted=- begins=0
     while :; do
         "$core" events
         # The program that holds the terminal is gone, and nobody ended this.
@@ -850,6 +904,8 @@ follow() {
         *'"method":"heartbeat"'*) if [ -n "$waits" ]; then event=-; else continue; fi ;;
         *'"type":"status"'* | *'"type":"finished"'* | *'"type":"labels"'* | *'"type":"created"'*) ;;
         *'"seq"'*'"terminals"'*) ;;
+        # It can be the last one from before core began. A terminal that is kept does not finish then.
+        *'"type":"lost"'*) [ "$begins" = later ] || continue ;;
         # The documents of other computers are in this stream too.
         *'"type":"doc"'*'"machine":"'* | *'"machine":"'*'"type":"doc"'*) continue ;;
         *'"name":"apollo.hooks"'*) event=- ;;

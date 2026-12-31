@@ -47,6 +47,8 @@ pub struct Core {
     pub(crate) sweeps: Arc<std::sync::atomic::AtomicUsize>,
     /// Holder startup and goodbye cannot cross, or a stop could leave a new holder behind.
     pub(crate) holder_start: Mutex<()>,
+    /// How often no holder could be started for kept terminals, and when it is tried again.
+    pub(crate) holder_failed: Mutex<(u32, u64)>,
     /// The registry changed in a way a crash may lose: `save_soon` writes it shortly.
     dirty: std::sync::atomic::AtomicBool,
     save_due: Notify,
@@ -439,6 +441,7 @@ impl Core {
             jobs_rx: Mutex::new(Some(jobs_rx)),
             sweeps: Default::default(),
             holder_start: Default::default(),
+            holder_failed: Mutex::default(),
             dirty: Default::default(),
             save_due: Notify::new(),
             screens_due: Notify::new(),

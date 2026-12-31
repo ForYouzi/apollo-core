@@ -41,7 +41,9 @@ command = ["sh", "-c", "echo $APOLLO_TAB_ID"]
 | `events` | Runs when `on` happens |
 | `command` | A program and its arguments. It starts in the folder of the plugin. No shell reads it. On Windows a name without a folder is looked for in the folder of the plugin first, then in `PATH` |
 
-A session begins when core starts and no program from before runs in its terminals: after the computer started, or after `apc server stop`, which ends all programs before the next core can start. A restart of core that keeps the programs is no beginning. Opening a window is none either. The start hooks of a client run when it comes to the session for the first time. Hooks that still wait when core itself ends are lost.
+A session begins when core starts and no program from before runs in its terminals: after the computer started, or after `apc server stop`, which ends all programs before the next core can start. A restart of core that keeps the programs is no beginning. Opening a window is none either. The start hooks of a client run when it comes to the session for the first time. Hooks that still wait when all programs end with core are lost. When core dies and its programs live on, they run after it is back.
+
+When core dies while it stops, its last programs can still be ending when the next core is there. If the last of them ends within ten seconds after that core started, the session begins then. Other hooks do not wait for that.
 
 An error names the file and the field, for example `events[0].command: it is missing`. A hook for an event that nobody knows is left out, and that is no error, as a newer version can have it.
 
@@ -64,7 +66,7 @@ It also has the variables that core gives a program, with the `PATH` of a login 
 
 At most 32 commands of plugins run at once in a session. One more is only noted. Each output is kept up to 64 KB, the beginning of it. The last 200 runs of each plugin stay in the list, for 30 days. Older ones go after every sixteenth command.
 
-When a hook gets more than its system allows, it fails, and the list has the reason. On Windows each variable has at most 32,766 characters.
+When a hook gets more than its system allows, it does not run. The list says so and why, and does not count it as a fault of the hook. All other hooks run. On Linux each variable has at most 131,071 bytes, with its name. On macOS all variables and arguments have at most 1 MB together. On Windows each variable has at most 32,766 characters.
 
 ## Events
 
@@ -96,10 +98,10 @@ Only the script writes `apollo.hooks.told`:
 
 | Part | Content |
 | --- | --- |
-| `started`, `session`, `begun` | The session began, its id, and the clients whose start hooks are in `waiting` or ran |
+| `started`, `session`, `begun` | The session began, its id, and the clients whose start hooks are in `waiting` or ran. While the last programs from before can still end, `started` is false, and so is `begun` of each client that waits for it |
 | `agents` | What hooks heard about the agent of each terminal |
 | `panes` | The pane of each terminal whose program runs. It is empty when hooks just heard of the end |
-| `waiting` | What the script found out and has not told yet |
+| `waiting` | What the script found out and has not told yet. After a crash of core also what clients had noted before it |
 | `over` | The ids of `apollo.hooks` whose hooks were started. The next client that writes there removes them |
 
 ## The hooks of a client
@@ -108,6 +110,6 @@ Each client has a file with its hooks, `sessions/<session>/tables/<client>` in t
 
 Two clients can have the same plugin. Then the file that was written last counts for it, and the list of hooks says so.
 
-The terminal has the label `apollo.hooks` with the version of the script, and `apollo.hooks.<client>` with a sum of the file of each client. So a client sees in the record of the terminal that all is as it should be. A newer script stays when an older client comes.
+The terminal has the label `apollo.hooks` with the version of the script, and `apollo.hooks.<client>` with a sum of the file of each client. So a client sees in the record of the terminal that all is as it should be. When core just started the terminal again, it does not say for a moment what runs there, which can be a shell. A client waits until it does. A newer script stays when an older client comes.
 
 The hooks of a client stay when a person removes the client. To end them by hand, delete its file in `tables`, in each session. When it was the only one, the script waits without hooks. `apc kill apollo-hooks` ends it.
