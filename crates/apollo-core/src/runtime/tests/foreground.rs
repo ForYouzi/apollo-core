@@ -131,3 +131,56 @@ fn a_replay_after_a_crash_leaves_a_suspended_agents_status_alone() {
     remove_root(&root);
     assert_eq!((t.status.map(|s| s.state).as_deref(), t.suspended, t.turn), (Some("working"), true, 0));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn what_the_next_agent_reports_while_core_looks_is_not_cleared_with_the_one_before() {
+    use std::io::{BufRead, Write};
+    use std::os::unix::process::CommandExt;
+    let mut over = std::process::Command::new("true").process_group(0).spawn().unwrap();
+    over.wait().unwrap();
+    let first = over.id() as i32;
+    let mut shell = std::process::Command::new("sh")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    shell.stdin.as_mut().unwrap().write_all(b"sleep 100 & echo $!\n").unwrap();
+    let mut second = String::new();
+    std::io::BufReader::new(shell.stdout.as_mut().unwrap()).read_line(&mut second).unwrap();
+    let second: i32 = second.trim().parse().unwrap();
+
+    let (core, root) = test_core();
+    let (id, frames) = held_terminal(&core, shell.id());
+    {
+        let mut st = core.lock();
+        st.screens.insert(id, Screen::new(80, 24, 1 << 20));
+        let t = st.reg.terminals.get_mut(&id).unwrap();
+        t.status = serde_json::from_value(json!({"state": "working", "app": "first"})).unwrap();
+        (t.status_by, t.reported) = (Some("terminal".into()), true);
+        (t.front, t.status_of) = (Some(first), Some((first, Some(0))));
+    }
+    let look = tokio::spawn({
+        let core = core.clone();
+        async move { core.look_in_front(id).await }
+    });
+    let mut asked = 0;
+    while !look.is_finished() {
+        for _ in frames.try_iter() {
+            asked += 1;
+            let mut st = core.lock();
+            if asked == 2 {
+                core.output(&mut st, id, b"\x1b]7501;state=working:app=second\x1b\\");
+            }
+            st.foreground_is(id, proto::Foreground { pgid: second, members: vec![] });
+        }
+        tokio::task::yield_now().await;
+    }
+    let status = core.lock().reg.terminals[&id].status.clone();
+    unsafe { libc::kill(second, libc::SIGKILL) };
+    let _ = (shell.kill(), shell.wait());
+    drop(core);
+    remove_root(&root);
+    assert_eq!(asked, 2, "core asked again before it cleared anything");
+    assert_eq!(status.map(|s| s.app).as_deref(), Some("second"));
+}

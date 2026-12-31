@@ -340,6 +340,8 @@ impl Core {
         let mut st = self.lock();
         let same = |t: &&mut Terminal| t.is_live() && known(t) == (root, before, was.clone());
         let Some(t) = st.reg.terminals.get_mut(&id).filter(same) else { return };
+        // A report since then is of the program that came next.
+        let over = over && t.status_of == status_of;
         if at_shell && over {
             t.report_seqs.clear(); // the next program's hook counts from its own start
         }
