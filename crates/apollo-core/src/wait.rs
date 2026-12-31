@@ -57,6 +57,11 @@ pub struct WaitResult {
     /// null when a person sent it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// What `terminal` is called, and who sent the message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_name: Option<String>,
 }
 
 /// Whether a status change from `prev` to `new` ends the wait.
@@ -150,6 +155,8 @@ impl Core {
             signal: t.and_then(|t| t.signal),
             children: Vec::new(),
             from: None,
+            name: st.name_of(&crate::terminals::address(id)),
+            from_name: None,
         }
     }
 

@@ -8,7 +8,7 @@ pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendRe
     if p.force {
         core.look_in_front(id).await; // a tag is for an agent, not for the shell of a suspended one
     }
-    let text = core.tagged(p.caller.as_deref(), id, &p.text, false);
+    let text = core.tagged(p.caller.as_deref(), p.caller_name.as_deref(), id, &p.text, false);
     let only_if = p.only_if.map(|w| word(&w));
     let sent = core.send(id, &text, p.force, only_if.as_deref(), p.if_front).await?;
     if let Some(child) = p.caller.as_deref().and_then(crate::terminals::parse_id).filter(|_| !sent.to_shell) {
@@ -55,7 +55,9 @@ pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendRe
         Ok(None)
     };
     core.flush_observed().await?;
-    Ok(SendResult { status: sent.status, turn: sent.turn, started: sent.started, wait: wait? })
+    let address = crate::terminals::address(id);
+    let name = core.lock().name_of(&address).unwrap_or_default();
+    Ok(SendResult { terminal: address, name, status: sent.status, turn: sent.turn, started: sent.started, wait: wait? })
 }
 
 pub(super) async fn terminal_interrupt(core: Ctx<'_>, p: InterruptParams) -> Result<InterruptResult, RpcError> {

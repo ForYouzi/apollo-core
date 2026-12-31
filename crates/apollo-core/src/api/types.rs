@@ -479,6 +479,10 @@ pub struct RunParams {
     /// Who is calling (`APC_TERMINAL_ID` inside a terminal).
     #[arg(skip)]
     pub caller: Option<String>,
+    /// See `terminal.send`.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_name: Option<String>,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
@@ -903,10 +907,17 @@ pub struct SendParams {
     /// bare wait from the same caller waits for this send's turn.
     #[arg(skip)]
     pub caller: Option<String>,
+    /// What it is called: from the core of a caller on another machine, which adds it.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_name: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
 pub struct SendResult {
+    /// Who got it: its address and its name.
+    pub terminal: String,
+    pub name: String,
     /// The program's status word when the text went in (null: it never said, or it is
     /// suspended and its shell got the text).
     pub status: Option<String>,

@@ -220,7 +220,7 @@ impl Core {
         if !st.screens.contains_key(&id) {
             return Err(RpcError::new(
                 "finished",
-                format!("{} has finished", crate::terminals::address(id)),
+                format!("{} has finished", st.called(id)),
                 format!("read what it left: apc read {}", crate::terminals::address(id)),
             ));
         }

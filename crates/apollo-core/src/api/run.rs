@@ -20,7 +20,7 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
         _ => return Err(RpcError::invalid_params("give argv or line, not both")),
     }
     let quiet_ready = template.as_ref().is_some_and(|t| t.ready_when_quiet);
-    let caller = p.caller.clone();
+    let (caller, caller_name) = (p.caller.clone(), p.caller_name.clone());
     let timeout = if p.wait { Some(wait_timeout(core, p.timeout)?) } else { None }; // checked before it starts
     if p.wait {
         // A pager in a real terminal waits for a person: a waited run would hang on it.
@@ -38,7 +38,7 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
     }
     let id = started.id();
     let first_message = match first.filter(|text| !text.is_empty()) {
-        Some(text) => Some(core.first_message(id, quiet_ready, &text, caller.as_deref()).await),
+        Some(text) => Some(core.first_message(id, quiet_ready, &text, caller.as_deref(), caller_name.as_deref()).await),
         None => None,
     };
     if let Some(failed) = first_message.as_ref().filter(|f| !f.sent) {
@@ -69,6 +69,9 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
                         ansi: false,
                     };
                     let text = tail(terminal_read(core, read).await.map(|r| r.text).unwrap_or_default(), id);
+                    if let Some(t) = core.lock().reg.terminals.get(&id) {
+                        started.names = t.names.clone(); // as it is called now, before `--rm` removes it
+                    }
                     has_seen(core, caller.as_deref(), id);
                     Ok((Some(r), Some(text)))
                 }
@@ -177,6 +180,7 @@ async fn start<'a>(
             .map(crate::terminals::address),
         _ => None,
     };
+    let checkout = crate::called::Checkout::of(&cwd);
     let (id, mut rx) = {
         let mut st = core.lock();
         not_stopping(&st)?;
@@ -207,6 +211,7 @@ async fn start<'a>(
             rows,
             sized: p.size.is_some(),
             identity: identity.clone(),
+            checkout: Some(checkout),
         };
         let id = st.reg.create(new, now_ms())?;
         let mut screen = ghostty_vt::Terminal::new(cols, rows, settings.history_bytes(p.history_mb));

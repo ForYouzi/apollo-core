@@ -221,6 +221,7 @@ fn replace(t: &mut Terminal, r: &StatusReport) {
         }
     } else if r.id.is_empty() {
         t.status = Some(Status::from(r));
+        t.name_follows(None);
     } else {
         // Over the limit, the record updated longest ago goes (approximated by first id).
         if !t.records.contains_key(&r.id) && t.records.len() >= MAX_RECORDS - 1 {

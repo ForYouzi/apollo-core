@@ -69,32 +69,79 @@ fn programs_never_get_the_ssh_login_that_started_the_core() {
 #[test]
 fn piped_ls_says_what_runs_where_so_agents_find_each_other() {
     let s = Session::new();
-    run(&s, &["--label", "where=durable / main", "--cwd", "/", "sleep", "100"]);
+    run(
+        &s,
+        &[
+            "--label",
+            "apollo.pane=w1:p1",
+            "--label",
+            "apollo.tab-id=w1:t1",
+            "--label",
+            "apollo.order=1.1",
+            "--label",
+            "apollo.given-space=durable",
+            "--label",
+            "apollo.given-tab=main",
+            "--cwd",
+            "/",
+            "sleep",
+            "100",
+        ],
+    );
     run(&s, &["--cwd", "/", "sh", "-c", "sleep 100"]);
     let ls = s.json(&["ls"]);
     let (a, b) = (&ls["terminals"][0], &ls["terminals"][1]);
     assert_eq!(
-        (a["agent"].as_str(), a["where"].as_str(), a["cwd"].as_str()),
-        (Some("sleep"), Some("durable / main"), Some("/")),
+        (a["agent"].as_str(), a["workspace_name"].as_str(), a["tab_name"].as_str(), a["cwd"].as_str()),
+        (Some("sleep"), Some("durable"), Some("main"), Some("/")),
         "{a}"
     );
-    assert_eq!((b["agent"].as_str(), b.get("where")), (Some("sh"), None), "{b}");
+    assert_eq!(
+        (b["agent"].as_str(), b["agent_name"].as_str(), b.get("workspace_name")),
+        (Some("sh"), Some("sh"), None),
+        "{b}"
+    );
     let named = json!({"terminal": b["address"], "labels": {"apollo.name": "Fix 登录"}});
     s.connect().call(1, "terminal.label", named);
     let ls = s.json(&["ls"]);
-    assert_eq!((ls["terminals"][0].get("agent_name"), &ls["terminals"][1]["agent_name"]), (None, &json!("Fix 登录")));
+    assert_eq!(
+        (&ls["terminals"][0]["agent_name"], &ls["terminals"][1]["agent_name"]),
+        (&json!("durable · /"), &json!("Fix 登录"))
+    );
 }
 
 #[test]
 fn ls_table_overrides_piped_output_without_changing_json_defaults() {
     let s = Session::new();
-    run(&s, &["--name", "table-probe", "--label", "where=workspace / terminal", "sleep", "100"]);
+    run(
+        &s,
+        &[
+            "--name",
+            "table-probe",
+            "--label",
+            "apollo.pane=w1:p1",
+            "--label",
+            "apollo.tab-id=w1:t1",
+            "--label",
+            "apollo.order=1.1",
+            "--label",
+            "apollo.given-space=workspace",
+            "sleep",
+            "100",
+        ],
+    );
 
-    let table = s.apc(&["ls", "--table", "--label", "where=workspace / terminal"]);
+    let table = s.apc(&["ls", "--table", "--label", "apollo.given-space=workspace"]);
     assert!(table.status.success(), "apc ls --table: {}", String::from_utf8_lossy(&table.stderr));
     let text = String::from_utf8(table.stdout).unwrap();
     assert!(!text.contains('\x1b'), "{text:?}");
-    assert!(text.contains("NAME") && text.contains("table-probe") && text.contains("workspace / terminal"), "{text}");
+    assert!(
+        text.contains("AGENT")
+            && text.contains("table-probe")
+            && text.contains("WORKSPACE")
+            && text.contains("workspace"),
+        "{text}"
+    );
 
     for args in [["ls"].as_slice(), &["ls", "--json"]] {
         let output = s.apc(args);

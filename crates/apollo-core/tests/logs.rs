@@ -233,12 +233,12 @@ fn a_days_work_is_a_few_lines_of_one_format_and_errors_only_for_what_was_lost() 
 fn a_terminal_can_be_followed_in_cores_log_by_the_names_people_know() {
     let s = Session::new();
     config(&s, "log = \"debug\"\n");
-    let names = ["--name", "web", "--label", "apollo.name=Fix login", "--label", "apollo.space-name=店面\nerror"];
+    let names = ["--name", "web", "--label", "apollo.name=Fix login", "--label", "apollo.given-space=店面\nerror"];
     let web = run(&s, &[&names[..], &["sh", "-c", "exit 3", "not-this"]].concat());
     s.json(&["wait", &web, "--timeout", "10"]);
-    let (plain, kept) = (run(&s, &["sleep", "100"]), run(&s, &["--label", "apollo.pane-name=old", "sleep", "100"]));
+    let (plain, kept) = (run(&s, &["sleep", "100"]), run(&s, &["--label", "apollo.given-pane=old", "sleep", "100"]));
     s.json(&["keep", &kept]);
-    s.json(&["label", &kept, "apollo.pane-name=new"]);
+    s.json(&["label", &kept, "apollo.given-pane=new"]);
     s.json(&["kill", &plain]);
     let holder = s.json(&["server", "status"])["holder"]["pid"].as_i64().unwrap();
     // It waits for a shell, so what it says then has a name too.

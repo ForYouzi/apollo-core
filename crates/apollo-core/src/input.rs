@@ -412,7 +412,7 @@ fn state_word(t: &Terminal) -> Option<String> {
 /// A suspended agent's status is a memory: what is typed for it now, its shell gets.
 fn check_running(t: &Terminal) -> Result<(), RpcError> {
     if t.suspended && crate::status::stands(t) {
-        let message = format!("{} is suspended: its shell would get this", t.address);
+        let message = format!("{} is suspended: its shell would get this", t.called());
         return Err(RpcError::new("refused", message, "nothing was typed; a person can bring it back with fg"));
     }
     Ok(())
@@ -433,7 +433,7 @@ pub(crate) fn check_lines(t: &Terminal, text: &[u8]) -> Result<(), RpcError> {
     else {
         return Ok(());
     };
-    let message = format!("the program in {} reads lines of at most {limit} bytes, one has {longest}", t.address);
+    let message = format!("the program in {} reads lines of at most {limit} bytes, one has {longest}", t.called());
     Err(RpcError::new("refused", message, "nothing was typed; send shorter lines, or put it into a file"))
 }
 
@@ -454,7 +454,7 @@ fn check_submit(st: &State, id: u32, pid: Option<u32>, group: Option<i32>) -> Re
     } else {
         ("refused", "ended or lost the terminal to another program")
     };
-    let message = format!("{} {what} as the text went in: Enter was not pressed", t.address);
+    let message = format!("{} {what} as the text went in: Enter was not pressed", t.called());
     let hint = format!("the text can stand unsent in its input or at its shell's prompt: apc read {}", t.address);
     Err(RpcError::new(kind, message, hint))
 }
@@ -622,7 +622,7 @@ impl Core {
                     let t = st.reg.terminals.get(&id).filter(|t| t.is_live()).ok_or_else(|| {
                         RpcError::new(
                             "finished",
-                            format!("{} has finished", crate::terminals::address(id)),
+                            format!("{} has finished", st.called(id)),
                             format!("apc read {}", crate::terminals::address(id)),
                         )
                     })?;
@@ -633,7 +633,7 @@ impl Core {
                             && !has_terminal(t, group)
                         {
                             check_running(t)?;
-                            let message = format!("what this is for is not in front in {} any more", t.address);
+                            let message = format!("what this is for is not in front in {} any more", t.called());
                             let hint = format!("nothing was typed; see what is there: apc get {}", t.address);
                             return Err(RpcError::new("refused", message, hint));
                         }
@@ -725,7 +725,7 @@ impl Core {
             .type_in(id, quiet(), true, to, |st, t| {
                 // Whom an agent may have handed the terminal to is not who was asked for.
                 if front.is_some_and(|group| t.front != Some(group)) {
-                    let message = format!("another process is in front in {}", t.address);
+                    let message = format!("another process is in front in {}", t.called());
                     return Err(RpcError::new("refused", message, "nothing was typed"));
                 }
                 let to_shell = check_running(t);
@@ -753,7 +753,7 @@ impl Core {
                     let is = if t.suspended { "suspended" } else { word.as_deref().unwrap_or("silent") };
                     return Err(RpcError::new(
                         "status_mismatch",
-                        format!("{} is {is}, not {want}", crate::terminals::address(id)),
+                        format!("{} is {is}, not {want}", st.called(id)),
                         "nothing was typed",
                     ));
                 }
@@ -810,7 +810,7 @@ impl Core {
             if Instant::now() >= deadline {
                 return Err(RpcError::new(
                     "unavailable",
-                    format!("{} is still starting: its output has not settled", crate::terminals::address(id)),
+                    format!("{} is still starting: its output has not settled", self.lock().called(id)),
                     format!("nothing was typed; check apc read {}, then retry", crate::terminals::address(id)),
                 ));
             }

@@ -285,6 +285,11 @@ impl Core {
                 reported_directory(st.screens.get(&id)?.reported_pwd()?, &crate::platform::hostname())
             })
         });
+        // Looked up here, as it reads the disk.
+        let checkout = now.as_ref().and_then(|now| {
+            let known = self.lock().reg.terminals.get(&id).and_then(|t| t.checkout.clone());
+            known.is_none_or(|known| !known.is_of(&now.cwd)).then(|| crate::called::Checkout::of(&now.cwd))
+        });
         let known = |t: &Terminal| (t.pid, t.front, t.job.clone());
         let (root, before, was, holds, status_of) = {
             let st = self.lock();
@@ -352,6 +357,17 @@ impl Core {
             t.last_cwd = Some(f.cwd.clone());
         }
         t.foreground = now.clone();
+        t.checkout = checkout.or(t.checkout.take());
+        let named = t.named.clone();
+        if seen && t.job.is_none() {
+            if shell || over {
+                t.name_follows(Some(false));
+            }
+            if !shell {
+                t.name_follows(Some(true)); // after `over`, another one that took its place
+            }
+        }
+        let renamed = t.named != named;
         if change.as_ref().is_some_and(|change| change.suspended) {
             self.save(&st); // after a crash, it tells whose the reports in the holder's tail are
         } else if change.is_some() || foreground_changed {
@@ -365,6 +381,9 @@ impl Core {
         }
         if foreground_changed {
             self.emit(&mut st, "foreground", id, serde_json::to_value(&now).unwrap_or_default());
+        } else if renamed {
+            st.reg.name_all();
+            self.tell_names(&mut st);
         }
     }
 }

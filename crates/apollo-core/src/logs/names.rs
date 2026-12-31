@@ -3,9 +3,10 @@
 use crate::terminals::{Registry, Terminal, address};
 use serde_json::Value;
 
-/// What a line calls each name, and the label a client keeps it in. Core reads them only for this.
+/// What a line calls each name, and the label a client keeps it in: those that a person gave. Never
+/// `names`, which can be the title of a session.
 const NAMES: [(&str, &str); 3] =
-    [("agent", "apollo.name"), ("pane", "apollo.pane-name"), ("space", "apollo.space-name")];
+    [("agent", "apollo.name"), ("pane", "apollo.given-pane"), ("space", "apollo.given-space")];
 const LONGEST: usize = 60;
 const MOST: usize = 10;
 
@@ -60,13 +61,14 @@ mod tests {
         let named =
             |name: Value, labels: Value| terminal_record(&json!({"address": "box/t7", "name": name, "labels": labels}));
         assert_eq!(named(json!(null), json!({"note": "private", "apollo.name-kind": "claude"})), "box/t7");
-        assert_eq!(named(json!(null), json!({"apollo.name": " ", "apollo.pane-name": ""})), "box/t7");
-        let all = json!({"apollo.space-name": "storefront", "apollo.pane-name": "server", "apollo.name": "Fix login"});
+        assert_eq!(named(json!(null), json!({"apollo.name": " ", "apollo.given-pane": ""})), "box/t7");
+        let all =
+            json!({"apollo.given-space": "storefront", "apollo.given-pane": "server", "apollo.name": "Fix login"});
         assert_eq!(named(json!("web"), all), r#"box/t7 (web, agent "Fix login", pane "server", space "storefront")"#);
         assert_eq!(named(json!(null), json!({"apollo.name": "修复登录"})), r#"box/t7 (agent "修复登录")"#);
         assert_eq!(named(json!(null), json!({"apollo.name": r#"a "b" \n"#})), r#"box/t7 (agent "a \"b\" \\n")"#);
         for (long, short) in [("界".repeat(60), "界".repeat(60)), ("界".repeat(61), "界".repeat(60) + "…")] {
-            assert_eq!(named(json!(null), json!({"apollo.pane-name": long})), format!("box/t7 (pane \"{short}\")"));
+            assert_eq!(named(json!(null), json!({"apollo.given-pane": long})), format!("box/t7 (pane \"{short}\")"));
         }
     }
 

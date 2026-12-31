@@ -431,6 +431,11 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
         None
     };
     let Some(to) = to else { return Ok(None) };
+    // It may not see our terminals, so it hears what the caller is called.
+    if matches!(method, "terminal.send" | "terminal.run") {
+        let caller = params["caller"].as_str().filter(|caller| crate::terminals::parse_id(caller).is_some());
+        params["caller_name"] = json!(caller.and_then(|caller| st.name_of(caller)));
+    }
     // Our callers travel by our id (the machine names them);
     // a peer names callers from here itself.
     if let To::Machine(_) = &to
@@ -677,6 +682,14 @@ pub fn localize(core: &Core, name: &str, aliases: &[&str], v: Value) -> Value {
 
 /// An error from the core called `name`. As in events, it speaks only for terminals of its own.
 pub(super) fn localize_error(name: &str, mut e: RpcError) -> RpcError {
+    // `Fix login (t7) has finished`: its commands need the address that it has here.
+    for (at, _) in e.message.match_indices(" (t") {
+        let address = e.message[at + 2..].split(')').next().unwrap_or_default();
+        if crate::terminals::parse_id(address).is_some() {
+            e.message.insert_str(at + 2, &format!("{name}/"));
+            break;
+        }
+    }
     match e.more.remove("terminal") {
         Some(Value::String(t)) if crate::terminals::parse_id(&t).is_some() => e.with("terminal", format!("{name}/{t}")),
         _ => e,

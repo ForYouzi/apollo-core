@@ -77,20 +77,21 @@ fn trailing_flags(paths: &Paths, argv: &[String]) -> Result<Option<(RunParams, b
 pub(super) fn ran(r: &Value) -> Result<Option<Out>, RpcError> {
     use std::io::Write;
     let t = r["address"].as_str().unwrap_or("?");
+    let called = super::output::called(&r["names"]["agent"], &r["address"]);
     let w = &r["wait"];
     let status = w["status"].as_str().unwrap_or("no status");
     let (note, code) = match w["reason"].as_str() {
-        Some("timeout") => (Some(format!("still running as {t}: apc wait {t}, apc read {t}")), 124),
+        Some("timeout") => (Some(format!("still running as {called}: apc wait {t}, apc read {t}")), 124),
         Some("exit") => match (w["exit_code"].as_i64(), w["signal"].as_i64()) {
             (Some(0), _) => (None, 0),
-            (Some(c), _) => (Some(format!("{t} exited (exit {c})")), c as i32),
-            (_, Some(sig)) => (Some(format!("{t} ended by signal {sig}")), 128 + sig as i32),
-            _ => (Some(format!("{t} ended")), 1),
+            (Some(c), _) => (Some(format!("{called} exited (exit {c})")), c as i32),
+            (_, Some(sig)) => (Some(format!("{called} ended by signal {sig}")), 128 + sig as i32),
+            _ => (Some(format!("{called} ended")), 1),
         },
         _ if status == "blocked" => {
-            (Some(format!("{t} is blocked: read it, then answer with apc send or apc keys")), 0)
+            (Some(format!("{called} is blocked: read it, then answer with apc send or apc keys")), 0)
         }
-        _ => (Some(format!("{t} is {status}: apc send {t} <text>")), 0),
+        _ => (Some(format!("{called} is {status}: apc send {t} <text>")), 0),
     };
     let mut text = r["output"].as_str().unwrap_or_default().trim_end().to_string();
     if let Some(first) = r.get("first_message").filter(|f| f["sent"] != true) {

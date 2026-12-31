@@ -134,7 +134,14 @@ impl Core {
     /// its first status report (or, with `ready: quiet`, its output going quiet).
     /// Without that, nothing is typed: the screen may be a dialog.
     /// From an agent, it says who asked and how to answer.
-    pub async fn first_message(&self, id: u32, quiet: bool, text: &str, from: Option<&str>) -> FirstMessage {
+    pub async fn first_message(
+        &self,
+        id: u32,
+        quiet: bool,
+        text: &str,
+        from: Option<&str>,
+        from_name: Option<&str>,
+    ) -> FirstMessage {
         let not_sent = |reason: String| FirstMessage { sent: false, started: None, reason: Some(reason), turn: None };
         let live = |st: &State| st.reg.terminals.get(&id).is_some_and(|t| t.is_live());
         let deadline = tokio::time::Instant::now() + ready_timeout();
@@ -168,7 +175,7 @@ impl Core {
         if !live(&self.lock()) {
             return not_sent("it exited before it was ready".into());
         }
-        let text = self.tagged(from, id, text, true);
+        let text = self.tagged(from, from_name, id, text, true);
         loop {
             match self.send_first_task(id, &text).await {
                 Ok(sent) => {

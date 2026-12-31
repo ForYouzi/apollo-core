@@ -1,0 +1,191 @@
+//! What agents, tabs and workspaces are called, by a core that runs: everybody says the same.
+#![cfg(unix)]
+
+mod common;
+
+use common::*;
+use serde_json::{Value, json};
+
+/// Prints what it gets, and says whatever a test puts into its file `say`.
+const AGENT: &str = "stty -echo; r state=idle:app=claude-code; (while :; do [ -e $APC_TERMINAL_ID.say ] && cat $APC_TERMINAL_ID.say && rm $APC_TERMINAL_ID.say; sleep 0.05; done) & while read -r l; do echo \"got:$l\"; done";
+
+fn session() -> Session {
+    let mut s = Session::new();
+    s.env.push(("APC_QUIET_MS".into(), "300".into()));
+    s.env.push(("APC_STARTED_MS".into(), "1000".into()));
+    s
+}
+
+fn agent(s: &Session, cwd: &str, extra: &[&str]) -> String {
+    let body = format!("cd {}; {AGENT}", s.root.display());
+    let script = script(s, &body);
+    let args = [&["run", "--bg", "--cwd", cwd], extra, &["sh", "-c", &script]].concat();
+    let t = s.json(&args)["address"].as_str().unwrap().to_string();
+    wait_until("it reports", || get(s, &t)["status"]["state"] == "idle");
+    t
+}
+
+/// Puts it into a pane, as a client does.
+fn place(s: &Session, t: &str, tab: &str, number: u32, order: &str, more: &[&str]) {
+    let labels = [
+        format!("apollo.pane=w1:p{number}"),
+        format!("apollo.tab-id=w1:{tab}"),
+        format!("apollo.pane-number={number}"),
+        format!("apollo.order={order}"),
+    ];
+    let labels: Vec<&str> = labels.iter().map(String::as_str).chain(more.iter().copied()).collect();
+    s.json(&[&["label", t], &labels[..]].concat());
+}
+
+fn title(s: &Session, t: &str, title: &str) {
+    let (part, file) = (s.root.join("title.part"), s.root.join(format!("{t}.say")));
+    std::fs::write(&part, format!("\x1b]2;{title}\x07")).unwrap();
+    std::fs::rename(part, file).unwrap();
+    wait_until("its title", || get(s, t)["title"] == title);
+}
+
+/// What `ls` says of it: agent, tab, workspace and folder.
+fn listed(s: &Session, t: &str) -> [String; 4] {
+    let ls = s.json(&["ls"]);
+    let t = ls["terminals"].as_array().unwrap().iter().find(|one| one["address"] == t).unwrap().clone();
+    ["agent_name", "tab_name", "workspace_name", "folder"].map(|key| t[key].as_str().unwrap_or("-").to_string())
+}
+
+#[test]
+fn ls_messages_the_record_and_the_event_say_the_same_after_each_change() {
+    let s = session();
+    let checkout = s.root.join("storefront");
+    std::fs::create_dir_all(checkout.join("src")).unwrap();
+    std::fs::create_dir_all(checkout.join(".git")).unwrap();
+    let root = s.root.display().to_string();
+    // It works in the folder of the test, which is no checkout.
+    let folder = s.root.file_name().unwrap().to_string_lossy().into_owned();
+    let (boss, other) = (agent(&s, &root, &[]), agent(&s, &root, &[]));
+    let shell = run(&s, &["--cwd", &checkout.join("src").display().to_string(), "sh", "-c", "cat"]);
+    let mut events = s.connect();
+    events.call(1, "events.subscribe", json!({"terminal": boss}));
+    let mut says = |agent: &str, tab: &str, workspace: &str| {
+        let names = next_event(&mut events, |m| {
+            m["params"]["type"] == "names"
+                && m["params"]["data"]["agent"] == agent
+                && m["params"]["data"]["tab"] == tab
+                && m["params"]["data"]["workspace"] == workspace
+        });
+        let names = &names["params"]["data"];
+        assert_eq!(&get(&s, &boss)["names"], names);
+        assert_eq!(listed(&s, &boss), [agent, tab, workspace, &folder]);
+        let sent = s.cmd().env("APC_TERMINAL_ID", &boss).args(["--json", "send", &other, "hi"]).output().unwrap();
+        assert!(sent.status.success(), "{}", String::from_utf8_lossy(&sent.stderr));
+        let tag = format!("got:<apc from=\"{agent}\" id=\"{boss}\">hi</apc>");
+        wait_until(&tag, || text(&s, &other).replace('\n', "").contains(&tag));
+    };
+    place(&s, &shell, "t1", 1, "1.1", &[]);
+    place(&s, &boss, "t2", 2, "2.1", &[]);
+    let numbered = format!("{folder} #2");
+    says(&format!("storefront · {numbered}"), &numbered, "storefront");
+    title(&s, &boss, "⠹ Fix the login");
+    says("storefront · Fix the login", "Fix the login", "storefront");
+    s.json(&["label", &shell, "apollo.given-space=Shop"]);
+    s.json(&["label", &boss, "apollo.given-space=Shop"]);
+    says("Shop · Fix the login", "Fix the login", "Shop");
+    s.json(&["label", &boss, "apollo.given-tab=Work"]);
+    says("Work", "Work", "Shop");
+    s.json(&["label", &boss, "apollo.name=App dev"]);
+    says("App dev", "Work", "Shop");
+    s.json(&["label", &boss, "apollo.name=", "apollo.given-tab=", "apollo.given-space="]);
+    says("storefront · Fix the login", "Fix the login", "storefront");
+    // Moved in front of the other one.
+    s.json(&["label", &boss, "apollo.order=1.1"]);
+    says(&format!("{folder} · Fix the login"), "Fix the login", &folder);
+}
+
+#[test]
+fn names_stay_after_a_restart_and_after_the_end() {
+    let s = session();
+    let t = agent(&s, "/", &[]);
+    place(&s, &t, "t1", 1, "1.1", &["apollo.given-space=Shop"]);
+    title(&s, &t, "Fix the login");
+    let before = get(&s, &t)["names"].clone();
+    assert_eq!(before["agent"], "Shop · Fix the login");
+    s.json(&["label", &t, "apollo.name=App dev"]);
+    s.json(&["server", "restart"]);
+    assert_eq!(get(&s, &t)["names"]["agent"], "App dev");
+    s.json(&["label", &t, "apollo.name="]);
+    assert_eq!(get(&s, &t)["names"], before);
+    s.json(&["kill", &t]);
+    assert_eq!((get(&s, &t)["state"].as_str(), &get(&s, &t)["names"]), (Some("finished"), &before));
+    let all = s.json(&["ls", "--all"]);
+    assert_eq!(all["terminals"][0]["agent_name"], "Shop · Fix the login");
+}
+
+#[test]
+fn what_core_prints_about_an_agent_has_its_name_and_its_address() {
+    let s = session();
+    let t = agent(&s, "/", &[]);
+    title(&s, &t, "Fix the login");
+    let human = |args: &[&str]| {
+        let out = s.cmd().args(args).output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+    };
+    let called = format!("Fix the login ({t})");
+    let sent = s.json(&["send", &t, "hi"]);
+    assert_eq!((&sent["terminal"], &sent["name"]), (&json!(t), &json!("Fix the login")));
+    let waited = s.connect().call(1, "terminal.wait", json!({"terminal": t}))["result"].clone();
+    assert_eq!((&waited["terminal"], &waited["name"]), (&json!(t), &json!("Fix the login")));
+    s.json(&["kill", &t]);
+    let refused = human(&["send", &t, "hi"]);
+    assert!(refused.contains(&format!("{called} has finished")), "{refused}");
+    let (code, out) = {
+        let out = s.cmd().args(["run", "--rm", "sh", "-c", "exit 7"]).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    assert_eq!((code, out.trim()), (Some(7), "[apc] sh (t2) exited (exit 7)"));
+}
+
+#[test]
+fn no_title_is_ever_in_a_log() {
+    let s = session();
+    let config = s.root.join("config/apollo-core/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(config, "log = \"debug\"\n").unwrap();
+    let (a, b) = (agent(&s, "/", &[]), agent(&s, "/", &[]));
+    place(&s, &a, "t1", 1, "1.1", &["apollo.given-space=Shop"]);
+    title(&s, &a, "A secret plan");
+    s.cmd().env("APC_TERMINAL_ID", &a).args(["send", &b, "hi"]).output().unwrap();
+    s.json(&["keep", &a]);
+    s.json(&["server", "restart"]);
+    s.json(&["kill", &a]);
+    s.apc(&["send", &a, "hi"]);
+    for log in ["core.log", "holder.log"] {
+        let log = std::fs::read_to_string(s.root.join("state/apollo-core/test").join(log)).unwrap();
+        assert!(!log.contains("secret plan"), "{log}");
+    }
+    let core = std::fs::read_to_string(s.root.join("state/apollo-core/test/core.log")).unwrap();
+    assert!(core.contains("space \"Shop\""), "{core}");
+}
+
+#[test]
+fn an_agent_on_another_machine_is_called_the_same_there_and_here() {
+    let (rohan, mut s) = (session(), session());
+    s.env.push(fake_ssh(&s, &[("rohan", &rohan)]));
+    s.json(&["machine", "add", "rohan"]);
+    wait_until("rohan is connected", || s.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
+    let there = agent(&rohan, "/", &[]);
+    title(&rohan, &there, "Fix the login");
+    let here = format!("rohan/{there}");
+    let name = |t: &str| get(&s, t)["names"]["agent"].clone();
+    wait_until("its name is here", || name(&here) == "Fix the login");
+    let on = s.json(&["ls", "--on", "rohan"]);
+    assert_eq!(on["terminals"][0]["agent_name"], "Fix the login");
+    // It has no line to this core, so the name comes with the message.
+    let boss = agent(&s, "/", &[]);
+    s.json(&["label", &boss, "apollo.name=Boss"]);
+    let sent = s.cmd().env("APC_TERMINAL_ID", &boss).args(["--json", "send", &here, "hi"]).output().unwrap();
+    let sent: Value = serde_json::from_slice(&sent.stdout).unwrap();
+    assert_eq!((&sent["terminal"], &sent["name"]), (&json!(here), &json!("Fix the login")));
+    wait_until("the message", || text(&rohan, &there).contains("got:<apc from=\"Boss\" id=\""));
+    rohan.json(&["kill", &there]);
+    let refused = s.apc(&["send", &here, "hi"]);
+    let refused = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(refused.contains(&format!("Fix the login ({here}) has finished")), "{refused}");
+}

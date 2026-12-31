@@ -860,8 +860,16 @@ fn an_effect_comes_after_what_was_before_it_and_moves_nothing_else() {
     let (working, done) = ("\x1b]7501;state=working\x07", "\x1b]7501;state=done\x07");
     for (said, plain, all) in [
         // A title is told after every status of the same read.
-        (format!("\x1b]2;one\x07\x07{working}"), vec!["status", "title"], vec!["status", "title", "bell"]),
-        (format!("\x07\x1b]2;two\x07{done}"), vec!["status", "turn", "title"], vec!["bell", "status", "turn", "title"]),
+        (
+            format!("\x1b]2;one\x07\x07{working}"),
+            vec!["status", "title", "names"],
+            vec!["status", "title", "names", "bell"],
+        ),
+        (
+            format!("\x07\x1b]2;two\x07{done}"),
+            vec!["status", "turn", "title", "names"],
+            vec!["bell", "status", "turn", "title", "names"],
+        ),
         (format!("\x1b]9;4;1;40\x07\x07{working}"), vec!["status", "progress"], vec!["status", "progress", "bell"]),
         (format!("{done}\x07{working}"), vec!["status", "turn", "status"], vec!["status", "turn", "bell", "status"]),
     ] {

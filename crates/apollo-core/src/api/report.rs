@@ -41,7 +41,7 @@ fn live(t: &Terminal) -> Result<(), RpcError> {
         return Ok(());
     }
     let hint = format!("read what it left: apc read {}", t.address);
-    Err(RpcError::new("finished", format!("{} has finished", t.address), hint))
+    Err(RpcError::new("finished", format!("{} has finished", t.called()), hint))
 }
 
 /// The report as a program would print it, read by the parser that reads those: one set of rules.
