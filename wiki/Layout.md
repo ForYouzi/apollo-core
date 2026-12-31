@@ -22,7 +22,7 @@ The place of each pane is the same everywhere. Its size can differ a little, as 
 
 | Part | Fields |
 | --- | --- |
-| Layout | `schema`, `next_ws`, `workspaces`, `detached`, `moved`, `pending`, `closing`, `ended` |
+| Layout | `schema`, `next_ws`, `workspaces`, `detached`, `moved`, `pending`, `closing`, `ended`, `writes` |
 | Workspace | `id`, `name`, `cwd`, `worktree`, `next_tab`, `next_pane`, `tabs`, `asked_for` |
 | Tab | `id`, `name`, `automatic`, `root`, `layout`, `panes`, `asked_for` |
 | Split | `split` (`right` or `down`), `ratio`, `first`, `second` |
@@ -35,6 +35,7 @@ The place of each pane is the same everywhere. Its size can differ a little, as 
 - An empty name, `null` and no name mean the same: each client shows its own automatic name. `automatic` says that a client named the tab after what it started. A name given by a person ends that.
 - A pane without a `terminal` has `app`: something that only one client can show. The other one keeps it, does not show it, and gives its place to the neighbour. A tab with only such panes is not listed there.
 - Every part keeps fields that a client does not know. `app` on a split or on a pane in the tree is for how one client draws that part. A pane that moves or trades places takes along what is on it in the tree.
+- `writes` has a mark for each of the last 32 writes, newest last: a random text of 16 hex digits. Whoever writes adds one, also a repair. When the answer to a write is lost, the client reads the layout. If its mark is there, the change is done, whoever wrote after it. If not, the client applies the change again. A client leaves entries of another form as they are. Not every client adds marks.
 - Times are those of the core that has the document.
 - A client that reads a higher `schema` than it knows never writes.
 

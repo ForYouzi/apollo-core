@@ -22,7 +22,7 @@ Apollo TUI 和 Apollo app 使用同一个 apollo-core 时，显示相同的工�
 
 | 部分 | 字段 |
 | --- | --- |
-| 布局 | `schema`、`next_ws`、`workspaces`、`detached`、`moved`、`pending`、`closing`、`ended` |
+| 布局 | `schema`、`next_ws`、`workspaces`、`detached`、`moved`、`pending`、`closing`、`ended`、`writes` |
 | 工作区 | `id`、`name`、`cwd`、`worktree`、`next_tab`、`next_pane`、`tabs`、`asked_for` |
 | 标签页 | `id`、`name`、`automatic`、`root`、`layout`、`panes`、`asked_for` |
 | 分屏 | `split`（`right` 或 `down`）、`ratio`、`first`、`second` |
@@ -35,6 +35,7 @@ Apollo TUI 和 Apollo app 使用同一个 apollo-core 时，显示相同的工�
 - 空名称、`null` 和没有名称的含义相同：每个客户端显示自己的自动名称。`automatic` 表示客户端用所启动的程序为标签页命名。人给出名称后，它就不再有效。
 - 没有 `terminal` 的窗格有 `app`：只有一个客户端能显示的内容。另一个客户端保留它，不显示它，并把它的位置让给相邻窗格。只有这类窗格的标签页在那里不会列出。
 - 每个部分都保留客户端不认识的字段。分屏上或树中窗格上的 `app` 用来说明某个客户端如何绘制这一部分。窗格移动或与另一个窗格交换位置时，会带走树中写在它上面的内容。
+- `writes` 为最近 32 次写入各保留一个标记，最新的在最后：由 16 个十六进制数字组成的随机文本。每次写入都会添加一个，修复也一样。如果写入的答复丢失，客户端会读取布局。如果其中有它的标记，更改就已完成，无论之后谁写入过。如果没有，客户端会再次应用这次更改。客户端会保留其他形式的条目。并非每个客户端都会添加标记。
 - 时间以保存该文档的 core 为准。
 - 如果客户端读到的 `schema` 高于它所认识的版本，它绝不写入。
 
