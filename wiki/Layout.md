@@ -57,6 +57,7 @@ A program is never ended or lost because a client died in between. This is why s
 
 - When a process dies between two steps, the next client that repairs finishes them. It does so at once when it can tell that the process is gone, else after a minute.
 - A client repairs when it starts, when its connection comes back, and when it missed something. Two that repair at the same moment do no harm: the second write is refused, and that client then finds nothing left to do. Labels that a program lacks are given again.
+- A child agent can lose its pane and run on. Before that write, the client takes the pane labels from it and sets `apollo.sent-back` with the time; after it, that label goes. A repair gives no pane to a program with this label that the layout does not have, and takes all these labels away. If the layout still has it after a minute, only this label goes.
 - A pane goes when its program exited or was killed, never because core lost it.
 - Closing a pane ends its program. What a person put in the background there goes on.
 - A program that somebody started with the label `apollo.space` gets a pane in that workspace, and with `apollo.tab` in that tab. A name that is no id makes a new one, and the next program with this name finds it. The client that gives it the pane also keeps it, with `outlive_parent: true`: it no longer ends with the agent that started it.
