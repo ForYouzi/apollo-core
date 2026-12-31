@@ -509,7 +509,7 @@ impl Core {
         source: Option<&crate::status::Source>,
     ) -> bool {
         let word = |st: &State| crate::status::state(&st.reg.terminals[&id]).map(String::from);
-        let (mut applied, mut word_changed) = (false, false);
+        let (mut applied, mut said, mut word_changed) = (false, false, false);
         let mut another = crate::foreground::from_another(&st.reg.terminals[&id], source);
         for r in reports {
             let was = word(st);
@@ -531,10 +531,11 @@ impl Core {
                 },
             };
             applied = true;
+            said |= r.state != "clear"; // taking something back tells nothing about who is there now
             self.status_changed(st, id, change);
             word_changed |= word(st) != was;
         }
-        if applied {
+        if said {
             crate::foreground::whose_is_open(st.reg.terminals.get_mut(&id).expect("live terminal"));
         }
         // Losing the holder too (a reboot) leaves no tail to replay: queue a new word,

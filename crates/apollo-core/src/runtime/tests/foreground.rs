@@ -151,20 +151,24 @@ async fn what_the_next_agent_reports_while_core_looks_is_not_cleared_with_the_on
     let second: i32 = second.trim().parse().unwrap();
 
     let mut after = vec![];
-    // Its first report, or a late one of the hook before, which is too old to count.
-    for late in [false, true] {
+    // Its first report, or a late one of the hook before: too old to count, or it only clears a child.
+    for (said, seq) in
+        [("state=working:app=second", None), ("state=working:app=first", Some(1)), ("state=clear:id=sub", Some(4))]
+    {
         let (core, root) = test_core();
         let (id, frames) = held_terminal(&core, shell.id());
         let hook = |seq| crate::status::Source { name: Some("hook".into()), seq: Some(seq), weak: false };
-        let report = |app: &str| {
+        let report = |said: &str| {
             let mut parser = ghostty_vt::Terminal::new(1, 1, 0);
-            parser.write(format!("\x1b]7501;state=working:app={app}\x1b\\").as_bytes());
+            parser.write(format!("\x1b]7501;{said}\x1b\\").as_bytes());
             parser.take_status_reports()
         };
         {
             let mut st = core.lock();
             st.screens.insert(id, Screen::new(80, 24, 1 << 20));
-            assert!(core.report_status(&mut st, id, &report("first"), Some(&hook(2))));
+            for (said, seq) in [("state=working:app=first", 2), ("state=working:id=sub", 3)] {
+                assert!(core.report_status(&mut st, id, &report(said), Some(&hook(seq))));
+            }
             let t = st.reg.terminals.get_mut(&id).unwrap();
             (t.front, t.status_of) = (Some(first), Some((first, Some(0))));
         }
@@ -178,8 +182,8 @@ async fn what_the_next_agent_reports_while_core_looks_is_not_cleared_with_the_on
                 asked += 1;
                 let mut st = core.lock();
                 if asked == 2 {
-                    let (app, source) = if late { ("first", Some(hook(1))) } else { ("second", None) };
-                    assert_eq!(core.report_status(&mut st, id, &report(app), source.as_ref()), !late);
+                    let applied = core.report_status(&mut st, id, &report(said), seq.map(hook).as_ref());
+                    assert_eq!(applied, seq != Some(1));
                 }
                 st.foreground_is(id, proto::Foreground { pgid: second, members: vec![] });
             }
@@ -191,5 +195,5 @@ async fn what_the_next_agent_reports_while_core_looks_is_not_cleared_with_the_on
     }
     unsafe { libc::kill(second, libc::SIGKILL) };
     let _ = (shell.kill(), shell.wait());
-    assert_eq!(after, [(2, Some("second".into())), (2, None)], "core asks twice before it clears anything");
+    assert_eq!(after, [(2, Some("second".into())), (2, None), (2, None)], "core asks twice before it clears anything");
 }
