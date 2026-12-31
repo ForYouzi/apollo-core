@@ -823,8 +823,7 @@ mod state;
 /// Which agent it is, and the state on its screen; tests/agents.rs has the rest.
 #[test]
 fn a_silent_agent_is_found_and_its_screen_is_read() {
-    let mut s = Session::new();
-    s.env.push(("APC_AGENT_GRACE_MS".into(), "0".into()));
+    let s = Session::new();
     let amp = s.root.join("amp.exe");
     std::fs::copy(r"C:\Windows\System32\cmd.exe", &amp).unwrap();
     let t = s.bg(&["cmd.exe"]);
