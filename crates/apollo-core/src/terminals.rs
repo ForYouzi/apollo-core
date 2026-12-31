@@ -190,8 +190,16 @@ pub struct Terminal {
     /// Whether the program ever sent a 7501 report.
     #[serde(default)]
     pub reported: bool,
+    /// Whether a guess was ever made about it, like `reported` (private).
+    #[serde(default)]
+    #[schemars(skip)]
+    pub(crate) guessed: bool,
     #[serde(default)]
     pub title: String,
+    /// When its title changed last (private).
+    #[serde(default)]
+    #[schemars(skip)]
+    pub(crate) title_ms: u64,
     /// The terminal that started it (`t3`), set once at start.
     #[serde(default)]
     pub parent: Option<String>,
@@ -524,7 +532,9 @@ impl Registry {
                 turn: 0,
                 first_task_turn: None,
                 reported: false,
+                guessed: false,
                 title: String::new(),
+                title_ms: 0,
                 parent: new.parent,
                 notify: new.notify,
                 die_with_parent: new.die_with_parent,
@@ -690,6 +700,8 @@ const PRIVATE: &[&str] = &[
     "screen_kept",
     "cleared_at",
     "first_task_turn",
+    "title_ms",
+    "guessed",
     "reporters",
     "report_seqs",
     "vacant",

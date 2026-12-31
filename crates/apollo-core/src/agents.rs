@@ -100,8 +100,6 @@ struct Watch {
     /// Since when nobody can tell what is in front, and how often it was looked at.
     unclear: Option<(Instant, u32)>,
     label: Option<String>,
-    /// The title that the last agent left: it says nothing about the next one.
-    title: String,
     had_agent: bool,
     quiet_until: Option<Instant>,
     /// How far the output had come that was read last, and what it said.
@@ -119,7 +117,6 @@ impl Watch {
             next: now,
             unclear: None,
             label: None,
-            title: String::new(),
             had_agent: false,
             quiet_until: None,
             read: None,
@@ -279,7 +276,7 @@ impl Core {
                 }
             }
             if on {
-                for look in self.looks_due(&mut watches) {
+                for look in self.looks_due(&mut watches, grace) {
                     self.look_for_agent(look, &mut watches, grace).await;
                 }
                 shelf = self.read_screens(&mut watches, shelf, &folder).await;
@@ -306,14 +303,15 @@ impl Core {
         for (seen, page) in seen {
             let Some(watch) = watches.get_mut(&page.id) else { continue };
             let seen = seen.unwrap_or(AgentDetection::UNKNOWN);
-            // An end that the screen doesn't show any more would be told to whoever waits for it.
-            let quiet = !matches!(seen.state, AgentState::Working | AgentState::Blocked);
-            if quiet && self.lock().output_seq.get(&page.id).copied().unwrap_or_default() != page.output {
+            let mut st = self.lock();
+            // It went on meanwhile: what isn't there any more must end no turn.
+            let stale = st.output_seq.get(&page.id).copied().unwrap_or_default() != page.output;
+            if stale && seen.state != AgentState::Working {
                 continue;
             }
             watch.read = Some(page.output);
             if let Some(state) = watch.shows(seen, Instant::now()) {
-                self.say_what_it_shows(&page, state);
+                self.say_what_it_shows(&mut st, &page, state);
             }
         }
         shelf
@@ -326,7 +324,8 @@ impl Core {
         let known: Vec<u32> = st.reg.terminals.values().filter(of).map(|t| t.id()).collect();
         for id in known {
             self.agent_is(&mut st, id, None);
-            if guessed(&st.reg.terminals[&id]) {
+            let t = &st.reg.terminals[&id];
+            if guessed(t) && !t.suspended {
                 self.guess(&mut st, id, "clear", "");
             }
         }
@@ -362,20 +361,24 @@ impl Core {
         self.report_status(st, id, &[report], Some(&source));
     }
 
-    fn looks_due(&self, watches: &mut HashMap<u32, Watch>) -> Vec<Look> {
+    fn looks_due(&self, watches: &mut HashMap<u32, Watch>, grace: Duration) -> Vec<Look> {
         let (now, st) = (Instant::now(), self.lock());
         let running = |id: &u32| st.reg.terminals.get(id).is_some_and(|t| t.is_live() && t.pid.is_some());
         watches.retain(|id, _| running(id));
         let mut due = Vec::new();
         for t in st.reg.terminals.values().filter(|t| running(&t.id())) {
-            let watch = watches.entry(t.id()).or_insert_with(|| Watch::new(t.front, now));
+            let watch = watches.entry(t.id()).or_insert_with(|| {
+                // One that was known before a restart may have begun just before it.
+                let age = t.agent.as_ref().map(|agent| crate::runtime::now_ms().saturating_sub(agent.started_ms));
+                let left = age.and_then(|age| grace.checked_sub(Duration::from_millis(age)));
+                Watch { quiet_until: left.map(|left| now + left), ..Watch::new(t.front, now) }
+            });
             if watch.had_agent && t.agent.is_none() {
-                (watch.title, watch.next) = (t.title.clone(), now);
+                watch.next = now;
             }
             watch.had_agent = t.agent.is_some();
             if watch.front != t.front {
-                let (title, had_agent) = (std::mem::take(&mut watch.title), watch.had_agent);
-                *watch = Watch { title, had_agent, ..Watch::new(t.front, now) };
+                *watch = Watch { had_agent: watch.had_agent, ..Watch::new(t.front, now) };
             }
             let label = t.labels.get(CONVERSATION_LABEL);
             if watch.label.as_ref() != label {
@@ -444,7 +447,7 @@ impl Core {
             if watch.quiet_until.is_some_and(|until| now < until) {
                 continue;
             }
-            if watch.state == AgentState::Unknown && t.status.as_ref().is_some_and(|status| status.state == "working") {
+            if t.status.as_ref().is_some_and(|status| status.state == "working") {
                 watch.state = AgentState::Working; // somebody else's guess, or ours before a restart
             }
             let output = st.output_seq.get(id).copied().unwrap_or_default();
@@ -453,7 +456,8 @@ impl Core {
                 continue;
             }
             let Some(screen) = st.screens.get(id) else { continue };
-            let title = if t.title == watch.title { String::new() } else { t.title.clone() };
+            // One from before it began is of another program.
+            let title = if t.title_ms < owner.started_ms { String::new() } else { t.title.clone() };
             let progress = t.progress.as_ref().map(|progress| progress.raw.clone()).unwrap_or_default();
             let rows: Vec<_> = screen.rows().iter().map(|row| row.text.trim_end().to_owned()).collect();
             let (screen, first) = (rows.join("\n").trim_end().to_owned(), watch.state == AgentState::Unknown);
@@ -462,9 +466,8 @@ impl Core {
         pages
     }
 
-    fn say_what_it_shows(&self, page: &Page, state: AgentState) {
+    fn say_what_it_shows(&self, st: &mut crate::runtime::State, page: &Page, state: AgentState) {
         let Page { id, pid, agent, .. } = *page;
-        let mut st = self.lock();
         let Some(t) = st.reg.terminals.get(&id).filter(|t| t.is_live() && !t.suspended) else { return };
         if t.agent.as_ref().is_none_or(|now| now.pid != pid) || !crate::status::is_guess(t) {
             return;
@@ -478,7 +481,7 @@ impl Core {
         let ours = t.status_by.as_deref() == Some(SOURCE);
         let stands = ours && t.status.as_ref().is_some_and(|status| status.state == word);
         if !stands && (ours || word != "clear") {
-            self.guess(&mut st, id, word, agent.label());
+            self.guess(st, id, word, agent.label());
         }
     }
 }

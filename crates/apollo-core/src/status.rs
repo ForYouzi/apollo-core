@@ -175,9 +175,9 @@ pub(crate) fn is_guess(t: &Terminal) -> bool {
     !asks && (t.status.is_none() || is_weak(t, ""))
 }
 
-/// Whether anything is known about its state, if only by a guess. `reported` says that it said so itself.
+/// Whether anything was ever known about its state, if only by a guess. `reported`: it said so itself.
 pub(crate) fn is_known(t: &Terminal) -> bool {
-    t.reported || t.status.is_some()
+    t.reported || t.guessed
 }
 
 pub fn apply(t: &mut Terminal, r: &StatusReport) -> Change {
@@ -240,7 +240,7 @@ pub fn apply_from(t: &mut Terminal, r: &StatusReport, source: &Source) -> Option
             question_wins(t, r);
         }
     });
-    t.reported = reported || !source.weak;
+    (t.reported, t.guessed) = (reported || !source.weak, t.guessed || source.weak);
     Some(change)
 }
 

@@ -838,7 +838,7 @@ fn a_silent_agent_is_found_and_its_screen_is_read() {
     assert_eq!((&now["agent"]["kind"], &now["status_by"]), (&"amp".into(), &"apollo.core-screen".into()), "{now}");
     assert_eq!(now["agent"]["pid"], now["foreground"]["pid"], "{now}");
     assert!(now["agent"].get("group").is_none(), "{now}");
-    s.json(&["send", &t, "exit"]);
+    s.json(&["send", &t, "--force", "exit"]);
     wait_until("the shell is back", || {
         let now = s.json(&["get", &t]);
         now["agent"].is_null() && now["status"].is_null()

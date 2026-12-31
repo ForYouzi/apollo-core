@@ -106,8 +106,11 @@ fn a_question_of_a_child_takes_the_place_of_a_guess() {
     std::fs::write(s.root.join("line"), own).unwrap();
     let t = run(&s, &[&amp, s.root.join("line").to_str().unwrap()]);
     wait_until("its screen", || said(&s, &t) == [json!("working"), json!(BY)]);
+    let mut conn = s.connect();
+    conn.call(1, "events.subscribe", json!({"terminal": t}));
     touch(&s, "ask");
-    wait_until("the question", || get(&s, &t)["records"]["trust"]["state"] == "blocked");
+    let turn = next_event(&mut conn, |e| e["params"]["type"] == "turn");
+    assert_eq!(turn["params"]["data"]["state"], "blocked", "the turn ended with the question: {turn}");
     std::thread::sleep(std::time::Duration::from_millis(900));
     assert!(get(&s, &t)["status"].is_null(), "and it stays: {}", get(&s, &t));
 }
@@ -135,6 +138,34 @@ fn a_conversation_belongs_to_the_agent_whose_hook_told_it() {
         agent["kind"] == "claude" && agent["pid"] != first["pid"]
     });
     assert!(get(&s, &t)["agent"]["conversation"].is_null(), "{}", get(&s, &t)["agent"]);
+}
+
+#[test]
+fn a_title_from_before_it_began_says_nothing() {
+    let (s, amp) = with("amp");
+    let own = script(&s, "w title; printf '\\033]2;Plugin confirmation needed\\007'; w end");
+    std::fs::write(s.root.join("line"), own).unwrap();
+    let t = run(&s, &["sh", "-i"]);
+    s.json(&["send", &t, "printf '\\033]2;Plugin confirmation needed\\007'"]);
+    wait_until("the title", || get(&s, &t)["title"] == "Plugin confirmation needed");
+    s.json(&["send", &t, &format!("clear; {amp} {}", s.root.join("line").display())]);
+    wait_until("read", || said(&s, &t)[0] == "idle");
+    touch(&s, "title");
+    wait_until("its own title", || said(&s, &t) == [json!("blocked"), json!(BY)]);
+}
+
+#[test]
+fn the_end_of_a_silent_agent_is_told_as_one_of_an_agent() {
+    let (s, amp) = with("amp");
+    std::fs::write(s.root.join("line"), script(&s, "echo 'esc to cancel, private words'; w end")).unwrap();
+    let reader = script(&s, "stty -echo; r state=idle; while read -r l; do echo \"got:$l\"; done");
+    let parent = run(&s, &["sh", "-c", &reader]);
+    let child = as_parent(&s, &parent, &["run", "--bg", &amp, s.root.join("line").to_str().unwrap()]);
+    let child = child["address"].as_str().unwrap().to_owned();
+    wait_until("its screen", || said(&s, &child)[0] == "working");
+    touch(&s, "end");
+    wait_until("the note", || text(&s, &parent).contains(&format!("({child})")));
+    assert!(!text(&s, &parent).contains("private words"), "{}", text(&s, &parent));
 }
 
 #[test]

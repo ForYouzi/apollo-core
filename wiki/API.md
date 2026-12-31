@@ -979,7 +979,8 @@ A send to a terminal with a status is for the program in front when the call com
 person's draft for example. If another program or the shell is in front by then, or before the Enter, the
 answer is `refused` and nothing more is typed.
 
-A program that never reported a status is no agent: sends reach its shell as always. Windows has
+A program whose status nobody knows, not even by a [guess](Agents#which-agent-runs), is no agent: sends
+reach its shell as always. Windows has
 no suspended programs.
 
 `terminal.report {terminal, state, id?, app?, title?, message?, kind?, progress?, source?, seq?, weak?}`
@@ -1025,8 +1026,8 @@ in the taskbar. The terminal's `progress` is what it sent last: `{state, percent
 - `raw` is what it sent after `9;`, like `4;1;40` or `4;1;-1`: at most 32 plain characters.
 - `progress` is null when the program sent nothing or reset the terminal, when it ended, and when
   the shell or another program is in front, also with the program suspended.
-- It is not the status, and core draws no conclusion from it. The `progress` in a status
-  report is separate.
+- It is not the status. The rules that read the screen of an [agent](Agents#which-agent-runs) can look at
+  it; core draws no other conclusion from it. The `progress` in a status report is separate.
 - The record is always current. Events come at most five times a second for each terminal, and
   the last value always comes, unless the program ends first. An event for null has `state: "none"` and an empty `raw`.
 - A planned restart of core keeps it. After a crash, it is what the output kept by the

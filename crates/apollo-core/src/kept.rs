@@ -301,7 +301,7 @@ impl Core {
         t.argv = command;
         t.cwd = cwd.clone();
         t.template = None;
-        t.reported = false;
+        (t.reported, t.guessed) = (false, false);
         if !resuming {
             t.name_replaced();
             // They may not type into this program. Their helpers still end with the terminal.

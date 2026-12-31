@@ -460,6 +460,10 @@ fn secrets_are_in_no_log_at_any_level() {
     let line = "printf '\\033]2;SECRET-title\\007SECRET-screen, esc to cancel\\n'; sleep 100; true";
     let labels = ["--label", "apollo.conversation=amp/SECRET-conversation"];
     let agent = run(&s, &[&labels[..], &[amp.to_str().unwrap(), "-c", line]].concat());
+    wait_until("the agent", || get(&s, &agent)["agent"]["pid"].is_u64());
+    let by = format!("apollo.conversation-pid={}", get(&s, &agent)["agent"]["pid"]);
+    s.json(&["label", &agent, &by]);
+    wait_until("its conversation", || get(&s, &agent)["agent"]["conversation"] == "SECRET-conversation");
     wait_until_for("its state", std::time::Duration::from_secs(20), || get(&s, &agent)["status"]["state"] == "working");
     assert!(said(&s, "core.log", "error").iter().any(|text| text.contains("agents/amp.toml")), "the bad file is told");
     let mut c = s.connect();
