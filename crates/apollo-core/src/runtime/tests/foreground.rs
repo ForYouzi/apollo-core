@@ -151,27 +151,30 @@ async fn what_the_next_agent_reports_while_core_looks_is_not_cleared_with_the_on
     let second: i32 = second.trim().parse().unwrap();
 
     let mut after = vec![];
-    // Its first report, also after one that was idle; or a late one of the hook before: too old to
-    // count, or it only clears a child.
-    let cases = [
-        ("working", "state=working:app=second", None),
-        ("idle", "state=working:app=second", None),
-        ("working", "state=working:app=first", Some(1)),
-        ("working", "state=clear:id=sub", Some(4)),
+    // Its first reports, or a late one of the hook before: too old to count, or it only clears a child.
+    let (busy, idle) = (["working:app=first", "blocked:id=sub"], ["idle:app=first"]);
+    let cases: [(&[&str], &[&str], Option<u64>); 5] = [
+        (&busy, &["working:app=second"], None),
+        (&idle, &["working:app=second"], None),
+        (&idle, &["working:app=second", "done:app=second"], None),
+        (&busy, &["working:app=first"], Some(1)),
+        (&busy, &["clear:id=sub"], Some(9)),
     ];
-    for (first_is, said, seq) in cases {
+    for (before, said, seq) in cases {
         let (core, root) = test_core();
         let (id, frames) = held_terminal(&core, shell.id());
         let hook = |seq| crate::status::Source { name: Some("hook".into()), seq: Some(seq), weak: false };
-        let report = |said: &str| {
+        let reports = |said: &[&str]| {
             let mut parser = ghostty_vt::Terminal::new(1, 1, 0);
-            parser.write(format!("\x1b]7501;{said}\x1b\\").as_bytes());
+            for said in said {
+                parser.write(format!("\x1b]7501;state={said}\x1b\\").as_bytes());
+            }
             parser.take_status_reports()
         };
         {
             let mut st = core.lock();
-            for (said, seq) in [(format!("state={first_is}:app=first"), 2), ("state=blocked:id=sub".into(), 3)] {
-                assert!(core.report_status(&mut st, id, &report(&said), Some(&hook(seq))));
+            for (seq, said) in before.iter().enumerate() {
+                assert!(core.report_status(&mut st, id, &reports(&[*said]), Some(&hook(seq as u64 + 2))));
             }
             let t = st.reg.terminals.get_mut(&id).unwrap();
             (t.front, t.status_of) = (Some(first), Some((first, Some(0))));
@@ -186,7 +189,7 @@ async fn what_the_next_agent_reports_while_core_looks_is_not_cleared_with_the_on
                 asked += 1;
                 let mut st = core.lock();
                 if asked == 2 {
-                    let applied = core.report_status(&mut st, id, &report(said), seq.map(hook).as_ref());
+                    let applied = core.report_status(&mut st, id, &reports(said), seq.map(hook).as_ref());
                     assert_eq!(applied, seq != Some(1));
                 }
                 st.foreground_is(id, proto::Foreground { pgid: second, members: vec![] });
@@ -196,7 +199,7 @@ async fn what_the_next_agent_reports_while_core_looks_is_not_cleared_with_the_on
         let mut st = core.lock();
         let t = st.reg.terminals[&id].clone();
         // Nothing is left of the one before: no child, its turn is over, and hooks count from their own start.
-        let next = core.report_status(&mut st, id, &report("state=working:id=new"), Some(&hook(1)));
+        let next = core.report_status(&mut st, id, &reports(&["working:id=new"]), Some(&hook(1)));
         after.push((asked, t.status.map(|s| s.app), t.records.len(), t.turn, next));
         drop(st);
         drop(core);
@@ -205,8 +208,6 @@ async fn what_the_next_agent_reports_while_core_looks_is_not_cleared_with_the_on
     unsafe { libc::kill(second, libc::SIGKILL) };
     let _ = (shell.kill(), shell.wait());
     let second = || Some("second".into());
-    assert_eq!(
-        after,
-        [(2, second(), 0, 1, true), (2, second(), 0, 0, true), (2, None, 0, 1, true), (2, None, 0, 1, true)]
-    );
+    let turns = [(second(), 1), (second(), 0), (second(), 1), (None, 1), (None, 1)];
+    assert_eq!(after, turns.map(|(app, turn)| (2, app, 0, turn, true)));
 }
