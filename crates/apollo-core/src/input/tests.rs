@@ -254,3 +254,47 @@ fn the_mouse_and_the_focus_are_no_typing() {
         assert!(gate.last_human.is_some(), "{keys:?}");
     }
 }
+
+#[test]
+fn a_report_counts_for_nothing_however_it_comes_and_keys_like_it_count() {
+    let after = |chunks: &[&[u8]]| {
+        let mut g = Gate::default();
+        for chunk in chunks {
+            g.viewer(chunk, true);
+        }
+        g
+    };
+    let reports: [&[u8]; 6] =
+        [b"\x1b[<35;10;5M", b"\x1b[<0;3;4m", b"\x1b[M !!", b"\x1b[35;10;5M", b"\x1b[I", b"\x1b[O"];
+    for report in reports {
+        for at in 1..report.len() {
+            let mut g = after(&[b"hey\r"]);
+            let typed = g.last_human;
+            g.viewer(&report[..at], true);
+            g.viewer(&report[at..], true);
+            assert!(g.last_human == typed && g.draft_ended, "{report:?} in two at {at}");
+        }
+    }
+    // Shift with Enter of the keypad, and what only begins as a report.
+    for key in [&b"\x1b[1;2M"[..], b"\x1b[M", b"\x1b[<35;10M", b"\x1b[1;10;5M", b"\x1b[<35;10;5u", b"\x1b"] {
+        assert!(after(&[key]).last_human.is_some(), "{key:?}");
+    }
+    assert_eq!(after(&[b"\x1bP", b"\x1b[I", b"abc", b"\x1b\\"]).draft, 3, "Alt+P began no reply");
+}
+
+#[test]
+fn a_report_while_an_agent_types_waits_and_is_no_person() {
+    let mut g = Gate::default();
+    g.viewer(b"abc", true);
+    g.set_busy(true);
+    for part in [&b"\x1b[I"[..], b"\x1b[<35;", b"10;5M"] {
+        assert!(g.viewer(part, true).is_empty());
+    }
+    assert!(!g.has_held());
+    g.submitted();
+    assert_eq!((g.draft, g.draft_ended), (0, true));
+    g.viewer(b"x", true);
+    g.viewer(b"\x1b[O", true);
+    assert!(g.has_held(), "a key before the report still counts");
+    assert_eq!(g.set_busy(false), b"\x1b[I\x1b[<35;10;5Mx\x1b[O");
+}

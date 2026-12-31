@@ -50,6 +50,8 @@ pub struct Gate {
     draft_before: usize,
     pasting: bool,
     sequence: Vec<u8>,
+    /// `last_human` and `held_human` before that began: a report of the mouse puts them back.
+    before: Option<(Option<Instant>, bool)>,
     draft_ended: bool,
     // A reply can undo provisional typing only within one viewer stream.
     // The reply and its source expire when the core restarts.
@@ -143,7 +145,13 @@ impl Gate {
     /// Common CSI-u and Win32 press forms; other terminal sequences type no text.
     fn escape(&mut self) {
         let seq = &self.sequence;
-        if seq == b"\x1b[200~" {
+        if reports(seq) {
+            if let Some((human, held)) = self.before.take() {
+                self.last_human = human;
+                self.held_human &= held;
+            }
+            return;
+        } else if seq == b"\x1b[200~" {
             self.pasting = true;
         } else if seq.starts_with(b"\x1b[") && seq.ends_with(b"_") {
             let Ok(body) = std::str::from_utf8(&seq[2..seq.len() - 1]) else { return };
@@ -213,7 +221,13 @@ impl Gate {
             self.viewer = viewer.map(|(conn, channel)| (Arc::downgrade(conn), channel));
         }
 
+        let now = Some(Instant::now());
         for (index, &b) in bytes.iter().enumerate() {
+            if b == 0x1b && !self.pasting && matches!(self.sequence.as_slice(), [] | [0x1b]) {
+                self.before = Some((self.last_human, self.held_human));
+            }
+            self.last_human = now;
+            self.held_human |= self.busy;
             if let Some(reply) = &mut self.reply {
                 let after_esc = self.sequence == b"\x1b";
                 match (reply.kind, after_esc, b) {
@@ -356,12 +370,10 @@ impl Gate {
     }
 
     pub(crate) fn viewer_from(&mut self, bytes: &[u8], human: bool, viewer: Option<(&Arc<Conn>, u32)>) -> Vec<u8> {
-        if human && (self.pasting || !self.sequence.is_empty() || !points(bytes)) {
-            self.last_human = Some(Instant::now());
+        if human {
             self.track(bytes, viewer);
         }
         if self.busy {
-            self.held_human |= human && !bytes.is_empty();
             self.held.extend_from_slice(bytes);
             Vec::new()
         } else {
@@ -370,22 +382,19 @@ impl Gate {
     }
 }
 
-/// Whether these are only reports of the mouse and of the focus, which programs ask for. Nobody types
-/// with them: a pointer that rests on an agent would hold every message to it.
-fn points(mut bytes: &[u8]) -> bool {
-    while let Some(report) = bytes.strip_prefix(b"\x1b[") {
-        let numbers = report.iter().position(|b| !matches!(b, b'0'..=b'9' | b';'));
-        bytes = match (report, numbers) {
-            ([b'I' | b'O', rest @ ..], _) | ([b'M', _, _, _, rest @ ..], _) => rest,
-            ([b'<', rest @ ..], _) => match rest.iter().position(|b| !matches!(b, b'0'..=b'9' | b';')) {
-                Some(end) if matches!(rest[end], b'M' | b'm') => &rest[end + 1..],
-                _ => return false,
-            },
-            (_, Some(end)) if end > 0 && report[end] == b'M' => &report[end + 1..], // urxvt's form
-            _ => return false,
-        };
-    }
-    bytes.is_empty()
+/// Whether this is a report of the mouse (SGR, X10, urxvt) or of the focus, which programs ask for. Nobody
+/// types with it: a pointer that moves over an agent would hold every message to it.
+fn reports(sequence: &[u8]) -> bool {
+    let (sgr, body) = match sequence {
+        b"\x1b[I" | b"\x1b[O" | [0x1b, b'[', b'M', _, _, _] => return true,
+        [0x1b, b'[', b'<', body @ .., b'M' | b'm'] => (true, body),
+        [0x1b, b'[', body @ .., b'M'] => (false, body),
+        _ => return false,
+    };
+    let numbers: Option<Vec<u32>> =
+        std::str::from_utf8(body).ok().and_then(|body| body.split(';').map(|n| n.parse().ok()).collect());
+    // Keys have two numbers at most, and urxvt adds 32 to its button.
+    numbers.is_some_and(|n| n.len() == 3 && (sgr || n[0] >= 32))
 }
 
 pub enum Step {
