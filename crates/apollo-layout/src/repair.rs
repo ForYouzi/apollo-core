@@ -30,6 +30,8 @@ pub const ORDER_LABEL: &str = "apollo.order";
 pub const GIVEN_PANE_LABEL: &str = "apollo.given-pane";
 pub const GIVEN_TAB_LABEL: &str = "apollo.given-tab";
 pub const GIVEN_SPACE_LABEL: &str = "apollo.given-space";
+const FOR_NAMES: [&str; 6] =
+    [TAB_ID_LABEL, PANE_NUMBER_LABEL, ORDER_LABEL, GIVEN_PANE_LABEL, GIVEN_TAB_LABEL, GIVEN_SPACE_LABEL];
 /// Whoever starts a program can ask for a workspace and a tab with these.
 pub const FOR_SPACE_LABEL: &str = "apollo.space";
 pub const FOR_TAB_LABEL: &str = "apollo.tab";
@@ -170,11 +172,17 @@ pub fn sent_back_labels(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> 
 }
 
 /// The labels that living programs should have and don't: whoever wrote the layout may have died
-/// before it gave them. For after a repair.
+/// before it gave them. And those for its name that a program without a pane should not have: a client
+/// that doesn't know them took the pane away, or they came late. For after a repair.
 pub fn missing_labels(layout: &Layout, live: &[LiveTerminal]) -> Vec<(String, Labels)> {
     let mut wanted = labels(layout);
     let missing = live.iter().filter_map(|terminal| {
-        let mut labels = wanted.remove(&terminal.id)?;
+        let Some(mut labels) = wanted.remove(&terminal.id) else {
+            // With `apollo.pane` it can be on its way into the layout.
+            let left = FOR_NAMES.iter().filter(|name| terminal.label(name).is_some()).map(|name| (*name, None));
+            let left: Labels = left.collect();
+            return (terminal.label(PANE_LABEL).is_none() && !left.is_empty()).then(|| (terminal.id.clone(), left));
+        };
         // Whoever sends it back needs that label, see `sent_back_labels`.
         labels.remove(SENT_BACK_LABEL);
         labels.retain(|name, value| terminal.label(name).unwrap_or_default() != value.as_deref().unwrap_or_default());

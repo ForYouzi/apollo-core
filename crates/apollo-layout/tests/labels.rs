@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use apollo_layout::{Labels, Layout, LiveTerminal, label_changes, missing_labels};
+use apollo_layout::{Intent, Labels, Layout, LiveTerminal, label_changes, missing_labels, start_labels};
 use serde_json::{Value, json};
 
 fn leaf(pane: &str) -> Value {
@@ -85,4 +85,46 @@ fn an_agent_that_lost_its_pane_has_no_place() {
         assert!(agent.get(gone).is_none_or(Option::is_none), "{gone}: {agent:?}");
     }
     assert_eq!(agent["apollo.order"], None, "it had one");
+}
+
+#[test]
+fn a_program_without_a_pane_loses_what_came_late() {
+    let mut without = layout();
+    without["workspaces"][0]["tabs"].as_array_mut().unwrap().pop();
+    let without = read(without);
+    let late = [("apollo.order", "2.1"), ("apollo.given-space", "Shop"), ("note", "mine")];
+    let gone = Labels::from([("apollo.given-space", None), ("apollo.order", None)]);
+    assert_eq!(labels_of(&without, "t2", &late), gone);
+    let comes = [&late[..], &[("apollo.pane", "w1:p9")]].concat();
+    assert_eq!(labels_of(&without, "t2", &comes), Labels::new(), "it may just be starting");
+}
+
+#[test]
+fn a_program_starts_with_its_place_behind_a_pane_of_one_client() {
+    let mut before = layout();
+    let tab = &mut before["workspaces"][0]["tabs"][1];
+    tab["layout"] = json!({"split": "right", "ratio": 0.5, "first": leaf("w1:p4"), "second": leaf("w1:p2")});
+    tab["panes"]["w1:p4"] = json!({"app": {"mod": "changes"}, "number": 4});
+    before["workspaces"][0]["next_pane"] = 5.into();
+    let by = json!({"computer": "c", "pid": 1, "started_ms": 1});
+    let beside = json!({"beside": {"before": false, "pane": "w1:p2", "ratio": 0.5, "split": "right"}});
+    let begin = json!({"do": "begin", "op": "op1", "content": {"number": 0}, "to": beside, "by": by, "now_ms": 1});
+    let intent: Intent = serde_json::from_value(begin).unwrap();
+    let begun = read(before).apply(&intent).unwrap().layout;
+    let want = [
+        ("apollo.op", "op1"),
+        ("apollo.pane", "w1:p5"),
+        ("apollo.tab-id", "w1:t2"),
+        ("apollo.pane-number", "5"),
+        ("apollo.order", "2.3"),
+    ];
+    let want: BTreeMap<_, _> = want.map(|(name, value)| (name.to_owned(), value.to_owned())).into();
+    assert_eq!(start_labels(&begun, "op1"), want);
+}
+
+#[test]
+fn a_name_that_a_client_made_up_does_not_come_back_as_given() {
+    let detach = |pane: &str| read(layout()).apply(&Intent::Detach { pane: pane.into(), now_ms: 1 }).unwrap().layout;
+    assert_eq!(detach("w1:p2").detached[0].tab_name, None);
+    assert_eq!(detach("w1:p3").detached[0].tab_name.as_deref(), Some("main"));
 }

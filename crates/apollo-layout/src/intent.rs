@@ -626,7 +626,8 @@ impl Layout {
         let detached = Detached {
             pane: Some(pane.clone()),
             workspace: Some(space.id.clone()),
-            tab_name: tab.name.clone(),
+            // One that a client made up would come back as if a person had given it.
+            tab_name: tab.name.clone().filter(|_| !tab.automatic),
             since_ms: now_ms,
             app: entry.app.clone(),
             label: entry.label.clone(),
