@@ -232,3 +232,25 @@ fn what_is_held_for_a_program_that_is_gone_never_reaches_the_next() {
         "no draft of it either"
     );
 }
+
+#[test]
+fn the_mouse_and_the_focus_are_no_typing() {
+    let mut gate = Gate::default();
+    let reports: [&[u8]; 6] =
+        [b"\x1b[<35;10;5M", b"\x1b[<64;1;1M\x1b[<0;3;4m", b"\x1b[M !!", b"\x1b[35;10;5M", b"\x1b[I", b"\x1b[O"];
+    for report in reports {
+        assert_eq!(gate.viewer(report, true), report, "the program gets it");
+        assert!(gate.last_human.is_none(), "{report:?}");
+    }
+    // What was typed and sent stays so when the mouse moves after it.
+    gate.viewer(b"hey\r", true);
+    let typed = gate.last_human;
+    gate.viewer(b"\x1b[<35;10;6M", true);
+    assert!(gate.draft_ended && gate.last_human == typed);
+    // Keys count, also beside a report, and so does what is pasted.
+    for keys in [&b"x"[..], b"\x1b[<35;10;5Mx", b"\x1b[A", b"\x1bOP", b"\x1b[200~\x1b[<35;10;5M\x1b[201~"] {
+        let mut gate = Gate::default();
+        gate.viewer(keys, true);
+        assert!(gate.last_human.is_some(), "{keys:?}");
+    }
+}

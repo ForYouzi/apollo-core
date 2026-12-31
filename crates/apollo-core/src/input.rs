@@ -356,7 +356,7 @@ impl Gate {
     }
 
     pub(crate) fn viewer_from(&mut self, bytes: &[u8], human: bool, viewer: Option<(&Arc<Conn>, u32)>) -> Vec<u8> {
-        if human {
+        if human && (self.pasting || !self.sequence.is_empty() || !points(bytes)) {
             self.last_human = Some(Instant::now());
             self.track(bytes, viewer);
         }
@@ -368,6 +368,24 @@ impl Gate {
             bytes.to_vec()
         }
     }
+}
+
+/// Whether these are only reports of the mouse and of the focus, which programs ask for. Nobody types
+/// with them: a pointer that rests on an agent would hold every message to it.
+fn points(mut bytes: &[u8]) -> bool {
+    while let Some(report) = bytes.strip_prefix(b"\x1b[") {
+        let numbers = report.iter().position(|b| !matches!(b, b'0'..=b'9' | b';'));
+        bytes = match (report, numbers) {
+            ([b'I' | b'O', rest @ ..], _) | ([b'M', _, _, _, rest @ ..], _) => rest,
+            ([b'<', rest @ ..], _) => match rest.iter().position(|b| !matches!(b, b'0'..=b'9' | b';')) {
+                Some(end) if matches!(rest[end], b'M' | b'm') => &rest[end + 1..],
+                _ => return false,
+            },
+            (_, Some(end)) if end > 0 && report[end] == b'M' => &report[end + 1..], // urxvt's form
+            _ => return false,
+        };
+    }
+    bytes.is_empty()
 }
 
 pub enum Step {
