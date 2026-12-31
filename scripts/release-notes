@@ -40,7 +40,7 @@ ${issues:-None.}
 
 $changes
 
-[Compare]($url/compare/$before...v$version)
+[Compare]($url/compare/$before...$commit)
 
 ## Verification
 
