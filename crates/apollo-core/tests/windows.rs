@@ -820,6 +820,32 @@ mod restart;
 #[path = "windows/state.rs"]
 mod state;
 
+/// Which agent it is, and the state on its screen; tests/agents.rs has the rest.
+#[test]
+fn a_silent_agent_is_found_and_its_screen_is_read() {
+    let mut s = Session::new();
+    s.env.push(("APC_AGENT_GRACE_MS".into(), "0".into()));
+    let amp = s.root.join("amp.exe");
+    std::fs::copy(r"C:\Windows\System32\cmd.exe", &amp).unwrap();
+    let t = s.bg(&["cmd.exe"]);
+    assert!(s.json(&["get", &t])["agent"].is_null());
+    s.json(&["send", &t, &format!("\"{}\" /d /k echo waiting for approval", amp.display())]);
+    let start = Instant::now();
+    while s.json(&["get", &t])["status"]["state"] != "blocked" {
+        assert!(start.elapsed() < Duration::from_secs(20), "{}\n{}", s.json(&["get", &t]), s.json(&["ps", &t]));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let now = s.json(&["get", &t]);
+    assert_eq!((&now["agent"]["kind"], &now["status_by"]), (&"amp".into(), &"apollo.core-screen".into()), "{now}");
+    assert_eq!(now["agent"]["pid"], now["foreground"]["pid"], "{now}");
+    assert!(now["agent"].get("group").is_none(), "{now}");
+    s.json(&["send", &t, "exit"]);
+    wait_until("the shell is back", || {
+        let now = s.json(&["get", &t]);
+        now["agent"].is_null() && now["status"].is_null()
+    });
+}
+
 #[path = "windows/recover.rs"]
 mod recover;
 
