@@ -41,8 +41,15 @@ pub(crate) struct Named {
     counts: Counts,
     /// What that program says it is, once it said so: a later one that says the same has the name again.
     app: Option<String>,
-    /// Its process group, once somebody looked.
-    front: Option<i32>,
+    /// Its process group and the start of its leader, once somebody looked.
+    front: Option<Process>,
+}
+
+/// A process group and the start of its leader, if that can be told: an old number can come again.
+type Process = (i32, Option<u64>);
+
+fn same(a: Process, b: Process) -> bool {
+    a.0 == b.0 && (a.1 == b.1 || a.1.is_none() || b.1.is_none())
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -219,7 +226,7 @@ impl Terminal {
     pub(crate) fn name_given(&mut self) {
         let app = self.app().map(String::from);
         let counts = if self.front.is_some() || app.is_some() { Counts::Now } else { Counts::Next };
-        let front = self.front;
+        let front = self.front.map(|group| (group, crate::foreground::start_of(group)));
         self.named = self.labels.contains_key(NAME).then_some(Named { counts, app, front });
     }
 
@@ -230,8 +237,10 @@ impl Terminal {
         if over || (self.front.is_none() && stopped.is_none()) {
             self.said_app = None;
         }
-        let (front, app) = (self.front, self.app().map(String::from));
+        let app = self.app().map(String::from);
         let Some(named) = &mut self.named else { return };
+        let front = self.front.map(|group| (group, crate::foreground::start_of(group)));
+        let its = |front: Process| named.front.is_some_and(|own| same(own, front));
         named.counts = match (named.counts, front) {
             (Counts::Next, None) => Counts::Next,
             (Counts::Next, Some(_)) => {
@@ -239,9 +248,11 @@ impl Terminal {
                 Counts::Now
             }
             // Stopped with Ctrl+Z it is still the one.
-            (_, None) if stopped.is_some() && stopped == named.front => Counts::Now,
+            (_, None) if stopped.is_some() && stopped == named.front.map(|own| own.0) => Counts::Now,
             (_, None) => Counts::No,
-            (_, Some(_)) if front == named.front => Counts::Now,
+            (_, Some(front)) if its(front) => Counts::Now,
+            // Started while it is stopped: what is known is still of the stopped one.
+            (_, Some(_)) if stopped.is_some() => Counts::No,
             (Counts::Now, Some(_)) if named.front.is_none() && !over => {
                 named.front = front;
                 Counts::Now
@@ -271,7 +282,7 @@ impl Terminal {
             (_, Some(_)) => named.counts = Counts::No,
             // One that ended before it said what it is can't come back.
             (Counts::No, None) => {}
-            (Counts::Now, None) if named.front.is_some_and(|group| !crate::platform::group_lives(group)) => {
+            (Counts::Now, None) if named.front.is_some_and(|(group, _)| !crate::platform::group_lives(group)) => {
                 named.counts = Counts::No;
             }
             (Counts::Now | Counts::Next, None) => {
@@ -281,10 +292,18 @@ impl Terminal {
         }
     }
 
-    /// Core starts its program again: it gets another process group.
+    /// Its program is gone. Core may start it again: then it gets another process group.
     pub(crate) fn name_waits(&mut self) {
         if let Some(named) = &mut self.named {
             named.front = None;
+        }
+    }
+
+    /// Something else is started in its place, which has to say first that it is the same.
+    pub(crate) fn name_replaced(&mut self) {
+        self.said_app = None;
+        if let Some(named) = self.named.as_mut().filter(|named| named.counts == Counts::Now) {
+            named.counts = Counts::No;
         }
     }
 
@@ -616,9 +635,9 @@ mod tests {
         };
         assert_eq!(look(&mut reg, Some(77), None), "Dev", "its editor");
         assert_eq!(look(&mut reg, own, None), "Dev");
-        // Stopped with Ctrl+Z, and something else is started meanwhile that says nothing.
-        reg.terminals.get_mut(&id).unwrap().status = None;
-        reg.terminals.get_mut(&id).unwrap().said_app = None;
+        // Stopped with Ctrl+Z, and something else is started meanwhile that says nothing: the status is
+        // still that of the stopped one.
+        assert!(reg.terminals[&id].status.is_some());
         assert_eq!(look(&mut reg, None, own), "Dev");
         assert_eq!(look(&mut reg, Some(88), own), "shop · shop #1");
         assert_eq!(look(&mut reg, own, None), "Dev", "back with fg");
@@ -659,6 +678,13 @@ mod tests {
         reg.finish(id, None, None, "holder_lost", 1);
         reg.name_all();
         looked(&mut reg, id, Some(99), "claude", "/code/shop", false);
+        assert_eq!(names(&reg, id).agent, "Dev");
+        // By hand, another program: it has to say that it is the same.
+        reg.finish(id, None, None, "holder_lost", 2);
+        reg.terminals.get_mut(&id).unwrap().name_replaced();
+        looked(&mut reg, id, Some(98), "node", "/code/shop", false);
+        assert_eq!(names(&reg, id).agent, "shop · shop #1");
+        says(&mut reg, id, Some("claude-code"));
         assert_eq!(names(&reg, id).agent, "Dev");
     }
 

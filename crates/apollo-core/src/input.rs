@@ -738,7 +738,7 @@ impl Core {
                         "blocked",
                         format!(
                             "{} is blocked ({})",
-                            crate::terminals::address(id),
+                            st.called(id),
                             crate::status::active(t).and_then(|s| s.kind.as_deref()).unwrap_or("waiting")
                         ),
                         format!(

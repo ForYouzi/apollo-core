@@ -224,6 +224,11 @@ pub(crate) fn still_suspended(t: &Terminal) -> bool {
     t.pid.zip(t.job.as_ref()).is_some_and(|(root, job)| job.left(root).contains(&true))
 }
 
+/// When the leader of a process group started, if that can be told.
+pub(crate) fn start_of(group: i32) -> Option<u64> {
+    alive(group).map(|leader| leader.identity.start)
+}
+
 fn alive(pid: i32) -> Option<crate::platform::ResumeProcess> {
     match crate::platform::resume_process(pid as u32) {
         crate::platform::ProcessState::Alive(process) => Some(process),

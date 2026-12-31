@@ -5,6 +5,9 @@ use super::*;
 pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendResult, RpcError> {
     let timeout = wait_timeout(core, p.timeout)?; // checked before anything is typed
     let id = resolve(core, &p.terminal)?;
+    // Before it: one that ends at once with `--rm` is gone after it.
+    let address = crate::terminals::address(id);
+    let name = core.lock().name_of(&address).unwrap_or_default();
     if p.force {
         core.look_in_front(id).await; // a tag is for an agent, not for the shell of a suspended one
     }
@@ -42,9 +45,6 @@ pub(super) async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendRe
     {
         core.lock().last_send.insert((caller.clone(), id), sent.turn);
     }
-    // Before the wait: one that ends with `--rm` is gone after it.
-    let address = crate::terminals::address(id);
-    let name = core.lock().name_of(&address).unwrap_or_default();
     let wait = if p.wait && sent.started == Some(false) {
         Ok(Some(core.wait_result(id, false, "not_started", None)))
     } else if p.wait {

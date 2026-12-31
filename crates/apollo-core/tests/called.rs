@@ -184,9 +184,17 @@ fn an_agent_on_another_machine_is_called_the_same_there_and_here() {
     let sent: Value = serde_json::from_slice(&sent.stdout).unwrap();
     assert_eq!((&sent["terminal"], &sent["name"]), (&json!(here), &json!("Fix the login")));
     wait_until("the message", || text(&rohan, &there).contains("got:<apc from=\"Boss\" id=\""));
+    let wait = s.connect().call(1, "terminal.wait", json!({"terminal": here, "timeout": 5}));
+    assert_eq!(
+        (&wait["result"]["terminal"], &wait["result"]["name"]),
+        (&json!(here), &json!("Fix the login")),
+        "{wait}"
+    );
+    rohan.connect().call(1, "terminal.report", json!({"terminal": there, "state": "blocked", "kind": "permission"}));
+    let refused = String::from_utf8_lossy(&s.apc(&["send", &here, "hi"]).stderr).into_owned();
+    assert!(refused.contains(&format!("Fix the login ({here}) is blocked (permission)")), "{refused}");
     // And back: an agent that this core started there tells the one that started it.
-    let body = format!("{AGENT}");
-    let args = ["--json", "run", "--bg", "--on", "rohan", "sh", "-c", &script(&rohan, &body)];
+    let args = ["--json", "run", "--bg", "--on", "rohan", "sh", "-c", &script(&rohan, AGENT)];
     let child = s.cmd().env("APC_TERMINAL_ID", &boss).args(args).output().unwrap();
     let child: Value = serde_json::from_slice(&child.stdout).unwrap();
     let (child, parent) =
@@ -257,4 +265,35 @@ fn nobody_can_make_up_the_name_of_somebody_elsewhere() {
     s.connect().call(1, "terminal.send", send);
     wait_until("the message", || text(&s, &t).contains("hi</apc>"));
     assert!(text(&s, &t).contains("<apc from=\"box/t7\" id=\"box/t7\">hi</apc>"), "{}", text(&s, &t));
+}
+
+#[test]
+fn a_title_that_changed_while_no_core_ran_is_known_at_once() {
+    let s = session();
+    let t = agent(&s, "/", &[]);
+    title(&s, &t, "Before");
+    let core = s.json(&["server", "status"])["pid"].as_i64().unwrap();
+    unsafe { libc::kill(core as i32, libc::SIGKILL) };
+    wait_until("core is gone", || !s.connect_ok());
+    let said = s.root.join(format!("{t}.say"));
+    std::fs::write(s.root.join("title.part"), "\x1b]2;After\x07").unwrap();
+    std::fs::rename(s.root.join("title.part"), &said).unwrap();
+    wait_until("it said so", || !said.exists());
+    assert_eq!(get(&s, &t)["names"]["agent"], "After");
+}
+
+#[test]
+fn a_parent_reads_the_names_of_its_children() {
+    let s = session();
+    let boss = agent(&s, "/", &[]);
+    for title in ["One", "Two"] {
+        let body = format!("printf '\\033]7501;state=working:app=x\\033\\\\\\033]2;{title}\\007'; sleep 0.5; exit 0");
+        let run =
+            s.cmd().env("APC_TERMINAL_ID", &boss).args(["--json", "run", "--bg", "sh", "-c", &body]).output().unwrap();
+        assert!(run.status.success());
+    }
+    let wait = s.connect().call(1, "terminal.wait", json!({"terminal": boss, "children": "all", "timeout": 20}));
+    let names: Vec<_> =
+        wait["result"]["children"].as_array().unwrap().iter().map(|child| child["name"].clone()).collect();
+    assert_eq!(names, ["One", "Two"], "{wait}");
 }

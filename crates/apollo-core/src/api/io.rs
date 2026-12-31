@@ -93,26 +93,26 @@ fn may_write(
     began: Option<u32>,
     front: i32,
 ) -> Result<(), (&'static str, String)> {
-    let address = crate::terminals::address(id);
+    let called = st.called(id);
     let Some(t) = st.reg.terminals.get(&id).filter(|t| t.is_live() && !t.program_lost()) else {
-        return Err(("finished", format!("{address} has finished")));
+        return Err(("finished", format!("{called} has finished")));
     };
     if st.link(id).is_none() {
-        return Err(("unavailable", format!("{address} has lost its holder")));
+        return Err(("unavailable", format!("{called} has lost its holder")));
     }
     if began.is_some() && t.pid != began {
-        return Err(("refused", format!("{address} runs another program since")));
+        return Err(("refused", format!("{called} runs another program since")));
     }
     if let Some(pid) = p.if_front {
         if front <= 0 {
-            return Err(("refused", format!("cannot tell what is in front in {address}")));
+            return Err(("refused", format!("cannot tell what is in front in {called}")));
         }
         if front != crate::platform::group_of(pid) {
-            return Err(("refused", format!("process {front} is in front in {address}, not {pid}")));
+            return Err(("refused", format!("process {front} is in front in {called}, not {pid}")));
         }
     }
     if p.if_not_blocked && crate::status::state(t) == Some("blocked") {
-        return Err(("refused", format!("{address} is blocked")));
+        return Err(("refused", format!("{called} is blocked")));
     }
     Ok(())
 }
@@ -175,7 +175,7 @@ pub(super) async fn terminal_clear(core: Ctx<'_>, p: TerminalParams) -> Result<C
             }
             let Some(screen) = st.screens.get_mut(&id) else {
                 let hint = format!("read what it left: apc read {address}");
-                return Err(RpcError::new("finished", format!("{address} has finished"), hint));
+                return Err(RpcError::new("finished", format!("{} has finished", st.called(id)), hint));
             };
             // Our own sequences may only go in where none of the program's is cut in two.
             if screen.at_ground() {
@@ -198,7 +198,7 @@ pub(super) async fn terminal_clear(core: Ctx<'_>, p: TerminalParams) -> Result<C
         if tokio::time::Instant::now() >= deadline {
             return Err(RpcError::new(
                 "unavailable",
-                format!("{address} is in the middle of an escape sequence"),
+                format!("{} is in the middle of an escape sequence", core.lock().called(id)),
                 "nothing was cleared; try again",
             ));
         }
@@ -214,7 +214,7 @@ pub(super) async fn terminal_clear(core: Ctx<'_>, p: TerminalParams) -> Result<C
     synced.await.map_err(std::io::Error::other).and_then(|synced| deleted.and(synced)).map_err(|e| {
         RpcError::new(
             "unavailable",
-            format!("{address} is cleared, but not yet what was saved of it: {e}"),
+            format!("{} is cleared, but not yet what was saved of it: {e}", core.lock().called(id)),
             "clear it again: until then a power loss can bring the old text back",
         )
     })?;
