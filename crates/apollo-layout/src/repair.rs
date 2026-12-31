@@ -15,6 +15,9 @@ pub const PANE_LABEL: &str = "apollo.pane";
 pub const OP_LABEL: &str = "apollo.op";
 /// An agent that runs on without its pane.
 pub const DETACHED_LABEL: &str = "apollo.detached";
+/// Somebody is taking its pane away, and the program runs on without one: the time since when, in
+/// milliseconds by the clock of the core that has the document. See [`leaving_labels`].
+pub const SENT_BACK_LABEL: &str = "apollo.sent-back";
 /// Which client started it, `app` or `tui`.
 pub const BY_LABEL: &str = "apollo.by";
 pub const PANE_NAME_LABEL: &str = "apollo.pane-name";
@@ -113,12 +116,58 @@ pub fn label_changes(before: &Layout, after: &Layout) -> Vec<(String, Labels)> {
     changes
 }
 
+/// The labels to give before a write that takes the pane of a program which runs on: another one could
+/// find `apollo.pane` when this client dies right after the write, and give it a pane again. With
+/// `apollo.sent-back` nobody does, even if somebody gave it its old labels meanwhile.
+/// [`label_changes`] takes that away after the write. When the write is refused, the changes from
+/// `after` to `before` give all of them back.
+pub fn leaving_labels(before: &Layout, after: &Layout, now_ms: u64) -> Vec<(String, Labels)> {
+    let placed = after.terminals();
+    let mut changes = label_changes(before, after);
+    changes.retain(|(terminal, _)| !placed.contains(terminal.as_str()));
+    for (_, labels) in &mut changes {
+        labels.insert(SENT_BACK_LABEL, Some(now_ms.to_string()));
+    }
+    changes
+}
+
+/// What is left of programs that were sent back when a client died with it. One without a place loses
+/// all its labels here. One that still has its place was not sent back after all, once that is long
+/// enough ago. For after a repair, with [`missing_labels`].
+pub fn sent_back_labels(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> Vec<(String, Labels)> {
+    let of_a_pane = [
+        PANE_LABEL,
+        DETACHED_LABEL,
+        FOR_SPACE_LABEL,
+        FOR_TAB_LABEL,
+        PANE_NAME_LABEL,
+        SPACE_NAME_LABEL,
+        WHERE_LABEL,
+        SENT_BACK_LABEL,
+    ];
+    let left = live.iter().filter_map(|terminal| {
+        let since = terminal.label(SENT_BACK_LABEL)?;
+        let names: &[&'static str] = if !is_named(layout, &terminal.id) {
+            &of_a_pane
+        } else if since.parse().is_ok_and(|since| !is_old(since, now_ms)) {
+            return None;
+        } else {
+            &[SENT_BACK_LABEL]
+        };
+        let has = names.iter().filter(|name| terminal.label(name).is_some());
+        Some((terminal.id.clone(), has.map(|name| (*name, None)).collect()))
+    });
+    left.collect()
+}
+
 /// The labels that living programs should have and don't: whoever wrote the layout may have died
 /// before it gave them. For after a repair.
 pub fn missing_labels(layout: &Layout, live: &[LiveTerminal]) -> Vec<(String, Labels)> {
     let mut wanted = labels(layout);
     let missing = live.iter().filter_map(|terminal| {
         let mut labels = wanted.remove(&terminal.id)?;
+        // Whoever sends it back needs that label, see `sent_back_labels`.
+        labels.remove(SENT_BACK_LABEL);
         labels.retain(|name, value| terminal.label(name).unwrap_or_default() != value.as_deref().unwrap_or_default());
         (!labels.is_empty()).then(|| (terminal.id.clone(), labels))
     });
@@ -152,6 +201,7 @@ fn labels(layout: &Layout) -> BTreeMap<String, Labels> {
         let labels = BTreeMap::from([
             (PANE_LABEL, Some(id.to_owned())),
             (DETACHED_LABEL, None),
+            (SENT_BACK_LABEL, None),
             (FOR_SPACE_LABEL, None),
             (FOR_TAB_LABEL, None),
             (PANE_NAME_LABEL, Some(space.pane_name(pane))),
@@ -161,7 +211,11 @@ fn labels(layout: &Layout) -> BTreeMap<String, Labels> {
         Some((pane.terminal.clone()?, labels))
     });
     let detached = layout.detached.iter().map(|entry| {
-        let labels = BTreeMap::from([(PANE_LABEL, entry.pane.clone()), (DETACHED_LABEL, Some("1".to_owned()))]);
+        let labels = BTreeMap::from([
+            (PANE_LABEL, entry.pane.clone()),
+            (DETACHED_LABEL, Some("1".to_owned())),
+            (SENT_BACK_LABEL, None),
+        ]);
         (entry.terminal.clone(), labels)
     });
     panes.chain(detached).collect()
@@ -272,7 +326,7 @@ pub fn repair(layout: &Layout, seen: &Seen) -> Repaired {
         .filter(|terminal| {
             terminal.label(PANE_LABEL).is_none()
                 && terminal.label(FOR_SPACE_LABEL).is_some()
-                && PRIVATE_LABELS.iter().all(|label| terminal.label(label).is_none())
+                && may_have_a_pane(terminal)
                 && !is_named(&layout, &terminal.id)
         })
         .collect();
@@ -290,7 +344,7 @@ pub fn repair(layout: &Layout, seen: &Seen) -> Repaired {
         .iter()
         .filter(|terminal| {
             is_old(terminal.created_ms, now_ms)
-                && PRIVATE_LABELS.iter().all(|label| terminal.label(label).is_none())
+                && may_have_a_pane(terminal)
                 && !is_named(&layout, &terminal.id)
                 && !terminal.label(OP_LABEL).is_some_and(|op| layout.pending.contains_key(op))
                 && terminal.label(PANE_LABEL).is_some_and(|pane| !starting.contains(layout.resolve(pane)))
@@ -310,6 +364,11 @@ pub fn repair(layout: &Layout, seen: &Seen) -> Repaired {
 pub fn fits(layout: &Layout, seen: &Seen) -> bool {
     let repaired = repair(layout, seen);
     repaired.layout == *layout && repaired.kill.is_empty()
+}
+
+fn may_have_a_pane(terminal: &LiveTerminal) -> bool {
+    let is_kept_out = |label: &&str| terminal.label(label).is_some();
+    !PRIVATE_LABELS.iter().chain([&SENT_BACK_LABEL]).any(is_kept_out)
 }
 
 fn is_named(layout: &Layout, terminal: &str) -> bool {
