@@ -276,3 +276,35 @@ fn core_answers_an_image_soon_when_the_viewer_does_not() {
     wait_until_for("an answer", Duration::from_secs(2), || input(&log).contains(DA1));
     assert_eq!(input(&log), format!("\x1b_Gi=31;OK\x1b\\{DA1}"));
 }
+
+#[test]
+fn a_moving_mouse_holds_no_message() {
+    let s = Session::new();
+    let t = run(
+        &s,
+        &[
+            "sh",
+            "-c",
+            "stty -echo; printf '\\033[?1003h\\033[?1006hready'; read -r line; echo \"got $line\"; sleep 100",
+        ],
+    );
+    let mut viewer = Viewer::attach(&s, &t, 80, 24, json!({}));
+    viewer.shows("ready");
+    let (stop, sending) = (std::sync::atomic::AtomicBool::new(false), std::time::Instant::now());
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut at = 1;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                at = at % 60 + 1;
+                viewer.conn.send(viewer.channel, wire::DATA, format!("\x1b[<35;{at};5M").as_bytes());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        let sent = s.apc(&["send", &t, "hello"]);
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(sent.status.success(), "{}", String::from_utf8_lossy(&sent.stderr));
+    });
+    assert!(sending.elapsed() < Duration::from_secs(3), "{:?}", sending.elapsed());
+    wait_until("the message", || text(&s, &t).contains("hello"));
+}

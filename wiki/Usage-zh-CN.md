@@ -72,7 +72,7 @@ shell = ["nu"]
 
 ## 草稿等待
 
-发送的消息和父终端通知会等待你发出或清空未完成的草稿，最长至最后一次按键后的 60 秒。在同一个 config.toml 中配置：
+发送的消息和父终端通知会等待你发出或清空未完成的草稿，最长至最后一次按键后的 60 秒。移动鼠标和切换窗口不会造成等待。在同一个 config.toml 中配置：
 
 ```toml
 notes_quiet = 3 # seconds of quiet before a parent note

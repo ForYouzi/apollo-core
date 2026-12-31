@@ -99,7 +99,8 @@ reports `spawn_failed`. Recovery stays pending and retries, with the error once 
 ## Draft wait
 
 Sends and parent notes wait for you to send or clear an unfinished draft,
-up to 60 seconds after your last key. In the same config.toml:
+up to 60 seconds after your last key. Moving the mouse and changing the window hold nothing.
+In the same config.toml:
 
 ```toml
 notes_quiet = 3 # seconds of quiet before a parent note
