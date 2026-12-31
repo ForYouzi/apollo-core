@@ -12,6 +12,11 @@ use std::sync::atomic::Ordering;
 /// Between two programs that core brings back to where they were.
 const BETWEEN_RESUMES: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// Milliseconds until a holder is tried again after so many failures: a second at first, a minute at most.
+fn between_holders(failed: u32) -> u64 {
+    1000 * 2u64.pow(failed.min(6)).min(60)
+}
+
 impl Terminal {
     pub(crate) fn schedule_restart(&mut self, now: u64) {
         let stable = self.program_started_ms.is_some_and(|at| now.saturating_sub(at) >= 10_000);
@@ -132,11 +137,19 @@ impl Core {
             let st = self.lock();
             logs::several(st.reg.terminals.values().filter(|t| t.comes_back()).map(logs::terminal))
         };
+        let again_at = self.holder_failed.lock().unwrap_or_else(|p| p.into_inner()).1;
+        if !startup && now_ms() < again_at && self.lock().current().is_none() {
+            return;
+        }
         if let Err(e) = self.ensure_holder().await {
+            // A program that was replaced under a running core can't start one until core restarts.
+            let mut failed = self.holder_failed.lock().unwrap_or_else(|p| p.into_inner());
+            *failed = (failed.0 + 1, now_ms() + between_holders(failed.0));
             let text = format_args!("kept terminals wait: {}; no holder can be started: {e}", waiting());
             failing("kept: holder", Level::Error, text);
             return;
         }
+        *self.holder_failed.lock().unwrap_or_else(|p| p.into_inner()) = (0, 0);
         logs::ended("kept: holder");
         let settings = crate::config::read(&self.paths.config).map_err(|wrong| wrong.known);
         let (shell, restore_screen) = match settings.and_then(|settings| {
@@ -367,6 +380,12 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use crate::terminals::{NewTerminal, Registry};
+
+    #[test]
+    fn a_holder_that_never_starts_is_tried_less_and_less_often() {
+        let waits: Vec<u64> = (0..9).map(super::between_holders).collect();
+        assert_eq!(waits, [1000, 2000, 4000, 8000, 16_000, 32_000, 60_000, 60_000, 60_000]);
+    }
 
     #[test]
     fn retries_back_off_forever_and_reset_only_after_a_stable_program() {

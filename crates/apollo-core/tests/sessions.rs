@@ -654,3 +654,13 @@ fn both_sockets_are_private_even_in_an_open_folder_with_an_open_umask() {
     s.json(&["server", "restart"]);
     assert_eq!((get(&s, &t)["pid"].clone(), sockets()), (pid, first));
 }
+
+#[test]
+fn the_schema_is_printed_without_a_core() {
+    let sessions = Sessions::new();
+    let env = session("schema");
+    let schema = sessions.json(&env, &["schema"]);
+    assert!(schema["methods"].as_array().is_some_and(|methods| !methods.is_empty()));
+    let status = sessions.cmd(&env, &["server", "ls"]).output().unwrap();
+    assert!(!String::from_utf8_lossy(&status.stdout).contains("\"schema\""), "a core runs: {status:?}");
+}

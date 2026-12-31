@@ -21,6 +21,19 @@ const TAIL_BYTES: usize = 1 << 20;
 const EXIT_DRAIN: Duration = Duration::from_millis(200);
 const BYE_DEADLINE: Duration = Duration::from_secs(5);
 
+/// Adds to the last output, never holding more memory than `TAIL_BYTES`: a queue that grows by itself
+/// would take twice that for every terminal. Answers how many of the oldest bytes went.
+fn keep(tail: &mut VecDeque<u8>, bytes: &[u8]) -> usize {
+    let excess = (tail.len() + bytes.len()).saturating_sub(TAIL_BYTES);
+    tail.drain(..excess);
+    let need = tail.len() + bytes.len();
+    if need > tail.capacity() {
+        tail.reserve_exact((tail.capacity() * 2).clamp(need, TAIL_BYTES) - tail.len());
+    }
+    tail.extend(bytes);
+    excess
+}
+
 struct Term {
     serial: u64,
     pid: u32,
@@ -507,10 +520,7 @@ impl Holder {
             };
             let mut st = self.lock();
             let Some(t) = st.terms.get_mut(&id).filter(|t| t.serial == serial) else { return };
-            t.tail.extend(&buf[..n]);
-            let excess = t.tail.len().saturating_sub(TAIL_BYTES);
-            t.tail.drain(..excess);
-            t.raw_offset += excess as u64;
+            t.raw_offset += keep(&mut t.tail, &buf[..n]) as u64;
             if t.exit.is_some() {
                 continue;
             }
@@ -599,6 +609,26 @@ impl Holder {
                 Ok(_) => crate::logs::core_starts(),
                 Err(e) => crate::logs::core_failed(&e.message),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_output_of_a_terminal_takes_no_more_memory_than_its_limit() {
+        for piece in [1000, 1024, 4096, TURN] {
+            let (mut tail, mut gone, mut sent) = (VecDeque::new(), 0, 0);
+            while sent < 3 * TAIL_BYTES {
+                let bytes: Vec<u8> = (sent..sent + piece).map(|at| (at % 251) as u8).collect();
+                gone += keep(&mut tail, &bytes);
+                sent += piece;
+            }
+            assert_eq!((tail.len(), gone), (TAIL_BYTES, sent - TAIL_BYTES));
+            assert!(tail.iter().enumerate().all(|(at, byte)| *byte == ((gone + at) % 251) as u8));
+            assert!(tail.capacity() <= TAIL_BYTES, "{piece}: {}", tail.capacity());
         }
     }
 }
