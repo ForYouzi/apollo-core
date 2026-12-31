@@ -115,7 +115,7 @@ pub fn event_state(data: &serde_json::Value) -> Option<&str> {
         .or_else(|| data["records"].as_object()?.values().find_map(|s| s["state"].as_str().filter(|w| *w == "blocked")))
 }
 
-fn working(t: &Terminal) -> bool {
+pub(crate) fn working(t: &Terminal) -> bool {
     t.status.as_ref().is_some_and(|s| s.state == "working")
 }
 

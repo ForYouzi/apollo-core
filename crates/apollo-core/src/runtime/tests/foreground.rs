@@ -151,10 +151,15 @@ async fn what_the_next_agent_reports_while_core_looks_is_not_cleared_with_the_on
     let second: i32 = second.trim().parse().unwrap();
 
     let mut after = vec![];
-    // Its first report, or a late one of the hook before: too old to count, or it only clears a child.
-    for (said, seq) in
-        [("state=working:app=second", None), ("state=working:app=first", Some(1)), ("state=clear:id=sub", Some(4))]
-    {
+    // Its first report, also after one that was idle; or a late one of the hook before: too old to
+    // count, or it only clears a child.
+    let cases = [
+        ("working", "state=working:app=second", None),
+        ("idle", "state=working:app=second", None),
+        ("working", "state=working:app=first", Some(1)),
+        ("working", "state=clear:id=sub", Some(4)),
+    ];
+    for (first_is, said, seq) in cases {
         let (core, root) = test_core();
         let (id, frames) = held_terminal(&core, shell.id());
         let hook = |seq| crate::status::Source { name: Some("hook".into()), seq: Some(seq), weak: false };
@@ -165,8 +170,8 @@ async fn what_the_next_agent_reports_while_core_looks_is_not_cleared_with_the_on
         };
         {
             let mut st = core.lock();
-            for (said, seq) in [("state=working:app=first", 2), ("state=blocked:id=sub", 3)] {
-                assert!(core.report_status(&mut st, id, &report(said), Some(&hook(seq))));
+            for (said, seq) in [(format!("state={first_is}:app=first"), 2), ("state=blocked:id=sub".into(), 3)] {
+                assert!(core.report_status(&mut st, id, &report(&said), Some(&hook(seq))));
             }
             let t = st.reg.terminals.get_mut(&id).unwrap();
             (t.front, t.status_of) = (Some(first), Some((first, Some(0))));
@@ -192,12 +197,16 @@ async fn what_the_next_agent_reports_while_core_looks_is_not_cleared_with_the_on
         let t = st.reg.terminals[&id].clone();
         // Nothing is left of the one before: no child, its turn is over, and hooks count from their own start.
         let next = core.report_status(&mut st, id, &report("state=working:id=new"), Some(&hook(1)));
-        after.push((asked, t.status.map(|s| s.app), t.records.len(), t.turn, next || seq == Some(4)));
+        after.push((asked, t.status.map(|s| s.app), t.records.len(), t.turn, next));
         drop(st);
         drop(core);
         remove_root(&root);
     }
     unsafe { libc::kill(second, libc::SIGKILL) };
     let _ = (shell.kill(), shell.wait());
-    assert_eq!(after, [(2, Some("second".into()), 0, 1, true), (2, None, 0, 1, true), (2, None, 0, 1, true)]);
+    let second = || Some("second".into());
+    assert_eq!(
+        after,
+        [(2, second(), 0, 1, true), (2, second(), 0, 0, true), (2, None, 0, 1, true), (2, None, 0, 1, true)]
+    );
 }

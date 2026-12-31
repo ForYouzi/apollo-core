@@ -308,12 +308,12 @@ impl Core {
         let named = self.lock().reg.terminals.get(&id).and_then(Terminal::named_group);
         let named_over = named.is_some_and(|group| group != pgid && is_over(group));
         let known = |t: &Terminal| (t.pid, t.front, t.job.clone());
-        let (root, before, was, holds, status_of, heard) = {
+        let (root, before, was, holds, status_of, heard, worked) = {
             let st = self.lock();
             let Some(t) = st.reg.terminals.get(&id).filter(|t| t.is_live()) else { return };
             let (root, before, was) = known(t);
             let holds = before.is_some() || t.progress.is_some() || crate::status::stands(t);
-            (root, before, was, holds, t.status_of, t.heard.len())
+            (root, before, was, holds, t.status_of, t.heard.len(), crate::status::working(t))
         };
         // A pipeline's leader can be gone, but the program of the terminal can't: that is a failed look.
         let seen = now.is_some() || (pgid > 0 && Some(pgid as u32) != root);
@@ -341,8 +341,13 @@ impl Core {
         let same = |t: &&mut Terminal| t.is_live() && known(t) == (root, before, was.clone()) && t.heard.len() >= heard;
         let Some(t) = st.reg.terminals.get_mut(&id).filter(same) else { return };
         // What came in since then is of the program that came next, not of the one that is over.
+        // Taking something back is about the old one, which is cleared in full.
         let since = std::mem::take(&mut t.heard).split_off(heard);
-        let since = if over && !at_shell { since } else { Vec::new() };
+        let since: Vec<_> =
+            since.into_iter().filter(|_| over && !at_shell).skip_while(|(r, _)| r.state == "clear").collect();
+        if !since.is_empty() && !worked {
+            t.status = None; // the turn that began since then is not over
+        }
         if at_shell && over {
             t.report_seqs.clear(); // the next program's hook counts from its own start
         }
