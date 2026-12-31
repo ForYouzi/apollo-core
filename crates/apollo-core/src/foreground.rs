@@ -225,7 +225,7 @@ pub(crate) fn still_suspended(t: &Terminal) -> bool {
 }
 
 /// When the leader of a process group started, if that can be told.
-pub(crate) fn start_of(group: i32) -> Option<u64> {
+fn start_of(group: i32) -> Option<u64> {
     alive(group).map(|leader| leader.identity.start)
 }
 
@@ -295,6 +295,7 @@ impl Core {
             let known = self.lock().reg.terminals.get(&id).and_then(|t| t.checkout.clone());
             known.is_none_or(|known| !known.is_of(&now.cwd)).then(|| crate::called::Checkout::of(&now.cwd))
         });
+        let started = now.as_ref().and_then(|now| start_of(now.pid));
         let known = |t: &Terminal| (t.pid, t.front, t.job.clone());
         let (root, before, was, holds, status_of) = {
             let st = self.lock();
@@ -366,7 +367,7 @@ impl Core {
         t.checkout = checkout.or(t.checkout.take());
         let named = t.named.clone();
         if seen {
-            t.name_looked(over);
+            t.name_looked(over, started);
         }
         let renamed = moved || t.named != named;
         if change.as_ref().is_some_and(|change| change.suspended) {

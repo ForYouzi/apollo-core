@@ -226,20 +226,21 @@ impl Terminal {
     pub(crate) fn name_given(&mut self) {
         let app = self.app().map(String::from);
         let counts = if self.front.is_some() || app.is_some() { Counts::Now } else { Counts::Next };
-        let front = self.front.map(|group| (group, crate::foreground::start_of(group)));
+        let front = self.front.map(|group| (group, None)); // the next look says when it started
         self.named = self.labels.contains_key(NAME).then_some(Named { counts, app, front });
     }
 
-    /// Somebody looked what is in front (`front`; None: a shell's prompt). `over`: the program that ran
-    /// before is.
-    pub(crate) fn name_looked(&mut self, over: bool) {
+    /// Somebody looked what is in front (`front`; None: a shell's prompt), and when that started.
+    /// `over`: the program that ran before is.
+    pub(crate) fn name_looked(&mut self, over: bool, started: Option<u64>) {
         let stopped = self.job.as_ref().map(|job| job.group);
         if over || (self.front.is_none() && stopped.is_none()) {
             self.said_app = None;
         }
-        let app = self.app().map(String::from);
+        // Only what was said since: Windows keeps the status of a program that is over.
+        let app = self.said_app.clone();
         let Some(named) = &mut self.named else { return };
-        let front = self.front.map(|group| (group, crate::foreground::start_of(group)));
+        let front = self.front.map(|group| (group, started));
         let its = |front: Process| named.front.is_some_and(|own| same(own, front));
         named.counts = match (named.counts, front) {
             (Counts::Next, None) => Counts::Next,
@@ -250,7 +251,10 @@ impl Terminal {
             // Stopped with Ctrl+Z it is still the one.
             (_, None) if stopped.is_some() && stopped == named.front.map(|own| own.0) => Counts::Now,
             (_, None) => Counts::No,
-            (_, Some(front)) if its(front) => Counts::Now,
+            (_, Some(process)) if its(process) => {
+                named.front = front;
+                Counts::Now
+            }
             // Started while it is stopped: what is known is still of the stopped one.
             (_, Some(_)) if stopped.is_some() => Counts::No,
             (Counts::Now, Some(_)) if named.front.is_none() && !over => {
@@ -439,6 +443,7 @@ impl Registry {
     /// Records of a core that had no names yet: who has the name that a person gave?
     pub(crate) fn name_old(&mut self) {
         for t in self.terminals.values_mut().filter(|t| t.named.is_none()) {
+            t.said_app = t.app().map(String::from);
             t.name_given();
         }
     }
@@ -505,7 +510,7 @@ mod tests {
         if over {
             crate::status::reset(t);
         }
-        t.name_looked(over);
+        t.name_looked(over, None);
         reg.name_all();
     }
 
@@ -665,6 +670,39 @@ mod tests {
         look(&mut reg, Some(own), false);
         says(&mut reg, id, Some("codex"));
         assert_eq!(names(&reg, id).agent, "Next one");
+    }
+
+    /// There no look says that a program is over, and its status stays until the next one reports.
+    #[test]
+    fn on_windows_a_status_that_is_left_gives_no_name_away() {
+        let mut reg = Registry::default();
+        let id = pane(&mut reg, "t1", 1, "1.1", "claude", "/code/shop");
+        label(&mut reg, id, &[("apollo.name", "Dev")]);
+        looked(&mut reg, id, None, "powershell.exe", "/code/shop", false);
+        assert!(reg.terminals[&id].status.is_some());
+        assert_eq!(names(&reg, id).agent, "shop · shop #1");
+        looked(&mut reg, id, Some(55), "node.exe", "/code/shop", false);
+        assert_eq!(names(&reg, id).agent, "shop · shop #1");
+        says(&mut reg, id, Some("claude"));
+        assert_eq!(names(&reg, id).agent, "Dev", "the same is back");
+    }
+
+    #[test]
+    fn a_number_of_a_process_that_comes_again_is_another_process() {
+        let mut reg = Registry::default();
+        let id = pane(&mut reg, "t1", 1, "1.1", "", "/code/shop");
+        let look = |reg: &mut Registry, front: Option<i32>, started: u64| {
+            let t = reg.terminals.get_mut(&id).unwrap();
+            t.front = front;
+            t.name_looked(false, front.map(|_| started));
+            reg.name_all();
+            names(reg, id).agent.clone()
+        };
+        look(&mut reg, Some(20), 1);
+        label(&mut reg, id, &[("apollo.name", "Dev")]);
+        assert_eq!(look(&mut reg, Some(20), 1), "Dev");
+        look(&mut reg, None, 0);
+        assert_eq!(look(&mut reg, Some(20), 2), "shop · shop #1");
     }
 
     #[test]

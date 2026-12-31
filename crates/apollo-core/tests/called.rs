@@ -190,6 +190,10 @@ fn an_agent_on_another_machine_is_called_the_same_there_and_here() {
         (&json!(here), &json!("Fix the login")),
         "{wait}"
     );
+    let both = json!({"terminal": here, "text": "and wait", "wait": true, "timeout": 5});
+    let both = s.connect().call(1, "terminal.send", both)["result"].clone();
+    assert_eq!((&both["terminal"], &both["name"]), (&json!(here), &json!("Fix the login")), "{both}");
+    assert_eq!((&both["wait"]["terminal"], &both["wait"]["name"]), (&json!(here), &json!("Fix the login")), "{both}");
     rohan.connect().call(1, "terminal.report", json!({"terminal": there, "state": "blocked", "kind": "permission"}));
     let refused = String::from_utf8_lossy(&s.apc(&["send", &here, "hi"]).stderr).into_owned();
     assert!(refused.contains(&format!("Fix the login ({here}) is blocked (permission)")), "{refused}");
@@ -316,4 +320,33 @@ fn a_record_from_before_gets_the_name_of_its_checkout_by_itself() {
     assert!(record.remove("checkout").is_some() && record.remove("names").is_some(), "{record:?}");
     std::fs::write(&file, saved.to_string()).unwrap();
     wait_until("its checkout", || get(&s, &t)["names"]["folder"] == "shop");
+}
+
+#[test]
+fn notes_about_two_with_one_name_have_their_addresses() {
+    let s = session();
+    let boss = agent(&s, "/", &[]);
+    let children = [3, 4].map(|code| {
+        let body = format!(
+            "printf '\\033]7501;state=working:app=x\\033\\\\\\033]2;Fix the login\\007'; sleep 0.5; exit {code}"
+        );
+        let run =
+            s.cmd().env("APC_TERMINAL_ID", &boss).args(["--json", "run", "--bg", "sh", "-c", &body]).output().unwrap();
+        let run: Value = serde_json::from_slice(&run.stdout).unwrap();
+        (run["address"].as_str().unwrap().to_string(), code)
+    });
+    for (t, code) in children {
+        let note = format!("<apc>Fix the login ({t}) exited (exit {code})");
+        wait_until(&note, || text(&s, &boss).replace('\n', "").contains(&note));
+    }
+}
+
+#[test]
+fn a_waited_send_to_one_that_ends_at_once_still_says_to_whom() {
+    let s = session();
+    let body = "r state=idle:app=x; read -r l; exit 0";
+    let t = run(&s, &["--rm", "--name", "short", "sh", "-c", &script(&s, body)]);
+    wait_until("it reports", || get(&s, &t)["reported"] == true);
+    let sent = s.connect().call(1, "terminal.send", json!({"terminal": t, "text": "go", "wait": true, "timeout": 10}));
+    assert_eq!((&sent["result"]["terminal"], &sent["result"]["name"]), (&json!(t), &json!("short")), "{sent}");
 }
