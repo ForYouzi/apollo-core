@@ -527,11 +527,11 @@ Each event's `data`, and how to apply it to a snapshot:
 | type | data | apply |
 |---|---|---|
 | `created` | the whole `Terminal` record | add it |
-| `lost` | `{reason, exit_code, signal, finished_ms: null, waiting}` | kept terminal remains `live`; set these, clear `pid` and `progress`, and drop `foreground` |
+| `lost` | `{reason, exit_code, signal, finished_ms: null, waiting}` | kept terminal remains `live`; set these, clear `pid`, `progress` and `agent`, and drop `foreground` |
 | `waiting` | `{waiting, missing_folder?}`: false when `terminal.recover` began, true when it failed or when the terminal waits from now on | set both |
 | `restarted` | the whole `Terminal` record | replace it; reattach to the new shell |
 | `keep` | `{keep, recovery, waiting, die_with_parent}` | set all four |
-| `finished` | `{reason, exit_code, signal, finished_ms, waiting: false}` | set `state: "finished"` and these, clear `progress`, and drop `foreground`; status is cleared just before (a `status` event) |
+| `finished` | `{reason, exit_code, signal, finished_ms, waiting: false}` | set `state: "finished"` and these, clear `progress` and `agent`, and drop `foreground`; status is cleared just before (a `status` event) |
 | `removed` | `{}` | drop it |
 | `status` | `{status, records, reported, status_ms, status_by}`: the root status (null when cleared), every record by key, whether it ever reported, when the effective state last changed (epoch ms, or null), and who reported the root status (`terminal`, a source, or null) | replace all five |
 | `suspended` | `{suspended}`: whether the program whose status this is stands [stopped behind the shell](#status) | set `suspended` |
@@ -543,6 +543,7 @@ Each event's `data`, and how to apply it to a snapshot:
 | `size` | `{cols, rows}` | set both |
 | `machine` | only with `machines: true`: the machine's whole record, or `{name, id, removed: true}` | replace or add it by `id`, or drop it |
 | `foreground` | `{pid, name, argv, cwd}`, or null: what runs in it now (the foreground process group's leader) and its folder; read about twice a second | set `foreground` |
+| `agent` | `{kind, pid, started_ms, group, conversation}`, or null: the agent that has the terminal, one of those in [Agents](Agents). `group` is left out on Windows; `conversation` is null until its hook told it. Null as soon as something else is in front, and then sent before `foreground` | set `agent` |
 | `effect` | what the program did to the person's machine, only with `effects: true`, see [Effects](#effects) | nothing: no record changes |
 
 On Linux, if the core can identify the process but is denied access to its
@@ -947,8 +948,9 @@ From a shell: `apc emit tui.focus '{"pane":3}'` and `apc events --topic 'tui.*'`
 
 A terminal's status is whatever its program reported through OSC 7501, the
 Program Status Protocol (`idle`, `working`,
-`done`, `blocked`, `error`, ...), or its hook through `terminal.report`, stored as reported. apc never infers status
-from the screen. Programs that do neither have no status.
+`done`, `blocked`, `error`, ...), or its hook through `terminal.report`, stored as reported. For an [agent](Agents#which-agent-runs)
+that does neither, core reads the screen and adds a weak report of its own; `status_by` is
+`apollo.core-screen` then, and `reported` stays false. Other programs that do neither have no status.
 
 When the shell is in front again, its program is over and the status goes. It also goes when the
 program is gone and another one follows at once (`agent; make`). But a
@@ -977,7 +979,8 @@ A send to a terminal with a status is for the program in front when the call com
 person's draft for example. If another program or the shell is in front by then, or before the Enter, the
 answer is `refused` and nothing more is typed.
 
-A program that never reported a status is no agent: sends reach its shell as always. Windows has
+A program whose status nobody knows, not even by a [guess](Agents#which-agent-runs), is no agent: sends
+reach its shell as always. Windows has
 no suspended programs.
 
 `terminal.report {terminal, state, id?, app?, title?, message?, kind?, progress?, source?, seq?, weak?}`
@@ -1004,7 +1007,8 @@ report acts exactly like one the program printed.
   report without a source. It is null without a status.
 - `seq` orders the reports of one source. A report whose `seq` is not above the last
   one of that source changes nothing. A refused weak report counts for this too.
-- `weak: true` is for a guess, like one read off the screen. It changes nothing
+- `weak: true` is for a guess, like one read off the screen. Core reports such a guess itself, as
+  `apollo.core-screen`, for [agents](Agents#which-agent-runs) that say nothing. A weak report changes nothing
   while the record it would replace came from the program or from a report that was not weak.
 - `clear` with a `source` removes only the records that source reported last.
 
@@ -1022,8 +1026,8 @@ in the taskbar. The terminal's `progress` is what it sent last: `{state, percent
 - `raw` is what it sent after `9;`, like `4;1;40` or `4;1;-1`: at most 32 plain characters.
 - `progress` is null when the program sent nothing or reset the terminal, when it ended, and when
   the shell or another program is in front, also with the program suspended.
-- It is not the status, and core draws no conclusion from it. The `progress` in a status
-  report is separate.
+- It is not the status. The rules that read the screen of an [agent](Agents#which-agent-runs) can look at
+  it; core draws no other conclusion from it. The `progress` in a status report is separate.
 - The record is always current. Events come at most five times a second for each terminal, and
   the last value always comes, unless the program ends first. An event for null has `state: "none"` and an empty `raw`.
 - A planned restart of core keeps it. After a crash, it is what the output kept by the

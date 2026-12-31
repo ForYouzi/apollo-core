@@ -81,7 +81,7 @@ Stay within the assigned files. Ask when blocked.
 ```
 
 Quiet output is not proof that an agent is ready. Use this only when you know its startup flow.
-It does not give the program an agent status; core still never guesses status from the screen.
+It does not give the program an agent status. A state that core read off the screen doesn't make an agent ready either: it can show a dialog.
 See `apc keys --help` for key notation and `apc --skill` for the delegation workflow.
 
 When a terminal is launched on another machine, that machine resolves the template and runs its command.

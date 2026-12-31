@@ -3,7 +3,9 @@
 //! A process that leaves the session and drops its environment escapes.
 
 #[cfg(windows)]
-use crate::platform::{environ, processes};
+pub(crate) use crate::platform::environ;
+#[cfg(windows)]
+use crate::platform::processes;
 use std::time::{Duration, Instant};
 
 pub const VAR: &str = "APC_SCOPE";
@@ -175,7 +177,7 @@ pub(crate) fn pids() -> Vec<i32> {
 
 /// NUL-separated `KEY=value` entries; a zombie has none.
 #[cfg(target_os = "linux")]
-fn environ(pid: i32) -> Option<Vec<u8>> {
+pub(crate) fn environ(pid: i32) -> Option<Vec<u8>> {
     std::fs::read(format!("/proc/{pid}/environ")).ok().filter(|env| !env.is_empty())
 }
 
@@ -208,7 +210,7 @@ fn processes() -> Vec<(i32, i32, u64)> {
 }
 
 #[cfg(target_os = "macos")]
-fn environ(pid: i32) -> Option<Vec<u8>> {
+pub(crate) fn environ(pid: i32) -> Option<Vec<u8>> {
     crate::foreground::procargs(pid).map(|(_, env)| env)
 }
 

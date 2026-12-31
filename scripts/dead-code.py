@@ -34,6 +34,8 @@ program = program.replace("apollo_core::", "")
 )
 manifest = (core / "Cargo.toml").read_text(encoding="utf-8")
 manifest = manifest.replace('ghostty-vt = { path = "../ghostty-vt" }\n', "")
+# A crate that others use too: it is taken from where it is.
+manifest = manifest.replace('path = "../apollo-agents"', f'path = "{(root / "crates/apollo-agents").as_posix()}"')
 # The features tests need too, as clippy --all-targets built them.
 manifest = manifest.replace("[dev-dependencies]", "[target.'cfg(all())'.dependencies]")
 (core / "Cargo.toml").write_text(manifest, encoding="utf-8")

@@ -45,6 +45,11 @@ pub fn terminal_processes(
     (job, read)
 }
 
+/// See unix_processes.rs: exact here.
+pub(crate) fn starts_early_ms() -> u64 {
+    0
+}
+
 struct Live {
     pid: u32,
     /// 0 once its number went to a process that started later.

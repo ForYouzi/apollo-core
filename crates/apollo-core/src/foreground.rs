@@ -370,6 +370,9 @@ impl Core {
         }
         let t = st.reg.terminals.get_mut(&id).expect("live terminal");
         let foreground_changed = t.foreground != now;
+        // Its leader can be gone with the agent still there, as in a pipeline: the next look finds it again.
+        let in_front = |agent: &crate::agents::Found| now.as_ref().is_some_and(|now| agent.is_in_front(now.pid));
+        let agent_over = foreground_changed && t.agent.as_ref().is_some_and(|agent| !in_front(agent));
         if let Some(f) = &now {
             t.last_cwd = Some(f.cwd.clone());
         }
@@ -391,6 +394,9 @@ impl Core {
         }
         if progress_over {
             self.set_progress(&mut st, id, None);
+        }
+        if agent_over {
+            self.agent_is(&mut st, id, None);
         }
         if foreground_changed {
             self.emit(&mut st, "foreground", id, serde_json::to_value(&now).unwrap_or_default());

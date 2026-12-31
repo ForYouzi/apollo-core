@@ -491,7 +491,8 @@ impl Core {
         }
         self.settle_images(st, id);
         if let Some(title) = title {
-            st.reg.terminals.get_mut(&id).expect("live terminal").title = title.clone();
+            let t = st.reg.terminals.get_mut(&id).expect("live terminal");
+            (t.title, t.title_ms) = (title.clone(), crate::runtime::now_ms());
             self.save_soon();
             self.emit(st, "title", id, serde_json::json!({"title": title}));
         }
@@ -555,6 +556,7 @@ impl Core {
         if first_task_finished {
             t.first_task_turn = None;
         }
+        let word = crate::status::state(t).map(String::from);
         let (status, records, turn, reported, status_ms, status_by) =
             (t.status.clone(), t.records.clone(), t.turn, t.reported, t.status_ms, t.status_by.clone());
         if change.status {
@@ -570,8 +572,7 @@ impl Core {
             self.emit(st, "suspended", id, serde_json::json!({"suspended": suspended}));
         }
         if change.turn_ended {
-            let state = status.map(|s| s.state);
-            self.emit(st, "turn", id, serde_json::json!({"turn": turn, "state": state}));
+            self.emit(st, "turn", id, serde_json::json!({"turn": turn, "state": word}));
         }
         if (change.turn_ended || change.stuck || first_task_finished) && st.reg.terminals[&id].is_live() {
             self.news(st, id);

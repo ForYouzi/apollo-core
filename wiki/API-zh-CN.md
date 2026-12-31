@@ -289,11 +289,11 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 | type | data | 应用方式 |
 |---|---|---|
 | `created` | 完整的 `Terminal` 记录 | 添加该记录 |
-| `lost` | `{reason, exit_code, signal, finished_ms: null, waiting}` | 保留终端仍为 `live`；设置这些字段，清除 `pid` 和 `progress`，并移除 `foreground` |
+| `lost` | `{reason, exit_code, signal, finished_ms: null, waiting}` | 保留终端仍为 `live`；设置这些字段，清除 `pid`、`progress` 和 `agent`，并移除 `foreground` |
 | `waiting` | `{waiting, missing_folder?}`：`terminal.recover` 开始时为 false，它失败时或终端从此刻起等待时为 true | 设置这两项 |
 | `restarted` | 完整的 `Terminal` 记录 | 替换该记录；重新附着到新的 shell |
 | `keep` | `{keep, recovery, waiting, die_with_parent}` | 设置全部四个字段 |
-| `finished` | `{reason, exit_code, signal, finished_ms, waiting: false}` | 设置 `state: "finished"` 和这些字段，清除 `progress`，并移除 `foreground`；状态会在此前刚被清除（一条 `status` 事件） |
+| `finished` | `{reason, exit_code, signal, finished_ms, waiting: false}` | 设置 `state: "finished"` 和这些字段，清除 `progress` 和 `agent`，并移除 `foreground`；状态会在此前刚被清除（一条 `status` 事件） |
 | `removed` | `{}` | 移除该记录 |
 | `status` | `{status, records, reported, status_ms, status_by}`：根状态（清除时为 null）、按键索引的全部记录、是否曾报告过状态、有效状态最后一次变更的时间（epoch 毫秒，或为 null），以及根状态由谁报告（`terminal`、某个来源，或为 null） | 替换全部五个字段 |
 | `suspended` | `{suspended}`：该状态所属的程序是否[停在 shell 后面](#状态) | 设置 `suspended` |
@@ -305,6 +305,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 | `size` | `{cols, rows}` | 同时设置两者 |
 | `machine` | 仅在指定 `machines: true` 时：机器的完整记录，或 `{name, id, removed: true}` | 按 `id` 替换或添加该记录，或将其移除 |
 | `foreground` | `{pid, name, argv, cwd}`，或为 null：当前在其中运行的进程（前台进程组组长）及其目录；大约每秒读取两次 | 设置 `foreground` |
+| `agent` | `{kind, pid, started_ms, group, conversation}`，或为 null：占用该终端的智能体，是[智能体](Agents-zh-CN)中列出的一种。Windows 上没有 `group`；在钩子报告之前，`conversation` 为 null。前台换成其他程序时立即变为 null，并先于 `foreground` 发送 | 设置 `agent` |
 | `effect` | 程序对用户机器所做的事情，仅在 `effects: true` 时发送，参见[效果](#效果) | 无需操作：没有记录发生变化 |
 
 在 Linux 上，如果 core 能识别进程但无权访问其工作目录，只要终端最近的 OSC 7 目录报告指向本机的一个绝对路径，core 就会采用该路径。这只是终端提供的提示；只要能读取到操作系统目录，后者始终优先。
@@ -511,7 +512,7 @@ doc 事件上没有 `terminal` 字段。来自已添加机器的变更会在同�
 
 ## 状态
 
-终端的状态就是其程序通过 OSC 7501，即程序状态协议（`idle`、`working`、`done`、`blocked`、`error` 等），或其钩子通过 `terminal.report` 所报告的内容，原样存储。apc 从不根据屏幕推断状态。两者都不使用的程序没有状态。
+终端的状态就是其程序通过 OSC 7501，即程序状态协议（`idle`、`working`、`done`、`blocked`、`error` 等），或其钩子通过 `terminal.report` 所报告的内容，原样存储。如果[智能体](Agents-zh-CN#正在运行哪个智能体)两者都不使用，core 会读取屏幕，并自己添加一个弱报告；此时 `status_by` 为 `apollo.core-screen`，`reported` 仍为 false。其他两者都不使用的程序没有状态。
 
 shell 回到前台时，其中的程序已经结束，状态随之消失。如果程序已不存在，而另一个程序紧接着启动（`agent; make`），状态同样会消失。但仅被挂起（Ctrl+Z）的程序会保留其状态、记录和继续命令，终端记录中会有 `suspended: true`。以下情况会结束挂起：
 
@@ -531,7 +532,7 @@ shell 回到前台时，其中的程序已经结束，状态随之消失。如�
 
 向有状态的终端发送的内容，是给调用到达时位于前台的程序的。发送可能需要等待，例如等待用户的草稿。如果到那时或在按下 Enter 之前，前台已是另一个程序或 shell，则返回 `refused`，不再输入任何内容。
 
-从未报告过状态的程序不是智能体：发送的内容照常到达其 shell。Windows 没有挂起的程序。
+状态完全未知、连[猜测](Agents-zh-CN#正在运行哪个智能体)都没有的程序不是智能体：发送的内容照常到达其 shell。Windows 没有挂起的程序。
 
 `terminal.report {terminal, state, id?, app?, title?, message?, kind?, progress?, source?, seq?, weak?}` 等同于在终端中输出该报告：回合、等待、给父终端的通知和事件都由此产生。它返回 `{applied, terminal}`：是否有变更，以及终端记录。
 
@@ -546,7 +547,7 @@ shell 回到前台时，其中的程序已经结束，状态随之消失。如�
 
 - `source` 说明由谁报告：1 到 64 个 `a-z 0-9 - _ .` 字符，但不能是 `terminal`。终端的 `status_by` 是其根状态的来源；程序自己的报告以及不带来源的报告为 `terminal`。没有状态时为 null。
 - `seq` 为同一来源的报告排序。`seq` 不大于该来源上一次报告的，不会改变任何内容。被拒绝的弱报告也计入其中。
-- `weak: true` 用于猜测，例如从屏幕读出的状态。只要它要替换的记录来自程序或非弱报告，它就不会改变任何内容。
+- `weak: true` 用于猜测，例如从屏幕读出的状态。对于什么也不报告的[智能体](Agents-zh-CN#正在运行哪个智能体)，core 自己会以 `apollo.core-screen` 报告这种猜测。只要它要替换的记录来自程序或非弱报告，它就不会改变任何内容。
 - 带 `source` 的 `clear` 只移除最后由该来源报告的记录。
 
 没有变更时，返回 `applied: false`。程序结束或 shell 回到前台时，来源和 `seq` 会随状态一起被忘记。
@@ -559,6 +560,6 @@ shell 回到前台时，其中的程序已经结束，状态随之消失。如�
 - 对于 `normal`、`error` 和 `paused`，程序发送了 0 到 100 的数字时才有 `percent`。
 - `raw` 是它在 `9;` 之后发送的内容，例如 `4;1;40` 或 `4;1;-1`：最多 32 个普通字符。
 - 以下情况 `progress` 为 null：程序什么都没发送或重置了终端；程序已结束；shell 或另一个程序位于前台，包括程序被挂起时。
-- 它不是状态，core 也不会由此得出任何结论。状态报告中的 `progress` 与它无关。
+- 它不是状态。读取[智能体](Agents-zh-CN#正在运行哪个智能体)屏幕的规则可以参考它；除此之外，core 不会由此得出任何结论。状态报告中的 `progress` 与它无关。
 - 记录始终是最新的。每个终端每秒最多发送五次事件，最后的值一定会发送，除非程序先结束。表示 null 的事件带有 `state: "none"` 和空的 `raw`。
 - 计划内的 core 重启会保留它。崩溃之后，以该终端的 holder 所保留的输出为准，否则为 null。

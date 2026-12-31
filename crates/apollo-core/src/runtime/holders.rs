@@ -305,7 +305,9 @@ impl Core {
             let reports = screen.take_status_reports();
             let progress = screen.take_progress();
             let rec = st.reg.terminals.get_mut(&id).expect("live id");
-            rec.title = screen.title();
+            if rec.title != screen.title() {
+                (rec.title, rec.title_ms) = (screen.title(), crate::runtime::now_ms());
+            }
             rec.win32_input = relay.win32_input;
             st.screens.insert(id, screen);
             // Half a sequence from the old link must not prefix the new: it is flushed.

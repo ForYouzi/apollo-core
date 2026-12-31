@@ -1143,3 +1143,16 @@ async fn only_this_cores_own_clients_manage_its_machines() {
     drop(core);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn the_agent_of_a_terminal_there_follows_its_events_and_an_older_core_has_none() {
+    let agent = json!({"kind": "amp", "pid": 7, "started_ms": 1, "conversation": null});
+    let mut record = json!({"state": "live", "agent": null});
+    super::apply(&mut record, "agent", &agent);
+    assert_eq!(record["agent"], agent);
+    super::apply(&mut record, "finished", &json!({"reason": "exited"}));
+    assert_eq!(record["agent"], Value::Null);
+    let mut older = json!({"state": "live"});
+    super::apply(&mut older, "finished", &json!({"reason": "exited"}));
+    assert!(older.get("agent").is_none(), "it can't say, and that is not null: {older}");
+}

@@ -30,7 +30,8 @@ is another program, type `apollo-core` instead.
   finishes, gets stuck on a question, errors or exits.
 - **Status.** Agents report `working`, `idle`, `done`, `blocked` (needs a
   person) or `error`. Plain programs report nothing; they are just running or
-  finished. Never guess status from screen text. An agent that can't print a
+  finished. Never guess status from screen text: for an agent that says nothing, apc
+  does it, and `status_by` is `apollo.core-screen` then. An agent that can't print a
   status itself can report from its hook: `apc report working`, then
   `apc report done --message "tests pass"`. It means the terminal it runs in
   (`$APC_TERMINAL_ID`); `--terminal t7` names another.

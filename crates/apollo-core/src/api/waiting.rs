@@ -291,7 +291,9 @@ pub(super) async fn wait_children(
     let busy = |t: &Terminal| {
         t.is_live()
             && !t.program_lost()
-            && (!t.reported || t.first_task_turn.is_some() || t.status.as_ref().is_some_and(|s| s.state == "working"))
+            && (!crate::status::is_known(t)
+                || t.first_task_turn.is_some()
+                || t.status.as_ref().is_some_and(|s| s.state == "working"))
     };
     // While the caller waits on them, it needs no notes about them.
     let (start, _watching): (std::collections::HashMap<u32, u64>, Vec<Watching>) = {

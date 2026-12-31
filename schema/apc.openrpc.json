@@ -683,8 +683,54 @@
         ],
         "type": "object"
       },
+      "Found": {
+        "description": "The agent in a terminal.",
+        "properties": {
+          "conversation": {
+            "description": "The id of its conversation, once its hook told it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "group": {
+            "description": "Its process group. Windows has none.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "Its label in `apollo-agents`: `claude`, `codex`.",
+            "type": "string"
+          },
+          "pid": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "started_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "pid",
+          "started_ms"
+        ],
+        "type": "object"
+      },
       "HelloResult": {
         "properties": {
+          "agents": {
+            "default": false,
+            "description": "Whether it finds the agents in terminals: `agent` in their records. False: turned off in its config.",
+            "type": "boolean"
+          },
           "codec": {
             "description": "The terminal snapshots this core sends: Ghostty's snapshot version, `-`,\nthe Ghostty commit. See `codec` in `terminal.attach`.",
             "type": "string"
@@ -2103,6 +2149,18 @@
             "description": "`t7`: this terminal forever on this core.",
             "type": "string"
           },
+          "agent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Found"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The agent that has the terminal, one of those that `apollo-agents` knows. Null: none of them."
+          },
           "argv": {
             "items": {
               "type": "string"
@@ -2753,6 +2811,18 @@
             "description": "`t7`: this terminal forever on this core.",
             "type": "string"
           },
+          "agent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Found"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The agent that has the terminal, one of those that `apollo-agents` knows. Null: none of them."
+          },
           "argv": {
             "items": {
               "type": "string"
@@ -3160,7 +3230,7 @@
       "name": "Apache-2.0"
     },
     "title": "apollo-core",
-    "version": "0.1.3"
+    "version": "0.1.4"
   },
   "methods": [
     {
@@ -5795,7 +5865,7 @@
       }
     },
     {
-      "description": "Wait until the program is not working (any word but working, or it exited/was lost); already not working returns at once. A program that never reported status is working until it exits. After a send from the same caller, waits for the turn that send started. A message to the caller also ends it: ended false, reason message, from = sender. A timeout is a check-in: ended false, current status.",
+      "description": "Wait until the program is not working (any word but working, or it exited/was lost); already not working returns at once. A program whose status nobody knows is working until it exits. After a send from the same caller, waits for the turn that send started. A message to the caller also ends it: ended false, reason message, from = sender. A timeout is a check-in: ended false, current status.",
       "errors": [
         {
           "code": -32000,
@@ -7876,7 +7946,7 @@
       }
     },
     {
-      "description": "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, suspended, progress, turn, title, labels, size, foreground, doc, topic if named, machine with `machines`, and effect with `effects`) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Naming only documents or topics gives empty terminal snapshots.",
+      "description": "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, suspended, progress, turn, title, labels, size, agent, foreground, doc, topic if named, machine with `machines`, and effect with `effects`) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Naming only documents or topics gives empty terminal snapshots.",
       "errors": [
         {
           "code": -32000,

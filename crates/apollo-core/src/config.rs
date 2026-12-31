@@ -36,6 +36,8 @@ pub struct Config {
     pub machine_timeout: Option<f64>,
     /// The cloud server `apc login` uses, unless it is given with `--cloud`.
     pub cloud_url: Option<String>,
+    /// Finds the agents in terminals, and reads the screens of those that say nothing (default on).
+    pub agents: Option<bool>,
     /// What core and holders log: `error`, `info` (default) or `debug`. `APC_LOG` wins.
     pub log: Option<String>,
 }

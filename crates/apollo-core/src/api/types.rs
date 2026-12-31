@@ -209,6 +209,9 @@ pub struct HelloResult {
     pub logout_linger_user: Option<String>,
     /// See `server.status`.
     pub resume_commands: bool,
+    /// Whether it finds the agents in terminals: `agent` in their records. False: turned off in its config.
+    #[serde(default)]
+    pub agents: bool,
 }
 
 #[derive(Serialize, JsonSchema, Clone)]

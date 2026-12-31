@@ -206,8 +206,11 @@ impl Core {
         // idle then is the old turn's word.
         let now = crate::status::state(&start);
         let pending = spec.after_turn.is_some() && !stuck(now);
-        let already =
-            if spec.output.is_some() { stuck(now) } else { start.reported && !pending && ends(Some("working"), now) };
+        let already = if spec.output.is_some() {
+            stuck(now)
+        } else {
+            crate::status::is_known(&start) && !pending && ends(Some("working"), now)
+        };
         if already && !spec.only_turn {
             return result(true, "status", None);
         }
@@ -242,7 +245,15 @@ impl Core {
                         Some("status") if !spec.only_turn => {
                             let new = crate::status::event_state(&event["data"]).map(String::from);
                             let stop = if spec.output.is_some() { stuck(new.as_deref()) } else { ends(prev.as_deref(), new.as_deref()) };
-                            if stop && !(new.is_none() && gone()) {
+                            // The first screen of a silent agent, that didn't begin yet with what it was sent.
+                            let early = || {
+                                let st = self.lock();
+                                st.reg.terminals.get(&id).is_some_and(|t| {
+                                    let sent = t.first_task_turn.is_some() || (spec.after_turn.is_some() && prev.is_none());
+                                    sent && crate::status::is_guess(t)
+                                })
+                            };
+                            if stop && !(new.is_none() && gone()) && !(new.as_deref() == Some("idle") && early()) {
                                 return result(true, "status", Some(new));
                             }
                             prev = new;

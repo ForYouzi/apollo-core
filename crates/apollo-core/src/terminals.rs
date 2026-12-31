@@ -190,8 +190,16 @@ pub struct Terminal {
     /// Whether the program ever sent a 7501 report.
     #[serde(default)]
     pub reported: bool,
+    /// Whether a guess was ever made about it, like `reported` (private).
+    #[serde(default)]
+    #[schemars(skip)]
+    pub(crate) guessed: bool,
     #[serde(default)]
     pub title: String,
+    /// When its title changed last (private).
+    #[serde(default)]
+    #[schemars(skip)]
+    pub(crate) title_ms: u64,
     /// The terminal that started it (`t3`), set once at start.
     #[serde(default)]
     pub parent: Option<String>,
@@ -255,6 +263,9 @@ pub struct Terminal {
     /// What runs in it right now and where (null once it has finished).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreground: Option<crate::foreground::Foreground>,
+    /// The agent that has the terminal, one of those that `apollo-agents` knows. Null: none of them.
+    #[serde(default)]
+    pub agent: Option<crate::agents::Found>,
     /// Machines (core ids) it started work on: they may call back to it.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub afar: std::collections::BTreeSet<String>,
@@ -521,7 +532,9 @@ impl Registry {
                 turn: 0,
                 first_task_turn: None,
                 reported: false,
+                guessed: false,
                 title: String::new(),
+                title_ms: 0,
                 parent: new.parent,
                 notify: new.notify,
                 die_with_parent: new.die_with_parent,
@@ -540,6 +553,7 @@ impl Registry {
                 stop: new.template.as_ref().and_then(|t| t.stop.clone()),
                 paste_gap_ms: new.template.as_ref().and_then(|t| t.paste_gap_ms),
                 foreground: None,
+                agent: None,
                 afar: Default::default(),
                 reached: Default::default(),
                 template: new.template.map(|t| t.name),
@@ -604,6 +618,7 @@ impl Registry {
             t.reason = Some(reason.into());
             t.finished_ms = (!pending).then_some(now_ms);
             t.foreground = None;
+            t.agent = None;
             t.front = None;
             t.name_waits();
             t.progress = None;
@@ -685,6 +700,8 @@ const PRIVATE: &[&str] = &[
     "screen_kept",
     "cleared_at",
     "first_task_turn",
+    "title_ms",
+    "guessed",
     "reporters",
     "report_seqs",
     "vacant",

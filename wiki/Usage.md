@@ -137,7 +137,9 @@ Core writes `core.log` and its holders write `holder.log`, both in [the state fo
 `core.log` names a terminal by its address and, in parentheses, by what you call it: its own name (`--name`), then the names that a person gave the agent, the pane and the space, as far as there are [any](#names). Names are as they were when the line was written. One longer than 60 characters is cut and ends with `…`. A line about more than ten terminals names ten and counts the rest.
 `holder.log` knows only addresses.
 
-Choose how much is logged in the same config.toml:
+Core finds the agents in your terminals, and reads the screen of one that says nothing about its state ([Agents](Agents#which-agent-runs)). `agents = false` in the same config.toml turns that off; core notices it within seconds.
+
+Choose how much is logged there as well:
 
 ```toml
 log = "info" # error, info or debug
@@ -271,8 +273,8 @@ Programs and files stay on that machine. Your local core brings its terminals in
 ## Status comes from the program
 
 An agent can say it is working, done, blocked, or in error through OSC 7501, the Program Status Protocol.
-Core stores what it reports. It does not guess from screen text or recognize agent brands.
-A program that does not report status has none.
+Core stores what it reports. For an agent that reports nothing, core reads the screen ([Agents](Agents#which-agent-runs)); what the agent says itself always wins.
+Any other program that does not report status has none.
 An agent you suspend with Ctrl+Z keeps its status, marked `suspended`, until it ends or runs in the background.
 Messages and notes don't reach it before you bring it back with `fg`: `apc send` is refused, notes wait.
 A progress bar that a program reports with OSC 9;4 is in `apc get` as `progress`. It is not a status.

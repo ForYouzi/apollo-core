@@ -7,7 +7,7 @@ on:
   push:
     branches: [master]
   pull_request:
-    paths-ignore: [crates/apollo-layout/**, crates/apollo-agents/**, crates/apollo-hooks/**, wiki/**]
+    paths-ignore: [crates/apollo-layout/**, crates/apollo-hooks/**, wiki/**]
   workflow_dispatch:
 
 permissions:
