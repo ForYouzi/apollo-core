@@ -9,11 +9,10 @@ name: ci
 on:
   push:
     branches: [master]
-  # A pull request with only a shared crate has quick checks of its own: crates.yml.
+  # A pull request with only a shared crate has quick checks of its own: crates.yml. Core uses apollo-agents.
   pull_request:
     paths-ignore:
       - crates/apollo-layout/**
-      - crates/apollo-agents/**
       - crates/apollo-hooks/**
       - wiki/Layout*.md
       - wiki/Agents*.md

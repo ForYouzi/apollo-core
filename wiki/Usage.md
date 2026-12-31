@@ -137,7 +137,9 @@ Core writes `core.log` and its holders write `holder.log`, both in [the state fo
 `core.log` names a terminal by its address and, in parentheses, by what you call it: its own name (`--name`), then the names that a person gave the agent, the pane and the space, as far as there are [any](#names). Names are as they were when the line was written. One longer than 60 characters is cut and ends with `…`. A line about more than ten terminals names ten and counts the rest.
 `holder.log` knows only addresses.
 
-Choose how much is logged in the same config.toml:
+Core finds the agents in your terminals, and reads the screen of one that says nothing about its state ([Agents](Agents#which-agent-runs)). `agents = false` in the same config.toml turns that off; core notices it within seconds.
+
+Choose how much is logged there as well:
 
 ```toml
 log = "info" # error, info or debug

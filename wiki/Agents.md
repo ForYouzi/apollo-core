@@ -2,7 +2,7 @@
 
 [简体中文](Agents-zh-CN)
 
-Apollo TUI and the Apollo app know the same coding agents, and say the same about them. This page is the contract between the two, the hooks and apollo-core. The code for it is the crate `crates/apollo-agents` in this repository, which both use. Core itself does not. It reads no file and calls nobody: a client gives it what it needs and does what comes out. The files in its folder `examples` show what comes out. Each client can read them in its own tests.
+Apollo TUI and the Apollo app know the same coding agents, and say the same about them. This page is the contract between the two, the hooks and apollo-core. The code for it is the crate `crates/apollo-agents` in this repository, which core and both clients use. It reads no file and calls nobody: who uses it gives it what it needs and does what comes out. The files in its folder `examples` show what comes out. Each client can read them in its own tests.
 
 ## Agents
 
@@ -41,17 +41,21 @@ An agent is installed when one of its `programs` is in `PATH`. Codex, and Hermes
 
 ## Which agent runs
 
-The processes of a terminal say which agent it has. Core gives them with `terminal.processes`. The agent is in front, behind a shell or gone. When the list is not whole, nothing is known, and a client changes nothing. An agent is its process with its start time: a later process with the same number is another agent.
+Core finds the agent of each terminal and says it in the record as `agent`, with an event for each change ([API](API#events)). A client that needs more looks at the processes itself.
+
+The processes of a terminal say which agent it has. Core gives them with `terminal.processes`. The agent is in front, behind a shell or gone. When the list is not whole, nothing is known, and nothing changes. An agent is its process with its start time: a later process with the same number is another agent.
 
 Windows has no process groups, and core names one program in front. A shell or the helper of core can be there only to start the agent. Then the only program that it started counts. A shell that stays when its agent has ended, as with `-NoExit` or `/k`, is no agent.
 
-Before the agent is there, only its starter is in front: the helper of core, a shell with a command such as `cmd /c`, `env` or `npx`. Then nothing is known yet. A client writes nothing and looks again soon, because core tells no news when the agent comes.
+Before the agent is there, only its starter is in front: the helper of core, a shell with a command such as `cmd /c`, `env` or `npx`. Then nothing is known yet, and core looks again soon.
 
 Cursor is also called `agent`, like many other programs. It counts only when it runs the script of Cursor, from the folder `cursor-agent/versions`.
 
 An agent from npm can run as `node <script>`, with a script that is only called `cli.js` or `index.js`. Then the package after the last `node_modules` in the path says which agent it is. Other scripts of the package, such as `install.cjs`, are no agent. The same list of packages says where the options of the agent begin when it comes back.
 
-What a screen says is read with rules, one file for each agent. A person can have rules of their own, and a client can load newer ones. Oh-my-pi and Mastra Code have none, because their hooks tell the state.
+Core reads the screen of an agent that says nothing about its state, and reports a guess: weak, from the source `apollo.core-screen`. It starts three seconds after the agent appears. It stops as soon as the agent or its hook says something, when the agent is suspended, and when it ends.
+
+What a screen says is read with rules, one file for each agent. They come with core. A person can replace those of one agent with a file `agents/<label>.toml` beside core's `config.toml`; core reads it again when it changes, and uses its own rules while the file is not valid. Oh-my-pi and Mastra Code have none, because their hooks tell the state.
 
 ## Labels
 
@@ -72,7 +76,7 @@ These labels are on the terminal of the agent.
 
 ## Reports
 
-A hook tells the state with `apollo-core report <state> --app <agent> --source apollo.<agent>`. The state is `working`, `idle` or `blocked`. A text for the person comes with `--message=`. Only the agents with "yes" in the list above do this. What the others do is known from their screen and from what the program itself reports.
+A hook tells the state with `apollo-core report <state> --app <agent> --source apollo.<agent>`. The state is `working`, `idle` or `blocked`. A text for the person comes with `--message=`. Only the agents with "yes" in the list above do this. What the others do is known from their screen, which core reads, and from what the program itself reports.
 
 ## Hooks
 

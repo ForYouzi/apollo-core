@@ -543,6 +543,7 @@ Each event's `data`, and how to apply it to a snapshot:
 | `size` | `{cols, rows}` | set both |
 | `machine` | only with `machines: true`: the machine's whole record, or `{name, id, removed: true}` | replace or add it by `id`, or drop it |
 | `foreground` | `{pid, name, argv, cwd}`, or null: what runs in it now (the foreground process group's leader) and its folder; read about twice a second | set `foreground` |
+| `agent` | `{kind, pid, started_ms, group, conversation}`, or null: the agent that has the terminal, one of those in [Agents](Agents). `group` is left out on Windows; `conversation` is null until its hook told it. Null as soon as something else is in front, and then sent before `foreground` | set `agent` |
 | `effect` | what the program did to the person's machine, only with `effects: true`, see [Effects](#effects) | nothing: no record changes |
 
 On Linux, if the core can identify the process but is denied access to its
@@ -1004,7 +1005,8 @@ report acts exactly like one the program printed.
   report without a source. It is null without a status.
 - `seq` orders the reports of one source. A report whose `seq` is not above the last
   one of that source changes nothing. A refused weak report counts for this too.
-- `weak: true` is for a guess, like one read off the screen. It changes nothing
+- `weak: true` is for a guess, like one read off the screen. Core reports such a guess itself, as
+  `apollo.core-screen`, for [agents](Agents#which-agent-runs) that say nothing. A weak report changes nothing
   while the record it would replace came from the program or from a report that was not weak.
 - `clear` with a `source` removes only the records that source reported last.
 

@@ -305,6 +305,7 @@ SNAPSHOT 字节与 DATA 一样消耗信用额度：请针对整个载荷发送 C
 | `size` | `{cols, rows}` | 同时设置两者 |
 | `machine` | 仅在指定 `machines: true` 时：机器的完整记录，或 `{name, id, removed: true}` | 按 `id` 替换或添加该记录，或将其移除 |
 | `foreground` | `{pid, name, argv, cwd}`，或为 null：当前在其中运行的进程（前台进程组组长）及其目录；大约每秒读取两次 | 设置 `foreground` |
+| `agent` | `{kind, pid, started_ms, group, conversation}`，或为 null：占用该终端的智能体，是[智能体](Agents-zh-CN)中列出的一种。Windows 上没有 `group`；在钩子报告之前，`conversation` 为 null。前台换成其他程序时立即变为 null，并先于 `foreground` 发送 | 设置 `agent` |
 | `effect` | 程序对用户机器所做的事情，仅在 `effects: true` 时发送，参见[效果](#效果) | 无需操作：没有记录发生变化 |
 
 在 Linux 上，如果 core 能识别进程但无权访问其工作目录，只要终端最近的 OSC 7 目录报告指向本机的一个绝对路径，core 就会采用该路径。这只是终端提供的提示；只要能读取到操作系统目录，后者始终优先。
@@ -546,7 +547,7 @@ shell 回到前台时，其中的程序已经结束，状态随之消失。如�
 
 - `source` 说明由谁报告：1 到 64 个 `a-z 0-9 - _ .` 字符，但不能是 `terminal`。终端的 `status_by` 是其根状态的来源；程序自己的报告以及不带来源的报告为 `terminal`。没有状态时为 null。
 - `seq` 为同一来源的报告排序。`seq` 不大于该来源上一次报告的，不会改变任何内容。被拒绝的弱报告也计入其中。
-- `weak: true` 用于猜测，例如从屏幕读出的状态。只要它要替换的记录来自程序或非弱报告，它就不会改变任何内容。
+- `weak: true` 用于猜测，例如从屏幕读出的状态。对于什么也不报告的[智能体](Agents-zh-CN#正在运行哪个智能体)，core 自己会以 `apollo.core-screen` 报告这种猜测。只要它要替换的记录来自程序或非弱报告，它就不会改变任何内容。
 - 带 `source` 的 `clear` 只移除最后由该来源报告的记录。
 
 没有变更时，返回 `applied: false`。程序结束或 shell 回到前台时，来源和 `seq` 会随状态一起被忘记。
