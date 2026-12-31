@@ -110,6 +110,6 @@ Each client has a file with its hooks, `sessions/<session>/tables/<client>` in t
 
 Two clients can have the same plugin. Then the file that was written last counts for it, and the list of hooks says so.
 
-The terminal has the label `apollo.hooks` with the version of the script, and `apollo.hooks.<client>` with a sum of the file of each client. So a client sees in the record of the terminal that all is as it should be. A newer script stays when an older client comes.
+The terminal has the label `apollo.hooks` with the version of the script, and `apollo.hooks.<client>` with a sum of the file of each client. So a client sees in the record of the terminal that all is as it should be. When core just started the terminal again, it does not say for a moment what runs there, which can be a shell. A client waits until it does. A newer script stays when an older client comes.
 
 The hooks of a client stay when a person removes the client. To end them by hand, delete its file in `tables`, in each session. When it was the only one, the script waits without hooks. `apc kill apollo-hooks` ends it.

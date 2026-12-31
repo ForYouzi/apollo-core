@@ -109,14 +109,22 @@ fn running(terminal: &Value) -> Option<(String, Option<u64>)> {
     Some((id.to_owned(), version))
 }
 
+/// Whether core says what runs there. The record of one that it started again has a shell as `argv`,
+/// whatever it started.
+fn is_known(terminal: &Value) -> bool {
+    let argv = terminal["argv"].as_array();
+    terminal["foreground"].is_object() || argv.is_none_or(|words| words.iter().any(|word| word == "follow"))
+}
+
 impl Hooks<'_> {
     /// Whether the script runs with this table. `terminal` is the record of the terminal called
     /// [`NAME`] in this core, `null` when there is none: a client that follows the terminals has it
-    /// and asks nothing. Ask again when the record changes: core says a moment later what runs in it.
+    /// and asks nothing. Ask again when the record changes. When core just began, it says a moment later
+    /// what runs in it, which can be a shell. Until then this says no, and [`Self::set`] waits for it.
     pub fn is_set(&self, terminal: &Value, table: &Table) -> bool {
         let label = terminal["labels"][label_of(self.client)].as_str().unwrap_or_default();
         match running(terminal) {
-            _ if label != table.sum() => false,
+            _ if label != table.sum() || !is_known(terminal) => false,
             Some((_, version)) => version.is_some_and(|version| version >= crate::VERSION),
             None => table.is_empty(),
         }
