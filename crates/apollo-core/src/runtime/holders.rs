@@ -46,6 +46,7 @@ impl Core {
         let prefix = self.paths.holder_prefix();
         let sockets = platform::holder_endpoints(&prefix)?;
         let mut adopted = HashSet::new();
+        crate::called::Checkout::of("/"); // the home folder is known then, before anybody holds the lock
         self.lock().reg.name_old();
         for socket in sockets {
             let connected = match platform::connect(&socket) {

@@ -67,19 +67,21 @@ const NAME: &str = "apollo.name";
 /// The most characters of one part of a name.
 const LONGEST: usize = 60;
 
-/// This account's home folder, asked for once: names are worked out under the lock of the state.
-fn home() -> Option<&'static Path> {
-    static HOME: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
-    HOME.get_or_init(std::env::home_dir).as_deref()
+/// Whether it is this account's home folder, also by the path that a link in it leads to: that is the
+/// one the system gives. Asked for once, as names are worked out under the lock of the state.
+fn is_home(path: &Path) -> bool {
+    static HOME: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
+    let both =
+        || std::env::home_dir().into_iter().flat_map(|home| [home.canonicalize().ok(), Some(home)]).flatten().collect();
+    HOME.get_or_init(both).iter().any(|home| home == path)
 }
 
 impl Checkout {
     /// Reads the disk: not under the lock of the state.
     pub(crate) fn of(cwd: &str) -> Self {
-        let home = home();
         let path = Path::new(cwd);
         // Who keeps a home folder in git doesn't work on it in every folder below.
-        let above = path.ancestors().take_while(|dir| *dir == path || home != Some(*dir));
+        let above = path.ancestors().take_while(|dir| *dir == path || !is_home(dir));
         let top = path.is_absolute().then(|| above.into_iter().find(|dir| dir.join(".git").exists())).flatten();
         Self { cwd: cwd.into(), name: folder_name(top.unwrap_or(path)) }
     }
@@ -90,7 +92,7 @@ impl Checkout {
 }
 
 fn folder_name(path: &Path) -> String {
-    if home() == Some(path) {
+    if is_home(path) {
         return "~".into();
     }
     let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();

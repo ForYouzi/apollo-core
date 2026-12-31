@@ -6,8 +6,8 @@ mod common;
 use common::*;
 use serde_json::{Value, json};
 
-/// Prints what it gets, and says whatever a test puts into its file `say`.
-const AGENT: &str = "stty -echo; r state=idle:app=claude-code; (while :; do [ -e $APC_TERMINAL_ID.say ] && cat $APC_TERMINAL_ID.say && rm $APC_TERMINAL_ID.say; sleep 0.05; done) & while read -r l; do echo \"got:$l\"; done";
+/// Prints what it gets, and says whatever a test puts into its file `say` in the home folder.
+const AGENT: &str = "stty -echo; r state=idle:app=claude-code; (while :; do [ -e ~/$APC_TERMINAL_ID.say ] && cat ~/$APC_TERMINAL_ID.say && rm ~/$APC_TERMINAL_ID.say; sleep 0.05; done) & while read -r l; do echo \"got:$l\"; done";
 
 fn session() -> Session {
     let mut s = Session::new();
@@ -17,8 +17,7 @@ fn session() -> Session {
 }
 
 fn agent(s: &Session, cwd: &str, extra: &[&str]) -> String {
-    let body = format!("cd {}; {AGENT}", s.root.display());
-    let script = script(s, &body);
+    let script = script(s, AGENT);
     let args = [&["run", "--bg", "--cwd", cwd], extra, &["sh", "-c", &script]].concat();
     let t = s.json(&args)["address"].as_str().unwrap().to_string();
     wait_until("it reports", || get(s, &t)["status"]["state"] == "idle");
@@ -57,10 +56,11 @@ fn ls_messages_the_record_and_the_event_say_the_same_after_each_change() {
     let checkout = s.root.join("storefront");
     std::fs::create_dir_all(checkout.join("src")).unwrap();
     std::fs::create_dir_all(checkout.join(".git")).unwrap();
-    let root = s.root.display().to_string();
-    // It works in the folder of the test, which is no checkout.
-    let folder = s.root.file_name().unwrap().to_string_lossy().into_owned();
-    let (boss, other) = (agent(&s, &root, &[]), agent(&s, &root, &[]));
+    // It works in a folder that is no checkout. The one of the test is its home folder.
+    let folder = "desk";
+    let desk = s.root.join(folder).display().to_string();
+    std::fs::create_dir(&desk).unwrap();
+    let (boss, other) = (agent(&s, &desk, &[]), agent(&s, &desk, &[]));
     let shell = run(&s, &["--cwd", &checkout.join("src").display().to_string(), "sh", "-c", "cat"]);
     let mut events = s.connect();
     events.call(1, "events.subscribe", json!({"terminal": boss}));
@@ -73,7 +73,7 @@ fn ls_messages_the_record_and_the_event_say_the_same_after_each_change() {
         });
         let names = &names["params"]["data"];
         assert_eq!(&get(&s, &boss)["names"], names);
-        assert_eq!(listed(&s, &boss), [agent, tab, workspace, &folder]);
+        assert_eq!(listed(&s, &boss), [agent, tab, workspace, folder]);
         let sent = s.cmd().env("APC_TERMINAL_ID", &boss).args(["--json", "send", &other, "hi"]).output().unwrap();
         assert!(sent.status.success(), "{}", String::from_utf8_lossy(&sent.stderr));
         let tag = format!("got:<apc from=\"{agent}\" id=\"{boss}\">hi</apc>");
@@ -96,7 +96,7 @@ fn ls_messages_the_record_and_the_event_say_the_same_after_each_change() {
     says("storefront · Fix the login", "Fix the login", "storefront");
     // Moved in front of the other one.
     s.json(&["label", &boss, "apollo.order=1.1"]);
-    says(&format!("{folder} · Fix the login"), "Fix the login", &folder);
+    says(&format!("{folder} · Fix the login"), "Fix the login", folder);
 }
 
 #[test]
@@ -354,4 +354,20 @@ fn a_waited_send_to_one_that_ends_at_once_still_says_to_whom() {
         (&json!(t), &json!("short")),
         "{sent}"
     );
+}
+
+#[test]
+fn the_home_folder_is_a_tilde_and_no_checkout_of_what_is_below() {
+    let s = session();
+    std::fs::create_dir(s.root.join(".git")).unwrap();
+    std::fs::create_dir_all(s.root.join("notes/today")).unwrap();
+    let below = s.root.join("notes/today").display().to_string();
+    let (home, below) = (agent(&s, &s.root.display().to_string(), &[]), agent(&s, &below, &[]));
+    place(&s, &home, "t1", 1, "1.1", &[]);
+    wait_until("looked at", || {
+        get(&s, &home)["foreground"]["name"].is_string() && get(&s, &below)["foreground"]["name"].is_string()
+    });
+    let folder = |t: &str| get(&s, t)["names"]["folder"].as_str().unwrap().to_string();
+    assert_eq!((folder(&home), folder(&below)), ("~".into(), "today".into()));
+    assert_eq!(get(&s, &home)["names"]["agent"], "~ · ~ #1");
 }
