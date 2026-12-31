@@ -120,17 +120,26 @@ impl Alone {
 
     /// A stand-in for core that gives one event, and these answers about its terminals, what clients
     /// noted and the layout. It keeps what the script writes. The files `fail` and `refuse` make it do
-    /// that once.
+    /// that once, and it gives what is in the file `next` as one more event. A program from before it
+    /// began runs as long as there is no file `gone`. With the file `long` it began long ago, and with
+    /// `forgot` it does not know what clients noted.
     fn core(&self, event: &str, terminals: &str, noted: &str, layout: &str) {
         let answer = |value: &str| format!(r#"{{"result":{{"version":1,"now_ms":1000000,"value":{value}}}}}"#);
         let (noted, layout, clock) = (answer(noted), answer(layout), answer("null"));
         let list = format!(r#"{{"result":{{"terminals":[{terminals}]}}}}"#);
         let status = r#"{"result":{"uptime_ms":1}}"#;
+        let status_long = r#"{"result":{"uptime_ms":20000}}"#;
+        let old = r#"{"result":{"processes":[{"pid":7,"started_ms":5}]}}"#;
         let (written, conflict) = (r#"{"result":{"version":2}}"#, r#"{"error":{"message":"conflict"}}"#);
         let unix = format!(
             r#"#!/bin/sh
 case $1 in
-events) echo "${{0##*/}}" >>"$HOME/asked"; echo '{event}'; exec sleep 60 ;;
+events) echo "${{0##*/}}" >>"$HOME/asked"; echo '{event}'
+    for _ in $(seq 600); do
+        if [ -e "$HOME/next" ]; then cat "$HOME/next"; rm "$HOME/next"; fi
+        sleep 0.1
+    done
+    exit ;;
 connect) ;;
 *) echo 'apollo-core 0.1.0'; exit ;;
 esac
@@ -151,9 +160,10 @@ while read -r ask; do
         now=$((now + 1))
         echo "$now" >"$HOME/clock"
         printf '{{"result":{{"version":1,"now_ms":%s,"value":%s}}}}\n' "$now" "$told" ;;
-    *apollo.hooks*) echo '{noted}' ;;
+    *apollo.hooks*) if [ -e "$HOME/forgot" ]; then echo '{clock}'; else echo '{noted}'; fi ;;
     *apollo.layout*) echo '{layout}' ;;
-    *server.status*) echo '{status}' ;;
+    *server.status*) if [ -e "$HOME/long" ]; then echo '{status_long}'; else echo '{status}'; fi ;;
+    *terminal.processes*) if [ -e "$HOME/gone" ]; then echo '{{"result":{{"processes":[]}}}}'; else echo '{old}'; fi ;;
     *) echo '{clock}' ;;
     esac
 done
@@ -167,7 +177,13 @@ done
         if cfg!(windows) {
             let text = format!(
                 r#"param($what)
-if ($what -eq 'events') {{ Add-Content "$env:HOME\asked" 'apollo-core'; '{event}'; Start-Sleep 60; exit }}
+if ($what -eq 'events') {{ Add-Content "$env:HOME\asked" 'apollo-core'; '{event}'
+    for ($i = 0; $i -lt 600; $i++) {{
+        if (Test-Path "$env:HOME\next") {{ Get-Content "$env:HOME\next"; Remove-Item "$env:HOME\next" }}
+        Start-Sleep -Milliseconds 100
+    }}
+    exit
+}}
 if ($what -ne 'connect') {{ 'apollo-core 0.1.0'; exit }}
 if (Test-Path "$env:HOME\fail") {{ Remove-Item "$env:HOME\fail"; exit 1 }}
 while ($null -ne ($ask = [Console]::In.ReadLine())) {{
@@ -195,15 +211,26 @@ while ($null -ne ($ask = [Console]::In.ReadLine())) {{
         Set-Content "$env:HOME\clock" $now
         '{{"result":{{"version":1,"now_ms":' + $now + ',"value":' + $told + '}}}}'
     }}
-    elseif ($ask -match 'apollo\.hooks') {{ '{noted}' }}
+    elseif ($ask -match 'apollo\.hooks') {{ if (Test-Path "$env:HOME\forgot") {{ '{clock}' }} else {{ '{noted}' }} }}
     elseif ($ask -match 'apollo\.layout') {{ '{layout}' }}
-    elseif ($ask -match 'server\.status') {{ '{status}' }}
+    elseif ($ask -match 'server\.status') {{ if (Test-Path "$env:HOME\long") {{ '{status_long}' }} else {{ '{status}' }} }}
+    elseif ($ask -match 'terminal\.processes') {{ if (Test-Path "$env:HOME\gone") {{ '{{"result":{{"processes":[]}}}}' }} else {{ '{old}' }} }}
     else {{ '{clock}' }}
 }}
 "#
             );
             std::fs::write(self.path("bin/core.ps1"), text).unwrap();
         }
+    }
+
+    /// One more event of the stand-in for core.
+    fn tells(&self, event: &str) {
+        std::fs::write(self.path("next.new"), format!("{event}\n")).unwrap();
+        std::fs::rename(self.path("next.new"), self.path("next")).unwrap();
+    }
+
+    fn told(&self) -> Option<serde_json::Value> {
+        serde_json::from_str(&read(self.path("told"))?).ok()
     }
 
     /// Plugins whose hooks all run this for an event, each with its settings in this folder.
@@ -1003,6 +1030,85 @@ fn a_hook_that_gets_too_much_fails_once_and_stops_no_other() {
     assert_eq!((alone.count("once"), alone.run("3/about")), (2, None));
     drop(follow);
     nothing_is_left(&alone);
+}
+
+/// It ends with the code that a shell has for a program that it can not start.
+#[test]
+fn a_hook_that_fails_by_itself_does_not_get_too_much() {
+    let alone = Alone::new("fails");
+    let (_, number) = alone.started("e1", &alone.path("root"), &does("echo why >&2; exit 126", "exit 126"));
+    assert_eq!(alone.ended(&number), "126\n");
+    let why = if cfg!(windows) { "" } else { "why\n" };
+    assert_eq!(alone.run(&format!("{number}/err")).as_deref(), Some(why));
+}
+
+const TAB: &str = r#"{"event":"tab_created","data":{"type":"tab_created","tab_id":"w1:t1","workspace_id":"w1"}}"#;
+
+/// Core dies and this script lives on. A new core has the layout, and nothing that was only in its memory.
+#[test]
+fn a_change_that_waited_when_core_died_is_heard() {
+    let alone = Alone::new("waited");
+    // The layout has version 1 now: the first change is written, and the second one never was.
+    let noted = format!(r#"{{"waiting":{{"1-a":{{"layout":1,"event":{TAB}}},"2-a":{{"layout":2,"event":{TAB}}}}}}}"#);
+    let snapshot = r#"{"seq":1,"terminals":[]}"#;
+    alone.core(snapshot, "", &noted, "null");
+    alone.set(&[alone.plugin("a", "config", &["tab.created"], &does("echo $APOLLO_TAB_ID", "$env:APOLLO_TAB_ID"))]);
+    let follow = alone.follows();
+    wait("the script looked", || alone.told());
+    std::fs::write(alone.path("forgot"), "").unwrap();
+    std::fs::remove_file(alone.path("told")).unwrap();
+    alone.tells(snapshot);
+    let told = wait("it looked again", || alone.told());
+    assert_eq!(told["waiting"]["1-a"], serde_json::json!({"terminal": "", "layout": 1, "event": event_of_tab()}));
+    assert_eq!(alone.run("1/about"), None, "a client can still write its change");
+    std::fs::write(alone.path("clock"), "1020000\n").unwrap();
+    alone.tells(snapshot);
+    assert_eq!(alone.ended("1"), "0\n");
+    assert_eq!(alone.run("1/out").as_deref(), Some("w1:t1\n"));
+    wait("nothing waits", || alone.told().filter(|told| told["waiting"] == serde_json::json!({})));
+    alone.tells(snapshot);
+    std::thread::sleep(NEXT_LOOK);
+    assert_eq!((alone.count("once"), alone.run("2/about")), (1, None));
+    drop(follow);
+    nothing_is_left(&alone);
+}
+
+fn event_of_tab() -> serde_json::Value {
+    serde_json::from_str(TAB).unwrap()
+}
+
+/// Core died while it stopped, and the last program ends when the next core is there already. Or it ends
+/// long after that: then it lived on, and nothing begins.
+#[test]
+fn a_session_begins_when_the_last_program_from_before_ends_soon() {
+    for (name, soon) in [("soon", true), ("late", false)] {
+        let alone = Alone::new(name);
+        let terminal = r#"{"address":"t1","pid":7,"created_ms":1,"labels":{"apollo.pane":"w1:p1"}}"#;
+        let noted = format!(r#"{{"waiting":{{"1-a":{{"event":{TAB}}}}}}}"#);
+        alone.core(&format!(r#"{{"seq":1,"terminals":[{terminal}]}}"#), terminal, &noted, "null");
+        let argv = does("echo $APOLLO_PLUGIN_EVENT", "$env:APOLLO_PLUGIN_EVENT");
+        alone.set(&[alone.plugin("a", "config", &["startup", "tab.created"], &argv)]);
+        let follow = alone.follows();
+        // The others do not wait for that.
+        assert_eq!(alone.ended("1"), "0\n");
+        assert_eq!(alone.run("1/out").as_deref(), Some("tab.created\n"));
+        let told = alone.told().unwrap();
+        assert_eq!((&told["started"], &told["begun"]["tui"]), (&false.into(), &false.into()));
+        std::fs::write(alone.path("gone"), "").unwrap();
+        if !soon {
+            std::fs::write(alone.path("long"), "").unwrap();
+        }
+        alone.tells(r#"{"params":{"seq":2,"type":"lost","terminal":"t1","data":{"reason":"signaled"}}}"#);
+        wait("it knows", || alone.told().filter(|told| told["started"] == true && told["begun"]["tui"] == true));
+        if soon {
+            assert_eq!(alone.ended("2"), "0\n");
+            assert_eq!(alone.run("2/out").as_deref(), Some("startup\n"));
+        }
+        std::thread::sleep(NEXT_LOOK);
+        assert_eq!(alone.count("once"), if soon { 2 } else { 1 });
+        drop(follow);
+        nothing_is_left(&alone);
+    }
 }
 
 #[test]

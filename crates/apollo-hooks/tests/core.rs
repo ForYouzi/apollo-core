@@ -750,3 +750,87 @@ fn start_hooks_run_once_when_clients_come_at_the_same_moment() {
         before += count;
     }
 }
+
+/// Ends core at once. Its programs live on.
+fn crash(world: &World) {
+    let pid = world.ask("server.status", json!({}), Duration::ZERO).unwrap()["pid"].to_string();
+    *world.line.borrow_mut() = None;
+    assert!(Command::new("kill").args(["-9", &pid]).status().unwrap().success());
+}
+
+/// Core gives up the script when it was lost twice in ten seconds, and starts a shell there. A client
+/// that comes with the second core looks only once.
+#[test]
+fn hooks_run_at_once_after_two_stops() {
+    let Some(world) = World::new("stops") else { return };
+    let table = world.table("tui", &[("a", &[("startup", "true"), ("tab.created", "echo $APOLLO_TAB_ID")])]);
+    let tui = world.hooks("tui");
+    tui.set(|| Ok(table.clone())).unwrap();
+    world.runs("startup", 1);
+    for round in 1..=2 {
+        world.stop();
+        // The moment in which core has a program there and does not say which one.
+        let terminal = wait("a program", || Some(world.terminal()).filter(|terminal| terminal["pid"].is_u64()));
+        if !tui.is_set(&terminal, &table) {
+            tui.set(|| Ok(table.clone())).unwrap();
+        }
+        let started = Instant::now();
+        tui.note("x", &[tab_created(&format!("w1:t{round}"))], None).unwrap();
+        world.runs("tab.created", round);
+        world.runs("startup", round + 1);
+        assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+    }
+}
+
+/// The client that noted it died with core, or before.
+#[test]
+fn a_hook_that_waited_when_core_died_runs_once() {
+    let Some(world) = World::new("waited") else { return };
+    world.set("tui", &[("a", &[("tab.created", "echo $APOLLO_TAB_ID")])]);
+    let layout = json!({"name": "apollo.layout", "version": 0, "value": {"workspaces": []}});
+    world.ask("doc.set", layout, Duration::ZERO).unwrap();
+    let tui = world.hooks("tui");
+    // One change is written, and the other one never was.
+    for (tab, layout) in [("w1:t1", 1), ("w1:t2", 2)] {
+        tui.note("x", &[tab_created(tab)], Some(layout)).unwrap();
+    }
+    std::thread::sleep(QUIET);
+    crash(&world);
+    std::thread::sleep(Duration::from_millis(300));
+    // Another client does something in the new core.
+    world.hooks("app").note("y", &[tab_created("w1:t3")], None).unwrap();
+    world.runs("tab.created", 2);
+    wait("nothing waits", || (world.told()["waiting"] == json!({})).then_some(()));
+    std::thread::sleep(QUIET);
+    let mut tabs: Vec<_> = world.runs("tab.created", 2).iter().map(|run| run.stdout.text.clone()).collect();
+    tabs.sort();
+    assert_eq!(tabs, ["w1:t1\n", "w1:t3\n"]);
+}
+
+/// Core dies while it stops, and a program that takes longer to end is still there for the next core.
+#[test]
+fn a_session_begins_when_core_died_while_it_stopped() {
+    let Some(world) = World::new("ends") else { return };
+    let table = world.table("tui", &[("a", &[("startup", "true"), ("tab.created", "true")])]);
+    let set = || world.hooks("tui").set(|| Ok(table.clone())).unwrap();
+    set();
+    world.runs("startup", 1);
+    let slow = "trap 'sleep 3; exit' TERM HUP; echo ready; while :; do sleep 0.1; done";
+    let run = json!({"argv": ["sh", "-c", slow], "keep": true, "labels": {"apollo.pane": "w1:p1"}});
+    let terminal = world.ask("terminal.run", run, Duration::ZERO).unwrap()["address"].clone();
+    wait("it takes signals", || {
+        let read = world.command().args(["read", terminal.as_str().unwrap()]).output().unwrap();
+        String::from_utf8_lossy(&read.stdout).contains("ready").then_some(())
+    });
+    let mut stop = world.command().args(["server", "stop"]).stderr(Stdio::null()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    crash(&world);
+    stop.wait().unwrap();
+    set();
+    // The others do not wait for that.
+    world.hooks("tui").note("x", &[tab_created("w1:t1")], None).unwrap();
+    world.runs("tab.created", 1);
+    world.runs("startup", 2);
+    std::thread::sleep(QUIET);
+    assert_eq!((world.runs("startup", 2).len(), world.runs("tab.created", 1).len()), (2, 1));
+}

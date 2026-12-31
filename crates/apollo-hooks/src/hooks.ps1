@@ -34,6 +34,8 @@ $MOST = 32
 $KEPT = 200
 $TIDY = 16
 $OUTPUT = 65537
+# So long after core began, in milliseconds, a program from before can still be one that a stop ends.
+$ENDING = 10000
 # Windows would take a program from the folder that is open before one from PATH, and that folder
 # can be a project of anybody. This is for what the programs start, and `Find` for what this starts.
 $env:NoDefaultCurrentDirectoryInExePath = '1'
@@ -366,7 +368,7 @@ function Start-Run($once, $plugin, $root, $config, $own, $bin, $about, [string[]
     $words = @('carry', $once, $run, $root) + $argv
     $refused = if ($count -ge $MOST) { 'limit' }
         # Windows allows no more in a variable. It would be the same at every try.
-        elseif (@($variables.Values) + (ConvertTo-Json -Compress $words) | Where-Object { "$_".Length -ge 32767 }) { '126' }
+        elseif (@($variables.Values) + (ConvertTo-Json -Compress $words) | Where-Object { "$_".Length -ge 32767 }) { 'long' }
     if ($refused) {
         if ($refused -eq 'long') {
             Put "$run\err" "what this command gets is too long for this system, so it did not run`n"
@@ -524,8 +526,9 @@ function As-Table($value) {
 }
 function Text($value) { if ($value -is [string]) { $value } else { '' } }
 
-# What `Follow` looks after now, what it told last, as JSON, and the changes that wait for their layout.
-$event = $null; $last = $null; $waits = @{}; $counted = 0
+# What `Follow` looks after now, what it told last, as JSON, what clients had noted then, the changes that
+# wait for their layout, and whether a session begins: `yes`, `no`, or `later` when nobody knows yet.
+$event = $null; $last = $null; $notes = @{}; $waits = @{}; $counted = 0; $begins = 'no'
 
 # What a pane, or else a tab or a workspace, is in the layout.
 function Place($layout, $space, $tab, $pane) {
@@ -608,6 +611,12 @@ function Hear {
         $first = $null -eq $told.agents
         $agents = As-Table $told.agents; $panes = As-Table $told.panes; $own = As-Table $told.waiting
         $theirs = As-Table $client.result.value.waiting; $shown = As-Table $client.result.value.shown
+        # What a client noted before core died goes on among what this script found out itself.
+        if ($forgot) {
+            foreach ($entry in $script:notes.GetEnumerator()) {
+                if (-not $theirs.Contains($entry.Key) -and $entry.Key -notin $told.over) { $own[$entry.Key] = $entry.Value }
+            }
+        }
         $tell = {
             param($name, $terminal, $data, $agent)
             # Nobody told anything yet: this is how it begins, and no news.
@@ -616,15 +625,31 @@ function Hear {
             $own[$id] = Found $name $terminal $data $agent $layout.result.value
         }
         # A session begins for a client when that comes for the first time. All start hooks of a session
-        # have the same id for their marks, so a plugin that two clients have starts once.
+        # have the same id for their marks, so a plugin that two clients have starts once. As long as
+        # nobody knows whether a session begins, `started` is false, and so is `begun` for the clients that
+        # wait for it.
         $clients = @(All-Tables | Where-Object Length | ForEach-Object Name)
         $begun = As-Table $told.begun; $began = As-Table $client.result.value.began; $session = $told.session
+        $script:begins = 'no'
         if ($forgot -or -not $told.started) {
-            $begins = Begins
-            if ($null -eq $begins) { return $false }
-            if ($begins) { $begun = [ordered]@{} } else { foreach ($one in $clients) { $begun[$one] = $true } }
-            $session = '{0:D13}-000000-script' -f $now
-            $script:changed = $true
+            $unsure = -not $forgot -and $told.started -eq $false
+            $script:begins = Begins $unsure
+            if (-not $script:begins) { return $false }
+            if (-not $unsure) {
+                if ($script:begins -eq 'yes') { $begun = [ordered]@{} }
+                foreach ($one in $clients) {
+                    if ($script:begins -eq 'no') { $begun[$one] = $true }
+                    elseif ($script:begins -eq 'later' -and -not $begun.Contains($one)) { $begun[$one] = $false }
+                }
+                $session = '{0:D13}-000000-script' -f $now
+                $script:changed = $true
+            } elseif ($script:begins -ne 'later') {
+                # Those that came meanwhile had their beginning.
+                foreach ($one in @($begun.Keys)) {
+                    if ($script:begins -eq 'no') { $begun[$one] = $true } elseif (-not $begun[$one]) { $begun.Remove($one) }
+                }
+                $script:changed = $true
+            }
         }
         foreach ($one in $clients) {
             if ($begun.Contains($one)) { continue }
@@ -706,8 +731,9 @@ function Hear {
         $over = @(@($told.over) + $ran | Where-Object { $_ -and $theirs.Contains($_) } | Select-Object -Unique)
         if ("$over" -ne "$($told.over)") { $script:changed = $true }
         foreach ($id in $ran) { if ($own.Contains($id)) { $own.Remove($id); $script:changed = $true } }
+        $script:notes = $theirs
         if ($script:changed) {
-            $value = [ordered]@{ started = $true; session = $session; begun = $begun; agents = $agents; panes = $panes; waiting = $own; over = $over }
+            $value = [ordered]@{ started = $script:begins -ne 'later'; session = $session; begun = $begun; agents = $agents; panes = $panes; waiting = $own; over = $over }
             $script:last = ConvertTo-Json -Compress -Depth 20 $value
             $write = [ordered]@{ name = 'apollo.hooks.told'; ephemeral = $true; version = $noted.result.version; value = $value }
             $said = @(Ask (Question 1 'doc.set' $write))
@@ -820,20 +846,26 @@ function Run-Hooks($once, $name, $more, $client) {
     [Console]::Error.WriteLine($failed)
 }
 
-# Whether a session begins: no terminal has a program that ran before this core did. $null: core does
-# not say.
-function Begins {
+# Whether a session begins, as `begins` in hooks.sh: no terminal has a program that ran before this core
+# did. `later`: nobody knows yet, as core just began and the last programs can still end. $null: core
+# does not say. $unsure: that is what this said before.
+function Begins($unsure) {
     # The time first: with it after, core would look younger than it is.
     $clock, $status, $list = Ask @((Question 1 'doc.get' @{ name = 'apollo.clock' }),
         (Question 2 'server.status' @{}), (Question 3 'terminal.list' @{}))
     if (-not $clock.result -or -not $status.result -or -not $list.result) { return $null }
     $start = $clock.result.now_ms - $status.result.uptime_ms
-    foreach ($one in $list.result.terminals) {
-        if (-not $one.pid -or $one.address -match '/' -or $one.created_ms -ge $start) { continue }
-        $all = @(Ask (Question 1 'terminal.processes' @{ terminal = $one.address }))[0].result.processes
-        if ($all | Where-Object { $_.pid -eq $one.pid -and $_.started_ms -lt $start }) { return $false }
-    }
-    $true
+    $is_young = $status.result.uptime_ms -lt $ENDING
+    # By now a person can have ended the last one.
+    if ($unsure -and -not $is_young) { return 'no' }
+    $old = @(foreach ($one in $list.result.terminals) {
+            if (-not $one.pid -or $one.address -match '/' -or $one.created_ms -ge $start) { continue }
+            $all = @(Ask (Question 1 'terminal.processes' @{ terminal = $one.address }))[0].result.processes
+            if ($all | Where-Object { $_.pid -eq $one.pid -and $_.started_ms -lt $start }) { $one.address }
+        })
+    if (-not $old.Count) { return 'yes' }
+    # When this script lived on, nothing was stopped.
+    if ($is_young -and $env:APC_TERMINAL_ID -notin $old) { 'later' } else { 'no' }
 }
 
 # Runs the hooks until somebody ends its terminal: the client that takes the last hook away, or a
@@ -852,6 +884,9 @@ function Follow {
                 # Every 15 seconds. Nobody tells when a client died in the middle.
                 if (-not $script:waits.Count) { continue }
                 $script:event = $null
+            } elseif ($of.type -eq 'lost') {
+                # It can be the last one from before core began. A terminal that is kept does not finish then.
+                if ($script:begins -ne 'later') { continue }
             } elseif (-not ($script:event.terminals -is [array] -or $of.terminals -is [array] -or
                     $of.type -in 'status', 'finished', 'labels', 'created')) {
                 # The documents of other computers are in this stream too.
