@@ -9,8 +9,16 @@ name: ci
 on:
   push:
     branches: [master]
-  # No paths-ignore here: CI is required to merge, so every PR needs it.
+  # A pull request with only a shared crate has quick checks of its own: crates.yml.
   pull_request:
+    paths-ignore:
+      - crates/apollo-layout/**
+      - crates/apollo-agents/**
+      - crates/apollo-hooks/**
+      - wiki/Layout*.md
+      - wiki/Agents*.md
+      - wiki/Hooks*.md
+      - Cargo.lock # crates.yml looks that only their versions changed in it
   workflow_dispatch:
 
 permissions:
@@ -22,6 +30,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # The shared crates are tested by crates.yml.
+  CORE: --workspace --exclude apollo-layout --exclude apollo-agents --exclude apollo-hooks
   # File/line backtraces without full debug info: smaller target, faster cache.
   CARGO_PROFILE_DEV_DEBUG: "1"
   CARGO_PROFILE_TEST_DEBUG: "1"
@@ -62,7 +72,7 @@ jobs:
       - run: |
           echo "$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin" >> "$GITHUB_PATH"
       - run: |
-          cargo clippy --locked --target x86_64-pc-windows-msvc --all-targets -- -D warnings
+          cargo clippy --locked $CORE --target x86_64-pc-windows-msvc --all-targets -- -D warnings
           python3 scripts/dead-code.py --target x86_64-pc-windows-msvc
         env:
           ZIG: ${{ github.workspace }}/scripts/zig-stub.sh
@@ -98,7 +108,7 @@ jobs:
           cache-workspace-crates: true
           cache-bin: false
           save-if: ${{ env.SAVE_CACHES }}
-      - run: cargo clippy --locked --target ${{ matrix.target }} --all-targets -- -D warnings
+      - run: cargo clippy --locked ${{ env.CORE }} --target ${{ matrix.target }} --all-targets -- -D warnings
       - run: ${{ matrix.os == 'windows' && 'python' || 'python3' }} scripts/dead-code.py --target ${{ matrix.target }}
       # Windows' own ConPTY swallows answers to programs: apc ships Microsoft's.
       - if: matrix.os == 'windows'
@@ -117,54 +127,16 @@ jobs:
           APC_TEST_THROWAWAY_ACCOUNT: ${{ matrix.os == 'linux' && '1' || '0' }}
         run: |
           # Full-screen scrolling tests are disabled on macOS CI because runner timing is unreliable.
-          only=()
+          only=($CORE)
           if [ "${{ matrix.os }}" = macos ]; then
+            only=()
             for t in crates/apollo-core/tests/*.rs; do
               name=$(basename "$t" .rs)
               [ "$name" = stitch ] || only+=(--test "$name")
             done
-            only+=(--lib --bins --test network)
+            only+=(-p apollo-core -p ghostty-vt --lib --bins --test network)
           fi
           cargo test --locked --no-fail-fast --target ${{ matrix.target }} "${only[@]}" -- --test-threads ${{ matrix.threads }}
-      # What agents run: with a stand-in for core everywhere (PowerShell on Windows), then in a real core,
-      # which the tests above skip without one.
-      - if: ${{ !cancelled() }}
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-      - name: The hooks of agents
-        if: ${{ !cancelled() }}
-        working-directory: crates/apollo-agents/src/hooks/assets
-        shell: bash
-        run: |
-          failed=0
-          # Each alone: some put a stand-in in the place of a module.
-          for test in $(find . -name '*.test.ts'); do bun test "$test" || failed=1; done
-          exit $failed
-      - name: The hooks of agents in a real core
-        if: matrix.os != 'windows' && !cancelled()
-        run: |
-          mkdir "$RUNNER_TEMP/core"
-          ln -s "$PWD/target/${{ matrix.target }}/debug/apollo-core" "$RUNNER_TEMP/core/apollo-core"
-          APOLLO_TEST_CORE="$RUNNER_TEMP/core" cargo test --locked --target ${{ matrix.target }} -p apollo-agents --test core
-      - name: The hooks of plugins in a real core
-        if: matrix.os != 'windows' && !cancelled()
-        run: APOLLO_TEST_CORE="$RUNNER_TEMP/core" cargo test --locked --target ${{ matrix.target }} -p apollo-hooks --test core
-      - name: The hooks of plugins in a real core on Windows
-        if: matrix.os == 'windows' && !cancelled()
-        shell: pwsh
-        run: |
-          # Core brings nothing back for an administrator, which the user of this runner is.
-          $env:APOLLO_TEST_CORE = "$PWD/target/${{ matrix.target }}/debug"
-          $built = cargo test --locked --target ${{ matrix.target }} -p apollo-hooks --test windows --no-run --message-format json | ConvertFrom-Json
-          $test = ($built | Where-Object { $_.executable -and $_.target.name -eq 'windows' }).executable
-          # Core gives a terminal the PATH of the account.
-          [Environment]::SetEnvironmentVariable('Path', "$env:APOLLO_TEST_CORE;" + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')
-          # Without its rights the user can write only to folders of its own.
-          $said = "$env:TEMP\hooks.txt"
-          Set-Content "$env:TEMP\hooks.cmd" "@`"$test`" --nocapture > `"$said`" 2>&1"
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/unelevated.ps1 "cmd.exe /d /c $env:TEMP\hooks.cmd" 300
-          $code = $LASTEXITCODE
-          Get-Content $said
-          exit $code
 
   # GitHub has too few Macs, so nothing waits for this one and it fails no run. What counts for macOS is
   # the whole suite on a Mac of ours, on the same commit. 3 cores: fewer tests at once keep their timing.

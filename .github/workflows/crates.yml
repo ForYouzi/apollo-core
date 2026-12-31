@@ -1,36 +1,135 @@
-# The crates that the clients share, on crates.io: each whose version is not there yet is published, once
-# CI passed on that commit of master. crates.io trusts this file, so there is no token to keep.
+# The crates that the clients share: checked alone in a few minutes, and published on crates.io when a
+# version on master is not there yet. crates.io trusts this file, so there is no token to keep.
 name: crates
 
 on:
-  workflow_run:
-    workflows: [ci]
-    types: [completed]
+  pull_request:
+    paths: &paths
+      - crates/apollo-layout/**
+      - crates/apollo-agents/**
+      - crates/apollo-hooks/**
+      - wiki/Layout*.md
+      - wiki/Agents*.md
+      - wiki/Hooks*.md
+      - .github/workflows/crates.yml
+  push:
     branches: [master]
+    paths: *paths
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: crates
-  cancel-in-progress: false
+  group: crates-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_TEST_DEBUG: "1"
+  CRATES: -p apollo-layout -p apollo-agents -p apollo-hooks
 
 jobs:
-  publish:
-    if: github.event.workflow_run.event == 'push'
-    runs-on: ubuntu-latest
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
-      id-token: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+          fetch-depth: 2 # with what the pull request is merged into
+      # A new library in Cargo.lock can be one of core too, and only ci.yml tests core.
+      - if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        run: |
+          git diff --name-only HEAD^1 | grep -vE '^(crates/apollo-(layout|agents|hooks)/|wiki/(Layout|Agents|Hooks)|Cargo.lock$)' && exit 0
+          if git diff -U0 HEAD^1 -- Cargo.lock | grep '^[-+][^-+]' | grep -vE '^[-+]version = "0\.0\.[0-9]+"$'; then
+            echo "Cargo.lock changes more than the versions of the crates: put that into a pull request that changes core too"; exit 1
+          fi
+      - run: rustup toolchain install --no-self-update # rust-toolchain.toml
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: crates
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - if: runner.os == 'Linux'
+        run: python3 scripts/check-wiki.py && cargo fmt --all -- --check
+      - if: runner.os == 'Linux'
+        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          command: check
+      - shell: bash
+        run: |
+          cargo clippy --locked $CRATES --all-targets -- -D warnings
+          cargo clippy --locked -p apollo-agents --no-default-features --all-targets -- -D warnings
+      # With a stand-in for core everywhere, with PowerShell on Windows.
+      - shell: bash
+        run: cargo test --locked --no-fail-fast $CRATES
+      # Then in the released core.
+      - name: The released core
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/unpacked" "$RUNNER_TEMP/core"; cd "$RUNNER_TEMP"
+          if [ "$RUNNER_OS" = Windows ]; then
+            gh release download -R "$GITHUB_REPOSITORY" -p apollo-core-windows-x86_64.zip
+            7z x -y -ocore apollo-core-windows-x86_64.zip >/dev/null
+            [ -e core/apollo-core.exe ] || { find core -type f; mv core/*/* core/; }
+          else
+            gh release download -R "$GITHUB_REPOSITORY" -p apollo-core-linux-x86_64.tar.gz
+            tar -xzf apollo-core-linux-x86_64.tar.gz -C unpacked
+            ln -s "$(find "$PWD/unpacked" -name apollo-core -type f)" core/apollo-core
+            core/apollo-core --version
+          fi
+      - if: ${{ !cancelled() }}
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - name: The hooks of agents
+        if: ${{ !cancelled() }}
+        working-directory: crates/apollo-agents/src/hooks/assets
+        shell: bash
+        run: |
+          failed=0
+          # Each alone: some put a stand-in in the place of a module.
+          for test in $(find . -name '*.test.ts'); do bun test "$test" || failed=1; done
+          exit $failed
+      - name: The hooks of agents and plugins in the released core
+        if: runner.os == 'Linux' && !cancelled()
+        run: APOLLO_TEST_CORE="$RUNNER_TEMP/core" cargo test --locked --no-fail-fast -p apollo-agents -p apollo-hooks --test core
+      - name: The hooks of plugins in the released core
+        if: runner.os == 'Windows' && !cancelled()
+        shell: pwsh
+        run: |
+          # Core brings nothing back for an administrator, which the user of this runner is.
+          $env:APOLLO_TEST_CORE = "$env:RUNNER_TEMP\core"
+          $built = cargo test --locked -p apollo-hooks --test windows --no-run --message-format json | ConvertFrom-Json
+          $test = ($built | Where-Object { $_.executable -and $_.target.name -eq 'windows' }).executable
+          # Core gives a terminal the PATH of the account.
+          [Environment]::SetEnvironmentVariable('Path', "$env:APOLLO_TEST_CORE;" + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')
+          # Without its rights the user can write only to folders of its own.
+          $said = "$env:TEMP\hooks.txt"
+          Set-Content "$env:TEMP\hooks.cmd" "@`"$test`" --nocapture > `"$said`" 2>&1"
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/unelevated.ps1 "cmd.exe /d /c $env:TEMP\hooks.cmd" 300
+          $code = $LASTEXITCODE
+          Get-Content $said
+          exit $code
+
+  publish:
+    needs: test
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency: { group: crates-publish, cancel-in-progress: false }
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
           persist-credentials: false
       - id: new
         run: |
@@ -42,7 +141,7 @@ jobs:
           done
           echo "crates=$new" >> "$GITHUB_OUTPUT"
       - if: steps.new.outputs.crates
-        run: scripts/ci-passed "$SHA" && rustup toolchain install --no-self-update
+        run: rustup toolchain install --no-self-update
       - if: steps.new.outputs.crates
         id: auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6

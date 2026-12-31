@@ -75,7 +75,7 @@ flowchart LR
 
 ### 共享的 crate
 
-`apollo-layout`、`apollo-agents` 和 `apollo-hooks` 发布在 [crates.io](https://crates.io/crates/apollo-layout) 上，各有自己的版本号。请在包含更改的同一个 pull request 中提高该 crate 的 `Cargo.toml` 中的版本号。CI 在 `master` 上通过后，工作流 `crates` 会发布所有尚未发布的版本。这不需要发布新的 core，客户端可以在需要时采用新版本。已发布的版本无法替换。
+`apollo-layout`、`apollo-agents` 和 `apollo-hooks` 发布在 [crates.io](https://crates.io/crates/apollo-layout) 上，各有自己的版本号。请在单独的 pull request 中更改一个 crate，并在其中提高它的 `Cargo.toml` 中的版本号。工作流 `crates` 会在几分钟内在 Linux 和 Windows 上检查它，而不运行 core 的长测试。合并后，它会发布所有尚未发布的版本。这不需要发布新的 core，客户端可以在需要时采用新版本。已发布的版本无法替换。
 
 ## macOS 签名
 

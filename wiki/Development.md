@@ -75,7 +75,7 @@ Nothing is public before all four packages have been installed, run and updated 
 
 ### The shared crates
 
-`apollo-layout`, `apollo-agents` and `apollo-hooks` are on [crates.io](https://crates.io/crates/apollo-layout) with versions of their own. Raise the version in the `Cargo.toml` of the crate in the same pull request as the change. When CI has passed on `master`, the workflow `crates` publishes each version that is not there yet. No release of core is needed, and the clients take the new version when they want it. A published version can't be replaced.
+`apollo-layout`, `apollo-agents` and `apollo-hooks` are on [crates.io](https://crates.io/crates/apollo-layout) with versions of their own. Change one crate in a pull request of its own, and raise the version in its `Cargo.toml` there. The workflow `crates` checks it on Linux and Windows in a few minutes, without the long tests of core. After the merge it publishes each version that is not there yet. No release of core is needed, and the clients take the new version when they want it. A published version can't be replaced.
 
 ## macOS signing
 
