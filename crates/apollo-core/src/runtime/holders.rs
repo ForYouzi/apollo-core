@@ -439,7 +439,10 @@ impl Core {
             0 if !current && matches!(ended, Ok(Ok(_))) => info!("holder {pid} ended: its last terminal is gone"),
             0 => info!("holder {pid} lost, no terminal was live in it: {cause}"),
             _ => {
-                let why = if matches!(ended, Ok(Ok(_))) { String::new() } else { format!("; {cause}") };
+                // Linux calls it a reset when one is killed with something unread.
+                let killed = |e: &std::io::Error| e.kind() == std::io::ErrorKind::ConnectionReset;
+                let plain = ended.as_ref().is_ok_and(|read| read.as_ref().err().is_none_or(killed));
+                let why = if plain { String::new() } else { format!("; {cause}") };
                 error!("holder {pid} lost with {}: {}{why}", live(&theirs), terminals(&st.reg, &theirs));
             }
         }
