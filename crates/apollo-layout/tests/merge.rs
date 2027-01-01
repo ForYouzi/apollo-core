@@ -198,3 +198,23 @@ fn a_program_that_comes_late_or_comes_back_has_an_id_of_its_own() {
     let (with_new, _) = apply(&ended, started).unwrap();
     own(&repair(&with_new, &live(&["t1", "t2", "t3", "t4", "t9"], 10_000)).layout, "w2:p1");
 }
+
+#[test]
+fn a_program_that_comes_back_does_not_answer_for_the_one_that_took_its_place() {
+    let by = json!({"computer": "c", "pid": 1, "started_ms": 1});
+    let again = json!({"do": "begin", "op": "o", "content": {"number": 0}, "to": {"again": {"pane": "w2:p1"}}, "by": by, "now_ms": 1});
+    let ended = json!({"do": "ended", "terminal": "t4", "kept": true, "by": by, "now_ms": 2});
+    let (now, _) = apply(&read(layout()), again).unwrap();
+    let (now, _) = apply(&now, ended).unwrap();
+    let (now, made) = apply(&now, json!({"do": "started", "op": "o", "terminal": "t9", "now_ms": 3})).unwrap();
+    let (now, _) = merge(&now, made.tab.as_deref().unwrap(), json!({"tab": "w1:t1"})).unwrap();
+    let live = ["t1", "t2", "t3", "t4", "t9"].map(|id| {
+        let labels = if id == "t4" { json!({"apollo.pane": "w2:p1"}) } else { json!({}) };
+        json!({"id": id, "created_ms": 1, "labels": labels})
+    });
+    let seen: Seen = serde_json::from_value(json!({"live": live, "now_ms": 100_000})).unwrap();
+    let back = repair(&now, &seen).layout;
+    let close = json!({"do": "close", "what": {"pane": back.pane_of("t4").unwrap()}, "by": by, "now_ms": 5});
+    let done = back.apply(&serde_json::from_value::<Intent>(close).unwrap()).unwrap();
+    assert_eq!(done.kill, ["t4"]);
+}

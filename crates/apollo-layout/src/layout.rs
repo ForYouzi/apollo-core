@@ -771,7 +771,8 @@ impl Layout {
         }
         let Some(place) = entry.place else { return };
         let Place { pane, workspace, .. } = place;
-        if self.pane_ids().contains(pane.as_str()) {
+        // Another one took its place meanwhile, or its id leads there. It gets a new one, as it is lost.
+        if self.pane_ids().contains(pane.as_str()) || self.moved.contains_key(&pane) {
             return;
         }
         let mut old = workspace;

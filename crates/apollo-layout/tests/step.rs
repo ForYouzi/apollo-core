@@ -193,6 +193,12 @@ fn a_row_that_is_still_there_keeps_what_a_client_wrote_on_it() {
     }
     let away = step(&layout(row(tree("1"), tree("2|3"), 8)), "1", Side::Down, &["2"]).unwrap();
     assert_eq!((seen(root(&away)), gaps(&json!(root(&away))["first"])), ("((2|3)/1)".into(), (Some(8), None)));
+    // Two rows are one for this person when a pane between them is not shown. They stay two.
+    let inner = json!({"split": "down", "ratio": 0.5, "first": with(tree("2|3"), 3), "second": tree("4")});
+    let top = row(tree("1"), inner, 8);
+    let both = json!({"split": "down", "ratio": 0.5, "first": top, "second": tree("5|6")});
+    let past = json!(root(&step(&layout(both), "6", Side::Left, &["1", "4"]).unwrap()));
+    assert_eq!((&past["first"], &past["second"]["first"]), (&top, &tree("6")), "only the row below changes");
     let pair = after(row(tree("1"), tree("2|3"), 1), "3", Side::Down);
     assert_eq!(gaps(&pair), (Some(1), None), "with its neighbour in a new column");
 }
