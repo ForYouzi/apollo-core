@@ -792,6 +792,9 @@ impl Layout {
             self.raise_counters();
             let new = self.workspaces[at].take_pane_id();
             old_tab.layout.exchange(&pane, &new);
+            if old_tab.root == pane {
+                old_tab.root.clone_from(&new);
+            }
             pane = new;
         }
         let space = &mut self.workspaces[at];

@@ -5,7 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use apollo_layout::{
-    Intent, Layout, LiveTerminal, Pane, Seen, Side, Split, Spot, What, Writer, label_changes, repair, start_labels,
+    Intent, Layout, LiveTerminal, Pane, Pending, Seen, Side, Split, Spot, What, Writer, label_changes, repair,
+    start_labels,
 };
 
 /// Numbers that are the same in each run.
@@ -128,8 +129,13 @@ impl World {
                 // The old program ends, as the person wants another one there.
                 let old = self.layout.panes().find(|(_, _, id, _)| *id == pane);
                 self.closed.extend(old.and_then(|(_, _, _, pane)| pane.terminal.clone()));
-                // Another one can be on its way to the same place. The last that comes stays.
-                self.closed.insert(op.clone());
+                // Another one is on its way to the same place: the last that comes stays.
+                let same = |entry: &Pending| matches!(&entry.to, Some(Spot::Again { pane: one }) if self.layout.resolve(one) == pane);
+                let others = self.layout.pending.iter().filter(|(_, entry)| same(entry)).map(|(op, _)| op.clone());
+                let others: Vec<_> = others.collect();
+                if !others.is_empty() {
+                    self.closed.extend(others.into_iter().chain([op.clone()]));
+                }
                 Spot::Again { pane }
             }
             _ => self.spot(dice),
