@@ -108,8 +108,13 @@ impl Layout {
         let space = self.space_mut(workspace).ok_or_else(|| not_found(workspace))?;
         let before = space.group.clone();
         let done = change(space)?;
-        let after = space.group.clone();
+        let (after, name) = (space.group.clone(), space.name.clone());
         if before != after {
+            // Where a program was that ended, so that whoever puts it back makes the workspace of now.
+            let places = self.ended.iter_mut().filter_map(|entry| entry.place.as_mut());
+            for place in places.filter(|place| place.workspace.id == workspace) {
+                (place.workspace.name, place.workspace.group) = (name.clone(), after.clone());
+            }
             self.regrouped.insert(workspace.to_owned(), after);
             let over = self.regrouped.len() > ENDED_MAX;
             let old = self.regrouped.keys().find(|id| over && !self.can_come_back(id)).cloned();

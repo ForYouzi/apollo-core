@@ -795,10 +795,6 @@ impl Layout {
             Some(at) => at,
             None => {
                 old.tabs.clear();
-                if self.regrouped.get(&old.id).is_some_and(|said| !said.is_null()) {
-                    // It gets the name and the mark that it has now.
-                    (old.name, old.group) = (None, Value::Null);
-                }
                 let at = place.workspace_at.min(self.workspaces.len());
                 self.workspaces.insert(at, old);
                 at

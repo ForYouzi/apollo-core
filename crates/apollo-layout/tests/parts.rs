@@ -418,11 +418,25 @@ fn what_a_person_said_last_about_the_mark_counts_whoever_makes_the_workspace_aga
     assert_eq!(name(&Layout::read(by_old).unwrap()), (Some("Shop"), Some(marked("Shop", 6))));
     // This one ended before the workspace had a mark, under its name of then.
     let plain = read(&[space("w1", "Api", Value::Null, &["t1", "t2"])]);
-    let mut gone = act(&plain, ended).unwrap().layout;
+    let mut gone = act(&plain, ended.clone()).unwrap().layout;
     gone = act(&gone, json!({"do": "group", "workspace": "w1", "group": group("Shop", 5)})).unwrap().layout;
     gone = act(&gone, json!({"do": "release", "pane": "w1:p1"})).unwrap().layout;
+    // An older client puts back what is written there.
+    let place = &gone.ended[0].place.as_ref().unwrap().workspace;
+    assert_eq!((place.name.as_deref(), place.group()), (Some("Shop"), Some(marked("Shop", 5))));
     let back = repair(&gone, &Seen { now_ms: 2, ..seen(vec![live("t2", json!({}))]) }).layout;
     assert_eq!(name(&back), (Some("Shop"), Some(marked("Shop", 5))));
+
+    // An older client gave a name, and then the computer went down.
+    for (given, want) in [(json!("Latest"), Some("Latest")), (Value::Null, None)] {
+        let now = act(&plain, json!({"do": "group", "workspace": "w1", "group": group("Shop", 5)})).unwrap().layout;
+        let now = act(&now, json!({"do": "release", "pane": "w1:p1"})).unwrap().layout;
+        let now = act(&now, json!({"do": "rename", "what": {"workspace": "w1"}, "name": given})).unwrap().layout;
+        let gone = act(&now, ended.clone()).unwrap().layout;
+        assert!(gone.workspaces.is_empty());
+        let back = repair(&gone, &Seen { now_ms: 2, ..seen(vec![live("t2", json!({}))]) }).layout;
+        assert_eq!(name(&back), (want, Some(marked("Shop", 5))));
+    }
 
     // No list grows without end, and what can still be needed stays.
     let mut full = json!(act(&begun, json!({"do": "group", "workspace": "w1", "group": null})).unwrap().layout);
