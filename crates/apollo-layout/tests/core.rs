@@ -48,7 +48,11 @@ impl World {
         let variables: String = variables.map(|(name, value)| format!("{name}='{value}' ")).collect();
         let down = self.folder.join("down");
         let way = self.folder.join("way");
-        let script = format!("#!/bin/sh\n[ -e {} ] && exit 255\nexec env -i {variables}sh -c \"$1\"\n", down.display());
+        let (down, lines) = (down.display(), self.folder.join("lines"));
+        let script = format!(
+            "#!/bin/sh\n[ -e {down} ] && exit 255\necho $$ >> {}\nexec env -i {variables}sh -c \"$1\"\n",
+            lines.display()
+        );
         std::fs::write(&way, script).unwrap();
         std::fs::set_permissions(&way, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         self.run(&["machine", "add", "--via", way.to_str().unwrap(), "--name", "devbox"]);
@@ -280,15 +284,14 @@ fn a_tab_goes_into_another_and_its_program_runs_on_under_its_name() {
 }
 
 /// The line to the machine breaks, or can be made again.
-fn cut(here: &World, devbox: &World, line: &mut Line) {
+fn cut(here: &World, line: &mut Line) {
     std::fs::write(here.folder.join("down"), "").unwrap();
-    // It is a program that connects to the other core: what its variables name is only there.
-    let of = devbox.folder.join("s").display().to_string();
-    let list = Command::new("ps").args(["eww", "-axo", "pid=,command="]).output().unwrap();
-    for one in String::from_utf8_lossy(&list.stdout).lines().filter(|one| one.contains(" connect") && one.contains(&of))
-    {
-        let pid = one.trim_start().split(' ').next().unwrap();
-        let _ = Command::new("kill").arg(pid).status();
+    // Each noted itself. Most are over, and another program can have the number of one.
+    for pid in std::fs::read_to_string(here.folder.join("lines")).unwrap().lines() {
+        let runs = Command::new("ps").args(["-p", pid, "-o", "command="]).output().unwrap();
+        if String::from_utf8_lossy(&runs.stdout).contains(" connect") {
+            let _ = Command::new("kill").arg(pid).status();
+        }
     }
     line.machine("unreachable");
 }
@@ -350,7 +353,7 @@ fn a_workspace_has_parts_on_two_machines() {
     assert_eq!(line.read_on(on).1, version);
 
     // devbox is away. A name that is given meanwhile gets there later.
-    cut(&here, &devbox, &mut line);
+    cut(&here, &mut line);
     let mine = line.read().0;
     for (_, intent) in rename(&[source(&mine)], &marked.id, Some("Market"), 30) {
         line.act(&intent);
@@ -360,7 +363,7 @@ fn a_workspace_has_parts_on_two_machines() {
     assert_eq!(line.called(&orders, "Market · Orders API").0, pid, "it ran on");
 
     // And a close reaches only the part that is here.
-    cut(&here, &devbox, &mut line);
+    cut(&here, &mut line);
     let close = |named: &[&str]| Intent::Close {
         what: What::Workspace("w1".into()),
         layout: None,
@@ -406,7 +409,7 @@ fn a_helper_on_another_machine_ends_with_its_starter_or_shows_that_it_is_gone() 
         }
         // A person keeps one as a tab.
         line.call("terminal.keep", json!({"terminal": on_devbox(&tab), "outlive_parent": true}));
-        cut(&here, &devbox, &mut line);
+        cut(&here, &mut line);
         line.call("terminal.kill", json!({"terminal": starter}));
         if restarts {
             here.run(&["server", "restart"]);
@@ -488,7 +491,7 @@ fn a_tab_has_programs_of_two_machines() {
     layout = layout.apply(&close).unwrap().layout;
     let mark = layout.mark(7);
     line.call("doc.set", json!({"name": DOCUMENT, "version": version, "value": layout, "on": on}));
-    cut(&here, &devbox, &mut line);
+    cut(&here, &mut line);
     mend(&here, &mut line);
     assert!(line.read_on(on).0.has_mark(&mark) && line.state(&orders) == "live");
     assert_eq!(line.repair_on("devbox", &by), ["t1"]);
