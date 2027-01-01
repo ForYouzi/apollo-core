@@ -286,10 +286,15 @@ fn a_tab_goes_into_another_and_its_program_runs_on_under_its_name() {
 /// The line to the machine breaks, or can be made again.
 fn cut(here: &World, line: &mut Line) {
     std::fs::write(here.folder.join("down"), "").unwrap();
-    // Each noted itself. Most are over, and another program can have the number of one.
-    for pid in std::fs::read_to_string(here.folder.join("lines")).unwrap().lines() {
-        let runs = Command::new("ps").args(["-p", pid, "-o", "command="]).output().unwrap();
-        if String::from_utf8_lossy(&runs.stdout).contains(" connect") {
+    // Each noted itself. Most are over, and another program can have the number of one. Some shells stay,
+    // with the line as their child.
+    let list = Command::new("ps").args(["-axo", "pid=,ppid=,command="]).output().unwrap();
+    let list = String::from_utf8_lossy(&list.stdout);
+    let noted = std::fs::read_to_string(here.folder.join("lines")).unwrap();
+    for one in list.lines().filter(|one| one.contains(" connect")) {
+        let mut ids = one.split_whitespace();
+        let (pid, parent) = (ids.next().unwrap(), ids.next().unwrap());
+        if noted.lines().any(|line| line == pid || line == parent) {
             let _ = Command::new("kill").arg(pid).status();
         }
     }
