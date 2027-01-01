@@ -256,12 +256,10 @@ introduce() {
   answer=$(patience=1; { ask 1 processes; ask 2 get; } | call connect)
   case "$line$(printf '%s\n' "$answer" | seen "$(ancestors)" "$id")" in *"${line}inside"*) return 0 ;; esac
   title=
+  # By `sed`, as a shell takes seconds to cut a long text.
+  answer=$(printf '%s\n' "$answer" | LC_ALL=C sed -n 's/.*"names":{/{/p')
   case "$answer" in
-    *'"names":{'*)
-      answer=${answer#*'"names":{'}
-      case "$answer" in
-        *'"given":true'*) title=$(printf '{%s\n' "$answer" | texts 1 agent | sed -n '/^agent /{s///p;q;}') ;;
-      esac ;;
+    *'"given":true'*) title=$(printf '%s\n' "$answer" | texts 1 agent | sed -n '/^agent /{s///p;q;}') ;;
   esac
   if [ "$event" = UserPromptSubmit ]; then
     field session_title

@@ -85,7 +85,7 @@ A hook is a small script or plugin in the folder of the agent. The settings of t
 - A hook needs only core and no program of a client. It takes `apollo-core` from `PATH`, then `~/.local/bin/apollo-core` (Windows: `%LOCALAPPDATA%\Programs\apollo-core\apollo-core.exe`), and `apc` from `PATH` only when neither is there. Another program can have that short name.
 - It does nothing outside of a terminal of core, that is without `APC_TERMINAL_ID`.
 - On Windows the settings start PowerShell by its full path, and give it its line as base64. So every shell reads the same, whatever a folder is called.
-- It never fails, and never keeps the agent waiting for more than a second.
+- It never fails, and never keeps the agent waiting for more than a second. On Windows it can be three seconds for each of its two questions to a core that hangs.
 - At the start of a conversation, and after Claude Code or Codex made it shorter, it tells Claude Code, Codex and GitHub Copilot CLI that they run in Apollo, with which id and name, and that everything goes with `apc` first: other agents, messages, helpers and programs that keep running. The id is for agents, as it never changes; the name is for people. The hooks of the others print nothing that the agent reads.
 - Claude Code also gets the name that a person gave the agent as the title of its session, as with its own `/rename`. A new name comes with the next message, also to a session that runs already. Without a name of a person, Claude Code keeps its own title, as core makes the name from it. The other programs take no title from a hook.
 - When core does not answer, it tries once more after a second. The agent does not wait for that. On Windows there is no second try.

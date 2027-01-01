@@ -156,7 +156,9 @@ function introduction(target: string, stdout: string): { text?: string; title?: 
   const all = JSON.parse(stdout);
   const { additionalContext: text, sessionTitle: title, hookEventName: event, ...rest } = target === "copilot" ? all : all.hookSpecificOutput;
   expect(rest).toEqual({});
-  return { text, ...(title === undefined ? {} : { title }), ...(event === undefined || event === "SessionStart" ? {} : { event }) };
+  if (target === "copilot") expect(event).toBeUndefined();
+  else expect(["SessionStart", "UserPromptSubmit"]).toContain(event);
+  return { text, ...(title === undefined ? {} : { title }), ...(event === "UserPromptSubmit" ? { event } : {}) };
 }
 
 const agentOf = ({ target }: Fixture) => LABELS[target] ?? target;
@@ -436,7 +438,7 @@ for (const { runner } of claude) {
   test.skipIf(runner.name === "powershell")(`claude ${runner.name} asks once more when core did not answer`, async () => {
     const apc = newApc();
     apc.labels({ "apollo.resume": command("claude", words) });
-    apc.set("fail-once");
+    apc.set("fail-twice"); // the introduction asks first
     const input = { hook_event_name: "UserPromptSubmit", session_id: "claude-9" };
     const began = Date.now();
     const { finished } = await run(runner.command(), { target: "claude", input, told: [] }, apc.env);

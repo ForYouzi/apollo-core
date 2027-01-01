@@ -157,6 +157,7 @@ input=
 [ "$1" != connect ] || input=$(cat)
 { printf '%s\\037' "$@"; printf '\\035%s\\036' "$input"; } >> "$dir/calls"
 if [ -e "$dir/hang" ]; then printf '%s ' "$$" >> "$dir/pids"; exec sleep 30; fi
+if [ -e "$dir/fail-twice" ]; then mv "$dir/fail-twice" "$dir/fail-once"; exit 1; fi
 if [ -e "$dir/fail-once" ]; then rm "$dir/fail-once"; exit 1; fi
 [ ! -e "$dir/fail" ] || exit 1
 [ "$1" = connect ] || exit 0
@@ -182,7 +183,7 @@ printf ']}}\\n{"id":2,"jsonrpc":"2.0","result":{"foreground":{"argv":["x"],"pid"
 
 // Windows starts only real programs, so the same steps are compiled there.
 const PROGRAM = `
-import { appendFileSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 const dir = process.env.FAKE_CORE;
 if (dirname(process.execPath).endsWith("foreign")) {
@@ -195,6 +196,10 @@ appendFileSync(join(dir, "calls"), args.map((arg) => arg + "\\x1f").join("") + "
 if (existsSync(join(dir, "hang"))) {
   appendFileSync(join(dir, "pids"), process.pid + " ");
   await Bun.sleep(30_000);
+}
+if (existsSync(join(dir, "fail-twice"))) {
+  renameSync(join(dir, "fail-twice"), join(dir, "fail-once"));
+  process.exit(1);
 }
 if (existsSync(join(dir, "fail-once"))) {
   rmSync(join(dir, "fail-once"));
@@ -272,8 +277,8 @@ export function fakeApc() {
     installedEnv: { ...all, PATH: pathOf(foreign), HOME: home, LOCALAPPDATA: dir },
     shortEnv: { ...all, PATH: pathOf(short), HOME: join(dir, "empty"), LOCALAPPDATA: "" },
     missingEnv: { ...all, PATH: pathOf(), HOME: "/nowhere", LOCALAPPDATA: "" },
-    /** Every call from now on: "hang", "fail", or only the first one: "fail-once". */
-    set(mode: "hang" | "fail" | "fail-once") {
+    /** Every call from now on: "hang", "fail", or only the first ones: "fail-once", "fail-twice". */
+    set(mode: "hang" | "fail" | "fail-once" | "fail-twice") {
       writeFileSync(join(dir, mode), "");
     },
     labels(labels: Record<string, string>) {

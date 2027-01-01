@@ -85,7 +85,7 @@ Cursor 也叫 `agent`，许多其他程序也使用这个名称。只有当它�
 - 钩子只需要 core，不需要任何客户端程序。它先使用 `PATH` 中的 `apollo-core`，再使用 `~/.local/bin/apollo-core`（Windows 上为 `%LOCALAPPDATA%\Programs\apollo-core\apollo-core.exe`）；只有两者都不存在时才使用 `PATH` 中的 `apc`。其他程序也可能使用这个短名称。
 - 在 core 的终端之外，即没有 `APC_TERMINAL_ID` 时，它什么也不做。
 - 在 Windows 上，设置通过完整路径启动 PowerShell，并以 base64 的形式给出它的命令行。因此无论文件夹叫什么，每种 shell 读到的内容都相同。
-- 它从不失败，也绝不会让智能体等待超过一秒。
+- 它从不失败，也绝不会让智能体等待超过一秒。在 Windows 上，如果 core 卡住，它的两次询问各自最多可能等待三秒。
 - 在会话开始时，以及 Claude Code 或 Codex 压缩会话之后，它会告诉 Claude Code、Codex 和 GitHub Copilot CLI：它们运行在 Apollo 中、ID 和名字是什么，以及一切都优先使用 `apc`：其他智能体、消息、助手和持续运行的程序。ID 供智能体使用，因为它从不改变；名字供人使用。其他智能体的钩子不输出任何会被智能体读取的内容。
 - Claude Code 还会得到用户给该智能体起的名字，作为其会话的标题，效果与它自己的 `/rename` 相同。新名字随下一条消息到达，已在运行的会话也是如此。用户没有起名时，Claude Code 保留自己的标题，因为 core 会用它来生成名字。其他程序不接受来自钩子的标题。
 - core 没有回应时，它在一秒后再试一次，智能体不会为此等待。在 Windows 上没有第二次尝试。
