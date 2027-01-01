@@ -469,12 +469,13 @@ fn a_tab_has_programs_of_two_machines() {
     assert_eq!(line.called(&orders, "Shop · Orders API"), (pid, labels), "the same program and name");
 
     // Both cores start again, and another client comes.
+    // Without a line meanwhile: one to the core that goes would still count as connected for a moment.
+    cut(&here, &mut line);
     drop(line);
-    here.run(&["server", "restart"]);
     devbox.run(&["server", "restart"]);
+    here.run(&["server", "restart"]);
     let mut line = Line::new(&here);
-    line.call("machine.connect", json!({"machine": "devbox"}));
-    line.machine("connected");
+    mend(&here, &mut line);
     assert_eq!(seen(&mut line, &cores), there);
     line.called(&orders, "Shop · Orders API");
 

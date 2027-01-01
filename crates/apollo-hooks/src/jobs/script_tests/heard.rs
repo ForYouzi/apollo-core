@@ -81,7 +81,8 @@ fn a_change_that_waited_when_core_died_is_heard() {
     alone.core(snapshot, "", &noted, "null");
     alone.set(&[alone.plugin("a", "config", &["tab.created"], &does("echo $APOLLO_TAB_ID", "$env:APOLLO_TAB_ID"))]);
     let follow = alone.follows();
-    wait("the script looked", || alone.told());
+    // It writes twice: what it has to begin itself, and that it did. A new core would refuse the second one.
+    wait("the script looked", || alone.told().filter(|told| told["waiting"] == serde_json::json!({})));
     std::fs::write(alone.path("forgot"), "").unwrap();
     std::fs::remove_file(alone.path("told")).unwrap();
     alone.tells(snapshot);
