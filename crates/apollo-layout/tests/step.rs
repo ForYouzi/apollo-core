@@ -186,6 +186,13 @@ fn a_row_that_is_still_there_keeps_what_a_client_wrote_on_it() {
     );
     let into = after(row(tree("1"), row(tree("2"), with(tree("3/4"), 2), 9), 1), "2", Side::Right);
     assert_eq!(gaps(&into), (Some(1), Some(2)), "both are smaller or larger now");
+    // Also when its outermost split has a pane that this client does not show.
+    for unseen in ["1", "2"] {
+        let past = step(&layout(row(tree("1"), tree("2|3"), 8)), "3", Side::Left, &[unseen]).unwrap();
+        assert_eq!(gaps(&json!(root(&past))).0, Some(8), "without {unseen}");
+    }
+    let away = step(&layout(row(tree("1"), tree("2|3"), 8)), "1", Side::Down, &["2"]).unwrap();
+    assert_eq!((seen(root(&away)), gaps(&json!(root(&away))["first"])), ("((2|3)/1)".into(), (Some(8), None)));
     let pair = after(row(tree("1"), tree("2|3"), 1), "3", Side::Down);
     assert_eq!(gaps(&pair), (Some(1), None), "with its neighbour in a new column");
 }

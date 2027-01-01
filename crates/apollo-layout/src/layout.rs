@@ -577,6 +577,7 @@ impl Layout {
             .chain(self.moved.iter().flat_map(|(old, new)| [old.clone(), new.clone()]))
             .chain(self.pending.values().map(|entry| entry.pane.clone()))
             .chain(self.ended.iter().filter_map(|entry| Some(entry.place.as_ref()?.pane.clone())))
+            .chain(self.ended.iter().filter_map(|entry| entry.detached.as_ref()?.pane.clone()))
             .collect();
         for pane in named {
             self.reserve(&pane);
@@ -663,6 +664,13 @@ impl Layout {
         let places = self.ended.iter().filter_map(|entry| entry.place.as_ref());
         let there = self.workspaces.iter();
         there.chain(places.map(|place| &place.workspace)).any(|workspace| workspace.id == id)
+    }
+
+    /// Whether this id is that of another program, or leads to one: also of one without a pane that
+    /// core can still give back.
+    pub(crate) fn is_taken(&self, pane: &str) -> bool {
+        let mut ended = self.ended.iter().filter_map(|entry| entry.detached.as_ref()?.pane.as_deref());
+        self.moved.contains_key(pane) || self.pane_ids().contains(pane) || ended.any(|id| id == pane)
     }
 
     /// The ids of the panes that exist, those of detached agents included.

@@ -171,7 +171,7 @@ impl Tree {
             Side::Down => (Split::Down, false),
         };
         let is_unseen = |one: &str| one != id && unseen.contains(one);
-        let mut new = self.clone().retain(&mut |one| !is_unseen(one))?;
+        let mut new = self.without(&is_unseen)?;
         let Self::Split { split, .. } = new else { return None };
         match step(&mut new, split, id, axis, back, true) {
             Step::Done => {}
@@ -179,22 +179,47 @@ impl Tree {
             Step::Edge(_) => return None,
         }
         for one in self.panes().into_iter().filter(|one| is_unseen(one)) {
-            self.put_back(one, id, &mut new);
+            self.put_back(one, id, &mut new, None);
         }
         Some(new)
     }
 
+    /// The tree without these panes. What is on a split that goes stays on the rest of its row.
+    fn without(&self, is_gone: &impl Fn(&str) -> bool) -> Option<Self> {
+        let (split, ratio, first, second, wrote) = match self {
+            Self::Pane { pane, .. } => return (!is_gone(pane)).then(|| self.clone()),
+            Self::Split { split, ratio, first, second, extra } => (*split, *ratio, first, second, extra),
+        };
+        match (first.without(is_gone), second.without(is_gone)) {
+            (Some(first), Some(second)) => {
+                let (first, second) = (Box::new(first), Box::new(second));
+                Some(Self::Split { split, ratio, first, second, extra: wrote.clone() })
+            }
+            (one, other) => one.or(other).map(|mut left| {
+                if let Self::Split { split: of, extra, .. } = &mut left
+                    && *of == split
+                {
+                    extra.clone_from(wrote);
+                }
+                left
+            }),
+        }
+    }
+
     /// Puts a pane of this tree into `new`: beside the smallest part that has all that it was beside.
     /// Where only the moved pane was, or some that are not back yet, the next larger part counts.
-    /// Whether it is in `new` now; `None` when this tree doesn't have it.
-    fn put_back(&self, one: &str, moved: &str, new: &mut Self) -> Option<bool> {
+    /// Whether it is in `new` now; `None` when this tree doesn't have it. `row`: what is on the row
+    /// or column that this tree is a part of.
+    fn put_back(&self, one: &str, moved: &str, new: &mut Self, row: Option<(Split, &Extra)>) -> Option<bool> {
         let (split, ratio, first, second, extra) = match self {
             Self::Pane { pane, .. } => return (pane == one).then_some(false),
             Self::Split { split, ratio, first, second, extra } => (*split, *ratio, first, second, extra),
         };
-        let (is_back, other, before) = match first.put_back(one, moved, new) {
+        let wrote = row.filter(|(of, _)| *of == split).map_or(extra, |(_, wrote)| wrote);
+        let row = Some((split, wrote));
+        let (is_back, other, before) = match first.put_back(one, moved, new, row) {
             Some(is_back) => (is_back, second, true),
-            None => (second.put_back(one, moved, new)?, first, false),
+            None => (second.put_back(one, moved, new, row)?, first, false),
         };
         if is_back {
             return Some(true);
@@ -207,9 +232,13 @@ impl Tree {
         }
         let leaf = self.clone().retain(&mut |pane| pane == one)?;
         let spot = new.smallest_with(&near);
+        let extra = match spot {
+            Self::Split { split: of, extra, .. } if *of == split => extra.clone(),
+            _ => wrote.clone(),
+        };
         let old = Box::new(std::mem::replace(spot, Self::leaf(String::new())));
         let (first, second) = if before { (Box::new(leaf), old) } else { (old, Box::new(leaf)) };
-        *spot = Self::Split { split, ratio, first, second, extra: extra.clone() };
+        *spot = Self::Split { split, ratio, first, second, extra };
         Some(true)
     }
 

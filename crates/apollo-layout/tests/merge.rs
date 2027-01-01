@@ -1,6 +1,6 @@
 //! A whole tab goes into another tab.
 
-use apollo_layout::{Intent, Layout, Made, Refused, label_changes};
+use apollo_layout::{Intent, Layout, Made, Refused, Seen, label_changes, repair};
 use serde_json::{Value, json};
 
 fn leaf(pane: &str) -> Value {
@@ -162,4 +162,39 @@ fn a_start_that_lost_its_place_takes_no_id_that_leads_to_another_program() {
         assert_eq!((after.resolve(&place), after.resolve("w2:p1")), (place.as_str(), kept.as_str()));
         assert_ne!(place, kept, "two programs, two ids");
     }
+}
+
+#[test]
+fn a_program_that_comes_late_or_comes_back_has_an_id_of_its_own() {
+    let by = json!({"computer": "c", "pid": 1, "started_ms": 1});
+    let again = json!({"do": "begin", "op": "o", "content": {"number": 0}, "to": {"again": {"pane": "w2:p1"}}, "by": by, "now_ms": 1});
+    let started = json!({"do": "started", "op": "o", "terminal": "t9", "now_ms": 3});
+    let live = |ids: &[&str], now_ms: u64| {
+        let live = ids.iter().map(|id| {
+            let late = *id == "t9";
+            let labels = if late { json!({"apollo.op": "o", "apollo.pane": "w2:p1"}) } else { json!({}) };
+            json!({"id": id, "created_ms": if late { 71_000 } else { 1 }, "labels": labels})
+        });
+        serde_json::from_value::<Seen>(json!({"live": live.collect::<Vec<_>>(), "now_ms": now_ms})).unwrap()
+    };
+    let own = |layout: &Layout, kept: &str| {
+        let place = layout.pane_of("t9").unwrap();
+        assert_eq!(layout.resolve(&place), place);
+        assert_eq!(layout.detached[0].pane.as_deref(), Some(kept));
+        assert_ne!(place, kept);
+    };
+    let (begun, _) = apply(&read(layout()), again).unwrap();
+
+    // The start was given up, and its program came after that.
+    let (merged, _) = merge(&begun, "w2:t1", json!({"tab": "w1:t1"})).unwrap();
+    let (detached, _) = apply(&merged, json!({"do": "detach", "pane": "w1:p4", "now_ms": 2})).unwrap();
+    let given_up = repair(&detached, &live(&["t1", "t2", "t3", "t4"], 70_000)).layout;
+    own(&repair(&given_up, &live(&["t1", "t2", "t3", "t4", "t9"], 140_000)).layout, "w1:p4");
+
+    // The program without a pane ended with the computer, and core gives it back.
+    let (detached, _) = apply(&begun, json!({"do": "detach", "pane": "w2:p1", "now_ms": 2})).unwrap();
+    let ended = json!({"do": "ended", "terminal": "t4", "kept": true, "by": by, "now_ms": 3});
+    let (ended, _) = apply(&detached, ended).unwrap();
+    let (with_new, _) = apply(&ended, started).unwrap();
+    own(&repair(&with_new, &live(&["t1", "t2", "t3", "t4", "t9"], 10_000)).layout, "w2:p1");
 }

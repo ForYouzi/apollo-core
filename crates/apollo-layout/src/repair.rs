@@ -431,10 +431,12 @@ fn adopt(layout: &mut Layout, terminal: &LiveTerminal, pane: &str, now_ms: u64) 
         return;
     }
     let home = home.unwrap_or_else(|| workspace_id(layout.next_ws));
-    let taken = layout.pane_ids().contains(pane) || layout.moved.contains_key(pane) || split_pane_id(pane).is_none();
+    let taken = layout.is_taken(pane) || split_pane_id(pane).is_none();
     if layout.space(&home).is_none() {
         let folder = cwd.clone().unwrap_or_else(|| "/".into());
         layout.workspaces.push(Space::new(home.clone(), folder));
+        // It knows nothing of the ids that it gave before.
+        layout.raise_counters();
     }
     let Some(space) = layout.space_mut(&home) else {
         return;
