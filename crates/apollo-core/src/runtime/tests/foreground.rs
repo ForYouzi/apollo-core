@@ -211,6 +211,7 @@ async fn what_the_next_agent_reports_while_core_looks_is_not_cleared_with_the_on
         let t = st.reg.terminals[&id].clone();
         let app = t.status.map(|s| s.app);
         assert!(states.contains(&None) && states.last() == Some(&app), "{states:?}");
+        assert_eq!(t.status_of.map(|(group, _)| group), app.as_ref().map(|_| second), "whose it is, for the next look");
         // Nothing is left of the one before: no child, its turn is over, and hooks count from their own start.
         let next = core.report_status(&mut st, id, &reports(&["working:id=new"]), Some(&hook(1)));
         after.push((asked, app, t.records.len(), t.turn, next));

@@ -411,6 +411,7 @@ impl Core {
                 }
             }
             t.turn = turn; // counted as they came
+            t.status_of = t.front.filter(|_| crate::status::stands(t)).map(|group| (group, start_of(group)));
             self.status_changed(&mut st, id, crate::status::Change { status: true, ..Default::default() });
         }
         if progress_over {
