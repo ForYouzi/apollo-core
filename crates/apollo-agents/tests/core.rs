@@ -356,7 +356,7 @@ fn claude_code_is_called_as_in_apollo() {
     let first = hears(said(0, "Core & Lead"));
     assert_eq!(first["sessionTitle"], "Core & Lead");
     let text = first["additionalContext"].as_str().unwrap();
-    assert!(text.contains(&format!("terminal {terminal}")) && text.contains("Always use `apc`"), "{text}");
+    assert!(text.contains(&format!("id there is {terminal}.")) && text.contains("`apc` first"), "{text}");
     assert_eq!(said(1, "Core & Lead"), "", "it is called so already");
     let renamed = hears(said(2, "Boss \"B\""));
     assert_eq!(

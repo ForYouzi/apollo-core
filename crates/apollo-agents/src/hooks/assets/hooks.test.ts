@@ -323,12 +323,12 @@ for (const { fixture, runner } of cases.filter(({ fixture, runner, first }) =>
   test(`${target} ${runner.name} says where it is and what it is called`, async () => {
     const given = await say({}, (apc) => apc.names(NAME, true));
     expect(given.text).toContain(`"${NAME}"`);
-    expect(given.text).toContain("terminal t7");
-    expect(given.text).toContain("Always use `apc`");
+    expect(given.text).toContain("Your id there is t7.");
+    for (const rule of ["Everything goes with `apc` first", "The id is for agents", "The name is for people"]) expect(given.text).toContain(rule);
     expect(given.title).toBe(target === "claude" ? NAME : undefined);
     // A name that core made has the title in it: giving that back would go round in circles.
     const made = await say({}, (apc) => apc.names("shop · Fix it", false));
-    expect(made.text).toContain("Always use `apc`");
+    expect(made.text).toContain("Everything goes with `apc` first");
     expect(made.text).not.toContain("Fix it");
     expect(made.title).toBeUndefined();
     // Inside of another agent it is not the one with that name.

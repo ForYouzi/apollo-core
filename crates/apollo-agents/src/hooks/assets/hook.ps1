@@ -91,8 +91,8 @@ function Write-Introduction {
     if ($event -cin "PostToolUse", "Stop") { return }
     $title = if ($Names -and $Names.given) { "$($Names.agent)" } else { "" }
     if ($event -ceq "UserPromptSubmit" -and (-not $title -or $title -ceq (Get-Field session_title))) { return }
-    $called = if ($title) { " People and other agents know you there as `"$title`"." } else { "" }
-    $about = "You run in Apollo, in the terminal $Terminal.$called" + ' Always use `apc` for other agents and for programs that keep running: `apc ls` lists them, `apc send` talks to one, `apc run` starts one, `apc wait` waits for one. Do not use tools of your own for messages between sessions, for helpers or for background commands, unless the person or their instructions ask for them. Read `apc --skill` before you use it for the first time.'
+    $called = if ($title) { " Your name there is `"$title`"." } else { "" }
+    $about = "You run in Apollo. Your id there is $Terminal.$called" + ' Everything goes with `apc` first: other agents, messages to them, helpers, background commands, servers and all that keeps running. `apc ls` lists, `apc send` talks, `apc run` starts, `apc wait` waits. Use tools of your own for this only when the person or their instructions ask for them. The id is for agents: use it in commands and to keep track of an agent, as it never changes. The name is for people: call an agent by its name when you speak with a person. Read `apc --skill` before you use it for the first time.'
     $said = if ($Agent -ceq "copilot") { @{ additionalContext = $about } } else {
         $inner = [ordered]@{ hookEventName = $(if ($event) { $event } else { "SessionStart" }); additionalContext = $about }
         if ($Agent -ceq "claude" -and $title) { $inner.sessionTitle = $title }

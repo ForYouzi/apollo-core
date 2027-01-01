@@ -268,8 +268,8 @@ introduce() {
     [ -n "$title" ] && [ "$title" != "$value" ] || return 0
   fi
   called=
-  [ -z "$title" ] || called=' People and other agents know you there as \"'$title'\".'
-  about='You run in Apollo, in the terminal '$terminal.$called' Always use `apc` for other agents and for programs that keep running: `apc ls` lists them, `apc send` talks to one, `apc run` starts one, `apc wait` waits for one. Do not use tools of your own for messages between sessions, for helpers or for background commands, unless the person or their instructions ask for them. Read `apc --skill` before you use it for the first time.'
+  [ -z "$title" ] || called=' Your name there is \"'$title'\".'
+  about='You run in Apollo. Your id there is '$terminal.$called' Everything goes with `apc` first: other agents, messages to them, helpers, background commands, servers and all that keeps running. `apc ls` lists, `apc send` talks, `apc run` starts, `apc wait` waits. Use tools of your own for this only when the person or their instructions ask for them. The id is for agents: use it in commands and to keep track of an agent, as it never changes. The name is for people: call an agent by its name when you speak with a person. Read `apc --skill` before you use it for the first time.'
   if [ "$agent" = copilot ]; then
     printf '{"additionalContext":"%s"}\n' "$about"
     return 0
