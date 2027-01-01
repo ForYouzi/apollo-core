@@ -132,7 +132,7 @@ fn a_program_that_starts_in_a_pane_that_moved_and_was_closed_ends() {
     let to = Spot::Again { pane: "w1:p3".into() };
     let start = Intent::Begin { op: "op-x".into(), content, to, by: by.clone(), now_ms: NOW };
     let (now, pane) = moved(&layout().apply(&start).unwrap().layout);
-    let close = Intent::Close { what: What::Pane(pane), layout: None, by, now_ms: NOW };
+    let close = Intent::Close { what: What::Pane(pane), layout: None, named: None, by, now_ms: NOW };
     assert!(now.apply(&close).unwrap().layout.pending["op-x"].closed);
 }
 
@@ -353,6 +353,7 @@ fn a_pane_that_moves_takes_what_a_client_wrote_on_its_leaf() {
         worktree: None,
         asked_for: None,
         tab_asked_for: None,
+        group: None,
         at: None,
     };
     let places = [beside(first("w1")), beside(first("w2")), tab("w1"), tab("w2"), workspace];

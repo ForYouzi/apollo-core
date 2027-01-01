@@ -57,6 +57,10 @@ pub struct Layout {
     /// The marks of the last writes, newest last. See [`Layout::mark`].
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub writes: Value,
+    /// The mark that a workspace got last, by its id, or `null` when a person took it out. A start
+    /// from before, or a place in `ended`, can make the workspace again with an older one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub regrouped: BTreeMap<String, Value>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -72,6 +76,9 @@ pub struct Space {
     /// What a script called it that started a program for it, with the label `apollo.space`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_for: Option<String>,
+    /// The mark of its parts on other machines, see [`Space::group`].
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub group: Value,
     #[serde(default = "one")]
     pub next_tab: usize,
     #[serde(default = "one")]
@@ -269,6 +276,9 @@ pub struct Pending {
     /// A person closed the place meanwhile: the program ends as soon as it runs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub closed: bool,
+    /// The mark of the workspace that it starts in. Not in `to`, where older clients drop it.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub group: Value,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -332,6 +342,7 @@ impl Default for Layout {
             closing: BTreeMap::new(),
             ended: Vec::new(),
             writes: Value::Null,
+            regrouped: BTreeMap::new(),
             extra: Extra::new(),
         }
     }
@@ -345,6 +356,7 @@ impl Space {
             cwd,
             worktree: None,
             asked_for: None,
+            group: Value::Null,
             next_tab: 1,
             next_pane: 1,
             tabs: Vec::new(),
@@ -551,6 +563,7 @@ impl Layout {
             !space.tabs.is_empty()
         });
         self.detached.retain(|entry| terminals.insert(entry.terminal.clone()));
+        self.settle_marks();
         self.raise_counters();
         self.number_all();
     }
@@ -577,6 +590,7 @@ impl Layout {
             .chain(self.moved.iter().flat_map(|(old, new)| [old.clone(), new.clone()]))
             .chain(self.pending.values().map(|entry| entry.pane.clone()))
             .chain(self.ended.iter().filter_map(|entry| Some(entry.place.as_ref()?.pane.clone())))
+            .chain(self.ended.iter().filter_map(|entry| entry.detached.as_ref()?.pane.clone()))
             .collect();
         for pane in named {
             self.reserve(&pane);
@@ -663,6 +677,13 @@ impl Layout {
         let places = self.ended.iter().filter_map(|entry| entry.place.as_ref());
         let there = self.workspaces.iter();
         there.chain(places.map(|place| &place.workspace)).any(|workspace| workspace.id == id)
+    }
+
+    /// Whether this id is that of another program, or leads to one: also of one without a pane that
+    /// core can still give back.
+    pub(crate) fn is_taken(&self, pane: &str) -> bool {
+        let mut ended = self.ended.iter().filter_map(|entry| entry.detached.as_ref()?.pane.as_deref());
+        self.moved.contains_key(pane) || self.pane_ids().contains(pane) || ended.any(|id| id == pane)
     }
 
     /// The ids of the panes that exist, those of detached agents included.
@@ -762,10 +783,7 @@ impl Layout {
             return;
         }
         let Some(place) = entry.place else { return };
-        let Place { pane, workspace, .. } = place;
-        if self.pane_ids().contains(pane.as_str()) {
-            return;
-        }
+        let Place { mut pane, workspace, .. } = place;
         let mut old = workspace;
         let Some(mut old_tab) = old.tabs.pop() else {
             return;
@@ -782,6 +800,16 @@ impl Layout {
                 at
             }
         };
+        if self.pane_ids().contains(pane.as_str()) || self.moved.contains_key(&pane) {
+            // Another program took its place meanwhile, and the id with it.
+            self.raise_counters();
+            let new = self.workspaces[at].take_pane_id();
+            old_tab.layout.exchange(&pane, &new);
+            if old_tab.root == pane {
+                old_tab.root.clone_from(&new);
+            }
+            pane = new;
+        }
         let space = &mut self.workspaces[at];
         let tab_at = space.tabs.iter().position(|tab| tab.id == old_tab.id);
         let mut panes = tab_at.map_or_else(BTreeMap::new, |at| std::mem::take(&mut space.tabs[at].panes));

@@ -5,7 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use apollo_layout::{
-    Intent, Layout, LiveTerminal, Pane, Seen, Split, Spot, What, Writer, label_changes, repair, start_labels,
+    Intent, Layout, LiveTerminal, Pane, Pending, Seen, Side, Split, Spot, What, Writer, label_changes, repair,
+    start_labels,
 };
 
 /// Numbers that are the same in each run.
@@ -31,7 +32,7 @@ struct World {
     live: BTreeMap<String, LiveTerminal>,
     now_ms: u64,
     next: usize,
-    /// What a person closed or gave back.
+    /// What a person closed or gave back: a program, or a start.
     closed: BTreeSet<String>,
     writers: u32,
 }
@@ -53,6 +54,11 @@ impl World {
     fn write(&mut self, layout: Layout) {
         let text = serde_json::to_value(&layout).unwrap();
         assert_eq!(Layout::read(text).unwrap(), layout, "nothing in it is tidied away");
+        // An id is that of one program, and leads to no other.
+        let detached = layout.detached.iter().filter_map(|one| one.pane.as_deref());
+        let ids: Vec<&str> = layout.panes().map(|(_, _, id, _)| id).chain(detached).collect();
+        assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len(), "{layout:#?}");
+        assert!(ids.iter().all(|id| layout.resolve(id) == *id), "{layout:#?}");
         for (terminal, labels) in label_changes(&self.layout, &layout) {
             if let Some(terminal) = self.live.get_mut(&terminal) {
                 for (name, value) in labels {
@@ -63,6 +69,9 @@ impl World {
                 }
             }
         }
+        // Its program ends as soon as it runs.
+        let closed = layout.pending.iter().filter(|(_, entry)| entry.closed).map(|(op, _)| op.clone());
+        self.closed.extend(closed);
         self.layout = layout;
     }
 
@@ -76,8 +85,9 @@ impl World {
 
     fn end(&mut self, kill: Vec<String>) {
         for terminal in &kill {
-            assert!(self.closed.contains(terminal), "{terminal} was not closed");
-            self.live.remove(terminal);
+            let Some(ends) = self.live.remove(terminal) else { continue };
+            let closed = |id: &String| self.closed.contains(id);
+            assert!(closed(terminal) || ends.labels.get("apollo.op").is_some_and(closed), "{terminal} was not closed");
         }
         let gone = Intent::Gone { terminals: kill };
         let done = self.layout.apply(&gone).unwrap();
@@ -105,6 +115,7 @@ impl World {
                 worktree: None,
                 asked_for: None,
                 tab_asked_for: None,
+                group: None,
                 at: Some(dice.below(3)),
             },
         }
@@ -119,6 +130,13 @@ impl World {
                 // The old program ends, as the person wants another one there.
                 let old = self.layout.panes().find(|(_, _, id, _)| *id == pane);
                 self.closed.extend(old.and_then(|(_, _, _, pane)| pane.terminal.clone()));
+                // Another one is on its way to the same place: the last that comes stays.
+                let same = |entry: &Pending| matches!(&entry.to, Some(Spot::Again { pane: one }) if self.layout.resolve(one) == pane);
+                let others = self.layout.pending.iter().filter(|(_, entry)| same(entry)).map(|(op, _)| op.clone());
+                let others: Vec<_> = others.collect();
+                if !others.is_empty() {
+                    self.closed.extend(others.into_iter().chain([op.clone()]));
+                }
                 Spot::Again { pane }
             }
             _ => self.spot(dice),
@@ -156,7 +174,7 @@ impl World {
             _ => dice.one_of(&panes).map(What::Pane),
         };
         let Some(what) = what else { return };
-        let close = Intent::Close { what, layout: None, by: self.writer(), now_ms: self.now_ms };
+        let close = Intent::Close { what, layout: None, named: None, by: self.writer(), now_ms: self.now_ms };
         let done = self.layout.apply(&close).unwrap();
         self.closed.extend(done.kill.iter().cloned());
         self.write(done.layout);
@@ -179,7 +197,9 @@ impl World {
         };
         let now_ms = self.now_ms;
         let detached: Vec<_> = self.layout.detached.iter().map(|one| one.terminal.clone()).collect();
-        let intent = match dice.below(7) {
+        let tabs = self.layout.workspaces.iter().flat_map(|space| &space.tabs);
+        let tabs: Vec<_> = tabs.map(|tab| tab.id.clone()).collect();
+        let intent = match dice.below(11) {
             0 => Intent::Detach { pane, now_ms },
             1 => match dice.one_of(&detached) {
                 Some(terminal) => Intent::Attach { terminal, to: self.spot(dice), now_ms },
@@ -188,9 +208,24 @@ impl World {
             2 => Intent::Swap { one: pane, other },
             3 => Intent::MoveWorkspace { workspace: self.layout.workspaces[0].id.clone(), at: 1 },
             4 => Intent::Resize { first: pane, second: other, ratio: 0.3 },
+            5 | 6 => Intent::MergeTab {
+                tab: tabs[dice.below(tabs.len())].clone(),
+                into: if dice.below(2) == 0 {
+                    What::Pane(other)
+                } else {
+                    What::Tab(tabs[dice.below(tabs.len())].clone())
+                },
+                split: [Split::Right, Split::Down][dice.below(2)],
+                ratio: 0.5,
+                before: dice.below(2) == 0,
+            },
+            7 | 8 => {
+                let to = [Side::Left, Side::Right, Side::Up, Side::Down][dice.below(4)];
+                Intent::StepPane { pane, to, unseen: Vec::new() }
+            }
             _ => Intent::MovePane { pane, to: self.spot(dice) },
         };
-        // Beside itself, or a swap between two workspaces: refused, and nothing changes.
+        // Beside itself, at the edge, or a swap between two workspaces: refused, and nothing changes.
         if let Ok(done) = self.layout.apply(&intent) {
             assert!(done.kill.is_empty(), "{intent:?}");
             self.write(done.layout);
@@ -268,6 +303,10 @@ fn no_program_is_ended_or_lost_wherever_an_action_is_cut_short() {
                 4 | 5 => world.close(&mut dice, dies),
                 6 if dice.below(5) == 0 => world.shut_down(),
                 _ => world.change(&mut dice),
+            }
+            if dice.below(3) == 0 {
+                // Others act while a start or an end is under way.
+                continue;
             }
             world.repair(false);
             if !world.layout.pending.is_empty() || dice.below(4) == 0 {

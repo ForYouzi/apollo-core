@@ -1,0 +1,153 @@
+{
+  "about": "It goes into the row above it, as the first one.",
+  "intent": {
+    "do": "step_pane",
+    "pane": "w1:p3",
+    "to": "up"
+  },
+  "layout": {
+    "closing": {},
+    "detached": [],
+    "moved": {},
+    "next_ws": 2,
+    "pending": {},
+    "schema": 1,
+    "workspaces": [
+      {
+        "cwd": "/src/shop",
+        "id": "w1",
+        "name": "shop",
+        "next_pane": 4,
+        "next_tab": 2,
+        "tabs": [
+          {
+            "id": "w1:t1",
+            "layout": {
+              "first": {
+                "first": {
+                  "pane": "w1:p1"
+                },
+                "ratio": 0.5,
+                "second": {
+                  "pane": "w1:p2"
+                },
+                "split": "right"
+              },
+              "ratio": 0.5,
+              "second": {
+                "pane": "w1:p3"
+              },
+              "split": "down"
+            },
+            "name": null,
+            "panes": {
+              "w1:p1": {
+                "label": null,
+                "number": 1,
+                "plugin": null,
+                "right_click": "apollo",
+                "terminal": "t1"
+              },
+              "w1:p2": {
+                "label": null,
+                "number": 2,
+                "plugin": null,
+                "right_click": "apollo",
+                "terminal": "t2"
+              },
+              "w1:p3": {
+                "label": null,
+                "number": 3,
+                "plugin": null,
+                "right_click": "apollo",
+                "terminal": "t3"
+              }
+            },
+            "root": "w1:p1"
+          }
+        ],
+        "worktree": null
+      }
+    ]
+  },
+  "result": {
+    "kill": [],
+    "labels": {
+      "t1": {
+        "apollo.order": "1.2"
+      },
+      "t2": {
+        "apollo.order": "1.3"
+      },
+      "t3": {
+        "apollo.order": "1.1"
+      }
+    },
+    "layout": {
+      "closing": {},
+      "detached": [],
+      "moved": {},
+      "next_ws": 2,
+      "pending": {},
+      "schema": 1,
+      "workspaces": [
+        {
+          "cwd": "/src/shop",
+          "id": "w1",
+          "name": "shop",
+          "next_pane": 4,
+          "next_tab": 2,
+          "tabs": [
+            {
+              "id": "w1:t1",
+              "layout": {
+                "first": {
+                  "pane": "w1:p3"
+                },
+                "ratio": 0.333333,
+                "second": {
+                  "first": {
+                    "pane": "w1:p1"
+                  },
+                  "ratio": 0.5,
+                  "second": {
+                    "pane": "w1:p2"
+                  },
+                  "split": "right"
+                },
+                "split": "right"
+              },
+              "name": null,
+              "panes": {
+                "w1:p1": {
+                  "label": null,
+                  "number": 1,
+                  "plugin": null,
+                  "right_click": "apollo",
+                  "terminal": "t1"
+                },
+                "w1:p2": {
+                  "label": null,
+                  "number": 2,
+                  "plugin": null,
+                  "right_click": "apollo",
+                  "terminal": "t2"
+                },
+                "w1:p3": {
+                  "label": null,
+                  "number": 3,
+                  "plugin": null,
+                  "right_click": "apollo",
+                  "terminal": "t3"
+                }
+              },
+              "root": "w1:p1"
+            }
+          ],
+          "worktree": null
+        }
+      ]
+    },
+    "made": {}
+  }
+}

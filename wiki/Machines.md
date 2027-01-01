@@ -135,6 +135,16 @@ Ctrl+\ leaves an attached terminal without ending its program.
 Remote paths start at the remote user's home unless you set a working directory.
 Local paths start at your current folder. Prefer explicit remote paths.
 
+### An agent that starts a helper there
+
+An agent here can start a helper on box with `apc run --bg --on box`. It is a child as on this machine:
+
+- Its starter gets the notes and can wait for it.
+- It finds its starter in `parent` of `apc get $APC_TERMINAL_ID`, and reports with `apc send <parent> "..."`. The address `t7` of its starter names another terminal there.
+- The Apollo app and Apollo TUI show it below its starter, in the same workspace.
+- It ends with its starter. If box is away then, it ends as soon as box is back. If core here started again meanwhile, it runs on without a starter.
+- With the label `apollo.space` and the id of the workspace's [mark](Layout#one-workspace-on-several-machines) it gets a tab of its own there. Once a client has given it the tab, it runs on without its starter. With `--outlive-parent` it does so from the start.
+
 ## Use your SSH keys there
 
 `git push` or `ssh` in a terminal on box can use the keys of your SSH agent here.

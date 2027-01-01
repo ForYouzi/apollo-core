@@ -367,9 +367,11 @@ fn end_all(pid: &str) {
         // It fails also when one of them ended by itself meanwhile.
         let end = Command::new("taskkill").args(["/T", "/F", "/PID", pid]).output().unwrap();
         let filter = format!("PID eq {pid}");
-        let list = Command::new("tasklist").args(["/FO", "CSV", "/NH", "/FI", &filter]).output().unwrap();
-        let list = String::from_utf8_lossy(&list.stdout).into_owned();
-        assert!(!list.contains(&format!("\"{pid}\"")), "{end:?} {list}");
+        // Windows lists it for a moment after its end.
+        wait(&format!("the end of {pid}: {end:?}"), || {
+            let list = Command::new("tasklist").args(["/FO", "CSV", "/NH", "/FI", &filter]).output().unwrap();
+            (!String::from_utf8_lossy(&list.stdout).contains(&format!("\"{pid}\""))).then_some(())
+        });
         return;
     }
     let list = Command::new("ps").args(["-axo", "pid=,ppid="]).output();

@@ -120,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "apollo-core"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "apollo-agents",
  "aws-lc-rs",
@@ -165,7 +165,7 @@ dependencies = [
 
 [[package]]
 name = "apollo-layout"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "libc",
  "serde",
