@@ -2,7 +2,7 @@
 
 use apollo_layout::{
     Done, Group, Intent, Labels, Layout, LiveTerminal, Refused, Seen, Source, Space, join, joined, label_changes,
-    late_names, leaving_labels, missing_labels, rename, repair, start_labels,
+    late_names, missing_labels, rename, repair, start_labels,
 };
 use serde_json::{Value, json};
 
@@ -49,8 +49,12 @@ fn marked(name: &str, named_ms: u64) -> Group {
     serde_json::from_value(group(name, named_ms)).unwrap()
 }
 
+fn source(layout: &Layout, fresh: bool) -> Source<'_> {
+    Source { core: "", layout, fresh, now_ms: 0 }
+}
+
 fn fresh(layouts: &[Layout]) -> Vec<Source<'_>> {
-    layouts.iter().map(|layout| Source { layout, fresh: true }).collect()
+    layouts.iter().map(|layout| source(layout, true)).collect()
 }
 
 /// Writes what is still missing until nothing is.
@@ -93,6 +97,17 @@ fn a_mark_is_given_once_and_one_of_another_form_is_kept() {
 }
 
 #[test]
+fn a_late_mark_does_not_take_the_name_that_a_person_gave_meanwhile() {
+    let mark = |layout| act(&layout, json!({"do": "mark", "workspace": "w1", "group": group("Old", 2)})).unwrap();
+    let renamed = mark(shop("New", Value::Null));
+    assert_eq!(
+        (name(&renamed.layout), renamed.made.group),
+        ((Some("New"), Some(marked("New", 2))), Some(marked("New", 2)))
+    );
+    assert_eq!(name(&mark(shop("", Value::Null)).layout).0, Some("Old"), "the one that was shown");
+}
+
+#[test]
 fn a_mark_changes_its_name_and_goes_and_never_over_a_newer_name() {
     let set = |layout: &Layout, group: Value| {
         act(layout, json!({"do": "group", "workspace": "w1", "group": group})).unwrap().layout
@@ -102,7 +117,13 @@ fn a_mark_changes_its_name_and_goes_and_never_over_a_newer_name() {
     assert_eq!(set(&now, group("Older", 4)), now);
     let other = json!({"id": "g-00000000000000b2", "name": "Other", "named_ms": 1});
     assert_eq!(name(&set(&now, other)).0, Some("Other"), "it joins another one");
-    assert_eq!(name(&set(&now, Value::Null)), (Some("Shop"), None), "it leaves, and keeps its name");
+    let left = set(&now, Value::Null);
+    assert_eq!(name(&left), (Some("Shop"), None), "it leaves, and keeps its name");
+    assert!(joined(&fresh(std::slice::from_ref(&left)))[0].group.is_none());
+    assert_eq!(name(&set(&left, group("Shop", 1))).1, Some(marked("Shop", 1)), "and can come again");
+    let again = act(&left, json!({"do": "mark", "workspace": "w1", "group": group("", 1)})).unwrap().layout;
+    assert_eq!(name(&again).1, Some(marked("Shop", 1)));
+    assert_eq!(set(&shop("Shop", Value::Null), Value::Null), shop("Shop", Value::Null));
     let by_field = json!({"do": "set_workspace", "workspace": "w1", "fields": {"group": null}});
     assert!(matches!(act(&now, by_field), Err(Refused::Invalid(_))));
 }
@@ -163,11 +184,32 @@ fn the_newest_name_gets_to_all_parts() {
 }
 
 #[test]
+fn a_name_gets_through_whatever_time_the_mark_has() {
+    // A repair gave the mark back, and then an older client gave a name that is earlier in the alphabet.
+    for (new, now) in [("Alpha", Some("Alpha")), ("", None)] {
+        let mut all = [shop(new, group("Zulu", 0))];
+        agree(&mut all, 99);
+        assert_eq!(name(&all[0]).1.map(|group| (group.name, group.named_ms)), Some((now.map(str::to_owned), 99)));
+    }
+    assert!(late_names(&fresh(&[shop("Zulu", group("Zulu", 0))]), 99).is_empty());
+    // No clock says this.
+    for odd in [u64::MAX, 1 << 53] {
+        let all = [shop("Shop", group("Shop", odd)), shop("Shop", group("Shop", 5))];
+        for (at, intent) in rename(&fresh(&all), ID, Some("Alpha"), 55) {
+            assert_eq!(name(&all[at].apply(&intent).unwrap().layout).1, Some(marked("Alpha", 55)));
+        }
+        let mut old = [shop("Alpha", group("Shop", odd))];
+        agree(&mut old, 55);
+        assert_eq!(name(&old[0]).1, Some(marked("Alpha", 55)));
+    }
+}
+
+#[test]
 fn an_old_name_does_not_undo_a_newer_one() {
     // An older client called it Store on devbox, which went away. Then somebody here called it Market.
     let here = shop("Market", group("Market", 9));
     let devbox = shop("Store", group("Shop", 5));
-    let saved = [Source { layout: &here, fresh: true }, Source { layout: &devbox, fresh: false }];
+    let saved = [source(&here, true), source(&devbox, false)];
     assert!(late_names(&saved, 20).is_empty() && late_names(&saved, 30).is_empty());
     assert_eq!(joined(&saved)[0].name.as_deref(), Some("Market"));
     let mut all = [here, devbox];
@@ -176,7 +218,7 @@ fn an_old_name_does_not_undo_a_newer_one() {
 
     // Nothing newer was given: it counts as soon as it is read, not from what was saved.
     let (here, devbox) = (shop("Shop", group("Shop", 5)), shop("Store", group("Shop", 5)));
-    let saved = [Source { layout: &here, fresh: true }, Source { layout: &devbox, fresh: false }];
+    let saved = [source(&here, true), source(&devbox, false)];
     assert!(late_names(&saved, 20).is_empty());
 }
 
@@ -222,14 +264,14 @@ fn two_workspaces_become_one_but_never_with_two_parts_on_one_machine() {
     let mut from = fresh(&all);
     from[1].fresh = false;
     let lone = read(&[space("w5", "Lone", Value::Null, &["t5"])]);
-    from.push(Source { layout: &lone, fresh: true });
+    from.push(source(&lone, true));
     let writes = join(&from, (3, "w5"), (0, "w1"), None, 1, 30).unwrap();
     assert_eq!(writes.iter().map(|(at, _)| *at).collect::<Vec<_>>(), [3, 0, 2], "all that are reached");
 }
 
 #[test]
 fn a_close_ends_only_what_its_question_named() {
-    let close = |named: &[&str], of: Value| json!({"do": "close", "what": of, "named": named, "by": {"computer": "c", "pid": 1, "started_ms": 1}, "now_ms": 1});
+    let close = |named: &[&str], of: Value| json!({"do": "close", "what": of, "named": {"programs": named, "starts": ["op1"]}, "by": {"computer": "c", "pid": 1, "started_ms": 1}, "now_ms": 1});
     let now = read(&[space("w1", "Shop", group("Shop", 5), &["t1", "t2"])]);
     let space = json!({"workspace": "w1"});
     assert_eq!(act(&now, close(&["t2", "t1", "gone"], space.clone())).unwrap().kill, ["t1", "t2"]);
@@ -237,11 +279,17 @@ fn a_close_ends_only_what_its_question_named() {
     assert_eq!(act(&now, close(&["t1"], json!({"tab": "w1:t2"}))).unwrap_err(), Refused::Changed);
     assert_eq!(act(&now, close(&["t1"], json!({"pane": "w1:p1"}))).unwrap().kill, ["t1"]);
     for to in [json!({"new_tab": {"workspace": "w1"}}), json!({"again": {"pane": "w1:p1"}})] {
-        let begin = json!({"do": "begin", "op": "op1", "content": {"number": 0}, "to": to,
-            "by": {"computer": "c", "pid": 1, "started_ms": 1}, "now_ms": 1});
-        let begun = act(&now, begin).unwrap().layout;
-        assert_eq!(act(&begun, close(&["t1", "t2"], space.clone())).unwrap_err(), Refused::Changed, "{to}");
-        let closed = act(&begun, close(&["t1", "t2", "op1"], space.clone())).unwrap();
+        let begin = |op: &str| {
+            let begin = json!({"do": "begin", "op": op, "content": {"number": 0}, "to": to,
+                "by": {"computer": "c", "pid": 1, "started_ms": 1}, "now_ms": 1});
+            act(&now, begin).unwrap().layout
+        };
+        // Somebody started it after the question, also when it is called like a program.
+        for op in ["op2", "t1"] {
+            let close = close(&["t1", "t2"], space.clone());
+            assert_eq!(act(&begin(op), close).unwrap_err(), Refused::Changed, "{op} {to}");
+        }
+        let closed = act(&begin("op1"), close(&["t1", "t2"], space.clone())).unwrap();
         assert!(closed.layout.pending["op1"].closed);
     }
 }
@@ -281,6 +329,64 @@ fn a_start_on_another_machine_makes_a_part_with_the_mark() {
 }
 
 #[test]
+fn who_left_is_not_brought_back() {
+    let with = shop("Shop", group("Shop", 5));
+    let leave = json!({"do": "group", "workspace": "w1", "group": null});
+    let labels = json!({"apollo.pane": "w1:p1", "apollo.group": ID});
+    // A second window gave the label back from what it had read before.
+    let left = act(&with, leave.clone()).unwrap().layout;
+    let late = [live("t1", labels)];
+    assert_eq!(repair(&left, &seen(late.to_vec())).layout, left);
+    assert_eq!(missing_labels(&left, &late)[0].1["apollo.group"], None);
+
+    // A start that was on its way makes the workspace again, whoever finishes it.
+    let begun = act(&with, start(json!({"new_tab": {"workspace": "w1"}}))).unwrap().layout;
+    let came = live("t2", json!(start_labels(&begun, "o")));
+    let left = act(&begun, leave).unwrap().layout;
+    let left = act(&left, json!({"do": "release", "pane": "w1:p1"})).unwrap().layout;
+    let done = act(&left, json!({"do": "started", "op": "o", "terminal": "t2", "now_ms": 2})).unwrap().layout;
+    for done in [&repair(&left, &seen(vec![came.clone()])).layout, &repair(&done, &seen(vec![came])).layout] {
+        assert!(done.workspaces.len() == 1 && name(done).1.is_none(), "{done:?}");
+    }
+    // And one that joined another one is a part of that.
+    let other = json!({"id": "g-00000000000000b2", "name": "Other", "named_ms": 1});
+    let joined = act(&begun, json!({"do": "group", "workspace": "w1", "group": other})).unwrap().layout;
+    let alone = act(&joined, json!({"do": "release", "pane": "w1:p1"})).unwrap().layout;
+    let done = act(&alone, json!({"do": "started", "op": "o", "terminal": "t2", "now_ms": 2})).unwrap().layout;
+    assert_eq!(name(&done).1.unwrap().id, "g-00000000000000b2");
+}
+
+#[test]
+fn the_mark_outlives_all_programs_and_an_older_client() {
+    // The computer went down, and core gives the programs back.
+    let with = shop("Shop", group("Shop", 5));
+    let ended = json!({"do": "ended", "terminal": "t1", "kept": true, "by": {"computer": "c", "pid": 1, "started_ms": 1}, "now_ms": 1});
+    let gone = act(&with, ended).unwrap().layout;
+    assert!(gone.workspaces.is_empty());
+    let back = repair(&gone, &Seen { now_ms: 2, ..seen(vec![live("t1", json!({}))]) }).layout;
+    assert_eq!(name(&back), (Some("Shop"), Some(marked("Shop", 5))));
+
+    // What 0.0.4 writes after `started` of a start that this version began: it knows no marks.
+    let to = json!({"new_workspace": {"cwd": "/srv", "name": "Shop", "group": group("Shop", 5)}});
+    let begun = act(&Layout::default(), start(to)).unwrap().layout;
+    let labels = json!(start_labels(&begun, "o"));
+    let by_old: Value = serde_json::from_str(include_str!("started-by-0.0.4.json")).unwrap();
+    let by_old = Layout::read(by_old).unwrap();
+    assert_eq!(name(&by_old), (Some("Shop"), None));
+    let repaired = repair(&by_old, &seen(vec![live("t1", labels)])).layout;
+    assert_eq!(name(&repaired), (Some("Shop"), Some(marked("Shop", 0))));
+
+    // A form that is not known is no reason to read nothing.
+    let mut odd = json!(begun);
+    odd["pending"]["o"]["to"]["new_workspace"]["group"] = json!("future");
+    odd["pending"]["o"]["group"] = json!("future");
+    let odd = Layout::read(odd).unwrap();
+    let done = act(&odd, json!({"do": "started", "op": "o", "terminal": "t1", "now_ms": 2})).unwrap().layout;
+    assert_eq!(name(&done), (Some("Shop"), None));
+    assert_eq!(done.workspaces[0].group, json!("future"));
+}
+
+#[test]
 fn a_repair_gives_a_lost_mark_back_but_not_to_who_left() {
     let labels = json!({"apollo.pane": "w1:p1", "apollo.group": ID, "apollo.given-space": "Shop"});
     // A released client finished the start, or the workspace had to be made again.
@@ -307,14 +413,20 @@ fn a_repair_gives_a_lost_mark_back_but_not_to_who_left() {
 }
 
 #[test]
-fn the_label_follows_the_mark_and_goes_before_the_part_leaves() {
-    let of = |changes: Vec<(String, Labels)>| changes.into_iter().map(|(_, labels)| labels["apollo.group"].clone());
-    let plain = shop("Shop", Value::Null);
-    let with = shop("Shop", group("Shop", 5));
-    assert_eq!(of(label_changes(&plain, &with)).collect::<Vec<_>>(), [Some(ID.to_owned())]);
-    let leaving = leaving_labels(&with, &plain, 7);
-    assert_eq!(leaving, [("t1".to_owned(), Labels::from([("apollo.group", None)]))], "a repair would bring it back");
-    assert!(leaving_labels(&plain, &with, 7).is_empty());
+fn the_label_follows_the_mark() {
+    let of = |changes: Vec<(String, Labels)>| -> Vec<_> {
+        changes.into_iter().map(|(_, labels)| labels.get("apollo.group").cloned()).collect()
+    };
+    let (plain, with) = (shop("Shop", Value::Null), shop("Shop", group("Shop", 5)));
+    assert_eq!(of(label_changes(&plain, &with)), [Some(Some(ID.to_owned()))]);
+    assert_eq!(of(label_changes(&with, &plain)), [Some(None)]);
+
+    // An agent without a pane stays with its workspace, as long as that is a part.
+    let all = read(&[space("w1", "Shop", group("Shop", 5), &["t1", "t2"])]);
+    let detached = act(&all, json!({"do": "detach", "pane": "w1:p2", "now_ms": 1})).unwrap().layout;
+    assert_eq!(of(label_changes(&all, &detached)), [None]);
+    let left = act(&detached, json!({"do": "group", "workspace": "w1", "group": null})).unwrap().layout;
+    assert_eq!(of(label_changes(&detached, &left)), [Some(None), Some(None)]);
 }
 
 #[test]
@@ -364,7 +476,7 @@ fn parts_agree_on_a_name_in_any_order() {
                     saved[window][at] = all[at].clone();
                 }
             }
-            let from: Vec<_> = (0..3).map(|at| Source { layout: &saved[window][at], fresh: up[at] }).collect();
+            let from: Vec<_> = (0..3).map(|at| source(&saved[window][at], up[at])).collect();
             let given = format!("n{step}");
             let writes = match below(5) {
                 0 => {

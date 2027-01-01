@@ -9,8 +9,8 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use apollo_layout::{
-    DOCUMENT, Group, Intent, Layout, Seen, Side, Source, Split, Spot, What, Writer, fits, join, joined, label_changes,
-    late_names, leaving_labels, rename, start_labels,
+    DOCUMENT, Group, Intent, Layout, Named, Pane, Seen, Shown, Side, Source, Split, Spot, What, Writer, fits, join,
+    joined, label_changes, late_names, leaving_labels, rename, repair, shown_panes, start_labels,
 };
 use serde_json::{Value, json};
 
@@ -81,6 +81,17 @@ impl Drop for World {
         let _ = self.command().args(["server", "stop"]).output();
         let _ = std::fs::remove_dir_all(&self.folder);
     }
+}
+
+fn source(layout: &Layout) -> Source<'_> {
+    Source { core: "", layout, fresh: true, now_ms: 0 }
+}
+
+/// Where the programs are seen that are not seen in their real panes.
+fn seen(line: &mut Line, cores: &[String; 2]) -> Vec<((usize, String), (usize, String))> {
+    let (here, devbox) = (line.read().0, line.read_on(Some("devbox")).0);
+    let of = |at: usize, layout| Source { core: &cores[at], layout, fresh: true, now_ms: 0 };
+    shown_panes(&[of(0, &here), of(1, &devbox)])
 }
 
 fn address(on: Option<&str>, terminal: &str) -> String {
@@ -169,16 +180,33 @@ impl Line {
     /// Both documents, and what a person sees of them.
     fn names(&mut self) -> Vec<(Option<String>, usize)> {
         let (here, devbox) = (self.read().0, self.read_on(Some("devbox")).0);
-        let from = [&here, &devbox].map(|layout| Source { layout, fresh: true });
+        let from = [&here, &devbox].map(|layout| source(layout));
         joined(&from).into_iter().map(|one| (one.name, one.parts.len())).collect()
     }
 
     /// Does for both documents what comes out for them.
     fn write_all(&mut self, writes: impl FnOnce(&[Source]) -> Vec<(usize, Intent)>) {
         let (here, devbox) = (self.read().0, self.read_on(Some("devbox")).0);
-        for (at, intent) in writes(&[&here, &devbox].map(|layout| Source { layout, fresh: true })) {
+        for (at, intent) in writes(&[&here, &devbox].map(|layout| source(layout))) {
             self.act_on([None, Some("devbox")][at], &intent);
         }
+    }
+
+    /// What a client does that finds this one gone: it repairs, and ends what is left to end.
+    fn repair_on(&mut self, on: &str, gone: &Writer) -> Vec<String> {
+        let mut answer = self.call("doc.get", json!({"name": DOCUMENT, "on": on}));
+        let layout = Layout::read(answer["value"].take()).unwrap();
+        let records = self.call("terminal.list", json!({"on": on}));
+        let live = records["terminals"].as_array().unwrap().iter().map(|one| {
+            let id = one["address"].as_str().unwrap().rsplit('/').next().unwrap();
+            json!({"id": id, "created_ms": one["created_ms"], "cwd": one["cwd"], "labels": one["labels"]})
+        });
+        let seen = json!({"live": live.collect::<Vec<_>>(), "now_ms": answer["now_ms"], "gone": [gone]});
+        let repaired = repair(&layout, &serde_json::from_value(seen).unwrap());
+        for terminal in &repaired.kill {
+            self.call("terminal.kill", json!({"terminal": address(Some(on), terminal)}));
+        }
+        repaired.kill
     }
 
     fn state(&mut self, terminal: &str) -> Value {
@@ -324,7 +352,7 @@ fn a_workspace_has_parts_on_two_machines() {
     // devbox is away. A name that is given meanwhile gets there later.
     cut(&here, &devbox, &mut line);
     let mine = line.read().0;
-    for (_, intent) in rename(&[Source { layout: &mine, fresh: true }], &marked.id, Some("Market"), 30) {
+    for (_, intent) in rename(&[source(&mine)], &marked.id, Some("Market"), 30) {
         line.act(&intent);
     }
     mend(&here, &mut line);
@@ -336,7 +364,7 @@ fn a_workspace_has_parts_on_two_machines() {
     let close = |named: &[&str]| Intent::Close {
         what: What::Workspace("w1".into()),
         layout: None,
-        named: Some(named.iter().map(|one| (*one).to_owned()).collect()),
+        named: Some(Named { programs: named.iter().map(|one| (*one).to_owned()).collect(), starts: Vec::new() }),
         by: by.clone(),
         now_ms: 50,
     };
@@ -395,7 +423,69 @@ fn a_helper_on_another_machine_ends_with_its_starter_or_shows_that_it_is_gone() 
         assert_eq!(line.state(&on_devbox(&tab)), "live");
         let record = line.call("terminal.get", json!({"terminal": on_devbox(&tab)}));
         assert_eq!((&record["parent"], &record["labels"]["apollo.group"]), (&json!(starter), &mark["apollo.group"]));
+        // It gets a tab in the part there, and is the same program.
+        let (own, pid) = (record["address"].as_str().unwrap().rsplit('/').next().unwrap(), &record["pid"]);
+        let group: Group = serde_json::from_value(json!({"id": mark["apollo.group"], "name": "Shop"})).unwrap();
+        let to = spot(json!({"new_workspace": {"cwd": "/", "name": "Shop", "group": group}}));
+        let content = serde_json::from_value(json!({"number": 0})).unwrap();
+        line.act_on(Some("devbox"), &Intent::Adopt { terminal: own.to_owned(), content, to });
+        let (same, labels) = line.called(&on_devbox(&tab), &tab);
+        assert_eq!((&same, &labels["apollo.group"]), (pid, &mark["apollo.group"]));
         let all = line.call("terminal.list", json!({}));
         assert!(all["terminals"].as_array().unwrap().iter().all(|one| one["address"] != starter.as_str()));
     }
+}
+
+#[test]
+fn a_tab_has_programs_of_two_machines() {
+    let (Some(devbox), Some(here)) = (World::new("there"), World::new("mixed")) else { return };
+    here.reach(&devbox);
+    let mut line = Line::new(&here);
+    let by = Writer::here("test");
+    let on = Some("devbox");
+    let cores = [&here, &devbox].map(|world| {
+        let status = Line::new(world).call("server.status", json!({}));
+        status["core"]["id"].as_str().unwrap().to_owned()
+    });
+    let shop = || spot(json!({"new_workspace": {"cwd": "/", "name": "Shop"}}));
+    let first = line.start("op1", "Fix the login", shop(), &by);
+    let orders = line.start_on(on, "op2", "Orders API", shop(), &by);
+    let (pid, labels) = line.called(&orders, "Shop · Orders API");
+
+    // It is seen beside the one that is here: a pane without a program, then the switch.
+    let beside = spot(json!({"beside": {"pane": "w1:p1", "split": "right", "ratio": 0.5}}));
+    let now = line.act(&Intent::Show { content: Box::new(Pane::showing(&cores[1], 1)), to: beside });
+    assert!(seen(&mut line, &cores).is_empty());
+    assert_eq!(now.workspaces[0].tabs[0].panes.len(), 2);
+    let switch = Shown::intent(&line.read_on(on).0, "w1:p1", &cores[0], "w1:p2").unwrap();
+    line.act_on(on, &switch);
+    let there = [((1, "w1:p1".to_owned()), (0, "w1:p2".to_owned()))];
+    assert_eq!(seen(&mut line, &cores), there);
+    assert_eq!(line.called(&orders, "Shop · Orders API"), (pid, labels), "the same program and name");
+
+    // Both cores start again, and another client comes.
+    drop(line);
+    here.run(&["server", "restart"]);
+    devbox.run(&["server", "restart"]);
+    let mut line = Line::new(&here);
+    line.call("machine.connect", json!({"machine": "devbox"}));
+    line.machine("connected");
+    assert_eq!(seen(&mut line, &cores), there);
+    line.called(&orders, "Shop · Orders API");
+
+    // A person closes it, and the line breaks when that is written and the program still runs. Nobody
+    // sends the close again: what is written says enough.
+    let named = Some(Named { programs: vec!["t1".into()], starts: Vec::new() });
+    let close = Intent::Close { what: What::Pane("w1:p1".into()), layout: None, named, by: by.clone(), now_ms: 1 };
+    let (mut layout, version) = line.read_on(on);
+    layout = layout.apply(&close).unwrap().layout;
+    let mark = layout.mark(7);
+    line.call("doc.set", json!({"name": DOCUMENT, "version": version, "value": layout, "on": on}));
+    cut(&here, &devbox, &mut line);
+    mend(&here, &mut line);
+    assert!(line.read_on(on).0.has_mark(&mark) && line.state(&orders) == "live");
+    assert_eq!(line.repair_on("devbox", &by), ["t1"]);
+    assert!(seen(&mut line, &cores).is_empty());
+    line.act(&Intent::Release { pane: "w1:p2".into() });
+    assert_eq!(line.state(&first), "live");
 }

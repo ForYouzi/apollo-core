@@ -46,15 +46,30 @@ pub(crate) fn is_group_id(id: &str) -> bool {
     id.strip_prefix("g-").is_some_and(|number| number.len() == 16 && number.chars().all(is_digit))
 }
 
+/// No clock says this. A later one counts as no time at all, so that there is always a newer one.
+const LAST_MS: u64 = 1 << 53;
+
 fn a_name(name: Option<&String>) -> Option<String> {
     name.filter(|name| !name.trim().is_empty()).cloned()
+}
+
+/// What stands there instead of a mark after a person took the workspace out.
+fn left() -> Value {
+    Value::from("left")
 }
 
 impl Space {
     /// The mark. One of a form that this version doesn't know stays in the document and is none.
     pub fn group(&self) -> Option<Group> {
         let group = Group::deserialize(&self.group).ok().filter(|group| is_group_id(&group.id))?;
-        Some(Group { name: a_name(group.name.as_ref()), ..group })
+        let named_ms = if group.named_ms < LAST_MS { group.named_ms } else { 0 };
+        Some(Group { name: a_name(group.name.as_ref()), named_ms, ..group })
+    }
+
+    /// A person took it out. So nothing brings the mark back but a person: no repair, and no start
+    /// that was on its way.
+    fn has_left(&self) -> bool {
+        self.group == left()
     }
 
     /// With the name in it, which is that of the workspace then.
@@ -67,10 +82,11 @@ impl Space {
         self.group = serde_json::to_value(group).unwrap_or_default();
     }
 
-    /// Gives it this mark if it has none. One without a name takes that of the workspace.
+    /// Gives it this mark if it has none. The name that it has goes into the mark, and that of the
+    /// mark counts only when it has none.
     pub(crate) fn mark(&mut self, group: Group) -> Option<Group> {
-        if self.group.is_null() && is_group_id(&group.id) {
-            let name = a_name(group.name.as_ref()).or_else(|| a_name(self.name.as_ref()));
+        if (self.group.is_null() || self.has_left()) && is_group_id(&group.id) {
+            let name = a_name(self.name.as_ref()).or_else(|| a_name(group.name.as_ref()));
             self.set_group(Group { name, ..group });
         }
         self.group()
@@ -79,14 +95,15 @@ impl Space {
     /// Another mark, or a newer name for the one that it has. `None` takes it away.
     pub(crate) fn change_group(&mut self, group: Option<Group>) -> Result<(), Refused> {
         let now = self.group();
-        if now.is_none() && !self.group.is_null() {
+        if now.is_none() && !self.group.is_null() && !self.has_left() {
             return Err(Refused::Invalid("its mark is of a later version".into()));
         }
         match group {
-            Some(new) if now.is_some_and(|now| now.id == new.id && now.is_newer_than(&new)) => {}
+            Some(new) if now.as_ref().is_some_and(|now| now.id == new.id && now.is_newer_than(&new)) => {}
             Some(new) if !is_group_id(&new.id) => return Err(Refused::Invalid(format!("{} is no mark", new.id))),
             Some(new) => self.set_group(new),
-            None => self.group = Value::Null,
+            None if now.is_some() => self.group = left(),
+            None => {}
         }
         Ok(())
     }
@@ -96,9 +113,13 @@ impl Space {
 /// as `machine.list` has them. So each client on the same core has the same order of tabs.
 #[derive(Debug, Clone, Copy)]
 pub struct Source<'a> {
+    /// The id of its core.
+    pub core: &'a str,
     pub layout: &'a Layout,
     /// It was read just now, and can be written. Else it is what was seen last of a machine that is away.
     pub fresh: bool,
+    /// The clock of its core, as every time in the layout.
+    pub now_ms: u64,
 }
 
 /// A workspace as a person sees it.
@@ -125,7 +146,7 @@ pub fn joined<'a>(from: &[Source<'a>]) -> Vec<Joined<'a>> {
         }
     }
     for one in &mut all {
-        if let Some(named) = named(from, one) {
+        if let Some((named, _)) = named(from, one) {
             one.name = named.name;
         }
     }
@@ -134,8 +155,8 @@ pub fn joined<'a>(from: &[Source<'a>]) -> Vec<Joined<'a>> {
 
 /// The name that counts for these parts, as the mark that all of them should have. One that a client
 /// without marks gave has no time. It counts when it was just read, and when no newer one was given
-/// since: then it is the newest, and has the time 0 here.
-fn named(from: &[Source], one: &Joined) -> Option<Group> {
+/// since: then it is the newest, still has to get a time, and this says so.
+fn named(from: &[Source], one: &Joined) -> Option<(Group, bool)> {
     let marks = || one.parts.iter().filter_map(|(at, space)| Some((from[*at].fresh, *space, space.group()?)));
     let newest = marks().map(|(.., group)| group).max_by(Group::order)?;
     let by_old = marks()
@@ -145,8 +166,8 @@ fn named(from: &[Source], one: &Joined) -> Option<Group> {
         .map(|(_, space, _)| a_name(space.name.as_ref()))
         .max();
     match by_old {
-        Some(name) => Some(Group::new(newest.id, name, 0)),
-        None => Some(newest),
+        Some(name) => Some((Group::new(newest.id, name, newest.named_ms), true)),
+        None => Some((newest, false)),
     }
 }
 
@@ -163,9 +184,8 @@ fn write(at: usize, space: &Space, group: Group) -> (usize, Intent) {
 pub fn late_names(from: &[Source], now_ms: u64) -> Vec<(usize, Intent)> {
     let mut writes = Vec::new();
     for one in joined(from) {
-        let Some(named) = named(from, &one) else { continue };
-        let named_ms =
-            if named.named_ms == 0 && newest_ms(&one) > 0 { now_ms.max(newest_ms(&one) + 1) } else { named.named_ms };
+        let Some((named, is_new)) = named(from, &one) else { continue };
+        let named_ms = if is_new { now_ms.max(named.named_ms + 1) } else { named.named_ms };
         let want = Group::new(named.id, named.name, named_ms);
         for (at, space) in one.parts.into_iter().filter(|(at, _)| from[*at].fresh) {
             let has = space.group().map(|group| (group.name, group.named_ms));

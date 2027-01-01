@@ -4,6 +4,18 @@ use crate::intent::{Made, Refused, What, not_found, part};
 use crate::layout::{Extra, Layout, Split, Tree};
 
 impl Layout {
+    /// The tab, and the pane in it beside which something goes. `None`: beside all of it.
+    pub(crate) fn target(&mut self, into: &What) -> Result<(String, Option<String>), Refused> {
+        match into {
+            What::Tab(tab) => Ok((self.tab_mut(tab)?.id.clone(), None)),
+            What::Pane(pane) => {
+                let pane = self.resolve(pane).to_owned();
+                Ok((self.tab_of_pane(&pane)?.id.clone(), Some(pane)))
+            }
+            What::Workspace(_) | What::Detached(_) => Err(Refused::Invalid("a tab goes into a tab".into())),
+        }
+    }
+
     /// The tab becomes one side of a new split, with its own splits as they are. Its name goes. A tab
     /// with one pane gives that one the name: core calls an agent alone in a tab after the tab.
     pub(crate) fn merge_tab(
@@ -14,16 +26,7 @@ impl Layout {
         made: &mut Made,
     ) -> Result<(), Refused> {
         let ratio = part(ratio)?;
-        let (target, beside) = match into {
-            What::Tab(tab) => (self.tab_mut(tab)?.id.clone(), None),
-            What::Pane(pane) => {
-                let pane = self.resolve(pane).to_owned();
-                (self.tab_of_pane(&pane)?.id.clone(), Some(pane))
-            }
-            What::Workspace(_) | What::Detached(_) => {
-                return Err(Refused::Invalid("a tab goes into a tab".into()));
-            }
-        };
+        let (target, beside) = self.target(into)?;
         if target == id {
             return Err(Refused::Invalid("a tab can't go into itself".into()));
         }
@@ -71,7 +74,14 @@ impl Layout {
 
 impl Tree {
     /// Puts `tree` beside this pane, or beside all of this tree.
-    fn put_tree(&mut self, pane: Option<&str>, tree: &mut Option<Self>, split: Split, ratio: f32, before: bool) {
+    pub(crate) fn put_tree(
+        &mut self,
+        pane: Option<&str>,
+        tree: &mut Option<Self>,
+        split: Split,
+        ratio: f32,
+        before: bool,
+    ) {
         match self {
             Self::Split { first, second, .. } if pane.is_some() => {
                 first.put_tree(pane, tree, split, ratio, before);

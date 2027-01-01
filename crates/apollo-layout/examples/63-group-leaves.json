@@ -145,6 +145,7 @@
       "workspaces": [
         {
           "cwd": "/src/shop",
+          "group": "left",
           "id": "w1",
           "name": "shop",
           "next_pane": 5,

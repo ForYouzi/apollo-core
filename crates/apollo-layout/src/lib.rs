@@ -18,11 +18,13 @@ mod merge;
 mod parts;
 mod process;
 mod repair;
+mod shown;
 mod step;
 
-pub use intent::{Done, Intent, Made, Refused, Spot, What};
+pub use intent::{Done, Intent, Made, Named, Refused, Spot, What};
 pub use layout::*;
 pub use parts::{Group, Joined, Source, join, joined, late_names, rename};
 pub use process::{Process, gone, process};
 pub use repair::*;
+pub use shown::{Shown, shown_panes, tidy};
 pub use step::Side;

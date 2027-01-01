@@ -131,20 +131,15 @@ pub fn label_changes(before: &Layout, after: &Layout) -> Vec<(String, Labels)> {
 /// The labels to give before a write that takes the pane of a program which runs on: another one could
 /// find `apollo.pane` when this client dies right after the write, and give it a pane again. With
 /// `apollo.sent-back` nobody does, even if somebody gave it its old labels meanwhile.
-/// A part that leaves its workspace loses that label before it, as a repair would bring the mark back.
 /// [`label_changes`] takes that away after the write. When the write is refused, the changes from
 /// `after` to `before` give all of them back.
 pub fn leaving_labels(before: &Layout, after: &Layout, now_ms: u64) -> Vec<(String, Labels)> {
     let placed = after.terminals();
     let mut changes = label_changes(before, after);
-    for (terminal, labels) in &mut changes {
-        if placed.contains(terminal.as_str()) {
-            labels.retain(|name, value| *name == GROUP_LABEL && value.is_none());
-        } else {
-            labels.insert(SENT_BACK_LABEL, Some(now_ms.to_string()));
-        }
+    changes.retain(|(terminal, _)| !placed.contains(terminal.as_str()));
+    for (_, labels) in &mut changes {
+        labels.insert(SENT_BACK_LABEL, Some(now_ms.to_string()));
     }
-    changes.retain(|(_, labels)| !labels.is_empty());
     changes
 }
 
@@ -248,7 +243,7 @@ fn labels(layout: &Layout) -> BTreeMap<String, Labels> {
         }
     }
     for entry in &layout.detached {
-        let labels = BTreeMap::from([
+        let mut labels = BTreeMap::from([
             (PANE_LABEL, entry.pane.clone()),
             (DETACHED_LABEL, Some("1".to_owned())),
             (SENT_BACK_LABEL, None),
@@ -259,6 +254,10 @@ fn labels(layout: &Layout) -> BTreeMap<String, Labels> {
             (GIVEN_TAB_LABEL, None),
             (GIVEN_SPACE_LABEL, None),
         ]);
+        // When its workspace is gone here it keeps the label: then it belongs to the other parts.
+        if let Some(space) = entry.workspace.as_deref().and_then(|home| layout.space(home)) {
+            labels.insert(GROUP_LABEL, space.group().map(|group| group.id));
+        }
         all.insert(entry.terminal.clone(), labels);
     }
     all

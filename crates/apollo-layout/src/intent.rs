@@ -48,10 +48,10 @@ pub enum Intent {
         what: What,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layout: Option<Tree>,
-        /// The programs and the starts that the question to the person named. When something else
-        /// is there by then, nothing ends: [`Refused::Changed`].
+        /// What the question to the person named. When something else is there by then, nothing
+        /// ends: [`Refused::Changed`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        named: Option<Vec<String>>,
+        named: Option<Named>,
         by: Writer,
         now_ms: u64,
     },
@@ -105,6 +105,20 @@ pub enum Intent {
         /// The tab that goes is on the first side.
         #[serde(default)]
         before: bool,
+    },
+    /// Panes that show the programs of this tree, which is the one of a tab on another machine.
+    /// See [`Intent::show_tab`].
+    ShowTab {
+        layout: Tree,
+        /// The core that runs the program of each pane in `layout`.
+        of: BTreeMap<String, String>,
+        into: What,
+        split: Split,
+        #[serde(serialize_with = "write_ratio")]
+        ratio: f32,
+        #[serde(default)]
+        before: bool,
+        now_ms: u64,
     },
     /// `at` is its place among the tabs, counted without it.
     MoveTab {
@@ -172,6 +186,16 @@ pub enum Intent {
     },
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Named {
+    /// By their terminals.
+    #[serde(default)]
+    pub programs: Vec<String>,
+    /// Programs that are still being started, by their `op` in `pending`.
+    #[serde(default)]
+    pub starts: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum What {
@@ -200,7 +224,7 @@ pub enum Spot {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab_asked_for: Option<String>,
         /// It is a part of this one.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "known_group")]
         group: Option<Box<Group>>,
         /// Its place among the workspaces; the end when absent.
         #[serde(default)]
@@ -233,6 +257,11 @@ pub enum Spot {
     Again { pane: String },
 }
 
+/// A later form is none, and no reason to read nothing of the document. [`Pending::group`] keeps it.
+fn known_group<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<Box<Group>>, D::Error> {
+    Ok(Group::deserialize(Value::deserialize(value)?).ok().map(Box::new))
+}
+
 impl Spot {
     fn new_workspace(cwd: Option<String>) -> Self {
         Self::NewWorkspace {
@@ -260,6 +289,9 @@ pub struct Made {
     /// The mark that the workspace has now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<Group>,
+    /// For each pane of [`Intent::ShowTab`] the one that shows it now.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shown: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -324,7 +356,7 @@ impl Layout {
             }
             Intent::Abort { op } => drop(self.pending.remove(&op)),
             Intent::Close { what, layout, named, by, now_ms } => {
-                return self.close(&what, layout, named.as_deref(), by, now_ms);
+                return self.close(&what, layout, named.as_ref(), by, now_ms);
             }
             Intent::Detach { pane, now_ms } => self.detach(&pane, now_ms)?,
             Intent::Attach { terminal, to, now_ms: _ } => self.attach(&terminal, to, made)?,
@@ -352,6 +384,9 @@ impl Layout {
             }
             Intent::MergeTab { tab, into, split, ratio, before } => {
                 self.merge_tab(&tab, &into, (split, ratio, before), made)?;
+            }
+            Intent::ShowTab { layout, of, into, split, ratio, before, now_ms } => {
+                self.show_tab(layout, &of, &into, (split, ratio, before), now_ms, made)?;
             }
             Intent::MoveTab { tab, at } => {
                 let space = self.space_of_tab(&tab)?;
@@ -391,10 +426,12 @@ impl Layout {
             }
             Intent::Mark { workspace, group } => {
                 made.group = self.space_mut(&workspace).ok_or_else(|| not_found(&workspace))?.mark(group);
+                self.note_group(&workspace);
                 made.workspace = Some(workspace);
             }
             Intent::Group { workspace, group } => {
                 self.space_mut(&workspace).ok_or_else(|| not_found(&workspace))?.change_group(group)?;
+                self.note_group(&workspace);
             }
             Intent::Ended { terminal, kept, layout, by, now_ms } => {
                 let before = self.clone();
@@ -462,6 +499,16 @@ impl Layout {
         Ok(())
     }
 
+    /// What starts in this workspace can have to make it again, and then gives it this mark.
+    fn note_group(&mut self, workspace: &str) {
+        let Some(group) = self.space(workspace).map(|space| space.group.clone()) else { return };
+        for entry in self.pending.values_mut() {
+            if split_pane_id(&entry.pane).is_some_and(|(home, _)| home == workspace) {
+                entry.group.clone_from(&group);
+            }
+        }
+    }
+
     /// Gives the program of `op` its place. A program that runs is never without one.
     pub(crate) fn started(
         &mut self,
@@ -507,10 +554,13 @@ impl Layout {
         let (known, spaces) = (begun.pane, self.workspaces.len());
         self.put(Some(known.clone()), content, to, made)?;
         if self.workspaces.len() > spaces
-            && let (Ok(group), Some(space)) = (Group::deserialize(&begun.group), made.workspace.clone())
-            && let Some(space) = self.space_mut(&space)
+            && let Some(space) = made.workspace.clone().and_then(|space| self.space_mut(&space))
+            && space.group.is_null()
         {
-            space.mark(group);
+            match Group::deserialize(&begun.group) {
+                Ok(group) => drop(space.mark(group)),
+                Err(_) => space.group = begun.group,
+            }
         }
         // Its program knows this id, and its place can be in another workspace by now.
         if !self.is_taken(&known) {
@@ -569,6 +619,7 @@ impl Layout {
                 space.worktree.clone_from(worktree);
                 space.asked_for.clone_from(asked_for);
                 if let Some(group) = group {
+                    space.name = group.name.clone().or(space.name);
                     space.mark(Group::clone(group));
                 }
                 let at = at.unwrap_or(usize::MAX).min(self.workspaces.len());
@@ -630,11 +681,12 @@ impl Layout {
         &mut self,
         what: &What,
         layout: Option<Tree>,
-        named: Option<&[String]>,
+        named: Option<&Named>,
         by: Writer,
         now_ms: u64,
     ) -> Result<Vec<String>, Refused> {
-        let is_named = |one: &String| named.is_none_or(|named| named.contains(one));
+        let is_named = |one: &String| named.is_none_or(|named| named.programs.contains(one));
+        let is_start_named = |op: &String| named.is_none_or(|named| named.starts.contains(op));
         let ids: HashSet<String> = match what {
             What::Workspace(id) => {
                 let space = self.space(id).ok_or_else(|| not_found(id))?;
@@ -674,7 +726,7 @@ impl Layout {
         });
         let starts: HashSet<String> = starts.map(|(op, _)| op.clone()).collect();
         let is_closed = |op: &String| self.pending[op].closed;
-        if !kill.iter().all(is_named) || !starts.iter().all(|op| is_closed(op) || is_named(op)) {
+        if !kill.iter().all(is_named) || !starts.iter().all(|op| is_closed(op) || is_start_named(op)) {
             return Err(Refused::Changed);
         }
         let mut starting = std::mem::take(&mut self.pending);
@@ -925,7 +977,7 @@ impl Layout {
     pub(crate) fn name_places(&self, pane: &str, made: &mut Made) {
         if let Some((space, tab, id, _)) = self.panes().find(|(_, _, id, _)| *id == pane) {
             let (workspace, tab, pane) = (Some(space.id.clone()), Some(tab.id.clone()), Some(id.to_owned()));
-            *made = Made { workspace, tab, pane, group: None };
+            *made = Made { workspace, tab, pane, ..Made::default() };
         }
     }
 

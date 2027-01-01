@@ -26,22 +26,22 @@ The place of each pane is the same everywhere. Its size can differ a little, as 
 | Workspace | `id`, `name`, `cwd`, `worktree`, `group`, `next_tab`, `next_pane`, `tabs`, `asked_for` |
 | Tab | `id`, `name`, `automatic`, `root`, `layout`, `panes`, `asked_for` |
 | Split | `split` (`right` or `down`), `ratio`, `first`, `second` |
-| Pane | `terminal`, `number`, `label`, `cwd`, `argv`, `resume`, `plugin`, `right_click`, `app` |
+| Pane | `terminal`, `number`, `label`, `cwd`, `argv`, `resume`, `plugin`, `right_click`, `app`, `shown` |
 | Agent without a pane | The fields of its pane but `number`, and `pane`, `workspace`, `tab_name`, `since_ms` |
 
 - An id is `w1` for a workspace, `w1:t2` for a tab and `w1:p3` for a pane. The document counts them, and none is used twice. A pane that moves to another workspace gets a new id. `moved` finds it by the old one.
 - `ratio` is the part of the first side, from 0.001 to 0.999, with up to six digits. More than two panes in a row are splits inside splits.
 - `number` is the smallest free one in the workspace. A pane keeps it until it closes or leaves the workspace. The number is in its default name, `<folder> #<number>`.
 - An empty name, `null` and no name mean the same: a client shows the [name that core works out](Usage#names). Where no terminal is, it shows one of its own. `automatic` says that a client named the tab after what it started. A name given by a person ends that.
-- A pane without a `terminal` has `app`: something that only one client can show. The other one keeps it, does not show it, and gives its place to the neighbour. A tab with only such panes is not listed there.
+- A pane without a `terminal` has `app`: something that only one client can show. The other one keeps it, does not show it, and gives its place to the neighbour. A tab with only such panes is not listed there. One with `app.shows` is for both: see [Programs of several machines in one tab](#programs-of-several-machines-in-one-tab).
 - Every part keeps fields that a client does not know. `app` on a split or on a pane in the tree is for how one client draws that part. A pane that moves or trades places takes along what is on it in the tree.
-- `writes` has a mark for each of the last 32 writes, newest last: a random text of 16 hex digits. Whoever writes adds one, also a repair. When the answer to a write is lost, the client reads the layout. If its mark is there, the change is done, whoever wrote after it. If not, the client applies the change again. A client leaves entries of another form as they are. Not every client adds marks.
+- `writes` has a mark for each of the last 32 writes, newest last: a random text of 16 hex digits. Whoever writes adds one, also a repair. When the answer to a write is lost, the client reads the layout. If its mark is there, the change is done, whoever wrote after it. If not, the client applies the change again, except for a close: that one it never sends again. A client leaves entries of another form as they are. Not every client adds marks.
 - Times are those of the core that has the document.
 - A client that reads a higher `schema` than it knows never writes.
 
 ## Changes
 
-A change is an intent, such as "close this pane" or "move this tab to place 2". The client reads the document, applies the intent, and writes with the version that it read. When somebody else wrote meanwhile, it reads again and applies the same intent again. The last action wins. No action needs a lock.
+A change is an intent, such as "close this pane" or "move this tab to place 2". The client reads the document, applies the intent, and writes with the version that it read. When somebody else wrote meanwhile, it reads again and applies the same intent again. Names for the other parts of a workspace are the exception: the client works them out again from what it reads. The last action wins. No action needs a lock.
 
 A change in one client is in the other within a second, plus the time of the line to the machine. A client reads as soon as core tells it. It does not ask again and again, and it does not wait before it writes. While a border is dragged it writes at most every 100 ms, and once at the end.
 
@@ -85,17 +85,44 @@ Parts have the same mark, `group`:
 | --- | --- |
 | Starts something on a machine without a part | The workspace gets a mark if it has none. Then a new workspace with the same mark and name starts there |
 | Joins two workspaces | All parts that can be reached get the mark and the name of the first one. Refused when both have a part on the same machine |
-| Takes a part out | The mark of that part goes, and its name stays |
+| Takes a part out | `group` of that part is `"left"`, and its name stays. No repair brings the mark back, only a person |
 | Renames it | Each part that can be reached gets the name and the time in one write |
 | Closes it | One close for each part that can be reached. The others stay, and are there again when their machine is |
 | Closes the last tab of a part | That part and its mark go. The others stay |
 
 - The order of parts, and so of tabs, is this computer first, then the machines as `machine.list` has them. Within a part it is the order of the document. A workspace stands where its first part stands.
-- A mark gets the name that a person gave. Without one, the name that is shown becomes the given name when a second machine joins.
-- A part that was away gets the newest name later. A new time is later than all that are known, so a wrong clock does no harm. Of two names with the same time all clients take the same one.
+- A mark gets the name that a person gave, also when that happened a moment before. Without one, the name that is shown becomes the given name when a second machine joins.
+- A part that was away gets the newest name later. A new time is later than all that are known, so a wrong clock does no harm. A time that no clock has, from 2^53 on, counts as 0. Of two names with the same time all clients take the same one.
 - A part whose `name` is not the one in its mark was renamed by a client that does not know marks. That name counts when it was just read and no newer one was given since. A client remembers the last layout of a machine that is away, but never takes such a name from it.
-- A close can have `named`: the programs and the starts that the question to the person named. When something else is there by then, nothing ends, and the client asks again. A close is not sent once more after the line was lost: the client reads, and looks for its mark in `writes`.
+- A close can have `named`: the programs (`programs`) and the starts (`starts`, by their key in `pending`) that the question to the person named. When something else is there by then, nothing ends, and the client asks again. A close is not sent once more after the line was lost: the client reads, and looks for its mark in `writes`.
 - Clients that do not know marks keep them, and show one workspace for each part.
+
+## Programs of several machines in one tab
+
+A tab is in the document of one machine. A program of another machine can be seen in it. It keeps its real pane in the document of its own machine, and with it its name, its labels and its workspace. Two things are written:
+
+- On the real pane: `shown`, with the id of the core and the pane where the program is seen, and the workspace of the real pane. Only this counts.
+- In the tab: a pane without a program, with `app.shows`. It has the id of the core that runs the program, and since when it is there. Nobody sees it before a `shown` names it.
+
+```json
+{"terminal": "t4", "shown": {"core": "c-91f0", "pane": "w1:p7", "space": "w3"}}
+{"app": {"shows": {"core": "c-2ab7", "since_ms": 1798792527509}}}
+```
+
+| What a person does | What is written, in this order |
+| --- | --- |
+| Shows a program in a tab of another machine | The pane there, then `shown` |
+| Moves it on to another tab | The new pane, then `shown`, then the old pane goes |
+| Moves a whole tab | Panes for all its programs with its splits, then `shown` for all of one machine in one write |
+| Starts a program there | The pane, then the start, with `shown` in its pane |
+| Gives it its own place again | `shown` goes, then the pane |
+| Closes it | The real pane is closed, then the other one goes |
+
+- So a client can die between any two of them, and each program is seen in one place.
+- `shown` is void when that pane is gone or shows none of this machine, when the real pane is in another workspace by now, or when another real pane before it names the same one. Then the program is seen in its real pane. So a client that does not know this can move, close and repair.
+- A real pane that is seen elsewhere is not drawn in its own tab. A tab with nothing else is not listed.
+- A client takes away what is void, and a pane that nothing names for a minute. It does so only when both documents were just read, and not while the program can still come back.
+- When the machine of a program is away, its pane stays and says so. When the machine of the tab is away, a client draws the tab as it saw it last, and changes none of its splits. A client that never saw that machine shows the program in its real pane.
 
 ## Programs
 
@@ -120,7 +147,7 @@ A program is never ended or lost because a client died in between. This is why s
 | --- | --- |
 | `apollo.pane` | The pane of the program. Without it, and without a place in the layout, a program belongs to somebody else |
 | `apollo.op` | The start that it belongs to |
-| `apollo.group` | The mark of its workspace. A helper without a pane has the one of its starter |
+| `apollo.group` | The mark of its workspace. A helper without a pane has the one of its starter. An agent that loses its pane keeps it |
 | `apollo.detached` | An agent that runs without a pane |
 | `apollo.by` | Who started it: `app` or `tui` |
 | `apollo.tab-id` | The tab of its pane |
@@ -128,4 +155,4 @@ A program is never ended or lost because a client died in between. This is why s
 | `apollo.order` | Its place in the workspace, as `2.1`: the tab, then the pane, in the order of the screen |
 | `apollo.given-pane`, `apollo.given-tab`, `apollo.given-space` | The names that a person gave. Without one there is no label. A tab that a client named has none |
 
-The crate gives the labels to change after each write. A program that leaves the layout and goes on loses all of them. When a part is taken out, `apollo.group` goes before the write: a repair gives a workspace its mark back when it has none and all its programs have the label.
+The crate gives the labels to change after each write. A program that leaves the layout and goes on loses all of them. A repair gives a workspace that has no `group` its mark back when all its programs have `apollo.group`. It does not do so when one of them was moved there from another workspace, or when a person took the workspace out.

@@ -7,11 +7,14 @@
       "started_ms": 1
     },
     "do": "close",
-    "named": [
-      "t1",
-      "t2",
-      "t3"
-    ],
+    "named": {
+      "programs": [
+        "t1",
+        "t2",
+        "t3"
+      ],
+      "starts": []
+    },
     "now_ms": 5,
     "what": {
       "workspace": "w1"
