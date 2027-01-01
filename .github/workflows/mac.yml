@@ -1,15 +1,21 @@
-# The tests on a Mac of GitHub, for every commit of master. It has too few for pull requests: for those the
-# whole suite runs on a Mac of ours. A run that gets none in 15 minutes ends as failed: start it again. A
-# release needs it green on its commit (scripts/ci-passed).
+# The tests on a Mac of GitHub. It has too few, and a run that gets none in 15 minutes ends as failed, so
+# this stands apart from ci and nothing waits for it. What counts for macOS is the whole suite on a Mac
+# of ours, on the same commit.
 name: mac
 
 on:
   push:
     branches: [master]
+  pull_request:
+    paths-ignore: [crates/apollo-layout/**, crates/apollo-hooks/**, wiki/**]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_PROFILE_DEV_DEBUG: "1"

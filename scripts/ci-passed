@@ -1,16 +1,12 @@
 #!/bin/sh
-# ci-passed COMMIT: whether the tests passed on this commit of master, for a release: the job ci-ok of the
-# workflow `ci`, and `test` of `mac`.
+# ci-passed COMMIT [EVENT]: whether the required jobs of a CI run passed on this commit, for a release.
+# Not the conclusion of the run: that is a failure too when GitHub had no Mac, and nothing waits for one.
 set -eu
 repo=${GITHUB_REPOSITORY:-$(gh repo view --json nameWithOwner --jq .nameWithOwner)}
-passed() { # WORKFLOW JOB
-    for run in $(gh run list --repo "$repo" --workflow "$1" --commit "$commit" --event push --json databaseId --jq '.[].databaseId'); do
-        ok=$(gh run view "$run" --repo "$repo" --json jobs --jq ".jobs[] | select(.name == \"$2\") | .conclusion")
-        [ "$ok" != success ] || return 0
-    done
-    echo "error: $1 has not passed for $commit" >&2
-    return 1
-}
-commit=$1
-passed ci ci-ok
-passed mac test
+runs=$(gh run list --repo "$repo" --workflow ci --commit "$1" --event "${2:-push}" --json databaseId --jq '.[].databaseId')
+for run in $runs; do
+    ok=$(gh run view "$run" --repo "$repo" --json jobs --jq '.jobs[] | select(.name == "ci-ok") | .conclusion')
+    [ "$ok" != success ] || exit 0
+done
+echo "error: CI has not passed for $1" >&2
+exit 1
