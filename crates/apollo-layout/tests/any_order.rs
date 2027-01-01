@@ -115,6 +115,7 @@ impl World {
                 worktree: None,
                 asked_for: None,
                 tab_asked_for: None,
+                group: None,
                 at: Some(dice.below(3)),
             },
         }
@@ -173,7 +174,7 @@ impl World {
             _ => dice.one_of(&panes).map(What::Pane),
         };
         let Some(what) = what else { return };
-        let close = Intent::Close { what, layout: None, by: self.writer(), now_ms: self.now_ms };
+        let close = Intent::Close { what, layout: None, named: None, by: self.writer(), now_ms: self.now_ms };
         let done = self.layout.apply(&close).unwrap();
         self.closed.extend(done.kill.iter().cloned());
         self.write(done.layout);

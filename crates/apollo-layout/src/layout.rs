@@ -72,6 +72,9 @@ pub struct Space {
     /// What a script called it that started a program for it, with the label `apollo.space`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_for: Option<String>,
+    /// The mark of its parts on other machines, see [`Space::group`].
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub group: Value,
     #[serde(default = "one")]
     pub next_tab: usize,
     #[serde(default = "one")]
@@ -269,6 +272,9 @@ pub struct Pending {
     /// A person closed the place meanwhile: the program ends as soon as it runs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub closed: bool,
+    /// The mark of the workspace that it starts in. Not in `to`, where older clients drop it.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub group: Value,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -345,6 +351,7 @@ impl Space {
             cwd,
             worktree: None,
             asked_for: None,
+            group: Value::Null,
             next_tab: 1,
             next_pane: 1,
             tabs: Vec::new(),

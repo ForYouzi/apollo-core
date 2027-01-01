@@ -10,6 +10,7 @@ use crate::ids::{pane_id, split_pane_id, workspace_id};
 use crate::layout::{
     Closing, Detached, Extra, Layout, Pane, Pending, RATIO, Space, Split, Tab, Tree, Worktree, Writer, write_ratio,
 };
+use crate::parts::{Group, is_group_id};
 use crate::step::Side;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -47,6 +48,10 @@ pub enum Intent {
         what: What,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layout: Option<Tree>,
+        /// The programs and the starts that the question to the person named. When something else
+        /// is there by then, nothing ends: [`Refused::Changed`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        named: Option<Vec<String>>,
         by: Writer,
         now_ms: u64,
     },
@@ -126,6 +131,17 @@ pub enum Intent {
         pane: String,
         fields: Extra,
     },
+    /// Gives a workspace this mark if it has none. [`Made`] has the one that it has now.
+    Mark {
+        workspace: String,
+        group: Group,
+    },
+    /// Another mark, or another name for the one that it has, unless that has a newer one. `None`
+    /// takes it away. The name is that of the workspace too. See [`crate::join`] and [`crate::rename`].
+    Group {
+        workspace: String,
+        group: Option<Group>,
+    },
     /// Not its name, panes or tree.
     SetTab {
         tab: String,
@@ -183,6 +199,9 @@ pub enum Spot {
         asked_for: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab_asked_for: Option<String>,
+        /// It is a part of this one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<Box<Group>>,
         /// Its place among the workspaces; the end when absent.
         #[serde(default)]
         at: Option<usize>,
@@ -223,6 +242,7 @@ impl Spot {
             worktree: None,
             asked_for: None,
             tab_asked_for: None,
+            group: None,
             at: None,
         }
     }
@@ -237,6 +257,9 @@ pub struct Made {
     pub tab: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane: Option<String>,
+    /// The mark that the workspace has now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<Group>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -256,6 +279,8 @@ pub enum Refused {
     Invalid(String),
     /// The pane is at the edge of its tab on that side.
     Edge,
+    /// Something is there that the question did not name. Ask again.
+    Changed,
 }
 
 impl fmt::Display for Refused {
@@ -264,6 +289,7 @@ impl fmt::Display for Refused {
             Self::NotFound(what) => write!(f, "{what} is not there"),
             Self::Invalid(why) => f.write_str(why),
             Self::Edge => f.write_str("the pane is at the edge already"),
+            Self::Changed => f.write_str("something else is there by now"),
         }
     }
 }
@@ -297,7 +323,9 @@ impl Layout {
                 self.put(None, *content, to, made)?;
             }
             Intent::Abort { op } => drop(self.pending.remove(&op)),
-            Intent::Close { what, layout, by, now_ms } => return self.close(&what, layout, by, now_ms),
+            Intent::Close { what, layout, named, by, now_ms } => {
+                return self.close(&what, layout, named.as_deref(), by, now_ms);
+            }
             Intent::Detach { pane, now_ms } => self.detach(&pane, now_ms)?,
             Intent::Attach { terminal, to, now_ms: _ } => self.attach(&terminal, to, made)?,
             Intent::Adopt { terminal, content, to } => self.adopt(&terminal, *content, to, made)?,
@@ -359,7 +387,14 @@ impl Layout {
             }
             Intent::SetWorkspace { workspace, fields } => {
                 let space = self.space_mut(&workspace).ok_or_else(|| not_found(&workspace))?;
-                *space = with(space, fields, &["id", "name", "tabs", "next_tab", "next_pane"])?;
+                *space = with(space, fields, &["id", "name", "group", "tabs", "next_tab", "next_pane"])?;
+            }
+            Intent::Mark { workspace, group } => {
+                made.group = self.space_mut(&workspace).ok_or_else(|| not_found(&workspace))?.mark(group);
+                made.workspace = Some(workspace);
+            }
+            Intent::Group { workspace, group } => {
+                self.space_mut(&workspace).ok_or_else(|| not_found(&workspace))?.change_group(group)?;
             }
             Intent::Ended { terminal, kept, layout, by, now_ms } => {
                 let before = self.clone();
@@ -382,7 +417,7 @@ impl Layout {
         &mut self,
         op: String,
         content: Pane,
-        to: Spot,
+        mut to: Spot,
         by: Writer,
         now_ms: u64,
         made: &mut Made,
@@ -408,6 +443,11 @@ impl Layout {
             }
         };
         made.pane = Some(pane.clone());
+        let home = split_pane_id(&pane).and_then(|(home, _)| self.space(home));
+        let mut group = home.map(|home| home.group.clone()).unwrap_or_default();
+        if let Spot::NewWorkspace { group: new, .. } = &mut to {
+            group = new.take().and_then(|new| serde_json::to_value(new).ok()).unwrap_or_default();
+        }
         let begun = Pending {
             pane,
             since_ms: now_ms,
@@ -415,6 +455,7 @@ impl Layout {
             to: Some(to),
             by: Some(by),
             closed: false,
+            group,
             extra: Extra::new(),
         };
         self.pending.insert(op, begun);
@@ -463,8 +504,14 @@ impl Layout {
                 return Ok(old.into_iter().collect());
             }
         }
-        let known = begun.pane;
+        let (known, spaces) = (begun.pane, self.workspaces.len());
         self.put(Some(known.clone()), content, to, made)?;
+        if self.workspaces.len() > spaces
+            && let (Ok(group), Some(space)) = (Group::deserialize(&begun.group), made.workspace.clone())
+            && let Some(space) = self.space_mut(&space)
+        {
+            space.mark(group);
+        }
         // Its program knows this id, and its place can be in another workspace by now.
         if !self.is_taken(&known) {
             self.note_moved(Some(known), made.pane.clone());
@@ -511,7 +558,7 @@ impl Layout {
             to @ Spot::NewWorkspace { .. } => to,
         };
         let workspace = match &to {
-            Spot::NewWorkspace { cwd, name, worktree, asked_for, at, .. } => {
+            Spot::NewWorkspace { cwd, name, worktree, asked_for, group, at, .. } => {
                 let fresh = home.clone().filter(|home| self.space(home).is_none());
                 let workspace = fresh.unwrap_or_else(|| {
                     self.next_ws += 1;
@@ -521,6 +568,9 @@ impl Layout {
                 space.name.clone_from(name);
                 space.worktree.clone_from(worktree);
                 space.asked_for.clone_from(asked_for);
+                if let Some(group) = group {
+                    space.mark(Group::clone(group));
+                }
                 let at = at.unwrap_or(usize::MAX).min(self.workspaces.len());
                 self.workspaces.insert(at, space);
                 workspace
@@ -576,7 +626,15 @@ impl Layout {
         }
     }
 
-    fn close(&mut self, what: &What, layout: Option<Tree>, by: Writer, now_ms: u64) -> Result<Vec<String>, Refused> {
+    fn close(
+        &mut self,
+        what: &What,
+        layout: Option<Tree>,
+        named: Option<&[String]>,
+        by: Writer,
+        now_ms: u64,
+    ) -> Result<Vec<String>, Refused> {
+        let is_named = |one: &String| named.is_none_or(|named| named.contains(one));
         let ids: HashSet<String> = match what {
             What::Workspace(id) => {
                 let space = self.space(id).ok_or_else(|| not_found(id))?;
@@ -593,6 +651,9 @@ impl Layout {
                 if !self.detached.iter().any(|one| one.terminal == *terminal) {
                     return Err(not_found(terminal));
                 }
+                if !is_named(terminal) {
+                    return Err(Refused::Changed);
+                }
                 self.forget(terminal);
                 self.closing.insert(terminal.clone(), Closing::new(by, now_ms));
                 return Ok(vec![terminal.clone()]);
@@ -604,19 +665,25 @@ impl Layout {
             .filter_map(|(_, _, _, pane)| pane.terminal.clone())
             .collect();
         let one_pane = matches!(what, What::Pane(_));
+        // Nobody wants these any more: they end as soon as they run.
+        let starts = self.pending.iter().filter(|(_, pending)| match &pending.to {
+            Some(Spot::NewTab { workspace, .. }) => *what == What::Workspace(workspace.clone()),
+            Some(Spot::Beside { pane, .. }) => !one_pane && ids.contains(self.resolve(pane)),
+            Some(Spot::Again { pane }) => ids.contains(self.resolve(pane)),
+            Some(Spot::NewWorkspace { .. }) | None => false,
+        });
+        let starts: HashSet<String> = starts.map(|(op, _)| op.clone()).collect();
+        let is_closed = |op: &String| self.pending[op].closed;
+        if !kill.iter().all(is_named) || !starts.iter().all(|op| is_closed(op) || is_named(op)) {
+            return Err(Refused::Changed);
+        }
         let mut starting = std::mem::take(&mut self.pending);
-        for pending in starting.values_mut() {
+        for (op, pending) in &mut starting {
             if let Some(Spot::Beside { pane, .. } | Spot::Again { pane }) = &mut pending.to {
                 // It can have moved since.
                 *pane = self.resolve(pane).to_owned();
             }
-            // Nobody wants it any more: it ends as soon as it runs.
-            pending.closed |= match &pending.to {
-                Some(Spot::NewTab { workspace, .. }) => *what == What::Workspace(workspace.clone()),
-                Some(Spot::Beside { pane, .. }) => !one_pane && ids.contains(pane),
-                Some(Spot::Again { pane }) => ids.contains(pane),
-                Some(Spot::NewWorkspace { .. }) | None => false,
-            };
+            pending.closed |= starts.contains(op);
         }
         self.pending = starting;
         let tab = match what {
@@ -730,20 +797,25 @@ impl Layout {
     }
 
     /// Where a program goes that somebody started for this workspace, and maybe for this tab, with
-    /// the labels `apollo.space` and `apollo.tab`: beside the last pane of the tab. A name that is
-    /// no id makes a new workspace or tab, which the next program for it finds.
+    /// the labels `apollo.space` and `apollo.tab`: beside the last pane of the tab. The id of a mark
+    /// means the part that is here, or a new one. Another name that is no id makes a new workspace
+    /// or tab, which the next program for it finds.
     pub fn place_for(&self, workspace: &str, tab: Option<&str>, cwd: Option<String>) -> Spot {
         let asked = |asked_for: &Option<String>, name: &str| asked_for.as_deref() == Some(name);
         let mut spaces = self.workspaces.iter();
-        let space = self.space(workspace).or_else(|| spaces.find(|space| asked(&space.asked_for, workspace)));
+        let is_part = |space: &&Space| space.group().is_some_and(|group| group.id == workspace);
+        let space = self.space(workspace).or_else(|| self.workspaces.iter().find(is_part));
+        let space = space.or_else(|| spaces.find(|space| asked(&space.asked_for, workspace)));
         let Some(space) = space else {
+            let group = is_group_id(workspace).then(|| Box::new(Group::new(workspace.to_owned(), None, 0)));
             return Spot::NewWorkspace {
                 cwd: cwd.unwrap_or_else(|| "/".into()),
                 name: None,
                 tab_name: None,
                 worktree: None,
-                asked_for: Some(workspace.to_owned()),
+                asked_for: group.is_none().then(|| workspace.to_owned()),
                 tab_asked_for: tab.map(str::to_owned),
+                group,
                 at: None,
             };
         };
@@ -852,7 +924,8 @@ impl Layout {
 
     pub(crate) fn name_places(&self, pane: &str, made: &mut Made) {
         if let Some((space, tab, id, _)) = self.panes().find(|(_, _, id, _)| *id == pane) {
-            *made = Made { workspace: Some(space.id.clone()), tab: Some(tab.id.clone()), pane: Some(id.to_owned()) };
+            let (workspace, tab, pane) = (Some(space.id.clone()), Some(tab.id.clone()), Some(id.to_owned()));
+            *made = Made { workspace, tab, pane, group: None };
         }
     }
 

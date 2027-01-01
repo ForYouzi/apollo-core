@@ -56,7 +56,10 @@ fn it_stands_beside_all_that_the_tab_has_and_keeps_its_ids() {
     assert_eq!(json!(tab.layout), tree);
     assert_eq!((after.workspaces[0].tabs.len(), tab.name.as_deref(), tab.root.as_str()), (1, Some("main"), "w1:p1"));
     assert_eq!((tab.panes["w1:p3"].number, after.moved.len()), (3, 0));
-    assert_eq!(made, Made { workspace: Some("w1".into()), tab: Some("w1:t1".into()), pane: Some("w1:p3".into()) });
+    assert_eq!(
+        made,
+        Made { workspace: Some("w1".into()), tab: Some("w1:t1".into()), pane: Some("w1:p3".into()), group: None }
+    );
 
     let down = json!({"do": "merge_tab", "tab": "w1:t2", "into": {"pane": "w1:p2"}, "split": "down", "ratio": 0.25, "before": true});
     let (after, _) = apply(&before, down).unwrap();

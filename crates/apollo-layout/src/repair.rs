@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::ids::{split_pane_id, workspace_id};
 use crate::intent::Made;
 use crate::layout::{Closing, Detached, Ended, Extra, Layout, Pane, Space, Tab, Tree, Writer};
+use crate::parts::{Group, is_group_id};
 
 /// The label with the id of the pane that a terminal belongs to. Its program has it from its
 /// start. A terminal without it, and that no layout names, is somebody else's.
@@ -32,6 +33,9 @@ pub const GIVEN_TAB_LABEL: &str = "apollo.given-tab";
 pub const GIVEN_SPACE_LABEL: &str = "apollo.given-space";
 const FOR_NAMES: [&str; 6] =
     [TAB_ID_LABEL, PANE_NUMBER_LABEL, ORDER_LABEL, GIVEN_PANE_LABEL, GIVEN_TAB_LABEL, GIVEN_SPACE_LABEL];
+/// The mark of its workspace, when that has parts on other machines. A client also gives it to a
+/// helper without a pane, so that it stays with the workspace of its starter.
+pub const GROUP_LABEL: &str = "apollo.group";
 /// Whoever starts a program can ask for a workspace and a tab with these.
 pub const FOR_SPACE_LABEL: &str = "apollo.space";
 pub const FOR_TAB_LABEL: &str = "apollo.tab";
@@ -127,15 +131,20 @@ pub fn label_changes(before: &Layout, after: &Layout) -> Vec<(String, Labels)> {
 /// The labels to give before a write that takes the pane of a program which runs on: another one could
 /// find `apollo.pane` when this client dies right after the write, and give it a pane again. With
 /// `apollo.sent-back` nobody does, even if somebody gave it its old labels meanwhile.
+/// A part that leaves its workspace loses that label before it, as a repair would bring the mark back.
 /// [`label_changes`] takes that away after the write. When the write is refused, the changes from
 /// `after` to `before` give all of them back.
 pub fn leaving_labels(before: &Layout, after: &Layout, now_ms: u64) -> Vec<(String, Labels)> {
     let placed = after.terminals();
     let mut changes = label_changes(before, after);
-    changes.retain(|(terminal, _)| !placed.contains(terminal.as_str()));
-    for (_, labels) in &mut changes {
-        labels.insert(SENT_BACK_LABEL, Some(now_ms.to_string()));
+    for (terminal, labels) in &mut changes {
+        if placed.contains(terminal.as_str()) {
+            labels.retain(|name, value| *name == GROUP_LABEL && value.is_none());
+        } else {
+            labels.insert(SENT_BACK_LABEL, Some(now_ms.to_string()));
+        }
     }
+    changes.retain(|(_, labels)| !labels.is_empty());
     changes
 }
 
@@ -154,6 +163,7 @@ pub fn sent_back_labels(layout: &Layout, live: &[LiveTerminal], now_ms: u64) -> 
         GIVEN_PANE_LABEL,
         GIVEN_TAB_LABEL,
         GIVEN_SPACE_LABEL,
+        GROUP_LABEL,
         SENT_BACK_LABEL,
     ];
     let left = live.iter().filter_map(|terminal| {
@@ -212,6 +222,7 @@ fn labels(layout: &Layout) -> BTreeMap<String, Labels> {
     let given = |name: &Option<String>| name.clone().filter(|name| !name.trim().is_empty());
     let mut all = BTreeMap::new();
     for space in &layout.workspaces {
+        let group = space.group().map(|group| group.id);
         for (tab_at, tab) in space.tabs.iter().enumerate() {
             for (pane_at, id) in tab.layout.panes().into_iter().enumerate() {
                 let Some((pane, terminal)) = tab.panes.get(id).and_then(|pane| Some((pane, pane.terminal.clone()?)))
@@ -230,6 +241,7 @@ fn labels(layout: &Layout) -> BTreeMap<String, Labels> {
                     (GIVEN_PANE_LABEL, given(&pane.label)),
                     (GIVEN_TAB_LABEL, given(&tab.name).filter(|_| !tab.automatic)),
                     (GIVEN_SPACE_LABEL, given(&space.name)),
+                    (GROUP_LABEL, group.clone()),
                 ]);
                 all.insert(terminal, labels);
             }
@@ -388,7 +400,27 @@ pub fn repair(layout: &Layout, seen: &Seen) -> Repaired {
             adopt(&mut layout, terminal, pane, now_ms);
         }
     }
+    give_marks_back(&mut layout, &alive);
     Repaired { layout, kill }
+}
+
+/// A workspace loses its mark when a client that doesn't know marks finishes the start that makes it,
+/// or when it has to be made again. Then all its programs have the label still. One that a person
+/// moved out of a part can have it too, but it has another id now.
+fn give_marks_back(layout: &mut Layout, alive: &HashMap<&str, &LiveTerminal>) {
+    let moved: HashSet<&String> = layout.moved.values().collect();
+    for space in layout.workspaces.iter_mut().filter(|space| space.group.is_null()) {
+        let panes = space.tabs.iter().flat_map(|tab| &tab.panes);
+        let mut programs = panes.filter_map(|(id, pane)| Some((id, alive.get(pane.terminal.as_deref()?)?)));
+        let Some((_, first)) = programs.clone().next() else { continue };
+        let Some(id) = first.label(GROUP_LABEL).filter(|id| is_group_id(id)) else { continue };
+        if programs.all(|(pane, program)| program.label(GROUP_LABEL) == Some(id) && !moved.contains(pane)) {
+            let name = first.label(GIVEN_SPACE_LABEL).map(str::to_owned);
+            space.name = space.name.take().or(name);
+            // Any other part has a newer name.
+            space.mark(Group::new(id.to_owned(), None, 0));
+        }
+    }
 }
 
 /// Whether there is nothing to repair.

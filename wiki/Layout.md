@@ -23,7 +23,7 @@ The place of each pane is the same everywhere. Its size can differ a little, as 
 | Part | Fields |
 | --- | --- |
 | Layout | `schema`, `next_ws`, `workspaces`, `detached`, `moved`, `pending`, `closing`, `ended`, `writes` |
-| Workspace | `id`, `name`, `cwd`, `worktree`, `next_tab`, `next_pane`, `tabs`, `asked_for` |
+| Workspace | `id`, `name`, `cwd`, `worktree`, `group`, `next_tab`, `next_pane`, `tabs`, `asked_for` |
 | Tab | `id`, `name`, `automatic`, `root`, `layout`, `panes`, `asked_for` |
 | Split | `split` (`right` or `down`), `ratio`, `first`, `second` |
 | Pane | `terminal`, `number`, `label`, `cwd`, `argv`, `resume`, `plugin`, `right_click`, `app` |
@@ -69,6 +69,34 @@ Except for the first case, the pane gets an even share there, and the others kee
 
 **A whole tab** becomes one side of a new split, beside one pane or beside all of the other tab. Its own splits stay. Its name goes, but a tab with one pane gives that one the name that a person gave the tab, unless the pane has a name. In another workspace its panes get new ids. A workspace goes with its last tab.
 
+## One workspace on several machines
+
+A workspace can have parts on several machines. Each part is a workspace in the document of its machine, with its own folder, worktree, tabs and programs. So a program is started, ended and repaired only there. A person sees one workspace.
+
+Parts have the same mark, `group`:
+
+```json
+{"id": "g-4be1c09a7d2f6635", "name": "Shop", "named_ms": 1798792527509}
+```
+
+`id` is `g-` and 16 random hex digits. Only the same id makes parts one, never a name, a folder or a repository. `name` is the last name that all parts agreed on, and `named_ms` says when it was given. A mark of another form stays in the document and counts as none.
+
+| What a person does | What is written |
+| --- | --- |
+| Starts something on a machine without a part | The workspace gets a mark if it has none. Then a new workspace with the same mark and name starts there |
+| Joins two workspaces | All parts that can be reached get the mark and the name of the first one. Refused when both have a part on the same machine |
+| Takes a part out | The mark of that part goes, and its name stays |
+| Renames it | Each part that can be reached gets the name and the time in one write |
+| Closes it | One close for each part that can be reached. The others stay, and are there again when their machine is |
+| Closes the last tab of a part | That part and its mark go. The others stay |
+
+- The order of parts, and so of tabs, is this computer first, then the machines as `machine.list` has them. Within a part it is the order of the document. A workspace stands where its first part stands.
+- A mark gets the name that a person gave. Without one, the name that is shown becomes the given name when a second machine joins.
+- A part that was away gets the newest name later. A new time is later than all that are known, so a wrong clock does no harm. Of two names with the same time all clients take the same one.
+- A part whose `name` is not the one in its mark was renamed by a client that does not know marks. That name counts when it was just read and no newer one was given since. A client remembers the last layout of a machine that is away, but never takes such a name from it.
+- A close can have `named`: the programs and the starts that the question to the person named. When something else is there by then, nothing ends, and the client asks again. A close is not sent once more after the line was lost: the client reads, and looks for its mark in `writes`.
+- Clients that do not know marks keep them, and show one workspace for each part.
+
 ## Programs
 
 A program is never ended or lost because a client died in between. This is why some steps are written first.
@@ -84,7 +112,7 @@ A program is never ended or lost because a client died in between. This is why s
 - A child agent can lose its pane and run on. Before that write, the client takes the pane labels from it and sets `apollo.sent-back` with the time; after it, that label goes. A repair gives no pane to a program with this label that the layout does not have, and takes all these labels away. If the layout still has it after a minute, only this label goes.
 - A pane goes when its program exited or was killed, never because core lost it.
 - Closing a pane ends its program. What a person put in the background there goes on.
-- A program that somebody started with the label `apollo.space` gets a pane in that workspace, and with `apollo.tab` in that tab. A name that is no id makes a new one, and the next program with this name finds it. The client that gives it the pane also keeps it, with `outlive_parent: true`: it no longer ends with the agent that started it.
+- A program that somebody started with the label `apollo.space` gets a pane in that workspace, and with `apollo.tab` in that tab. A name that is no id makes a new one, and the next program with this name finds it. With the id of a mark it gets to the part on that machine, or a new one. The client that gives it the pane also keeps it, with `outlive_parent: true`: it no longer ends with the agent that started it.
 
 ## Labels
 
@@ -92,6 +120,7 @@ A program is never ended or lost because a client died in between. This is why s
 | --- | --- |
 | `apollo.pane` | The pane of the program. Without it, and without a place in the layout, a program belongs to somebody else |
 | `apollo.op` | The start that it belongs to |
+| `apollo.group` | The mark of its workspace. A helper without a pane has the one of its starter |
 | `apollo.detached` | An agent that runs without a pane |
 | `apollo.by` | Who started it: `app` or `tui` |
 | `apollo.tab-id` | The tab of its pane |
@@ -99,4 +128,4 @@ A program is never ended or lost because a client died in between. This is why s
 | `apollo.order` | Its place in the workspace, as `2.1`: the tab, then the pane, in the order of the screen |
 | `apollo.given-pane`, `apollo.given-tab`, `apollo.given-space` | The names that a person gave. Without one there is no label. A tab that a client named has none |
 
-The crate gives the labels to change after each write. A program that leaves the layout and goes on loses all of them.
+The crate gives the labels to change after each write. A program that leaves the layout and goes on loses all of them. When a part is taken out, `apollo.group` goes before the write: a repair gives a workspace its mark back when it has none and all its programs have the label.
