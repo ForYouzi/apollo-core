@@ -357,6 +357,41 @@ fn who_left_is_not_brought_back() {
 }
 
 #[test]
+fn what_a_person_said_last_about_the_mark_counts_whoever_makes_the_workspace_again() {
+    let with = read(&[space("w1", "Shop", group("Shop", 5), &["t1", "t2"])]);
+    let by = json!({"computer": "c", "pid": 1, "started_ms": 1});
+    let ended = json!({"do": "ended", "terminal": "t2", "kept": true, "by": by, "now_ms": 1});
+    let other = json!({"id": "g-00000000000000b2", "name": "Other", "named_ms": 1});
+    for (group, want) in [(Value::Null, None), (other, Some("g-00000000000000b2"))] {
+        let set = json!({"do": "group", "workspace": "w1", "group": group});
+        let id = |layout: &Layout| name(layout).1.map(|group| group.id);
+        // Core gives a program back that ended before.
+        let gone = act(&with, ended.clone()).unwrap().layout;
+        let left = act(&gone, set.clone()).unwrap().layout;
+        let left = act(&left, json!({"do": "release", "pane": "w1:p1"})).unwrap().layout;
+        assert!(left.workspaces.is_empty());
+        let back = repair(&left, &Seen { now_ms: 2, ..seen(vec![live("t2", json!({}))]) }).layout;
+        assert_eq!(id(&back).as_deref(), want);
+
+        // 0.0.4 finishes a start that had its labels before. It keeps only what it doesn't know in the layout.
+        let begun = act(&with, start(json!({"new_tab": {"workspace": "w1"}}))).unwrap().layout;
+        let came = live("t9", json!(start_labels(&begun, "o")));
+        let mut by_old = json!(act(&begun, set).unwrap().layout);
+        by_old["pending"] = json!({});
+        by_old["workspaces"] = json!([space("w1", "Shop", Value::Null, &["t9"])]);
+        let repaired = repair(&Layout::read(by_old).unwrap(), &seen(vec![came])).layout;
+        assert_eq!(id(&repaired).as_deref(), want);
+    }
+    // It is asked for again, and no list grows without end.
+    let mut layout = shop("Shop", group("Shop", 5));
+    for _ in 0..2 {
+        layout = act(&layout, json!({"do": "group", "workspace": "w1", "group": null})).unwrap().layout;
+        layout = act(&layout, json!({"do": "mark", "workspace": "w1", "group": group("Shop", 5)})).unwrap().layout;
+    }
+    assert_eq!((name(&layout).1, layout.regrouped.len()), (Some(marked("Shop", 5)), 1));
+}
+
+#[test]
 fn the_mark_outlives_all_programs_and_an_older_client() {
     // The computer went down, and core gives the programs back.
     let with = shop("Shop", group("Shop", 5));

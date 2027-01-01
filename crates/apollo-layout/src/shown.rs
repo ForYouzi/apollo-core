@@ -2,122 +2,201 @@
 //!
 //! The program keeps its real pane, in the layout of its own machine: there it is started, named,
 //! ended and repaired. That pane says where the program is seen: the field `shown`. A pane without
-//! a program stands there, and only says of which machine it shows one: `app.shows`. Only `shown`
-//! counts, so a program is always seen in one place, wherever a client dies.
+//! a program stands there, and says of which machine it shows one: `app.shows`. Both name the same
+//! `view`, an id that no other pane ever has. Only `shown` counts, so a program is always seen in one
+//! place, wherever a client dies.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
-use crate::intent::{Intent, Made, Refused, What, not_found, part};
-use crate::layout::{Extra, Layout, Pane, Space, Split, Tree};
+use crate::intent::{Intent, Made, Refused, Spot, What, not_found, part};
+use crate::layout::{Extra, Layout, Pane, Split, Tree};
 use crate::parts::Source;
 use crate::repair::is_old;
 
 /// A pane, by its layout among the sources and its id.
 type At = (usize, String);
 
-/// Where the program of a real pane is seen. Void when that pane is gone or shows no program of this
-/// machine, or when an older client moved the real one into another workspace.
+/// Where the program of a real pane is seen. Void when no pane there has this view, or when an older
+/// client moved the real one into another workspace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shown {
     /// The id of the core that has the layout with that pane.
     pub core: String,
-    pub pane: String,
-    /// The workspace of the real pane.
-    pub space: String,
+    pub view: String,
+    /// The workspace of the real pane. Without one it gets that of the place where it is put.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    /// By the clock of the real pane's core.
+    #[serde(default)]
+    pub since_ms: u64,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// What a pane without a program shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shows {
+    /// The id of the core that runs the program. Which one it is says [`shown_panes`]. When nobody
+    /// names this view, the program was moved away or is gone.
+    pub core: String,
+    pub view: String,
+    /// By the clock of the layout that it is in.
+    #[serde(default)]
+    pub since_ms: u64,
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 impl Shown {
-    fn of(pane: &Pane) -> Option<Self> {
-        Self::deserialize(pane.extra.get("shown")?).ok()
+    /// For a program that starts to be seen in this view at once: the field `shown` of the pane in
+    /// [`Intent::Begin`]. Write the pane that shows it before, with [`Pane::showing`].
+    pub fn new(core: &str, view: &str, now_ms: u64) -> Self {
+        Self { core: core.into(), view: view.into(), space: None, since_ms: now_ms, extra: Extra::new() }
     }
+}
 
-    /// From now on the program of the real pane `real` is seen in `pane` of the layout of `core`. Write
-    /// that one first: nobody sees it before. Then this. Then the one that showed it before goes, with
-    /// [`Intent::Release`].
-    pub fn intent(layout: &Layout, real: &str, core: &str, pane: &str) -> Result<Intent, Refused> {
-        let real = layout.resolve(real);
-        let found = layout.panes().find(|(_, _, id, pane)| *id == real && pane.terminal.is_some());
-        let (space, ..) = found.ok_or_else(|| not_found(real))?;
-        let shown = json!({"core": core, "pane": pane, "space": space.id});
-        Ok(Intent::SetPane { pane: real.to_owned(), fields: Extra::from_iter([("shown".to_owned(), shown)]) })
-    }
-
-    /// The program is seen in its real pane again. Then the one that showed it goes.
-    pub fn none(real: &str) -> Intent {
-        Intent::SetPane { pane: real.to_owned(), fields: Extra::from_iter([("shown".to_owned(), Value::Null)]) }
-    }
-
-    /// After [`Intent::ShowTab`] with [`Intent::show_tab`] of the tab `from[tab.0]`, `tab.1`: its
-    /// programs are seen in `shown`, which is that of [`Made`], of the layout `to`. Those for one
-    /// layout go in one write.
-    pub fn intents(
-        from: &[Source],
-        tab: (usize, &str),
-        (to, shown): (usize, &BTreeMap<String, String>),
-    ) -> Vec<(usize, Intent)> {
-        let programs = programs(from, tab).into_iter();
-        let intents = programs.filter_map(|(pane, (at, real))| {
-            let new = shown.get(&pane)?;
-            Some((at, Self::intent(from[at].layout, &real, from[to].core, new).ok()?))
-        });
-        intents.collect()
-    }
+/// The id of a view. `random` has to be another number every time.
+pub fn view_id(random: u64) -> String {
+    format!("{random:016x}")
 }
 
 impl Pane {
-    /// A pane that shows a program of the machine with this core, for [`Intent::Show`]. The time is by
-    /// the clock of the layout that it goes into.
-    pub fn showing(core: &str, now_ms: u64) -> Self {
-        Self { app: Some(json!({"shows": {"core": core, "since_ms": now_ms}})), ..Self::default() }
+    /// A pane that shows a program of the machine with this core, for [`Intent::Show`].
+    pub fn showing(core: &str, view: &str, now_ms: u64) -> Self {
+        let shows = Shows { core: core.into(), view: view.into(), since_ms: now_ms, extra: Extra::new() };
+        Self { app: Some(json!({"shows": shows})), ..Self::default() }
     }
 
-    /// The id of the core that runs the program which this pane shows. Which one it is says
-    /// [`shown_panes`]. When nobody names this pane, the program was moved away or is gone.
-    pub fn shows(&self) -> Option<&str> {
+    pub fn shows(&self) -> Option<Shows> {
         self.terminal.is_none().then_some(())?;
-        self.app.as_ref()?.get("shows")?.get("core")?.as_str()
+        Shows::deserialize(self.app.as_ref()?.get("shows")?).ok()
     }
 
-    fn shows_since_ms(&self) -> u64 {
-        let since_ms = || self.app.as_ref()?.get("shows")?.get("since_ms")?.as_u64();
-        since_ms().unwrap_or(0)
+    pub fn shown(&self) -> Option<Shown> {
+        self.terminal.is_some().then_some(())?;
+        self.said_shown()
+    }
+
+    fn said_shown(&self) -> Option<Shown> {
+        Shown::deserialize(self.extra.get("shown")?).ok()
+    }
+
+    /// Whoever starts a program in a new workspace doesn't know its id yet.
+    pub(crate) fn set_space_of_shown(&mut self, workspace: &str) {
+        if let Some(shown) = self.said_shown().filter(|shown| shown.space.is_none()) {
+            let shown = Shown { space: Some(workspace.to_owned()), ..shown };
+            self.extra.insert("shown".into(), json!(shown));
+        }
     }
 }
 
-impl Intent {
-    /// Shows all that a person sees in a tab of one machine in a tab of another one, with the same
-    /// splits: each tab by its layout and id. Apply it to the layout `into.0`, then write
-    /// [`Shown::intents`]. What only one client knows stays where it is.
-    pub fn show_tab(
-        from: &[Source],
-        tab: (usize, &str),
-        into: (usize, What),
-        (split, ratio, before): (Split, f32, bool),
-    ) -> Result<Self, Refused> {
-        let spaces = from[tab.0].layout.workspaces.iter();
-        let found = spaces.flat_map(|space| &space.tabs).find(|one| one.id == tab.1);
-        let found = found.ok_or_else(|| not_found(tab.1))?;
-        let programs = programs(from, tab).into_iter();
-        let of: BTreeMap<_, _> = programs.map(|(pane, (at, _))| (pane, from[at].core.to_owned())).collect();
-        let layout = found.layout.clone().retain(&mut |pane| of.contains_key(pane));
-        let layout = layout.ok_or_else(|| Refused::Invalid("no program is seen there".into()))?;
-        Ok(Self::ShowTab { layout, of, into: into.1, split, ratio, before, now_ms: from[into.0].now_ms })
+/// Shows the program of this real pane in the layout `into.0`. All writes, in this order: the pane that
+/// shows it, which nobody sees yet, then the switch, then the one where it was seen before goes.
+pub fn show(
+    from: &[Source],
+    (at, real): (usize, &str),
+    into: (usize, Spot),
+    random: u64,
+) -> Result<Vec<(usize, Intent)>, Refused> {
+    let (source, there) = (fresh(from, at, real)?, fresh(from, into.0, real)?);
+    let real = real_pane(source.layout, real)?;
+    let view = view_id(random);
+    let content = Box::new(Pane::showing(source.core, &view, there.now_ms));
+    let shown = Shown::new(there.core, &view, source.now_ms);
+    let mut writes =
+        vec![(into.0, Intent::Show { content, to: into.1 }), (at, Intent::SeenIn { pane: real.clone(), shown })];
+    writes.extend(hide(from, &(at, real)));
+    Ok(writes)
+}
+
+/// The program is seen in its real pane again, and the one that showed it goes.
+pub fn unshow(from: &[Source], (at, real): (usize, &str)) -> Result<Vec<(usize, Intent)>, Refused> {
+    let layout = fresh(from, at, real)?.layout;
+    let pane = real_pane(layout, real)?;
+    let shown = layout.panes().find(|(_, _, id, _)| *id == pane).and_then(|(.., pane)| pane.shown());
+    let Some(shown) = shown else { return Ok(Vec::new()) };
+    let home = (at, Intent::SeenHome { pane: pane.clone(), view: shown.view });
+    Ok([home].into_iter().chain(hide(from, &(at, pane))).collect())
+}
+
+/// Shows all that a person sees in a tab of one machine in a tab of another one, with the same splits.
+/// All writes, in the order of [`show`]; those next to each other for one layout can go in one write.
+/// What only one client knows stays where it is.
+pub fn show_tab(
+    from: &[Source],
+    (at, tab): (usize, &str),
+    into: (usize, What),
+    (split, ratio, before): (Split, f32, bool),
+    random: u64,
+) -> Result<Vec<(usize, Intent)>, Refused> {
+    let (source, there) = (fresh(from, at, tab)?, fresh(from, into.0, tab)?);
+    let mut tabs = source.layout.workspaces.iter().flat_map(|space| &space.tabs);
+    let tab = tabs.find(|one| one.id == tab).ok_or_else(|| not_found(tab))?;
+    let seen = shown_panes(from);
+    let (mut of, mut switches, mut hides) = (BTreeMap::new(), Vec::new(), Vec::new());
+    for id in tab.layout.panes() {
+        let here = (at, id.to_owned());
+        let real = match tab.panes.get(id).and_then(|pane| pane.terminal.as_ref()) {
+            Some(_) => seen.iter().all(|(real, _)| *real != here).then(|| here.clone()),
+            None => seen.iter().find(|(_, seen)| *seen == here).map(|(real, _)| real.clone()),
+        };
+        let Some((runs, real)) = real else { continue };
+        let source = fresh(from, runs, &real)?;
+        let view = format!("{}.{}", view_id(random), of.len() + 1);
+        let core = source.core.to_owned();
+        let shows = Shows { core, view: view.clone(), since_ms: there.now_ms, extra: Extra::new() };
+        of.insert(id.to_owned(), shows);
+        let shown = Shown::new(there.core, &view, source.now_ms);
+        switches.push((runs, Intent::SeenIn { pane: real.clone(), shown }));
+        hides.extend(hide(from, &(runs, real)));
     }
+    let layout = tab.layout.clone().retain(&mut |pane| of.contains_key(pane));
+    let layout = layout.ok_or_else(|| Refused::Invalid("no program is seen there".into()))?;
+    switches.sort_by_key(|(runs, _)| *runs);
+    let show = (into.0, Intent::ShowTab { layout, of, into: into.1, split, ratio, before });
+    Ok([show].into_iter().chain(switches).chain(hides).collect())
+}
+
+/// One that was just read, and can be written. `what` is not there otherwise.
+fn fresh<'a>(from: &[Source<'a>], at: usize, what: &str) -> Result<Source<'a>, Refused> {
+    from.get(at).filter(|source| source.fresh).copied().ok_or_else(|| not_found(what))
+}
+
+fn real_pane(layout: &Layout, id: &str) -> Result<String, Refused> {
+    let id = layout.resolve(id);
+    let found = layout.panes().find(|(_, _, one, pane)| *one == id && pane.terminal.is_some());
+    found.map(|(_, _, id, _)| id.to_owned()).ok_or_else(|| not_found(id))
+}
+
+/// Takes away the pane where this program is seen now. If that machine is away, [`tidy`] does it later.
+fn hide(from: &[Source], real: &At) -> Option<(usize, Intent)> {
+    let (_, (at, pane)) = shown_panes(from).into_iter().find(|(one, _)| one == real)?;
+    let layout = fresh(from, at, &pane).ok()?.layout;
+    let (.., pane) = layout.panes().find(|(_, _, id, _)| *id == pane)?;
+    Some((at, Intent::Hide { view: pane.shows()?.view }))
 }
 
 /// For each program that is not seen in its real pane: that pane, and the one where it is seen. All
 /// other real panes are seen where they are. A tab with only real panes that are seen elsewhere isn't
 /// there for a person.
 pub fn shown_panes(from: &[Source]) -> Vec<(At, At)> {
-    let mut taken = HashSet::new();
+    let mut views = BTreeMap::new();
+    for (at, source) in from.iter().enumerate() {
+        for (_, _, id, pane) in source.layout.panes() {
+            if let Some(shows) = pane.shows() {
+                views.entry((source.core.to_owned(), shows.core, shows.view)).or_insert((at, id.to_owned()));
+            }
+        }
+    }
     let mut all = Vec::new();
     for (at, source) in from.iter().enumerate() {
         for (space, _, id, pane) in source.layout.panes() {
-            // Of two that name the same pane, everybody takes the first.
-            if let Some(seen) = seen_at(from, source.core, space, pane).filter(|seen| taken.insert(seen.clone())) {
+            let Some(shown) = pane.shown().filter(|shown| shown.space.as_ref() == Some(&space.id)) else { continue };
+            // Of two that name the same one, everybody takes the first.
+            if let Some(seen) = views.remove(&(shown.core, source.core.to_owned(), shown.view)) {
                 all.push(((at, id.to_owned()), seen));
             }
         }
@@ -125,78 +204,51 @@ pub fn shown_panes(from: &[Source]) -> Vec<(At, At)> {
     all
 }
 
-fn seen_at(from: &[Source], core: &str, space: &Space, pane: &Pane) -> Option<At> {
-    pane.terminal.as_ref()?;
-    let shown = Shown::of(pane).filter(|shown| shown.space == space.id)?;
-    let at = from.iter().position(|source| source.core == shown.core)?;
-    let layout = from[at].layout;
-    let id = layout.resolve(&shown.pane);
-    let (_, _, id, there) = layout.panes().find(|(_, _, there, _)| *there == id)?;
-    (there.shows() == Some(core)).then(|| (at, id.to_owned()))
-}
-
-/// The programs that are seen in this tab: the pane in it, and the real one.
-fn programs(from: &[Source], (at, tab): (usize, &str)) -> Vec<(String, At)> {
-    let shown = shown_panes(from);
-    let panes = from[at].layout.panes().filter(|(_, one, ..)| one.id == tab);
-    let programs = panes.filter_map(|(_, _, id, pane)| {
-        let here = (at, id.to_owned());
-        let real = match &pane.terminal {
-            Some(_) => shown.iter().all(|(real, _)| *real != here).then(|| here.clone()),
-            None => shown.iter().find(|(_, seen)| *seen == here).map(|(real, _)| real.clone()),
-        };
-        Some((here.1, real?))
-    });
-    programs.collect()
-}
-
 /// What an older client, or one that died, left behind: a `shown` that is void, and panes that show
-/// nothing any more. Only from layouts that were just read, and for a minute nothing is taken for
-/// left: a client can be between two writes.
+/// nothing any more. Only from layouts that were all read within the last minute, and only what is
+/// older than that: a client can be between two writes, and two layouts are never read at once.
+/// Each of these does nothing when somebody else was faster, so send it again or not.
 pub fn tidy(from: &[Source]) -> Vec<(usize, Intent)> {
-    let shown = shown_panes(from);
-    let fresh: HashMap<&str, &Source> =
-        from.iter().filter(|source| source.fresh).map(|source| (source.core, source)).collect();
+    let seen = shown_panes(from);
+    let known = |core: &str| from.iter().find(|source| source.core == core && source.fresh);
     let mut left = Vec::new();
     for (at, source) in from.iter().enumerate().filter(|(_, source)| source.fresh) {
         for (_, _, id, pane) in source.layout.panes() {
             let here = (at, id.to_owned());
-            if pane.terminal.is_some() {
-                let void = |shown_at: &Shown| {
-                    fresh.contains_key(shown_at.core.as_str()) && shown.iter().all(|(real, _)| *real != here)
-                };
-                if Shown::of(pane).as_ref().is_some_and(void) {
-                    left.push((at, Shown::none(id)));
+            if let Some(shown) = pane.shown() {
+                if is_old(shown.since_ms, source.now_ms)
+                    && known(&shown.core).is_some()
+                    && seen.iter().all(|(real, _)| *real != here)
+                {
+                    left.push((at, Intent::SeenHome { pane: here.1, view: shown.view }));
                 }
-            } else if let Some(there) = pane.shows().and_then(|core| fresh.get(core))
-                && is_old(pane.shows_since_ms(), source.now_ms)
-                && shown.iter().all(|(_, seen)| *seen != here)
-                && !comes_back(there.layout, source, id)
+            } else if let Some(shows) = pane.shows()
+                && is_old(shows.since_ms, source.now_ms)
+                && seen.iter().all(|(_, seen)| *seen != here)
+                && known(&shows.core).is_some_and(|there| !comes_back(there.layout, &shows.view))
             {
-                left.push((at, Intent::Release { pane: id.to_owned() }));
+                left.push((at, Intent::Hide { view: shows.view }));
             }
         }
     }
     left
 }
 
-/// Whether a program will be seen in this pane that is being started, or that core can still give back.
-fn comes_back(layout: &Layout, at: &Source, id: &str) -> bool {
+/// Whether a program will be seen in this view that is being started, or that core can still give back.
+fn comes_back(layout: &Layout, view: &str) -> bool {
     let places = layout.ended.iter().filter_map(|entry| entry.place.as_ref());
     let ended = places.flat_map(|place| &place.workspace.tabs).flat_map(|tab| tab.panes.values());
     let starting = layout.pending.values().filter_map(|entry| entry.content.as_deref());
-    let mut all = ended.chain(starting).filter_map(Shown::of);
-    all.any(|shown| shown.core == at.core && at.layout.resolve(&shown.pane) == id)
+    ended.chain(starting).filter_map(Pane::said_shown).any(|shown| shown.view == view)
 }
 
 impl Layout {
     pub(crate) fn show_tab(
         &mut self,
         mut tree: Tree,
-        of: &BTreeMap<String, String>,
+        of: &BTreeMap<String, Shows>,
         into: &What,
         (split, ratio, before): (Split, f32, bool),
-        now_ms: u64,
         made: &mut Made,
     ) -> Result<(), Refused> {
         let ratio = part(ratio)?;
@@ -207,13 +259,40 @@ impl Layout {
             return Err(Refused::Invalid("its tree has other panes".into()));
         }
         let space = self.space_of_tab(&target)?;
-        let shown: BTreeMap<String, String> = order.iter().map(|pane| (pane.clone(), space.take_pane_id())).collect();
-        tree.rename(&shown);
+        let ids: BTreeMap<String, String> = order.iter().map(|pane| (pane.clone(), space.take_pane_id())).collect();
+        tree.rename(&ids);
         let tab = self.tab_mut(&target)?;
         tab.layout.put_tree(beside.as_deref(), &mut Some(tree), split, ratio, before);
-        tab.panes.extend(shown.iter().map(|(old, new)| (new.clone(), Pane::showing(&of[old], now_ms))));
-        self.name_places(&shown[&order[0]], made);
-        made.shown = shown;
+        let panes = ids
+            .iter()
+            .map(|(old, new)| (new.clone(), Pane { app: Some(json!({"shows": of[old]})), ..Pane::default() }));
+        tab.panes.extend(panes);
+        self.name_places(&ids[&order[0]], made);
+        Ok(())
+    }
+
+    pub(crate) fn seen_in(&mut self, pane: &str, shown: Shown) -> Result<(), Refused> {
+        let pane = real_pane(self, pane)?;
+        let space = self.panes().find(|(_, _, id, _)| *id == pane).map(|(space, ..)| space.id.clone());
+        if let Some(entry) = self.pane_mut(&pane) {
+            entry.extra.insert("shown".into(), json!(Shown { space, ..shown }));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn seen_home(&mut self, pane: &str, view: &str) -> Result<(), Refused> {
+        let pane = self.resolve(pane).to_owned();
+        let entry = self.pane_mut(&pane).filter(|entry| entry.said_shown().is_some_and(|shown| shown.view == view));
+        entry.ok_or_else(|| not_found(view))?.extra.remove("shown");
+        Ok(())
+    }
+
+    pub(crate) fn hide(&mut self, view: &str) -> Result<(), Refused> {
+        let has = |pane: &Pane| pane.shows().is_some_and(|shows| shows.view == view);
+        let found = self.panes().find(|(.., pane)| has(pane)).map(|(_, _, id, _)| id.to_owned());
+        let pane = found.ok_or_else(|| not_found(view))?;
+        self.remove_pane(&pane);
+        self.drop_moved_to(&HashSet::from([pane]));
         Ok(())
     }
 }

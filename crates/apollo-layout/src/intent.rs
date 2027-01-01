@@ -11,6 +11,7 @@ use crate::layout::{
     Closing, Detached, Extra, Layout, Pane, Pending, RATIO, Space, Split, Tab, Tree, Worktree, Writer, write_ratio,
 };
 use crate::parts::{Group, is_group_id};
+use crate::shown::{Shown, Shows};
 use crate::step::Side;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,19 +107,32 @@ pub enum Intent {
         #[serde(default)]
         before: bool,
     },
-    /// Panes that show the programs of this tree, which is the one of a tab on another machine.
-    /// See [`Intent::show_tab`].
+    /// Panes that show the programs of this tree, which is that of a tab on another machine. See
+    /// [`crate::show_tab`].
     ShowTab {
         layout: Tree,
-        /// The core that runs the program of each pane in `layout`.
-        of: BTreeMap<String, String>,
+        /// What the pane shows that stands here for each one in `layout`.
+        of: BTreeMap<String, Shows>,
         into: What,
         split: Split,
         #[serde(serialize_with = "write_ratio")]
         ratio: f32,
         #[serde(default)]
         before: bool,
-        now_ms: u64,
+    },
+    /// The program of this real pane is seen there from now on. See [`crate::show`].
+    SeenIn {
+        pane: String,
+        shown: Shown,
+    },
+    /// It is seen in its real pane again, if it is still seen in this view.
+    SeenHome {
+        pane: String,
+        view: String,
+    },
+    /// The pane with this view goes. One where a program runs by now stays.
+    Hide {
+        view: String,
     },
     /// `at` is its place among the tabs, counted without it.
     MoveTab {
@@ -289,9 +303,6 @@ pub struct Made {
     /// The mark that the workspace has now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<Group>,
-    /// For each pane of [`Intent::ShowTab`] the one that shows it now.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub shown: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -385,9 +396,12 @@ impl Layout {
             Intent::MergeTab { tab, into, split, ratio, before } => {
                 self.merge_tab(&tab, &into, (split, ratio, before), made)?;
             }
-            Intent::ShowTab { layout, of, into, split, ratio, before, now_ms } => {
-                self.show_tab(layout, &of, &into, (split, ratio, before), now_ms, made)?;
+            Intent::ShowTab { layout, of, into, split, ratio, before } => {
+                self.show_tab(layout, &of, &into, (split, ratio, before), made)?;
             }
+            Intent::SeenIn { pane, shown } => self.seen_in(&pane, shown)?,
+            Intent::SeenHome { pane, view } => self.seen_home(&pane, &view)?,
+            Intent::Hide { view } => self.hide(&view)?,
             Intent::MoveTab { tab, at } => {
                 let space = self.space_of_tab(&tab)?;
                 let from = space.tabs.iter().position(|one| one.id == tab);
@@ -425,13 +439,11 @@ impl Layout {
                 *space = with(space, fields, &["id", "name", "group", "tabs", "next_tab", "next_pane"])?;
             }
             Intent::Mark { workspace, group } => {
-                made.group = self.space_mut(&workspace).ok_or_else(|| not_found(&workspace))?.mark(group);
-                self.note_group(&workspace);
+                made.group = self.regroup(&workspace, |space| Ok(space.mark(group)))?;
                 made.workspace = Some(workspace);
             }
             Intent::Group { workspace, group } => {
-                self.space_mut(&workspace).ok_or_else(|| not_found(&workspace))?.change_group(group)?;
-                self.note_group(&workspace);
+                self.regroup(&workspace, |space| space.change_group(group))?;
             }
             Intent::Ended { terminal, kept, layout, by, now_ms } => {
                 let before = self.clone();
@@ -499,16 +511,6 @@ impl Layout {
         Ok(())
     }
 
-    /// What starts in this workspace can have to make it again, and then gives it this mark.
-    fn note_group(&mut self, workspace: &str) {
-        let Some(group) = self.space(workspace).map(|space| space.group.clone()) else { return };
-        for entry in self.pending.values_mut() {
-            if split_pane_id(&entry.pane).is_some_and(|(home, _)| home == workspace) {
-                entry.group.clone_from(&group);
-            }
-        }
-    }
-
     /// Gives the program of `op` its place. A program that runs is never without one.
     pub(crate) fn started(
         &mut self,
@@ -554,12 +556,15 @@ impl Layout {
         let (known, spaces) = (begun.pane, self.workspaces.len());
         self.put(Some(known.clone()), content, to, made)?;
         if self.workspaces.len() > spaces
-            && let Some(space) = made.workspace.clone().and_then(|space| self.space_mut(&space))
-            && space.group.is_null()
+            && let Some(workspace) = made.workspace.clone()
         {
-            match Group::deserialize(&begun.group) {
-                Ok(group) => drop(space.mark(group)),
-                Err(_) => space.group = begun.group,
+            let group = self.last_group(&workspace, begun.group);
+            if let Some(space) = self.space_mut(&workspace).filter(|space| space.group.is_null()) {
+                match Group::deserialize(&group) {
+                    Ok(group) => drop(space.mark(group)),
+                    // Of a later version.
+                    Err(_) => space.group = group,
+                }
             }
         }
         // Its program knows this id, and its place can be in another workspace by now.
@@ -645,6 +650,7 @@ impl Layout {
         if !stays {
             content.number = 0;
         }
+        content.set_space_of_shown(&workspace);
         match to {
             Spot::Beside { pane, split, ratio, before } => {
                 let ratio = part(ratio)?;

@@ -140,6 +140,9 @@
       "moved": {},
       "next_ws": 3,
       "pending": {},
+      "regrouped": {
+        "w1": "g-4be1c09a7d2f6635"
+      },
       "schema": 1,
       "workspaces": [
         {

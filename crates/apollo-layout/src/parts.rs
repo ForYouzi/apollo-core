@@ -4,10 +4,10 @@
 use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::intent::{Intent, Refused, not_found};
-use crate::layout::{Extra, Layout, Space};
+use crate::layout::{ENDED_MAX, Extra, Layout, Space};
 
 /// The mark. Workspaces with the same id are parts of one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,23 +53,12 @@ fn a_name(name: Option<&String>) -> Option<String> {
     name.filter(|name| !name.trim().is_empty()).cloned()
 }
 
-/// What stands there instead of a mark after a person took the workspace out.
-fn left() -> Value {
-    Value::from("left")
-}
-
 impl Space {
     /// The mark. One of a form that this version doesn't know stays in the document and is none.
     pub fn group(&self) -> Option<Group> {
         let group = Group::deserialize(&self.group).ok().filter(|group| is_group_id(&group.id))?;
         let named_ms = if group.named_ms < LAST_MS { group.named_ms } else { 0 };
         Some(Group { name: a_name(group.name.as_ref()), named_ms, ..group })
-    }
-
-    /// A person took it out. So nothing brings the mark back but a person: no repair, and no start
-    /// that was on its way.
-    fn has_left(&self) -> bool {
-        self.group == left()
     }
 
     /// With the name in it, which is that of the workspace then.
@@ -85,7 +74,7 @@ impl Space {
     /// Gives it this mark if it has none. The name that it has goes into the mark, and that of the
     /// mark counts only when it has none.
     pub(crate) fn mark(&mut self, group: Group) -> Option<Group> {
-        if (self.group.is_null() || self.has_left()) && is_group_id(&group.id) {
+        if self.group.is_null() && is_group_id(&group.id) {
             let name = a_name(self.name.as_ref()).or_else(|| a_name(group.name.as_ref()));
             self.set_group(Group { name, ..group });
         }
@@ -95,17 +84,47 @@ impl Space {
     /// Another mark, or a newer name for the one that it has. `None` takes it away.
     pub(crate) fn change_group(&mut self, group: Option<Group>) -> Result<(), Refused> {
         let now = self.group();
-        if now.is_none() && !self.group.is_null() && !self.has_left() {
+        if now.is_none() && !self.group.is_null() {
             return Err(Refused::Invalid("its mark is of a later version".into()));
         }
         match group {
             Some(new) if now.as_ref().is_some_and(|now| now.id == new.id && now.is_newer_than(&new)) => {}
             Some(new) if !is_group_id(&new.id) => return Err(Refused::Invalid(format!("{} is no mark", new.id))),
             Some(new) => self.set_group(new),
-            None if now.is_some() => self.group = left(),
-            None => {}
+            None => self.group = Value::Null,
         }
         Ok(())
+    }
+}
+
+impl Layout {
+    /// Changes the mark of this workspace, and notes which one it has since.
+    pub(crate) fn regroup<T>(
+        &mut self,
+        workspace: &str,
+        change: impl FnOnce(&mut Space) -> Result<T, Refused>,
+    ) -> Result<T, Refused> {
+        let space = self.space_mut(workspace).ok_or_else(|| not_found(workspace))?;
+        let before = space.group().map(|group| group.id);
+        let done = change(space)?;
+        let after = space.group().map(|group| group.id);
+        if before != after {
+            self.regrouped.insert(workspace.to_owned(), after.map_or(Value::Null, Value::from));
+            let old = self.regrouped.keys().find(|id| !self.remembers_workspace(id)).cloned();
+            if let Some(old) = old.filter(|_| self.regrouped.len() > ENDED_MAX) {
+                self.regrouped.remove(&old);
+            }
+        }
+        Ok(done)
+    }
+
+    /// The mark of a workspace that is made again, which had this one: what was said last counts.
+    pub(crate) fn last_group(&self, workspace: &str, had: Value) -> Value {
+        match self.regrouped.get(workspace) {
+            Some(Value::String(id)) if had["id"] != id.as_str() => json!(Group::new(id.clone(), None, 0)),
+            Some(Value::Null) => Value::Null,
+            _ => had,
+        }
     }
 }
 

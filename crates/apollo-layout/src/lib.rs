@@ -26,5 +26,5 @@ pub use layout::*;
 pub use parts::{Group, Joined, Source, join, joined, late_names, rename};
 pub use process::{Process, gone, process};
 pub use repair::*;
-pub use shown::{Shown, shown_panes, tidy};
+pub use shown::{Shown, Shows, show, show_tab, shown_panes, tidy, unshow, view_id};
 pub use step::Side;

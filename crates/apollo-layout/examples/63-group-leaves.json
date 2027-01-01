@@ -141,11 +141,13 @@
       "moved": {},
       "next_ws": 3,
       "pending": {},
+      "regrouped": {
+        "w1": null
+      },
       "schema": 1,
       "workspaces": [
         {
           "cwd": "/src/shop",
-          "group": "left",
           "id": "w1",
           "name": "shop",
           "next_pane": 5,

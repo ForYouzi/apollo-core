@@ -406,19 +406,24 @@ pub fn repair(layout: &Layout, seen: &Seen) -> Repaired {
 /// A workspace loses its mark when a client that doesn't know marks finishes the start that makes it,
 /// or when it has to be made again. Then all its programs have the label still. One that a person
 /// moved out of a part can have it too, but it has another id now.
+/// What a person said last is in the layout, and counts before any label.
 fn give_marks_back(layout: &mut Layout, alive: &HashMap<&str, &LiveTerminal>) {
     let moved: HashSet<&String> = layout.moved.values().collect();
     for space in layout.workspaces.iter_mut().filter(|space| space.group.is_null()) {
         let panes = space.tabs.iter().flat_map(|tab| &tab.panes);
         let mut programs = panes.filter_map(|(id, pane)| Some((id, alive.get(pane.terminal.as_deref()?)?)));
         let Some((_, first)) = programs.clone().next() else { continue };
-        let Some(id) = first.label(GROUP_LABEL).filter(|id| is_group_id(id)) else { continue };
-        if programs.all(|(pane, program)| program.label(GROUP_LABEL) == Some(id) && !moved.contains(pane)) {
-            let name = first.label(GIVEN_SPACE_LABEL).map(str::to_owned);
-            space.name = space.name.take().or(name);
-            // Any other part has a newer name.
-            space.mark(Group::new(id.to_owned(), None, 0));
-        }
+        let id = match layout.regrouped.get(&space.id) {
+            Some(said) => said.as_str(),
+            None => first.label(GROUP_LABEL).filter(|id| {
+                programs.all(|(pane, program)| program.label(GROUP_LABEL) == Some(*id) && !moved.contains(pane))
+            }),
+        };
+        let Some(id) = id.filter(|id| is_group_id(id)) else { continue };
+        let name = first.label(GIVEN_SPACE_LABEL).map(str::to_owned);
+        space.name = space.name.take().or(name);
+        // Any other part has a newer name.
+        space.mark(Group::new(id.to_owned(), None, 0));
     }
 }
 

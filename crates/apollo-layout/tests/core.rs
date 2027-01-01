@@ -9,8 +9,8 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use apollo_layout::{
-    DOCUMENT, Group, Intent, Layout, Named, Pane, Seen, Shown, Side, Source, Split, Spot, What, Writer, fits, join,
-    joined, label_changes, late_names, leaving_labels, rename, repair, shown_panes, start_labels,
+    DOCUMENT, Group, Intent, Layout, Named, Seen, Side, Source, Split, Spot, What, Writer, fits, join, joined,
+    label_changes, late_names, leaving_labels, rename, repair, show, shown_panes, start_labels, view_id,
 };
 use serde_json::{Value, json};
 
@@ -423,14 +423,19 @@ fn a_helper_on_another_machine_ends_with_its_starter_or_shows_that_it_is_gone() 
         assert_eq!(line.state(&on_devbox(&tab)), "live");
         let record = line.call("terminal.get", json!({"terminal": on_devbox(&tab)}));
         assert_eq!((&record["parent"], &record["labels"]["apollo.group"]), (&json!(starter), &mark["apollo.group"]));
-        // It gets a tab in the part there, and is the same program.
+        // Keep as a tab, after a restart for the one whose starter is gone. And close the other one.
+        let (tab, other) = if restarts { (&helper, &tab) } else { (&tab, &helper) };
+        line.call("terminal.keep", json!({"terminal": on_devbox(tab), "outlive_parent": true}));
+        let record = line.call("terminal.get", json!({"terminal": on_devbox(tab)}));
         let (own, pid) = (record["address"].as_str().unwrap().rsplit('/').next().unwrap(), &record["pid"]);
         let group: Group = serde_json::from_value(json!({"id": mark["apollo.group"], "name": "Shop"})).unwrap();
         let to = spot(json!({"new_workspace": {"cwd": "/", "name": "Shop", "group": group}}));
         let content = serde_json::from_value(json!({"number": 0})).unwrap();
         line.act_on(Some("devbox"), &Intent::Adopt { terminal: own.to_owned(), content, to });
-        let (same, labels) = line.called(&on_devbox(&tab), &tab);
+        let (same, labels) = line.called(&on_devbox(tab), tab);
         assert_eq!((&same, &labels["apollo.group"]), (pid, &mark["apollo.group"]));
+        line.call("terminal.kill", json!({"terminal": on_devbox(other)}));
+        assert_eq!((line.state(&on_devbox(tab)), line.state(&on_devbox(other))), (json!("live"), json!("finished")));
         let all = line.call("terminal.list", json!({}));
         assert!(all["terminals"].as_array().unwrap().iter().all(|one| one["address"] != starter.as_str()));
     }
@@ -454,11 +459,13 @@ fn a_tab_has_programs_of_two_machines() {
 
     // It is seen beside the one that is here: a pane without a program, then the switch.
     let beside = spot(json!({"beside": {"pane": "w1:p1", "split": "right", "ratio": 0.5}}));
-    let now = line.act(&Intent::Show { content: Box::new(Pane::showing(&cores[1], 1)), to: beside });
-    assert!(seen(&mut line, &cores).is_empty());
-    assert_eq!(now.workspaces[0].tabs[0].panes.len(), 2);
-    let switch = Shown::intent(&line.read_on(on).0, "w1:p1", &cores[0], "w1:p2").unwrap();
-    line.act_on(on, &switch);
+    let (mine, others) = (line.read().0, line.read_on(on).0);
+    let of = |at: usize, layout| Source { core: &cores[at], layout, fresh: true, now_ms: 1 };
+    let writes = show(&[of(0, &mine), of(1, &others)], (1, "w1:p1"), (0, beside), 7).unwrap();
+    for (at, intent) in &writes {
+        assert!(seen(&mut line, &cores).is_empty());
+        line.act_on([None, on][*at], intent);
+    }
     let there = [((1, "w1:p1".to_owned()), (0, "w1:p2".to_owned()))];
     assert_eq!(seen(&mut line, &cores), there);
     assert_eq!(line.called(&orders, "Shop · Orders API"), (pid, labels), "the same program and name");
@@ -486,6 +493,6 @@ fn a_tab_has_programs_of_two_machines() {
     assert!(line.read_on(on).0.has_mark(&mark) && line.state(&orders) == "live");
     assert_eq!(line.repair_on("devbox", &by), ["t1"]);
     assert!(seen(&mut line, &cores).is_empty());
-    line.act(&Intent::Release { pane: "w1:p2".into() });
+    line.act(&Intent::Hide { view: view_id(7) });
     assert_eq!(line.state(&first), "live");
 }

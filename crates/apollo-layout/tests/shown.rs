@@ -3,13 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use apollo_layout::{
-    Intent, Layout, LiveTerminal, Made, Pane, Refused, Seen, Shown, Source, Split, What, label_changes, repair,
-    shown_panes, start_labels, tidy,
+    Intent, Layout, LiveTerminal, Made, Pane, Refused, Seen, Shown, Source, Split, Spot, What, label_changes, repair,
+    show, show_tab, shown_panes, start_labels, tidy, unshow, view_id,
 };
 use serde_json::{Value, json};
 
 const CORES: [&str; 3] = ["c0", "c1", "c2"];
 const PLACE: (Split, f32, bool) = (Split::Right, 0.5, false);
+const OLD: u64 = 1_000_000;
 
 fn sources(layouts: &[Layout], now_ms: u64) -> Vec<Source<'_>> {
     layouts.iter().zip(CORES).map(|(layout, core)| Source { core, layout, fresh: true, now_ms }).collect()
@@ -40,6 +41,12 @@ fn act(layout: &mut Layout, intent: &Intent) -> Made {
     done.made
 }
 
+fn act_all(layouts: &mut [Layout], writes: Vec<(usize, Intent)>) {
+    for (at, intent) in writes {
+        act(&mut layouts[at], &intent);
+    }
+}
+
 /// Where each program is seen that isn't at its real pane.
 fn pairs(layouts: &[Layout]) -> Vec<((usize, String), (usize, String))> {
     shown_panes(&sources(layouts, 0))
@@ -49,141 +56,223 @@ fn place(at: usize, pane: &str) -> (usize, String) {
     (at, pane.to_owned())
 }
 
-/// Shows the real pane `of` beside `beside`: both writes.
-fn show(layouts: &mut [Layout], of: (usize, &str), at: usize, beside: &str) -> String {
-    let to = serde_json::from_value(json!({"beside": {"pane": beside, "split": "right", "ratio": 0.5}})).unwrap();
-    let content = Box::new(Pane::showing(CORES[of.0], 5));
-    let new = act(&mut layouts[at], &Intent::Show { content, to }).pane.unwrap();
-    assert!(!pairs(layouts).iter().any(|(_, seen)| *seen == place(at, &new)), "nobody sees it yet");
-    let switch = Shown::intent(&layouts[of.0], of.1, CORES[at], &new).unwrap();
-    act(&mut layouts[of.0], &switch);
-    new
+fn beside(pane: &str) -> Spot {
+    serde_json::from_value(json!({"beside": {"pane": pane, "split": "right", "ratio": 0.5}})).unwrap()
+}
+
+fn own_workspace() -> Spot {
+    serde_json::from_value(json!({"new_workspace": {"cwd": "/"}})).unwrap()
+}
+
+/// Checkout with t1 here. On devbox t4, which is seen beside it in `w1:p2`, and t5.
+fn mixed() -> [Layout; 2] {
+    let mut all = [one_tab("Checkout", &["t1"]), one_tab("api", &["t4", "t5"])];
+    let writes = show(&sources(&all, 5), (1, "w1:p1"), (0, beside("w1:p1")), 1).unwrap();
+    assert_eq!(writes.iter().map(|(at, _)| *at).collect::<Vec<_>>(), [0, 1]);
+    act(&mut all[0], &writes[0].1);
+    assert!(pairs(&all).is_empty(), "nobody sees it yet");
+    act(&mut all[1], &writes[1].1);
+    assert_eq!(pairs(&all), [(place(1, "w1:p1"), place(0, "w1:p2"))]);
+    assert!(tidy(&sources(&all, OLD)).is_empty());
+    all
+}
+
+fn by() -> Value {
+    json!({"computer": "c", "pid": 1, "started_ms": 1})
+}
+
+fn begin(content: Value, to: Value) -> Intent {
+    let begin = json!({"do": "begin", "op": "o", "content": content, "to": to, "by": by(), "now_ms": 1});
+    serde_json::from_value(begin).unwrap()
+}
+
+fn started() -> Intent {
+    Intent::Started { op: "o".into(), terminal: "t9".into(), now_ms: 2 }
 }
 
 #[test]
 fn a_program_is_seen_where_its_real_pane_says() {
-    let mut all = [one_tab("Checkout", &["t1"]), one_tab("api", &["t4", "t5"])];
-    let new = show(&mut all, (1, "w1:p1"), 0, "w1:p1");
-    assert_eq!(pairs(&all), [(place(1, "w1:p1"), place(0, &new))]);
-    assert!(tidy(&sources(&all, 1_000_000)).is_empty());
-
-    // The tab of the showing pane goes into another workspace: the old id leads there.
+    let all = mixed();
+    // The showing pane goes into another workspace, and a thousand others move after it.
     let mut moved = all.clone();
-    let to = serde_json::from_value(json!({"new_workspace": {"cwd": "/"}})).unwrap();
-    let there = act(&mut moved[0], &Intent::MovePane { pane: new.clone(), to }).pane.unwrap();
+    let there = act(&mut moved[0], &Intent::MovePane { pane: "w1:p2".into(), to: own_workspace() }).pane.unwrap();
+    for number in 0..1100 {
+        moved[0].add_moved(format!("w9:p{}", number + 1), "w1:p1".into());
+    }
     assert_eq!(pairs(&moved), [(place(1, "w1:p1"), place(0, &there))]);
+    assert!(tidy(&sources(&moved, OLD)).is_empty());
     // An older client moves the real pane to another workspace: it is seen there.
     let mut moved = all.clone();
-    let to = serde_json::from_value(json!({"new_workspace": {"cwd": "/"}})).unwrap();
-    act(&mut moved[1], &Intent::MovePane { pane: "w1:p1".into(), to });
+    act(&mut moved[1], &Intent::MovePane { pane: "w1:p1".into(), to: own_workspace() });
     assert!(pairs(&moved).is_empty());
     // A window that doesn't know the machine of the tab shows the real pane.
     assert!(shown_panes(&sources(&all, 0)[1..]).is_empty());
-    // A showing pane that is for another machine, or two that name the same one.
+    // Two name the same one, or it is for another machine.
     let mut two = all.clone();
-    act(&mut two[1], &Shown::intent(&all[1], "w1:p2", CORES[0], &new).unwrap());
-    assert_eq!(pairs(&two), [(place(1, "w1:p1"), place(0, &new))], "the first one");
+    let shown = Shown::new("c0", &view_id(1), 5);
+    act(&mut two[1], &Intent::SeenIn { pane: "w1:p2".into(), shown });
+    assert_eq!(pairs(&two), [(place(1, "w1:p1"), place(0, "w1:p2"))], "the first one");
+    let left = tidy(&sources(&two, OLD));
+    assert_eq!(left, [(1, Intent::SeenHome { pane: "w1:p2".into(), view: view_id(1) })]);
+    act_all(&mut two, left);
+    assert_eq!(pairs(&two), pairs(&all));
     let other = [all[0].clone(), Layout::default(), all[1].clone()];
     assert!(pairs(&other).is_empty(), "a copy of that machine");
 }
 
 #[test]
+fn it_moves_on_and_goes_home() {
+    let all = mixed();
+    let [here, devbox] = all.clone();
+    let mut three = [here, devbox, one_tab("rank", &["t7"])];
+    let writes = show(&sources(&three, 5), (1, "w1:p1"), (2, beside("w1:p1")), 2).unwrap();
+    assert_eq!(writes.iter().map(|(at, _)| *at).collect::<Vec<_>>(), [2, 1, 0], "the old one goes last");
+    for (at, intent) in writes {
+        act(&mut three[at], &intent);
+        assert_eq!(pairs(&three).len(), 1, "one place after each write");
+    }
+    assert_eq!(pairs(&three), [(place(1, "w1:p1"), place(2, "w1:p2"))]);
+    assert_eq!(three[0].workspaces[0].tabs[0].panes.len(), 1);
+
+    let mut back = all.clone();
+    let writes = unshow(&sources(&all, 5), (1, "w1:p1")).unwrap();
+    act_all(&mut back, writes);
+    assert!(pairs(&back).is_empty() && back[0].panes().count() == 1);
+    assert!(unshow(&sources(&back, 5), (1, "w1:p1")).unwrap().is_empty());
+
+    // Away, or not there.
+    let mut from = sources(&all, 5);
+    from[1].fresh = false;
+    for real in [(1, "w1:p1"), (0, "w1:p2"), (0, "w1:p9"), (7, "w1:p1")] {
+        let refused = show(&from, real, (0, beside("w1:p1")), 3);
+        assert!(matches!(refused, Err(Refused::NotFound(_))), "{real:?}");
+    }
+    assert!(matches!(show(&from, (0, "w1:p1"), (7, beside("w1:p1")), 3), Err(Refused::NotFound(_))));
+}
+
+#[test]
 fn it_stays_when_the_program_is_another_one() {
-    let mut all = [one_tab("Checkout", &["t1"]), one_tab("api", &["t4"])];
-    let new = show(&mut all, (1, "w1:p1"), 0, "w1:p1");
-    let by = json!({"computer": "c", "pid": 1, "started_ms": 1});
-    let again = json!({"do": "begin", "op": "o", "content": {"number": 0}, "to": {"again": {"pane": "w1:p1"}}, "by": by, "now_ms": 1});
-    act(&mut all[1], &serde_json::from_value(again).unwrap());
-    all[1] = all[1].apply(&Intent::Started { op: "o".into(), terminal: "t9".into(), now_ms: 2 }).unwrap().layout;
+    let mut all = mixed();
+    act(&mut all[1], &begin(json!({"number": 0}), json!({"again": {"pane": "w1:p1"}})));
+    all[1] = all[1].apply(&started()).unwrap().layout;
     assert_eq!(all[1].panes().next().unwrap().3.terminal.as_deref(), Some("t9"));
-    assert_eq!(pairs(&all), [(place(1, "w1:p1"), place(0, &new))]);
+    assert_eq!(pairs(&all), [(place(1, "w1:p1"), place(0, "w1:p2"))]);
+}
+
+#[test]
+fn a_program_can_start_right_there() {
+    for to in [json!({"new_tab": {"workspace": "w1"}}), json!({"new_workspace": {"cwd": "/", "name": "Shop"}})] {
+        let mut all = mixed();
+        let content = Pane::showing("c1", &view_id(3), 5);
+        act(&mut all[0], &Intent::Show { content: Box::new(content), to: beside("w1:p1") });
+        let content = json!({"number": 0, "shown": Shown::new("c0", &view_id(3), 5)});
+        act(&mut all[1], &begin(content, to));
+        assert!(tidy(&sources(&all, OLD)).is_empty(), "it is on its way");
+        act(&mut all[1], &started());
+        assert_eq!(pairs(&all).len(), 2);
+    }
 }
 
 #[test]
 fn a_whole_tab_goes_into_one_of_another_machine() {
     let mut all = [one_tab("Checkout", &["t1", "t2"]), one_tab("api", &["t4", "t5"]), one_tab("rank", &["t7"])];
     // In it is one of trainer, and one that only a client knows.
-    let rank = show(&mut all, (2, "w1:p1"), 1, "w1:p2");
+    let writes = show(&sources(&all, 5), (2, "w1:p1"), (1, beside("w1:p2")), 1).unwrap();
+    act_all(&mut all, writes);
     let notes = json!({"do": "show", "content": {"number": 0, "app": {"mod": "notes"}}, "to": {"beside": {"pane": "w1:p1", "split": "down", "ratio": 0.5}}});
     act(&mut all[1], &serde_json::from_value(notes).unwrap());
 
-    let intent = Intent::show_tab(&sources(&all, 7), (1, "w1:t1"), (0, What::Tab("w1:t1".into())), PLACE);
-    let Intent::ShowTab { of, now_ms, .. } = intent.as_ref().unwrap() else { panic!() };
-    assert_eq!(
-        *of,
-        BTreeMap::from(
-            [("w1:p1", "c1"), ("w1:p2", "c1"), (&rank, "c2")].map(|(pane, core)| (pane.into(), core.into()))
-        )
-    );
-    assert_eq!(*now_ms, 7);
-    let made = act(&mut all[0], intent.as_ref().unwrap());
+    let into = || (0, What::Tab("w1:t1".into()));
+    let writes = show_tab(&sources(&all, 7), (1, "w1:t1"), into(), PLACE, 2).unwrap();
+    assert_eq!(writes.iter().map(|(at, _)| *at).collect::<Vec<_>>(), [0, 1, 1, 2, 1]);
+    for (at, intent) in writes {
+        act(&mut all[at], &intent);
+        let seen: BTreeSet<_> = pairs(&all).into_iter().map(|(_, seen)| seen).collect();
+        assert_eq!(seen.len(), pairs(&all).len());
+    }
     let tree = json!(all[0].workspaces[0].tabs[0].layout);
     let moved = &tree["second"];
     let all_three = [&moved["first"], &moved["second"]["first"], &moved["second"]["second"]];
-    assert!(all_three.iter().all(|leaf| leaf["pane"].is_string()), "with its own splits: {tree}");
-    assert_eq!(pairs(&all).len(), 1, "nobody sees them yet");
+    let seen: BTreeMap<_, _> = pairs(&all).into_iter().collect();
+    let of = [place(1, "w1:p1"), place(1, "w1:p2"), place(2, "w1:p1")].map(|real| seen[&real].clone());
+    assert_eq!(of, all_three.map(|leaf| place(0, leaf["pane"].as_str().unwrap())), "with its own splits: {tree}");
+    assert!(tidy(&sources(&all, OLD)).is_empty());
+    assert_eq!(all[1].workspaces[0].tabs[0].panes.len(), 3, "the real ones stay, and what one client knows");
 
-    // The switch: one write for each machine.
-    let writes = Shown::intents(&sources(&all, 7), (1, "w1:t1"), (0, &made.shown));
-    assert_eq!(writes.iter().map(|(at, _)| *at).collect::<Vec<_>>(), [1, 1, 2]);
-    for (at, intent) in writes {
-        act(&mut all[at], &intent);
-    }
-    let seen = pairs(&all);
-    assert_eq!(
-        seen.iter().map(|(real, _)| real.clone()).collect::<Vec<_>>(),
-        [place(1, "w1:p1"), place(1, "w1:p2"), place(2, "w1:p1")]
-    );
-    assert!(seen.iter().all(|(_, (at, _))| *at == 0));
-    // The old view of trainer's is not named any more, and is old enough.
-    let left = tidy(&sources(&all, 1_000_000));
-    assert_eq!(left, [(1, Intent::Release { pane: rank })]);
-    assert_eq!(all[1].workspaces[0].tabs[0].panes.len(), 4, "the real ones stay");
     // All of it is seen elsewhere.
-    let empty = Intent::show_tab(&sources(&all, 7), (1, "w1:t1"), (0, What::Tab("w1:t1".into())), PLACE);
-    assert!(matches!(empty, Err(Refused::Invalid(_))));
-    assert!(matches!(
-        Intent::show_tab(&sources(&all, 7), (1, "w1:t9"), (0, What::Tab("w1:t1".into())), PLACE),
-        Err(Refused::NotFound(_))
-    ));
+    let refused = |from: &[Source], tab, into| show_tab(from, tab, into, PLACE, 3).unwrap_err();
+    assert!(matches!(refused(&sources(&all, 7), (1, "w1:t1"), into()), Refused::Invalid(_)));
+    assert!(matches!(refused(&sources(&all, 7), (1, "w1:t9"), into()), Refused::NotFound(_)));
+    assert!(matches!(refused(&sources(&all[..1], 7), (0, "w1:t1"), (1, into().1)), Refused::NotFound(_)));
+    assert!(matches!(refused(&sources(&all[..1], 7), (1, "w1:t1"), into()), Refused::NotFound(_)));
+    let mut from = sources(&all, 7);
+    from[2].fresh = false;
+    assert!(matches!(refused(&from, (0, "w1:t1"), (1, into().1)), Refused::NotFound(_)), "one in it is away");
 }
 
 #[test]
 fn what_is_not_true_any_more_goes_but_only_after_a_fresh_read() {
-    let mut all = [one_tab("Checkout", &["t1"]), one_tab("api", &["t4", "t5"])];
-    let new = show(&mut all, (1, "w1:p1"), 0, "w1:p1");
+    let all = mixed();
     let with = |all: &[Layout], now_ms: u64, fresh: [bool; 2]| {
         let mut from = sources(all, now_ms);
         (from[0].fresh, from[1].fresh) = (fresh[0], fresh[1]);
         tidy(&from)
     };
-    // It gets its own tab back, and the window dies before the second write.
+    // The window died before the real pane said so.
     let mut back = all.clone();
-    act(&mut back[1], &Shown::none("w1:p1"));
+    act(&mut back[1], &Intent::SeenHome { pane: "w1:p1".into(), view: view_id(1) });
     assert!(with(&back, 60_004, [true, true]).is_empty(), "somebody can be about to name it");
-    assert_eq!(with(&back, 60_005, [true, true]), [(0, Intent::Release { pane: new.clone() })]);
+    assert_eq!(with(&back, 60_005, [true, true]), [(0, Intent::Hide { view: view_id(1) })]);
     assert!(with(&back, 60_005, [true, false]).is_empty() && with(&back, 60_005, [false, true]).is_empty());
 
-    // An older client closed the tab with the showing pane.
+    // An older client closed the tab with the showing pane. Or this one read that tab before the pane was
+    // in it, and the real pane after: so it waits here too.
     let mut closed = all.clone();
-    act(&mut closed[0], &Intent::Release { pane: new.clone() });
-    assert_eq!(with(&closed, 5, [true, true]), [(1, Shown::none("w1:p1"))]);
-    assert!(with(&closed, 5, [false, true]).is_empty());
+    act(&mut closed[0], &Intent::Release { pane: "w1:p2".into() });
+    assert!(with(&closed, 60_004, [true, true]).is_empty());
+    let home = Intent::SeenHome { pane: "w1:p1".into(), view: view_id(1) };
+    assert_eq!(with(&closed, 60_005, [true, true]), [(1, home.clone())]);
+    assert!(with(&closed, 60_005, [false, true]).is_empty());
 
-    // Its program ended with the computer, and core can give it back. Or it is being started.
-    let by = json!({"computer": "c", "pid": 1, "started_ms": 1});
-    let ended = json!({"do": "ended", "terminal": "t4", "kept": true, "by": by, "now_ms": 1});
+    // Its program ended with the computer, and core can give it back.
+    let ended = json!({"do": "ended", "terminal": "t4", "kept": true, "by": by(), "now_ms": 1});
     let mut gone = all.clone();
     act(&mut gone[1], &serde_json::from_value(ended).unwrap());
-    assert!(with(&gone, 1_000_000, [true, true]).is_empty());
+    assert!(with(&gone, OLD, [true, true]).is_empty());
     gone[1].ended.clear();
-    assert_eq!(with(&gone, 1_000_000, [true, true]).len(), 1);
-    let shown = json!({"core": "c0", "pane": new, "space": "w1"});
-    let begin = json!({"do": "begin", "op": "o", "content": {"number": 0, "shown": shown}, "to": {"new_tab": {"workspace": "w1"}}, "by": by, "now_ms": 1});
-    act(&mut gone[1], &serde_json::from_value(begin).unwrap());
-    assert!(with(&gone, 1_000_000, [true, true]).is_empty());
-    act(&mut gone[1], &Intent::Started { op: "o".into(), terminal: "t9".into(), now_ms: 2 });
-    assert_eq!(pairs(&gone).len(), 1, "it starts right there");
+    assert_eq!(with(&gone, OLD, [true, true]).len(), 1);
+
+    // What was worked out before somebody else wrote does nothing to what is there now.
+    let mut other = back.clone();
+    act(&mut other[0], &begin(json!({"number": 0}), json!({"again": {"pane": "w1:p2"}})));
+    act(&mut other[0], &started());
+    let refused = other[0].apply(&Intent::Hide { view: view_id(1) });
+    assert!(matches!(refused, Err(Refused::NotFound(_))), "a program runs there now");
+    let mut other = all;
+    let writes = show(&sources(&other, 5), (1, "w1:p1"), (0, beside("w1:p1")), 2).unwrap();
+    act_all(&mut other, writes);
+    assert!(matches!(other[1].apply(&home), Err(Refused::NotFound(_))), "it is seen in another one now");
+}
+
+#[test]
+fn a_pane_id_that_is_used_again_shows_nothing_wrong() {
+    // Core gives a workspace back as it was when its program ended, with the counters of then.
+    let mut all = [one_tab("a", &["t1", "t2"]), one_tab("b", &["t4", "t5"])];
+    let ended = json!({"do": "ended", "terminal": "t2", "kept": true, "by": by(), "now_ms": 1});
+    act(&mut all[0], &serde_json::from_value(ended).unwrap());
+    let writes = show(&sources(&all, 5), (1, "w1:p1"), (0, beside("w1:p1")), 1).unwrap();
+    act_all(&mut all, writes);
+    let first = pairs(&all)[0].1.1.clone();
+    for pane in [&first, "w1:p1"] {
+        act(&mut all[0], &Intent::Release { pane: pane.to_owned() });
+    }
+    let live = LiveTerminal { id: "t2".into(), created_ms: 1, ..LiveTerminal::default() };
+    all[0] = repair(&all[0], &Seen { live: vec![live], now_ms: 2, gone: Vec::new() }).layout;
+    let writes = show(&sources(&all, 5), (1, "w1:p2"), (0, beside("w1:p2")), 2).unwrap();
+    act(&mut all[0], &writes[0].1);
+    assert!(pairs(&all).is_empty(), "the one before is not seen in it");
+    act(&mut all[1], &writes[1].1);
+    assert_eq!(pairs(&all).iter().map(|(real, _)| real.clone()).collect::<Vec<_>>(), [place(1, "w1:p2")]);
 }
 
 /// Numbers that are the same in each run.
@@ -217,6 +306,12 @@ impl World {
         self.put(at, done.layout);
         self.end(at, done.kill);
         Some(done.made)
+    }
+
+    fn write_some(&mut self, writes: Vec<(usize, Intent)>, steps: usize) {
+        for (at, intent) in writes.into_iter().take(steps) {
+            self.write(at, &intent).unwrap();
+        }
     }
 
     fn put(&mut self, at: usize, layout: Layout) {
@@ -275,13 +370,6 @@ impl World {
         }
     }
 
-    /// The pane that shows one of machine `of`, in the document `at`.
-    fn showing(&mut self, at: usize, of: usize, dice: &mut Dice) -> String {
-        let to = serde_json::from_value(self.spot(at, dice)).unwrap();
-        let content = Box::new(Pane::showing(CORES[of], self.now_ms));
-        self.write(at, &Intent::Show { content, to }).unwrap().pane.unwrap()
-    }
-
     fn seen_at(&self, at: usize, pane: &str) -> Option<(usize, String)> {
         pairs(&self.docs).into_iter().find(|(real, _)| *real == place(at, pane)).map(|(_, seen)| seen)
     }
@@ -291,42 +379,49 @@ impl World {
     fn act(&mut self, dice: &mut Dice) {
         let (at, steps, now_ms) = (dice.below(3), dice.below(4), self.now_ms);
         let real = self.docs[at].panes().filter(|(.., pane)| pane.terminal.is_some());
-        let real: Vec<_> = real.map(|(space, _, id, _)| (id.to_owned(), space.id.clone())).collect();
+        let real: Vec<_> = real.map(|(_, _, id, _)| id.to_owned()).collect();
         let all: Vec<_> = self.docs[at].panes().map(|(_, _, id, _)| id.to_owned()).collect();
-        let what = dice.below(14);
+        let what = dice.below(15);
         let elsewhere = (at + 1 + dice.below(2)) % 3;
         if what == 0 {
             let to = self.spot(at, dice);
             return self.start(at, &to, None, steps);
         }
-        let Some((pane, space)) = dice.one_of(&real) else { return };
+        let Some(pane) = dice.one_of(&real) else { return };
         let before = self.seen_at(at, &pane);
         let terminal = self.docs[at].panes().find(|(_, _, id, _)| *id == pane).unwrap().3.terminal.clone().unwrap();
         match what {
             1..=3 => {
-                let new = self.showing(elsewhere, at, dice);
-                if steps == 0 {
-                    return;
-                }
-                let switch = Shown::intent(&self.docs[at], &pane, CORES[elsewhere], &new).unwrap();
-                self.write(at, &switch).unwrap();
-                assert_eq!(self.seen_at(at, &pane), Some((elsewhere, new)));
-                if let Some((there, old)) = before.filter(|_| steps > 1) {
-                    self.write(there, &Intent::Release { pane: old }).unwrap();
-                }
+                let to = serde_json::from_value(self.spot(elsewhere, dice)).unwrap();
+                self.next += 1;
+                let from = sources(&self.docs, now_ms);
+                let writes = show(&from, (at, &pane), (elsewhere, to), self.next as u64).unwrap();
+                self.write_some(writes, steps);
+                assert!(steps < 2 || self.seen_at(at, &pane).is_some_and(|(there, _)| there == elsewhere));
             }
             4 => {
-                self.write(at, &Shown::none(&pane)).unwrap();
-                if let Some((there, old)) = before.filter(|_| steps > 0) {
-                    self.write(there, &Intent::Release { pane: old }).unwrap();
-                }
+                let writes = unshow(&sources(&self.docs, now_ms), (at, &pane)).unwrap();
+                self.write_some(writes, steps);
             }
             5 => {
-                let new = self.showing(elsewhere, at, dice);
+                self.next += 1;
+                let view = view_id(self.next as u64);
+                let to = serde_json::from_value(self.spot(elsewhere, dice)).unwrap();
+                let content = Box::new(Pane::showing(CORES[at], &view, now_ms));
+                self.write(elsewhere, &Intent::Show { content, to }).unwrap();
                 if steps > 0 {
-                    let shown = json!({"core": CORES[elsewhere], "pane": new, "space": space});
-                    self.start(at, &json!({"new_tab": {"workspace": space}}), Some(shown), steps - 1);
+                    let shown = json!(Shown::new(CORES[elsewhere], &view, now_ms));
+                    let to = self.spot(at, dice);
+                    self.start(at, &to, Some(shown), steps - 1);
                 }
+            }
+            14 => {
+                let tab = self.docs[at].panes().find(|(_, _, id, _)| *id == pane).unwrap().1.id.clone();
+                let Some(into) = self.docs[elsewhere].panes().next().map(|(_, tab, ..)| tab.id.clone()) else { return };
+                self.next += 1;
+                let from = sources(&self.docs, now_ms);
+                let writes = show_tab(&from, (at, &tab), (elsewhere, What::Tab(into)), PLACE, self.next as u64);
+                self.write_some(writes.unwrap_or_default(), dice.below(8));
             }
             6 => {
                 self.closed.insert(format!("{at}/{terminal}"));
@@ -342,7 +437,7 @@ impl World {
                 let pane = dice.one_of(&all).unwrap();
                 self.write(at, &serde_json::from_value(json!({"do": "move_pane", "pane": pane, "to": to})).unwrap());
             }
-            9 => drop(self.write(at, &Intent::Swap { one: pane, other: dice.one_of(&real).unwrap().0 })),
+            9 => drop(self.write(at, &Intent::Swap { one: pane, other: dice.one_of(&real).unwrap() })),
             10 => {
                 self.write(at, &Intent::Detach { pane, now_ms }).unwrap();
                 let to = self.spot(at, dice);

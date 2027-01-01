@@ -22,7 +22,7 @@ The place of each pane is the same everywhere. Its size can differ a little, as 
 
 | Part | Fields |
 | --- | --- |
-| Layout | `schema`, `next_ws`, `workspaces`, `detached`, `moved`, `pending`, `closing`, `ended`, `writes` |
+| Layout | `schema`, `next_ws`, `workspaces`, `detached`, `moved`, `pending`, `closing`, `ended`, `writes`, `regrouped` |
 | Workspace | `id`, `name`, `cwd`, `worktree`, `group`, `next_tab`, `next_pane`, `tabs`, `asked_for` |
 | Tab | `id`, `name`, `automatic`, `root`, `layout`, `panes`, `asked_for` |
 | Split | `split` (`right` or `down`), `ratio`, `first`, `second` |
@@ -41,7 +41,7 @@ The place of each pane is the same everywhere. Its size can differ a little, as 
 
 ## Changes
 
-A change is an intent, such as "close this pane" or "move this tab to place 2". The client reads the document, applies the intent, and writes with the version that it read. When somebody else wrote meanwhile, it reads again and applies the same intent again. Names for the other parts of a workspace are the exception: the client works them out again from what it reads. The last action wins. No action needs a lock.
+A change is an intent, such as "close this pane" or "move this tab to place 2". The client reads the document, applies the intent, and writes with the version that it read. When somebody else wrote meanwhile, it reads again and applies the same intent again. The names for the other parts of a workspace, and what a client tidies, are the exceptions: it works them out again from what it reads. The last action wins. No action needs a lock.
 
 A change in one client is in the other within a second, plus the time of the line to the machine. A client reads as soon as core tells it. It does not ask again and again, and it does not wait before it writes. While a border is dragged it writes at most every 100 ms, and once at the end.
 
@@ -85,13 +85,14 @@ Parts have the same mark, `group`:
 | --- | --- |
 | Starts something on a machine without a part | The workspace gets a mark if it has none. Then a new workspace with the same mark and name starts there |
 | Joins two workspaces | All parts that can be reached get the mark and the name of the first one. Refused when both have a part on the same machine |
-| Takes a part out | `group` of that part is `"left"`, and its name stays. No repair brings the mark back, only a person |
+| Takes a part out | The mark of that part goes, and its name stays |
 | Renames it | Each part that can be reached gets the name and the time in one write |
 | Closes it | One close for each part that can be reached. The others stay, and are there again when their machine is |
 | Closes the last tab of a part | That part and its mark go. The others stay |
 
 - The order of parts, and so of tabs, is this computer first, then the machines as `machine.list` has them. Within a part it is the order of the document. A workspace stands where its first part stands.
 - A mark gets the name that a person gave, also when that happened a moment before. Without one, the name that is shown becomes the given name when a second machine joins.
+- `regrouped` has the mark that a person gave a workspace last, by the id of the workspace, or `null` when they took it out. It counts when a start from before, a program that core gives back, or a label makes the workspace again with an older mark.
 - A part that was away gets the newest name later. A new time is later than all that are known, so a wrong clock does no harm. A time that no clock has, from 2^53 on, counts as 0. Of two names with the same time all clients take the same one.
 - A part whose `name` is not the one in its mark was renamed by a client that does not know marks. That name counts when it was just read and no newer one was given since. A client remembers the last layout of a machine that is away, but never takes such a name from it.
 - A close can have `named`: the programs (`programs`) and the starts (`starts`, by their key in `pending`) that the question to the person named. When something else is there by then, nothing ends, and the client asks again. A close is not sent once more after the line was lost: the client reads, and looks for its mark in `writes`.
@@ -101,12 +102,14 @@ Parts have the same mark, `group`:
 
 A tab is in the document of one machine. A program of another machine can be seen in it. It keeps its real pane in the document of its own machine, and with it its name, its labels and its workspace. Two things are written:
 
-- On the real pane: `shown`, with the id of the core and the pane where the program is seen, and the workspace of the real pane. Only this counts.
-- In the tab: a pane without a program, with `app.shows`. It has the id of the core that runs the program, and since when it is there. Nobody sees it before a `shown` names it.
+- On the real pane: `shown`, with the id of the core that has the tab, the `view`, the workspace of the real pane, and since when. Only this counts.
+- In the tab: a pane without a program, with `app.shows`: the id of the core that runs the program, the same `view`, and since when. Nobody sees it before a `shown` names its `view`.
+
+A `view` is a random id for one such pane. No other pane ever has it, also when the pane moves or its id is used again.
 
 ```json
-{"terminal": "t4", "shown": {"core": "c-91f0", "pane": "w1:p7", "space": "w3"}}
-{"app": {"shows": {"core": "c-2ab7", "since_ms": 1798792527509}}}
+{"terminal": "t4", "shown": {"core": "c-91f0", "view": "4be1c09a7d2f6635", "space": "w3", "since_ms": 1798792527509}}
+{"app": {"shows": {"core": "c-2ab7", "view": "4be1c09a7d2f6635", "since_ms": 1798792527498}}}
 ```
 
 | What a person does | What is written, in this order |
@@ -114,14 +117,14 @@ A tab is in the document of one machine. A program of another machine can be see
 | Shows a program in a tab of another machine | The pane there, then `shown` |
 | Moves it on to another tab | The new pane, then `shown`, then the old pane goes |
 | Moves a whole tab | Panes for all its programs with its splits, then `shown` for all of one machine in one write |
-| Starts a program there | The pane, then the start, with `shown` in its pane |
+| Starts a program there | The pane, then the start, with `shown` in its pane. Without a workspace in it, it gets the one where the program starts |
 | Gives it its own place again | `shown` goes, then the pane |
 | Closes it | The real pane is closed, then the other one goes |
 
 - So a client can die between any two of them, and each program is seen in one place.
-- `shown` is void when that pane is gone or shows none of this machine, when the real pane is in another workspace by now, or when another real pane before it names the same one. Then the program is seen in its real pane. So a client that does not know this can move, close and repair.
+- `shown` is void when no pane there has that `view` for this machine, when the real pane is in another workspace by now, or when another real pane before it names the same `view`. Then the program is seen in its real pane. So a client that does not know this can move, close and repair.
 - A real pane that is seen elsewhere is not drawn in its own tab. A tab with nothing else is not listed.
-- A client takes away what is void, and a pane that nothing names for a minute. It does so only when both documents were just read, and not while the program can still come back.
+- A client tidies: it takes away a void `shown`, and a pane whose `view` nothing names. It does so only when it read all documents within the last minute, when that entry is older than a minute, and not while the program can still come back. Each of these changes names the `view`, so it does nothing when something else is there by then.
 - When the machine of a program is away, its pane stays and says so. When the machine of the tab is away, a client draws the tab as it saw it last, and changes none of its splits. A client that never saw that machine shows the program in its real pane.
 
 ## Programs
