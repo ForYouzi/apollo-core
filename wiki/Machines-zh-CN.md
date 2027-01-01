@@ -138,7 +138,7 @@ apc attach box/build
 - 它在 `apc get $APC_TERMINAL_ID` 的 `parent` 中找到启动者，并用 `apc send <parent> "..."` 报告。启动者的地址 `t7` 在那里指的是另一个终端。
 - Apollo app 和 Apollo TUI 在同一个工作区中把它显示在启动者下方。
 - 它随启动者一起结束。如果那时 box 离线，它会在 box 恢复后立即结束。如果其间本地的 core 重新启动过，它会在没有启动者的情况下继续运行。
-- 如果带有标签 `apollo.space`，其值为工作区[标识](Layout-zh-CN#跨多台机器的工作区)的 id，它会在那里得到自己的标签页，并且不依赖启动者继续运行。
+- 如果带有标签 `apollo.space`，其值为工作区[标识](Layout-zh-CN#跨多台机器的工作区)的 id，它会在那里得到自己的标签页。客户端给它标签页之后，它就不依赖启动者继续运行。用 `--outlive-parent` 启动时，从一开始就是如此。
 
 ## 在远端使用你的 SSH 密钥
 

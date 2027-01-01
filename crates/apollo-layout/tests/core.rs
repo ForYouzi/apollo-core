@@ -48,10 +48,12 @@ impl World {
         let variables: String = variables.map(|(name, value)| format!("{name}='{value}' ")).collect();
         let down = self.folder.join("down");
         let way = self.folder.join("way");
-        let (down, lines) = (down.display(), self.folder.join("lines"));
+        // It ends its own line, and what a shell in front of that started.
         let script = format!(
-            "#!/bin/sh\n[ -e {down} ] && exit 255\necho $$ >> {}\nexec env -i {variables}sh -c \"$1\"\n",
-            lines.display()
+            "#!/bin/sh\n[ -e {down} ] && exit 255\nexec 3<&0\nenv -i {variables}sh -c \"$1\" <&3 &\nline=$!\n\
+             (while [ ! -e {down} ] && kill -0 $line 2>/dev/null; do sleep 0.1; done; pkill -P $line; kill $line) &\n\
+             exec 3<&-\nwait $line\n",
+            down = down.display()
         );
         std::fs::write(&way, script).unwrap();
         std::fs::set_permissions(&way, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -286,18 +288,6 @@ fn a_tab_goes_into_another_and_its_program_runs_on_under_its_name() {
 /// The line to the machine breaks, or can be made again.
 fn cut(here: &World, line: &mut Line) {
     std::fs::write(here.folder.join("down"), "").unwrap();
-    // Each noted itself. Most are over, and another program can have the number of one. Some shells stay,
-    // with the line as their child.
-    let list = Command::new("ps").args(["-axo", "pid=,ppid=,command="]).output().unwrap();
-    let list = String::from_utf8_lossy(&list.stdout);
-    let noted = std::fs::read_to_string(here.folder.join("lines")).unwrap();
-    for one in list.lines().filter(|one| one.contains(" connect")) {
-        let mut ids = one.split_whitespace();
-        let (pid, parent) = (ids.next().unwrap(), ids.next().unwrap());
-        if noted.lines().any(|line| line == pid || line == parent) {
-            let _ = Command::new("kill").arg(pid).status();
-        }
-    }
     line.machine("unreachable");
 }
 

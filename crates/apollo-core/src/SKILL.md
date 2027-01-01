@@ -148,15 +148,17 @@ workspace, without any label. Two things differ:
   don't put it into the task. Ask the helper to report to its `parent`:
 
   ```sh
-  apc run --bg --on vps --cwd '~/shop' --name load claude "<task>. Report with apc send to the address in 'parent' of: apc get \$APC_TERMINAL_ID"
+  apc run --bg --on vps --cwd shop --name load claude "<task>. Report with apc send to the address in 'parent' of: apc get \$APC_TERMINAL_ID"
   ```
 
-- If you end while that machine is away, it ends as soon as the machine is back.
+- If you end while that machine is away, it ends as soon as the machine is
+  back. If the core here started again meanwhile, it runs on without you.
 
 To give it a tab of its own in your workspace instead, start it with
 `--label apollo.space=<id>`. The id is your own label `apollo.group`
 (`apc get $APC_TERMINAL_ID`). You have that label once the workspace is on more
-than one machine. Then it also runs on when you end.
+than one machine. Once an app has given it the tab, it also runs on when you
+end; with `--outlive-parent` it does so from the start.
 
 A machine that is `disconnected` was paused by your user: ask before you run
 `apc machine connect <name>`. What runs there goes on.
