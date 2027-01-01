@@ -51,7 +51,7 @@ impl World {
         // It ends its own line, and what a shell in front of that started.
         let script = format!(
             "#!/bin/sh\n[ -e {down} ] && exit 255\nexec 3<&0\nenv -i {variables}sh -c \"$1\" <&3 &\nline=$!\n\
-             (while [ ! -e {down} ] && kill -0 $line 2>/dev/null; do sleep 0.1; done; pkill -P $line; kill $line) &\n\
+             (while kill -0 $line 2>/dev/null; do [ -e {down} ] && pkill -P $line; [ -e {down} ] && kill $line; sleep 0.1; done) &\n\
              exec 3<&-\nwait $line\n",
             down = down.display()
         );
