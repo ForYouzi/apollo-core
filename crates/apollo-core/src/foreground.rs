@@ -342,8 +342,9 @@ impl Core {
         let Some(t) = st.reg.terminals.get_mut(&id).filter(same) else { return };
         // What came in since then is of the program that came next, not of the one that is over. A clear
         // before it is about the old one.
-        let since = std::mem::take(&mut t.heard).split_off(heard);
-        let since = since.iter().skip_while(|(r, _)| at_shell || r.state == "clear");
+        let mut since = std::mem::take(&mut t.heard).split_off(heard);
+        let old = since.iter().take_while(|(r, _)| r.state == "clear").count();
+        since.drain(..if over && !at_shell { old } else { since.len() });
         if at_shell && over {
             t.report_seqs.clear(); // the next program's hook counts from its own start
         }
@@ -351,18 +352,9 @@ impl Core {
         if over && (t.suspended || crate::status::stands(t)) {
             t.first_task_turn = None;
             let mut reset = crate::status::reset(t);
-            let mut since = since.peekable();
-            if since.peek().is_some() && !worked && std::mem::take(&mut reset.turn_ended) {
+            if !since.is_empty() && !worked && std::mem::take(&mut reset.turn_ended) {
                 t.turn -= 1; // it is the next one that works
             }
-            let turn = t.turn;
-            for (report, source) in since {
-                match source {
-                    Some(source) => drop(crate::status::apply_from(t, report, source)),
-                    None => drop(crate::status::apply(t, report)),
-                }
-            }
-            t.turn = turn; // counted as they came
             change = Some(reset);
         } else if job != was {
             t.suspended = job.is_some();
@@ -408,6 +400,18 @@ impl Core {
         }
         if let Some(change) = change {
             self.status_changed(&mut st, id, change);
+        }
+        if !since.is_empty() {
+            let t = st.reg.terminals.get_mut(&id).expect("live terminal");
+            let turn = t.turn;
+            for (report, source) in &since {
+                match source {
+                    Some(source) => drop(crate::status::apply_from(t, report, source)),
+                    None => drop(crate::status::apply(t, report)),
+                }
+            }
+            t.turn = turn; // counted as they came
+            self.status_changed(&mut st, id, crate::status::Change { status: true, ..Default::default() });
         }
         if progress_over {
             self.set_progress(&mut st, id, None);

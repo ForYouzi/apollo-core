@@ -179,6 +179,9 @@ async fn what_the_next_agent_reports_while_core_looks_is_not_cleared_with_the_on
             let t = st.reg.terminals.get_mut(&id).unwrap();
             (t.front, t.status_of) = (Some(first), Some((first, Some(0))));
         }
+        let (tx, mut heard) = tokio::sync::mpsc::channel(64);
+        let sink = crate::events::Sink::Plain { tx, behind: Default::default() };
+        core.subscribe(&mut core.lock(), crate::events::Filter::default(), sink);
         let look = tokio::spawn({
             let core = core.clone();
             async move { core.look_in_front(id).await }
@@ -196,11 +199,21 @@ async fn what_the_next_agent_reports_while_core_looks_is_not_cleared_with_the_on
             }
             tokio::task::yield_now().await;
         }
+        // Who waits for the one before hears that its status is gone, and then the next one's.
+        let mut states = vec![];
+        while let Ok(line) = heard.try_recv() {
+            let event = serde_json::from_str::<Value>(&line).unwrap()["params"].take();
+            if event["type"] == "status" {
+                states.push(event["data"]["status"]["app"].as_str().map(String::from));
+            }
+        }
         let mut st = core.lock();
         let t = st.reg.terminals[&id].clone();
+        let app = t.status.map(|s| s.app);
+        assert!(states.contains(&None) && states.last() == Some(&app), "{states:?}");
         // Nothing is left of the one before: no child, its turn is over, and hooks count from their own start.
         let next = core.report_status(&mut st, id, &reports(&["working:id=new"]), Some(&hook(1)));
-        after.push((asked, t.status.map(|s| s.app), t.records.len(), t.turn, next));
+        after.push((asked, app, t.records.len(), t.turn, next));
         drop(st);
         drop(core);
         remove_root(&root);
