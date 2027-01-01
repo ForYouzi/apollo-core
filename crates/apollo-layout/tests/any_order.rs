@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use apollo_layout::{
-    Intent, Layout, LiveTerminal, Pane, Seen, Split, Spot, What, Writer, label_changes, repair, start_labels,
+    Intent, Layout, LiveTerminal, Pane, Seen, Side, Split, Spot, What, Writer, label_changes, repair, start_labels,
 };
 
 /// Numbers that are the same in each run.
@@ -179,7 +179,9 @@ impl World {
         };
         let now_ms = self.now_ms;
         let detached: Vec<_> = self.layout.detached.iter().map(|one| one.terminal.clone()).collect();
-        let intent = match dice.below(7) {
+        let tabs = self.layout.workspaces.iter().flat_map(|space| &space.tabs);
+        let tabs: Vec<_> = tabs.map(|tab| tab.id.clone()).collect();
+        let intent = match dice.below(11) {
             0 => Intent::Detach { pane, now_ms },
             1 => match dice.one_of(&detached) {
                 Some(terminal) => Intent::Attach { terminal, to: self.spot(dice), now_ms },
@@ -188,9 +190,24 @@ impl World {
             2 => Intent::Swap { one: pane, other },
             3 => Intent::MoveWorkspace { workspace: self.layout.workspaces[0].id.clone(), at: 1 },
             4 => Intent::Resize { first: pane, second: other, ratio: 0.3 },
+            5 | 6 => Intent::MergeTab {
+                tab: tabs[dice.below(tabs.len())].clone(),
+                into: if dice.below(2) == 0 {
+                    What::Pane(other)
+                } else {
+                    What::Tab(tabs[dice.below(tabs.len())].clone())
+                },
+                split: [Split::Right, Split::Down][dice.below(2)],
+                ratio: 0.5,
+                before: dice.below(2) == 0,
+            },
+            7 | 8 => {
+                let to = [Side::Left, Side::Right, Side::Up, Side::Down][dice.below(4)];
+                Intent::StepPane { pane, to, unseen: Vec::new() }
+            }
             _ => Intent::MovePane { pane, to: self.spot(dice) },
         };
-        // Beside itself, or a swap between two workspaces: refused, and nothing changes.
+        // Beside itself, at the edge, or a swap between two workspaces: refused, and nothing changes.
         if let Ok(done) = self.layout.apply(&intent) {
             assert!(done.kill.is_empty(), "{intent:?}");
             self.write(done.layout);

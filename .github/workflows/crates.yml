@@ -97,9 +97,9 @@ jobs:
           # Each alone: some put a stand-in in the place of a module.
           for test in $(find . -name '*.test.ts'); do bun test "$test" || failed=1; done
           exit $failed
-      - name: The hooks of agents and plugins in the released core
+      - name: The hooks and the layout in the released core
         if: runner.os == 'Linux' && !cancelled()
-        run: APOLLO_TEST_CORE="$RUNNER_TEMP/core" cargo test --locked --no-fail-fast -p apollo-agents -p apollo-hooks --test core
+        run: APOLLO_TEST_CORE="$RUNNER_TEMP/core" cargo test --locked --no-fail-fast $CRATES --test core
       - name: The hooks of plugins in the released core
         if: runner.os == 'Windows' && !cancelled()
         shell: pwsh

@@ -45,6 +45,30 @@ A change is an intent, such as "close this pane" or "move this tab to place 2". 
 
 A change in one client is in the other within a second, plus the time of the line to the machine. A client reads as soon as core tells it. It does not ask again and again, and it does not wait before it writes. While a border is dragged it writes at most every 100 ms, and once at the end.
 
+## Moving panes and tabs
+
+A pane goes to another tab or workspace, or one step to a side. A whole tab goes into another tab. Programs run on.
+
+**One step** to the left, right, up or down can change the splits. Splits of one direction inside each other are one row or one column, as a person sees it. The pane goes:
+
+1. past the pane beside it. Both keep their size.
+2. into the column or row beside it, as the first one there.
+3. out of its column or row, and stands beside it on that side.
+4. In a row or column of three or more that fills the tab, first together with the one before it. The first one goes with the next. The next step takes it out.
+
+| Before | Step | After |
+| --- | --- | --- |
+| `A`, `B` side by side | `B` left | `B`, `A` side by side |
+| `A`, `B` side by side | `B` down | `A` above `B` |
+| `A`, then `B` above `C` | `B` left | `A`, `B`, `C` side by side |
+| `A`, then `B` above `C` | `C` down | `A`, `B` side by side, `C` below both |
+| `A`, `B`, `C` side by side | `C` down | `A`, then `B` above `C` |
+| `A`, `B` side by side | `B` right | The same: it is at the edge |
+
+Except for the first case, the pane gets an even share there, and the others keep their proportions. Several steps reach every arrangement. The step to the other side is not always the way back. Panes that a client does not show count as if they were not there.
+
+**A whole tab** becomes one side of a new split, beside one pane or beside all of the other tab. Its own splits stay. Its name goes, but a tab with one pane gives that one the name that a person gave the tab. In another workspace its panes get new ids. A workspace goes with its last tab.
+
 ## Programs
 
 A program is never ended or lost because a client died in between. This is why some steps are written first.
