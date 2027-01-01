@@ -535,10 +535,9 @@ impl Layout {
         let mine = id.filter(|id| is_mine(id) && !self.is_taken(id));
         if let Some(mine) = &mine {
             self.reserve(mine);
-        } else {
-            // A workspace that is made again knows nothing of the ids that it gave.
-            self.raise_counters();
         }
+        // A workspace that is made again knows nothing of the ids that it gave.
+        self.raise_counters();
         let space = self.space_mut(&workspace).ok_or_else(|| not_found(&workspace))?;
         let id = mine.unwrap_or_else(|| space.take_pane_id());
         let mut content = content;

@@ -275,6 +275,34 @@ fn steps_reach_every_arrangement() {
     }
 }
 
+/// Every split of it, each as it is with and without what clients wrote on splits, and whether it is
+/// the outermost one of its row or column. `of`: what this tree is a part of.
+fn splits(tree: &Value, of: &Value, all: &mut Vec<(Value, (Value, bool))>) -> Value {
+    if tree["pane"].is_string() {
+        return tree.clone();
+    }
+    let (first, second) = (splits(&tree["first"], &tree["split"], all), splits(&tree["second"], &tree["split"], all));
+    let bare = json!({"split": tree["split"], "ratio": tree["ratio"], "first": first, "second": second});
+    all.push((tree.clone(), (bare.clone(), tree["split"] != *of)));
+    bare
+}
+
+fn all_splits(tree: &Tree) -> Vec<(Value, (Value, bool))> {
+    let mut all = Vec::new();
+    splits(&json!(tree), &Value::Null, &mut all);
+    all
+}
+
+/// Another mark on each split.
+fn marked(tree: &mut Value, next: &mut u64) {
+    if tree["pane"].is_null() {
+        *next += 1;
+        tree["app"] = json!({"gap": next});
+        marked(&mut tree["first"], next);
+        marked(&mut tree["second"], next);
+    }
+}
+
 #[test]
 fn with_panes_that_are_not_shown_a_step_looks_the_same_as_without_them() {
     let mut number = 88_172_645_463_325_252_u64;
@@ -295,7 +323,16 @@ fn with_panes_that_are_not_shown_a_step_looks_the_same_as_without_them() {
             let with = step(&now, pane, side, &unseen);
             let texts = (with.as_ref().map(|one| seen(&shown(root(one)))), alone.map(|one| seen(root(&one))));
             assert_eq!(texts.0, texts.1, "{} {pane} {side:?} without {unseen:?}", seen(root(&now)));
-            now = with.unwrap_or(now);
+            let Some(with) = with else { continue };
+            // What is as it was has all that clients wrote on it.
+            let after = all_splits(root(&with));
+            for (full, bare) in all_splits(root(&now)) {
+                let same = after.iter().find(|(_, one)| *one == bare);
+                assert!(same.is_none_or(|(one, _)| *one == full), "{full} {pane} {side:?} without {unseen:?}");
+            }
+            let mut tree = json!(root(&with));
+            marked(&mut tree, &mut 0);
+            now = layout(tree);
         }
     }
 }

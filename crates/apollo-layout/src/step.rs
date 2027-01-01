@@ -99,8 +99,7 @@ fn place_of<'a>(tree: &'a mut Tree, of: Split, id: &str) -> (&'a mut Tree, usize
     }
 }
 
-/// A step of the pane `id`, which is in this group. Groups that don't change stay as they are, with
-/// what clients wrote on them. `whole`: this is all of the tab.
+/// A step of the pane `id`, which is in this group. Groups that don't change stay as they are. `whole`: this is all of the tab.
 fn step(tree: &mut Tree, of: Split, id: &str, axis: Split, back: bool, whole: bool) -> Step {
     let (place, at) = place_of(tree, of, id);
     if let Tree::Split { split, .. } = *place {
@@ -144,6 +143,15 @@ fn step(tree: &mut Tree, of: Split, id: &str, axis: Split, back: bool, whole: bo
     Step::Done
 }
 
+/// What clients wrote on a split, and the panes on its two sides.
+struct Wrote<'a> {
+    of: Split,
+    /// It is the outermost one of its row or column.
+    outer: bool,
+    sides: [HashSet<&'a str>; 2],
+    extra: &'a Extra,
+}
+
 impl Tree {
     /// The tree after this step, or `None` at the edge. What is in `unseen` counts as if it was not
     /// there, and stays beside what it was beside.
@@ -165,48 +173,41 @@ impl Tree {
         for one in self.panes().into_iter().filter(|one| is_unseen(one)) {
             self.put_back(one, id, &mut new);
         }
-        let mut rows = Vec::new();
-        self.add_rows(None, &mut rows);
-        new.keep_wrote(None, &rows, id, &is_unseen);
+        let mut old = Vec::new();
+        self.add_splits(None, &mut old);
+        new.keep_wrote(None, &old, id, &is_unseen);
         Some(new)
     }
 
-    /// Every row and column with its panes, and what clients wrote on its outermost split, which
-    /// stands for all of it. `of`: what this tree is a part of.
-    fn add_rows<'a>(&'a self, of: Option<Split>, all: &mut Vec<(Split, HashSet<&'a str>, &'a Extra)>) {
+    /// All splits, each row or column before those in it. `of`: what this tree is a part of.
+    fn add_splits<'a>(&'a self, of: Option<Split>, all: &mut Vec<Wrote<'a>>) {
         if let Self::Split { split, first, second, extra, .. } = self {
-            if of != Some(*split) {
-                all.push((*split, self.panes().into_iter().collect(), extra));
-            }
-            first.add_rows(Some(*split), all);
-            second.add_rows(Some(*split), all);
+            let panes = |tree: &'a Self| tree.panes().into_iter().collect();
+            all.push(Wrote { of: *split, outer: of != Some(*split), sides: [panes(first), panes(second)], extra });
+            first.add_splits(Some(*split), all);
+            second.add_splits(Some(*split), all);
         }
     }
 
-    /// Gives each row and column what is on the one of `rows` with the same panes, but for the one
-    /// that moved, or at least with the same ones that are seen.
-    fn keep_wrote(
-        &mut self,
-        of: Option<Split>,
-        rows: &[(Split, HashSet<&str>, &Extra)],
-        moved: &str,
-        is_unseen: &impl Fn(&str) -> bool,
-    ) {
-        let panes: HashSet<String> = self.panes().into_iter().map(str::to_owned).collect();
+    /// Gives each split what is on the one with the same panes on its sides. But the outermost one stands
+    /// for its row or column: it gets what is on that with the same panes, not counting the one that
+    /// moved, or at least with the same ones that are seen.
+    fn keep_wrote(&mut self, of: Option<Split>, old: &[Wrote], moved: &str, is_unseen: &impl Fn(&str) -> bool) {
         let Self::Split { split, first, second, extra, .. } = self else { return };
-        if of != Some(*split) {
-            let is_same = |row: &HashSet<&str>, counts: &dyn Fn(&str) -> bool| {
-                let is_in = |one: &str| one == moved || !counts(one) || row.contains(one);
-                panes.iter().all(|one| is_in(one))
-                    && row.iter().all(|one| *one == moved || !counts(one) || panes.contains(*one))
-            };
-            let mut same = rows.iter().filter(|(of, ..)| of == split);
-            let exact = same.clone().find(|(_, row, _)| is_same(row, &|_| true));
-            let wrote = exact.or_else(|| same.find(|(_, row, _)| is_same(row, &|one| !is_unseen(one))));
-            *extra = wrote.map(|(.., wrote)| (*wrote).clone()).unwrap_or_default();
-        }
-        first.keep_wrote(Some(*split), rows, moved, is_unseen);
-        second.keep_wrote(Some(*split), rows, moved, is_unseen);
+        let sides = [&first, &second].map(|side| side.panes().into_iter().collect::<HashSet<_>>());
+        let same = || old.iter().filter(|one| one.of == *split);
+        let outer = || same().filter(|one| one.outer && of != Some(*split));
+        let alike = |one: &Wrote, counts: &dyn Fn(&str) -> bool| {
+            let (now, was) = (&sides[0] | &sides[1], &one.sides[0] | &one.sides[1]);
+            now.symmetric_difference(&was).all(|pane| *pane == moved || !counts(pane))
+        };
+        let found = outer()
+            .find(|one| alike(one, &|_| true))
+            .or_else(|| same().find(|one| one.sides == sides))
+            .or_else(|| outer().find(|one| alike(one, &|pane| !is_unseen(pane))));
+        *extra = found.map(|one| one.extra.clone()).unwrap_or_default();
+        first.keep_wrote(Some(*split), old, moved, is_unseen);
+        second.keep_wrote(Some(*split), old, moved, is_unseen);
     }
 
     /// Puts a pane of this tree into `new`: beside the smallest part that has all that it was beside.

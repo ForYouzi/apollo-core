@@ -31,7 +31,7 @@ struct World {
     live: BTreeMap<String, LiveTerminal>,
     now_ms: u64,
     next: usize,
-    /// What a person closed or gave back.
+    /// What a person closed or gave back: a program, or a start.
     closed: BTreeSet<String>,
     writers: u32,
 }
@@ -53,6 +53,11 @@ impl World {
     fn write(&mut self, layout: Layout) {
         let text = serde_json::to_value(&layout).unwrap();
         assert_eq!(Layout::read(text).unwrap(), layout, "nothing in it is tidied away");
+        // An id is that of one program, and leads to no other.
+        let detached = layout.detached.iter().filter_map(|one| one.pane.as_deref());
+        let ids: Vec<&str> = layout.panes().map(|(_, _, id, _)| id).chain(detached).collect();
+        assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), ids.len(), "{layout:#?}");
+        assert!(ids.iter().all(|id| layout.resolve(id) == *id), "{layout:#?}");
         for (terminal, labels) in label_changes(&self.layout, &layout) {
             if let Some(terminal) = self.live.get_mut(&terminal) {
                 for (name, value) in labels {
@@ -63,6 +68,9 @@ impl World {
                 }
             }
         }
+        // Its program ends as soon as it runs.
+        let closed = layout.pending.iter().filter(|(_, entry)| entry.closed).map(|(op, _)| op.clone());
+        self.closed.extend(closed);
         self.layout = layout;
     }
 
@@ -76,8 +84,9 @@ impl World {
 
     fn end(&mut self, kill: Vec<String>) {
         for terminal in &kill {
-            assert!(self.closed.contains(terminal), "{terminal} was not closed");
-            self.live.remove(terminal);
+            let Some(ends) = self.live.remove(terminal) else { continue };
+            let closed = |id: &String| self.closed.contains(id);
+            assert!(closed(terminal) || ends.labels.get("apollo.op").is_some_and(closed), "{terminal} was not closed");
         }
         let gone = Intent::Gone { terminals: kill };
         let done = self.layout.apply(&gone).unwrap();
@@ -119,6 +128,8 @@ impl World {
                 // The old program ends, as the person wants another one there.
                 let old = self.layout.panes().find(|(_, _, id, _)| *id == pane);
                 self.closed.extend(old.and_then(|(_, _, _, pane)| pane.terminal.clone()));
+                // Another one can be on its way to the same place. The last that comes stays.
+                self.closed.insert(op.clone());
                 Spot::Again { pane }
             }
             _ => self.spot(dice),
@@ -285,6 +296,10 @@ fn no_program_is_ended_or_lost_wherever_an_action_is_cut_short() {
                 4 | 5 => world.close(&mut dice, dies),
                 6 if dice.below(5) == 0 => world.shut_down(),
                 _ => world.change(&mut dice),
+            }
+            if dice.below(3) == 0 {
+                // Others act while a start or an end is under way.
+                continue;
             }
             world.repair(false);
             if !world.layout.pending.is_empty() || dice.below(4) == 0 {

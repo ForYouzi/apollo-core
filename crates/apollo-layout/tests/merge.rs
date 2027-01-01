@@ -208,13 +208,14 @@ fn a_program_that_comes_back_does_not_answer_for_the_one_that_took_its_place() {
     let (now, _) = apply(&now, ended).unwrap();
     let (now, made) = apply(&now, json!({"do": "started", "op": "o", "terminal": "t9", "now_ms": 3})).unwrap();
     let (now, _) = merge(&now, made.tab.as_deref().unwrap(), json!({"tab": "w1:t1"})).unwrap();
-    let live = ["t1", "t2", "t3", "t4", "t9"].map(|id| {
-        let labels = if id == "t4" { json!({"apollo.pane": "w2:p1"}) } else { json!({}) };
-        json!({"id": id, "created_ms": 1, "labels": labels})
-    });
-    let seen: Seen = serde_json::from_value(json!({"live": live, "now_ms": 100_000})).unwrap();
+    // At once, and without a label that could tell where it was.
+    let live = ["t1", "t2", "t3", "t4", "t9"].map(|id| json!({"id": id, "created_ms": 1}));
+    let seen: Seen = serde_json::from_value(json!({"live": live, "now_ms": 10_000})).unwrap();
     let back = repair(&now, &seen).layout;
-    let close = json!({"do": "close", "what": {"pane": back.pane_of("t4").unwrap()}, "by": by, "now_ms": 5});
+    let pane = back.pane_of("t4").expect("it has a place again");
+    assert_eq!(back.resolve(&pane), pane);
+    assert_eq!(read(json!(back)), back);
+    let close = json!({"do": "close", "what": {"pane": pane}, "by": by, "now_ms": 5});
     let done = back.apply(&serde_json::from_value::<Intent>(close).unwrap()).unwrap();
     assert_eq!(done.kill, ["t4"]);
 }

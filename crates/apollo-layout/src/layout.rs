@@ -770,11 +770,7 @@ impl Layout {
             return;
         }
         let Some(place) = entry.place else { return };
-        let Place { pane, workspace, .. } = place;
-        // Another one took its place meanwhile, or its id leads there. It gets a new one, as it is lost.
-        if self.pane_ids().contains(pane.as_str()) || self.moved.contains_key(&pane) {
-            return;
-        }
+        let Place { mut pane, workspace, .. } = place;
         let mut old = workspace;
         let Some(mut old_tab) = old.tabs.pop() else {
             return;
@@ -791,6 +787,13 @@ impl Layout {
                 at
             }
         };
+        if self.pane_ids().contains(pane.as_str()) || self.moved.contains_key(&pane) {
+            // Another program took its place meanwhile, and the id with it.
+            self.raise_counters();
+            let new = self.workspaces[at].take_pane_id();
+            old_tab.layout.exchange(&pane, &new);
+            pane = new;
+        }
         let space = &mut self.workspaces[at];
         let tab_at = space.tabs.iter().position(|tab| tab.id == old_tab.id);
         let mut panes = tab_at.map_or_else(BTreeMap::new, |at| std::mem::take(&mut space.tabs[at].panes));
