@@ -137,12 +137,28 @@ function devin(apc: ReturnType<typeof fakeApc>, { devin }: Fixture) {
 const cases = (fixtures as Fixture[]).flatMap((fixture, index, all) =>
   runners(fixture).map((runner) => ({ fixture, runner, first: all.findIndex(({ target }) => target === fixture.target) === index })));
 
-function expectQuiet({ fixture, runner }: (typeof cases)[number], result: Awaited<ReturnType<typeof run>>) {
+function expectQuiet({ fixture, runner }: (typeof cases)[number], result: Awaited<ReturnType<typeof run>>, core = true) {
   const { stdout, stderr } = result.output();
   expect(result.code).toBe(0);
   expect(stderr).toBe("");
   const kind = runner.name === "powershell" ? "powershell" : "sh";
-  if (fixture.target !== "hermes") expect(stdout).toBe(fixture.stdout?.[kind] ?? "");
+  if (fixture.target === "hermes") return;
+  // These read what their hook prints. Without a name of a person, only the start of a conversation says something.
+  const event = (fixture.input as any)?.hook_event_name ?? "SessionStart";
+  const reads = ["claude", "codex", "copilot"].includes(fixture.target) && fixture.told.length > 0 && event === "SessionStart";
+  if (reads && core) expect(introduction(fixture.target, stdout)).toEqual({ text: expect.stringContaining("`apc send`") });
+  else expect(stdout).toBe(fixture.stdout?.[kind] ?? "");
+}
+
+/** What the agent reads, and the title that it gets. */
+function introduction(target: string, stdout: string): { text?: string; title?: string; event?: string } {
+  if (!stdout) return {};
+  const all = JSON.parse(stdout);
+  const { additionalContext: text, sessionTitle: title, hookEventName: event, ...rest } = target === "copilot" ? all : all.hookSpecificOutput;
+  expect(rest).toEqual({});
+  if (target === "copilot") expect(event).toBeUndefined();
+  else expect(["SessionStart", "UserPromptSubmit"]).toContain(event);
+  return { text, ...(title === undefined ? {} : { title }), ...(event === "UserPromptSubmit" ? { event } : {}) };
 }
 
 const agentOf = ({ target }: Fixture) => LABELS[target] ?? target;
@@ -164,7 +180,7 @@ async function expectNothing(testCase: (typeof cases)[number], env: Record<strin
   devin(apc, testCase.fixture);
   const result = await run(testCase.runner.command(), testCase.fixture, { ...apc.env, ...env });
   await result.finished;
-  expectQuiet(testCase, result);
+  expectQuiet(testCase, result, false);
   expect(apc.told()).toEqual([]);
 }
 
@@ -199,7 +215,7 @@ for (const testCase of cases) {
       const apc = newApc();
       const result = await run(runner.command(), fixture, apc.missingEnv);
       await result.finished;
-      expectQuiet(testCase, result);
+      expectQuiet(testCase, result, false);
       expect(apc.told()).toEqual([]);
     }, 60_000);
   }
@@ -292,6 +308,55 @@ for (const [testCase, words] of [
   }, 60_000);
 }
 
+// An agent is called in its own program as in Apollo, and knows that it is there.
+for (const { fixture, runner } of cases.filter(({ fixture, runner, first }) =>
+  first && ["claude", "codex", "copilot"].includes(fixture.target) && !runner.plugin)) {
+  const { target } = fixture;
+  const NAME = 'Core "lead" \\ & 아폴로 }';
+  const say = async (input: object, set: (apc: ReturnType<typeof newApc>) => void = () => {}, env = {}) => {
+    const apc = newApc();
+    set(apc);
+    const result = await run(runner.command(), { ...fixture, input: { ...fixture.input, ...input } }, { ...apc.env, ...env });
+    await result.finished;
+    expect(result.output().stderr).toBe("");
+    return introduction(target, result.output().stdout);
+  };
+
+  test(`${target} ${runner.name} says where it is and what it is called`, async () => {
+    const given = await say({}, (apc) => apc.names(NAME, true));
+    expect(given.text).toContain(`"${NAME}"`);
+    expect(given.text).toContain("Your id there is t7.");
+    for (const rule of ["Everything goes with `apc` first", "The id is for agents", "The name is for people"]) expect(given.text).toContain(rule);
+    expect(given.title).toBe(target === "claude" ? NAME : undefined);
+    // A name that core made has the title in it: giving that back would go round in circles.
+    const made = await say({}, (apc) => apc.names("shop · Fix it", false));
+    expect(made.text).toContain("Everything goes with `apc` first");
+    expect(made.text).not.toContain("Fix it");
+    expect(made.title).toBeUndefined();
+    // Inside of another agent it is not the one with that name.
+    const inside = (apc: ReturnType<typeof newApc>) => {
+      apc.names(NAME, true);
+      apc.labels({ "apollo.conversation": "codex/x", "apollo.conversation-pid": "@ABOVE@" });
+    };
+    expect(await say({}, inside)).toEqual({});
+  }, 60_000);
+
+  if (target !== "claude") continue;
+  test(`claude ${runner.name} takes a new name with the next message`, async () => {
+    const message = { hook_event_name: "UserPromptSubmit", prompt: "hi" };
+    const named = (apc: ReturnType<typeof newApc>) => apc.names(NAME, true);
+    for (const old of [undefined, "Lead role"]) {
+      expect(await say({ ...message, session_title: old }, named)).toMatchObject({ title: NAME, event: "UserPromptSubmit" });
+    }
+    expect(await say({ ...message, session_title: NAME }, named)).toEqual({});
+    expect(await say(message, (apc) => apc.names("shop · Fix it", false))).toEqual({});
+    expect(await say(message)).toEqual({});
+    expect(await say({ hook_event_name: "Stop" }, named)).toEqual({});
+    // Grok runs the hooks of Claude Code too.
+    expect(await say({}, named, { GROK_SESSION_ID: "grok-1" })).toEqual({});
+  }, 60_000);
+}
+
 // Claude Code can't open a conversation without a message.
 for (const { runner } of claude) {
   const words = ["claude", "--model", "opus", "--resume", "{conversation}"];
@@ -373,7 +438,7 @@ for (const { runner } of claude) {
   test.skipIf(runner.name === "powershell")(`claude ${runner.name} asks once more when core did not answer`, async () => {
     const apc = newApc();
     apc.labels({ "apollo.resume": command("claude", words) });
-    apc.set("fail-once");
+    apc.set("fail-twice"); // the introduction asks first
     const input = { hook_event_name: "UserPromptSubmit", session_id: "claude-9" };
     const began = Date.now();
     const { finished } = await run(runner.command(), { target: "claude", input, told: [] }, apc.env);

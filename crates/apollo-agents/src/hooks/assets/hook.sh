@@ -5,8 +5,9 @@
 # APOLLO_INTEGRATION_ID=@ID@
 # APOLLO_INTEGRATION_VERSION=@VERSION@
 
-# Tells apollo-core what this agent does and which conversation it has open. It needs only core.
-# It prints nothing that the agent could read, never fails, and never makes it wait for long.
+# Tells apollo-core what this agent does and which conversation it has open, and tells some agents
+# that they run in Apollo and what they are called there. It needs only core, never fails, and never
+# makes the agent wait for long.
 
 exec 2>/dev/null
 
@@ -78,7 +79,7 @@ call() {
   {
     "$apc" "$@" <&4 &
     running=$!
-    ( sleep 5 & nap=$!; trap 'kill $nap' TERM; wait $nap && kill $running ) >/dev/null &
+    ( sleep "${patience:-5}" & nap=$!; trap 'kill $nap' TERM; wait $nap && kill $running ) >/dev/null &
     guard=$!
     wait $running
     kill $guard
@@ -243,6 +244,38 @@ conversation() {
   [ -n "$answer" ]
 }
 
+# Claude Code, Codex and Copilot read what the hook prints at the start of a conversation. Claude Code
+# also takes its title from there, and with each message: a new name comes with the next one. Only a
+# name that a person gave, as core makes the others of that title. All of it is JSON as core wrote it.
+introduce() {
+  case "$agent:$event" in
+    claude:SessionStart | claude:UserPromptSubmit) [ -z "${GROK_SESSION_ID+set}" ] || return 0 ;;
+    codex:* | copilot:*) ;;
+    *) return 0 ;;
+  esac
+  answer=$(patience=1; { ask 1 processes; ask 2 get; } | call connect)
+  case "$line$(printf '%s\n' "$answer" | seen "$(ancestors)" "$id")" in *"${line}inside"*) return 0 ;; esac
+  title=
+  # By `sed`, as a shell takes seconds to cut a long text.
+  answer=$(printf '%s\n' "$answer" | LC_ALL=C sed -n 's/.*"names":{/{/p')
+  case "$answer" in
+    *'"given":true'*) title=$(printf '%s\n' "$answer" | texts 1 agent | sed -n '/^agent /{s///p;q;}') ;;
+  esac
+  if [ "$event" = UserPromptSubmit ]; then
+    field session_title
+    [ -n "$title" ] && [ "$title" != "$value" ] || return 0
+  fi
+  called=
+  [ -z "$title" ] || called=' Your name there is \"'$title'\".'
+  about='You run in Apollo. Your id there is '$terminal.$called' Everything goes with `apc` first: other agents, messages to them, helpers, background commands, servers and all that keeps running. `apc ls` lists, `apc send` talks, `apc run` starts, `apc wait` waits. Use tools of your own for this only when the person or their instructions ask for them. The id is for agents: use it in commands and to keep track of an agent, as it never changes. The name is for people: call an agent by its name when you speak with a person. Read `apc --skill` before you use it for the first time.'
+  if [ "$agent" = copilot ]; then
+    printf '{"additionalContext":"%s"}\n' "$about"
+    return 0
+  fi
+  [ "$agent" = claude ] && [ -n "$title" ] && title=',"sessionTitle":"'$title'"' || title=
+  printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"%s}}\n' "${event:-SessionStart}" "$about" "$title"
+}
+
 # These come only after a message of the person. They come often, so they have to cost little.
 proves_message() {
   case "$agent:$event" in claude:PostToolUse | claude:Stop) ;; *) return 1 ;; esac
@@ -273,7 +306,7 @@ devin_lists() {
   }
 }
 
-fields=$(texts 1 'hook_event_name hookEventName session_id sessionId conversation_id conversationId agent_id transcript_path source prompt tool_name toolName notification_type notificationType stop_reason stopReason reason cursor_version')
+fields=$(texts 1 'hook_event_name hookEventName session_id sessionId conversation_id conversationId agent_id transcript_path source prompt tool_name toolName notification_type notificationType stop_reason stopReason reason cursor_version session_title')
 field hook_event_name hookEventName
 event=$value
 listed=
@@ -332,6 +365,7 @@ case "$action" in
         fi ;;
     esac
     [ -n "$id$listed" ] || leave
+    introduce
     # The rest goes on alone: when it asks core, this process may be gone.
     chain=
     proves_message || chain=$(ancestors)

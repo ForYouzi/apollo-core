@@ -21,5 +21,5 @@ again: read the difference before you commit it.
 - `bun test ./src/hooks/assets/hooks.test.ts` runs every hook against a stand-in for core. The other
   `*.test.ts` files there are about the plugins. Run each file alone.
 
-The program `apollo-core` does not use it, and it uses nothing of the program. Both clients take it from
+The program `apollo-core` uses it to find agents and to read their screens; it uses nothing of the program. Both clients take it from
 crates.io, in a version of its own. Parts come from herdr: see `NOTICE`.
