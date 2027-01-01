@@ -56,12 +56,12 @@ Code for one OS stays in `platform/`, behind the interface all of them share.
 Milestones, tags and releases are named `vX.Y.Z`, with nothing before it.
 
 1. Set the version in `crates/apollo-core/Cargo.toml` in a pull request. Copy `schema/apc.openrpc.json` over `schema/released.openrpc.json`: from v0.1.0 on, the API as released can only grow.
-2. Run `just check` on a Mac on that commit: the workflow `mac` runs at GitHub, but nothing waits for it. Merge it, and wait until CI passes on that commit of `master`.
-3. Run `just release`. It checks the version, the branch and CI, then pushes the tag.
+2. Run `just check` on a Mac on that commit: GitHub has too few Macs for pull requests. Merge it, and wait until the workflows `ci` and `mac` pass on that commit of `master`. Start `mac` again when it got no Mac.
+3. Run `just release`. It checks the version, the branch, `ci` and `mac`, then pushes the tag.
 
 ```mermaid
 flowchart LR
-  tag["tag vX.Y.Z"] --> check["on master, CI passed, version matches"]
+  tag["tag vX.Y.Z"] --> check["on master, ci and mac passed, version matches"]
   check --> build["build and pack four platforms"]
   build --> try["install, run and update each package on its own system"]
   try --> draft["draft release: archives, installers, manifest, checksums"]

@@ -56,12 +56,12 @@ CI 为其 Linux 任务设置了两个变量：
 里程碑、标签和发布版本均命名为 `vX.Y.Z`，前面不加任何前缀。
 
 1. 在 pull request 中设置 `crates/apollo-core/Cargo.toml` 中的版本号。将 `schema/apc.openrpc.json` 复制覆盖 `schema/released.openrpc.json`：从 v0.1.0 起，已发布的 API 只增不减。
-2. 在 Mac 上对该提交运行 `just check`：GitHub 上的工作流 `mac` 也会运行，但不作为合并条件。合并后，等待 `master` 上该提交的 CI 通过。
-3. 运行 `just release`。它会检查版本号、分支和 CI 状态，然后推送标签。
+2. 在 Mac 上对该提交运行 `just check`：GitHub 的 Mac 太少，不用于 pull request。合并后，等待 `master` 上该提交的工作流 `ci` 和 `mac` 通过。如果 `mac` 没有分到 Mac，请重新运行它。
+3. 运行 `just release`。它会检查版本号、分支、`ci` 和 `mac`，然后推送标签。
 
 ```mermaid
 flowchart LR
-  tag["标签 vX.Y.Z"] --> check["位于 master、CI 通过、版本一致"]
+  tag["标签 vX.Y.Z"] --> check["位于 master、ci 和 mac 通过、版本一致"]
   check --> build["构建并打包四个平台"]
   build --> try["在各自的系统上安装、运行并更新每个包"]
   try --> draft["草稿发布版本：压缩包、安装脚本、清单、校验和"]
