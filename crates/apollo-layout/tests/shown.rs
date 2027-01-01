@@ -52,6 +52,11 @@ fn pairs(layouts: &[Layout]) -> Vec<((usize, String), (usize, String))> {
     shown_panes(&sources(layouts, 0))
 }
 
+/// Nothing changed since the first look.
+fn tidy_now(from: &[Source]) -> Vec<(usize, Intent)> {
+    tidy(from, from)
+}
+
 fn place(at: usize, pane: &str) -> (usize, String) {
     (at, pane.to_owned())
 }
@@ -73,7 +78,7 @@ fn mixed() -> [Layout; 2] {
     assert!(pairs(&all).is_empty(), "nobody sees it yet");
     act(&mut all[1], &writes[1].1);
     assert_eq!(pairs(&all), [(place(1, "w1:p1"), place(0, "w1:p2"))]);
-    assert!(tidy(&sources(&all, OLD)).is_empty());
+    assert!(tidy_now(&sources(&all, OLD)).is_empty());
     all
 }
 
@@ -100,7 +105,7 @@ fn a_program_is_seen_where_its_real_pane_says() {
         moved[0].add_moved(format!("w9:p{}", number + 1), "w1:p1".into());
     }
     assert_eq!(pairs(&moved), [(place(1, "w1:p1"), place(0, &there))]);
-    assert!(tidy(&sources(&moved, OLD)).is_empty());
+    assert!(tidy_now(&sources(&moved, OLD)).is_empty());
     // An older client moves the real pane to another workspace: it is seen there.
     let mut moved = all.clone();
     act(&mut moved[1], &Intent::MovePane { pane: "w1:p1".into(), to: own_workspace() });
@@ -110,9 +115,9 @@ fn a_program_is_seen_where_its_real_pane_says() {
     // Two name the same one, or it is for another machine.
     let mut two = all.clone();
     let shown = Shown::new("c0", &view_id(1), 5);
-    act(&mut two[1], &Intent::SeenIn { pane: "w1:p2".into(), shown });
+    act(&mut two[1], &Intent::SeenIn { terminal: "t5".into(), shown });
     assert_eq!(pairs(&two), [(place(1, "w1:p1"), place(0, "w1:p2"))], "the first one");
-    let left = tidy(&sources(&two, OLD));
+    let left = tidy_now(&sources(&two, OLD));
     assert_eq!(left, [(1, Intent::SeenHome { pane: "w1:p2".into(), view: view_id(1) })]);
     act_all(&mut two, left);
     assert_eq!(pairs(&two), pairs(&all));
@@ -167,7 +172,10 @@ fn a_program_can_start_right_there() {
         act(&mut all[0], &Intent::Show { content: Box::new(content), to: beside("w1:p1") });
         let content = json!({"number": 0, "shown": Shown::new("c0", &view_id(3), 5)});
         act(&mut all[1], &begin(content, to));
-        assert!(tidy(&sources(&all, OLD)).is_empty(), "it is on its way");
+        // So an older client can finish it, which doesn't know that it is missing.
+        let said = all[1].pending["o"].content.as_ref().unwrap().extra["shown"]["space"].clone();
+        assert_eq!(said, all[1].pending["o"].pane.split(':').next().unwrap());
+        assert!(tidy_now(&sources(&all, OLD)).is_empty(), "it is on its way");
         act(&mut all[1], &started());
         assert_eq!(pairs(&all).len(), 2);
     }
@@ -196,7 +204,7 @@ fn a_whole_tab_goes_into_one_of_another_machine() {
     let seen: BTreeMap<_, _> = pairs(&all).into_iter().collect();
     let of = [place(1, "w1:p1"), place(1, "w1:p2"), place(2, "w1:p1")].map(|real| seen[&real].clone());
     assert_eq!(of, all_three.map(|leaf| place(0, leaf["pane"].as_str().unwrap())), "with its own splits: {tree}");
-    assert!(tidy(&sources(&all, OLD)).is_empty());
+    assert!(tidy_now(&sources(&all, OLD)).is_empty());
     assert_eq!(all[1].workspaces[0].tabs[0].panes.len(), 3, "the real ones stay, and what one client knows");
 
     // All of it is seen elsewhere.
@@ -216,7 +224,7 @@ fn what_is_not_true_any_more_goes_but_only_after_a_fresh_read() {
     let with = |all: &[Layout], now_ms: u64, fresh: [bool; 2]| {
         let mut from = sources(all, now_ms);
         (from[0].fresh, from[1].fresh) = (fresh[0], fresh[1]);
-        tidy(&from)
+        tidy_now(&from)
     };
     // The window died before the real pane said so.
     let mut back = all.clone();
@@ -252,6 +260,37 @@ fn what_is_not_true_any_more_goes_but_only_after_a_fresh_read() {
     let writes = show(&sources(&other, 5), (1, "w1:p1"), (0, beside("w1:p1")), 2).unwrap();
     act_all(&mut other, writes);
     assert!(matches!(other[1].apply(&home), Err(Refused::NotFound(_))), "it is seen in another one now");
+}
+
+#[test]
+fn a_late_switch_is_not_taken_for_a_void_one() {
+    // Somebody worked out both writes, and wrote them a minute later. A window read the tab just before
+    // the first, and the real pane after the second.
+    let before = [one_tab("Checkout", &["t1"]), one_tab("api", &["t4", "t5"])];
+    let after = mixed();
+    let mut mixed_up = after.clone();
+    mixed_up[0] = before[0].clone();
+    let late = sources(&mixed_up, OLD);
+    assert!(tidy(&late, &sources(&after, OLD)).is_empty(), "the second look has both");
+    assert!(tidy(&sources(&before, OLD), &late).is_empty());
+    assert_eq!(tidy(&late, &late).len(), 1);
+    // The machines can have another order by then.
+    let turned: Vec<_> = late.iter().rev().copied().collect();
+    assert_eq!(tidy(&late, &turned), [(0, Intent::SeenHome { pane: "w1:p1".into(), view: view_id(1) })]);
+}
+
+#[test]
+fn a_write_that_is_sent_twice_makes_one_pane() {
+    let mut all = mixed();
+    let writes = show(&sources(&all, 5), (1, "w1:p2"), (0, beside("w1:p1")), 2).unwrap();
+    let first = act(&mut all[0], &writes[0].1);
+    let once = all[0].clone();
+    assert_eq!((act(&mut all[0], &writes[0].1), &all[0]), (first, &once));
+    let mut all = mixed();
+    let writes = show_tab(&sources(&all, 5), (1, "w1:t1"), (0, What::Tab("w1:t1".into())), PLACE, 2).unwrap();
+    let first = act(&mut all[0], &writes[0].1);
+    let once = all[0].clone();
+    assert_eq!((act(&mut all[0], &writes[0].1), &all[0]), (first, &once));
 }
 
 #[test]
@@ -498,7 +537,8 @@ impl World {
     }
 
     fn tidy(&mut self) {
-        for (at, intent) in tidy(&sources(&self.docs, self.now_ms)) {
+        let from = sources(&self.docs, self.now_ms);
+        for (at, intent) in tidy(&from, &from) {
             self.write(at, &intent).unwrap();
         }
     }
@@ -539,9 +579,19 @@ fn each_program_has_one_place_wherever_a_window_dies() {
         }
         world.now_ms += 61_000;
         world.tidy();
-        assert!(tidy(&sources(&world.docs, world.now_ms)).is_empty(), "once is enough");
+        assert!(tidy_now(&sources(&world.docs, world.now_ms)).is_empty(), "once is enough");
         let views = world.docs.iter().flat_map(Layout::panes).filter(|(.., pane)| pane.shows().is_some()).count();
         assert_eq!(views, pairs(&world.docs).len(), "seed {seed}: a view without a program");
     }
     assert!(elsewhere > 1000, "{elsewhere}");
+}
+
+#[test]
+fn only_the_program_that_was_chosen_is_seen_elsewhere() {
+    let mut all = mixed();
+    let writes = show(&sources(&all, 5), (1, "w1:p2"), (0, beside("w1:p1")), 2).unwrap();
+    // Another one runs in that pane by now.
+    act(&mut all[1], &begin(json!({"number": 0}), json!({"again": {"pane": "w1:p2"}})));
+    all[1] = all[1].apply(&started()).unwrap().layout;
+    assert!(matches!(all[1].apply(&writes[1].1), Err(Refused::NotFound(_))));
 }

@@ -120,9 +120,9 @@ pub enum Intent {
         #[serde(default)]
         before: bool,
     },
-    /// The program of this real pane is seen there from now on. See [`crate::show`].
+    /// This program is seen there from now on. See [`crate::show`].
     SeenIn {
-        pane: String,
+        terminal: String,
         shown: Shown,
     },
     /// It is seen in its real pane again, if it is still seen in this view.
@@ -350,6 +350,7 @@ impl Layout {
         let mut layout = self.clone();
         let mut made = Made::default();
         let kill = layout.change(intent, &mut made)?;
+        layout.settle_marks();
         layout.raise_counters();
         layout.number_all();
         Ok(Done { layout, made, kill })
@@ -363,7 +364,11 @@ impl Layout {
                 if content.app.is_none() || content.terminal.is_some() {
                     return Err(Refused::Invalid("it needs something to show".into()));
                 }
-                self.put(None, *content, to, made)?;
+                let shown = content.shows().and_then(|shows| self.pane_with(&shows.view));
+                match shown {
+                    Some(pane) => self.name_places(&pane, made),
+                    None => self.put(None, *content, to, made)?,
+                }
             }
             Intent::Abort { op } => drop(self.pending.remove(&op)),
             Intent::Close { what, layout, named, by, now_ms } => {
@@ -399,7 +404,7 @@ impl Layout {
             Intent::ShowTab { layout, of, into, split, ratio, before } => {
                 self.show_tab(layout, &of, &into, (split, ratio, before), made)?;
             }
-            Intent::SeenIn { pane, shown } => self.seen_in(&pane, shown)?,
+            Intent::SeenIn { terminal, shown } => self.seen_in(&terminal, shown)?,
             Intent::SeenHome { pane, view } => self.seen_home(&pane, &view)?,
             Intent::Hide { view } => self.hide(&view)?,
             Intent::MoveTab { tab, at } => {
@@ -465,7 +470,7 @@ impl Layout {
     fn begin(
         &mut self,
         op: String,
-        content: Pane,
+        mut content: Pane,
         mut to: Spot,
         by: Writer,
         now_ms: u64,
@@ -492,6 +497,9 @@ impl Layout {
             }
         };
         made.pane = Some(pane.clone());
+        if let Some((home, _)) = split_pane_id(&pane) {
+            content.set_space_of_shown(home);
+        }
         let home = split_pane_id(&pane).and_then(|(home, _)| self.space(home));
         let mut group = home.map(|home| home.group.clone()).unwrap_or_default();
         if let Spot::NewWorkspace { group: new, .. } = &mut to {
@@ -556,15 +564,13 @@ impl Layout {
         let (known, spaces) = (begun.pane, self.workspaces.len());
         self.put(Some(known.clone()), content, to, made)?;
         if self.workspaces.len() > spaces
-            && let Some(workspace) = made.workspace.clone()
+            && let Some(space) = made.workspace.clone().and_then(|space| self.space_mut(&space))
+            && space.group.is_null()
         {
-            let group = self.last_group(&workspace, begun.group);
-            if let Some(space) = self.space_mut(&workspace).filter(|space| space.group.is_null()) {
-                match Group::deserialize(&group) {
-                    Ok(group) => drop(space.mark(group)),
-                    // Of a later version.
-                    Err(_) => space.group = group,
-                }
+            match Group::deserialize(&begun.group) {
+                Ok(group) => drop(space.mark(group)),
+                // Of a later version.
+                Err(_) => space.group = begun.group,
             }
         }
         // Its program knows this id, and its place can be in another workspace by now.
@@ -650,7 +656,6 @@ impl Layout {
         if !stays {
             content.number = 0;
         }
-        content.set_space_of_shown(&workspace);
         match to {
             Spot::Beside { pane, split, ratio, before } => {
                 let ratio = part(ratio)?;

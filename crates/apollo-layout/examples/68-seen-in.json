@@ -2,12 +2,12 @@
   "about": "From now on this program is seen in a pane of another machine.",
   "intent": {
     "do": "seen_in",
-    "pane": "w1:p2",
     "shown": {
       "core": "laptop",
       "since_ms": 7,
       "view": "4be1c09a7d2f6635"
-    }
+    },
+    "terminal": "t2"
   },
   "layout": {
     "closing": {},

@@ -57,8 +57,8 @@ pub struct Layout {
     /// The marks of the last writes, newest last. See [`Layout::mark`].
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub writes: Value,
-    /// The mark that a person gave a workspace last, by its id, or `null` when they took it out. A
-    /// start from before, or a place in `ended`, can make the workspace again with an older one.
+    /// The mark that a workspace got last, by its id, or `null` when a person took it out. A start
+    /// from before, or a place in `ended`, can make the workspace again with an older one.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub regrouped: BTreeMap<String, Value>,
     #[serde(flatten)]
@@ -563,6 +563,7 @@ impl Layout {
             !space.tabs.is_empty()
         });
         self.detached.retain(|entry| terminals.insert(entry.terminal.clone()));
+        self.settle_marks();
         self.raise_counters();
         self.number_all();
     }
@@ -794,7 +795,6 @@ impl Layout {
             Some(at) => at,
             None => {
                 old.tabs.clear();
-                old.group = self.last_group(&old.id, old.group);
                 let at = place.workspace_at.min(self.workspaces.len());
                 self.workspaces.insert(at, old);
                 at

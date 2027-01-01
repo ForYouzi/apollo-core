@@ -92,7 +92,7 @@ Parts have the same mark, `group`:
 
 - The order of parts, and so of tabs, is this computer first, then the machines as `machine.list` has them. Within a part it is the order of the document. A workspace stands where its first part stands.
 - A mark gets the name that a person gave, also when that happened a moment before. Without one, the name that is shown becomes the given name when a second machine joins.
-- `regrouped` has the mark that a person gave a workspace last, by the id of the workspace, or `null` when they took it out. It counts when a start from before, a program that core gives back, or a label makes the workspace again with an older mark.
+- `regrouped` has the mark that a workspace got last, by the id of the workspace, or `null` when a person took it out. It counts when a start from before, a program that core gives back, or an older client makes the workspace again with an older mark, and it counts over labels.
 - A part that was away gets the newest name later. A new time is later than all that are known, so a wrong clock does no harm. A time that no clock has, from 2^53 on, counts as 0. Of two names with the same time all clients take the same one.
 - A part whose `name` is not the one in its mark was renamed by a client that does not know marks. That name counts when it was just read and no newer one was given since. A client remembers the last layout of a machine that is away, but never takes such a name from it.
 - A close can have `named`: the programs (`programs`) and the starts (`starts`, by their key in `pending`) that the question to the person named. When something else is there by then, nothing ends, and the client asks again. A close is not sent once more after the line was lost: the client reads, and looks for its mark in `writes`.
@@ -105,7 +105,7 @@ A tab is in the document of one machine. A program of another machine can be see
 - On the real pane: `shown`, with the id of the core that has the tab, the `view`, the workspace of the real pane, and since when. Only this counts.
 - In the tab: a pane without a program, with `app.shows`: the id of the core that runs the program, the same `view`, and since when. Nobody sees it before a `shown` names its `view`.
 
-A `view` is a random id for one such pane. No other pane ever has it, also when the pane moves or its id is used again.
+A `view` is a random id for one such pane. The pane keeps it when it moves. A pane with a `view` that is there already is not made again.
 
 ```json
 {"terminal": "t4", "shown": {"core": "c-91f0", "view": "4be1c09a7d2f6635", "space": "w3", "since_ms": 1798792527509}}
@@ -124,7 +124,7 @@ A `view` is a random id for one such pane. No other pane ever has it, also when 
 - So a client can die between any two of them, and each program is seen in one place.
 - `shown` is void when no pane there has that `view` for this machine, when the real pane is in another workspace by now, or when another real pane before it names the same `view`. Then the program is seen in its real pane. So a client that does not know this can move, close and repair.
 - A real pane that is seen elsewhere is not drawn in its own tab. A tab with nothing else is not listed.
-- A client tidies: it takes away a void `shown`, and a pane whose `view` nothing names. It does so only when it read all documents within the last minute, when that entry is older than a minute, and not while the program can still come back. Each of these changes names the `view`, so it does nothing when something else is there by then.
+- A client tidies: it takes away a void `shown`, and a pane whose `view` nothing names. It does so only when it finds the same thing in two looks at all documents, the second one after the first was complete, when that entry is older than a minute, and not while the program can still come back. Each of these changes names the `view`, so it does nothing when something else is there by then.
 - When the machine of a program is away, its pane stays and says so. When the machine of the tab is away, a client draws the tab as it saw it last, and changes none of its splits. A client that never saw that machine shows the program in its real pane.
 
 ## Programs

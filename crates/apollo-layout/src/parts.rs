@@ -4,8 +4,9 @@
 use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
+use crate::ids::split_pane_id;
 use crate::intent::{Intent, Refused, not_found};
 use crate::layout::{ENDED_MAX, Extra, Layout, Space};
 
@@ -105,25 +106,38 @@ impl Layout {
         change: impl FnOnce(&mut Space) -> Result<T, Refused>,
     ) -> Result<T, Refused> {
         let space = self.space_mut(workspace).ok_or_else(|| not_found(workspace))?;
-        let before = space.group().map(|group| group.id);
+        let before = space.group.clone();
         let done = change(space)?;
-        let after = space.group().map(|group| group.id);
+        let after = space.group.clone();
         if before != after {
-            self.regrouped.insert(workspace.to_owned(), after.map_or(Value::Null, Value::from));
-            let old = self.regrouped.keys().find(|id| !self.remembers_workspace(id)).cloned();
-            if let Some(old) = old.filter(|_| self.regrouped.len() > ENDED_MAX) {
-                self.regrouped.remove(&old);
-            }
+            self.regrouped.insert(workspace.to_owned(), after);
+            let over = self.regrouped.len() > ENDED_MAX;
+            let old = self.regrouped.keys().find(|id| over && !self.can_come_back(id)).cloned();
+            self.regrouped.retain(|id, _| Some(id) != old.as_ref());
         }
         Ok(done)
     }
 
-    /// The mark of a workspace that is made again, which had this one: what was said last counts.
-    pub(crate) fn last_group(&self, workspace: &str, had: Value) -> Value {
-        match self.regrouped.get(workspace) {
-            Some(Value::String(id)) if had["id"] != id.as_str() => json!(Group::new(id.clone(), None, 0)),
-            Some(Value::Null) => Value::Null,
-            _ => had,
+    fn can_come_back(&self, workspace: &str) -> bool {
+        let starting = self.pending.values().filter_map(|entry| split_pane_id(&entry.pane));
+        let detached = self.detached.iter().filter_map(|entry| entry.workspace.as_deref());
+        self.remembers_workspace(workspace) || starting.map(|(home, _)| home).chain(detached).any(|id| id == workspace)
+    }
+
+    /// A start from before, a place in `ended` or an older client can have made a workspace again with
+    /// the mark that it had then. What was said last counts.
+    pub(crate) fn settle_marks(&mut self) {
+        for space in &mut self.workspaces {
+            let Some(said) = self.regrouped.get(&space.id) else { continue };
+            // One of a later version is not ours to change.
+            let is_known = |group: &Value| group.is_null() || Group::deserialize(group).is_ok();
+            if *said == space.group || !is_known(said) || !is_known(&space.group) {
+                continue;
+            }
+            space.group = said.clone();
+            if let Some(group) = space.group() {
+                space.name = group.name;
+            }
         }
     }
 }

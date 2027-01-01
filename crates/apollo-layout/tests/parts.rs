@@ -372,6 +372,11 @@ fn what_a_person_said_last_about_the_mark_counts_whoever_makes_the_workspace_aga
         assert!(left.workspaces.is_empty());
         let back = repair(&left, &Seen { now_ms: 2, ..seen(vec![live("t2", json!({}))]) }).layout;
         assert_eq!(id(&back).as_deref(), want);
+        // 0.0.4 does that, and puts there what it finds in `ended`.
+        let mut by_old = json!(left);
+        by_old["ended"] = json!([]);
+        by_old["workspaces"] = json!([space("w1", "Shop", self::group("Shop", 5), &["t2"])]);
+        assert_eq!(id(&Layout::read(by_old).unwrap()).as_deref(), want);
 
         // 0.0.4 finishes a start that had its labels before. It keeps only what it doesn't know in the layout.
         let begun = act(&with, start(json!({"new_tab": {"workspace": "w1"}}))).unwrap().layout;
@@ -382,7 +387,32 @@ fn what_a_person_said_last_about_the_mark_counts_whoever_makes_the_workspace_aga
         let repaired = repair(&Layout::read(by_old).unwrap(), &seen(vec![came])).layout;
         assert_eq!(id(&repaired).as_deref(), want);
     }
-    // It is asked for again, and no list grows without end.
+    // A name that was given while the start was on its way.
+    let begun = act(&with, start(json!({"new_tab": {"workspace": "w1"}}))).unwrap().layout;
+    let set = json!({"do": "group", "workspace": "w1", "group": group("Store", 10)});
+    let mut now = act(&begun, set).unwrap().layout;
+    for pane in ["w1:p1", "w1:p2"] {
+        now = act(&now, json!({"do": "release", "pane": pane})).unwrap().layout;
+    }
+    let done = act(&now, json!({"do": "started", "op": "o", "terminal": "t9", "now_ms": 2})).unwrap().layout;
+    assert_eq!(name(&done), (Some("Store"), Some(marked("Store", 10))));
+
+    // No list grows without end, and what can still be needed stays.
+    let mut full = json!(act(&begun, json!({"do": "group", "workspace": "w1", "group": null})).unwrap().layout);
+    for number in 3..=502 {
+        full["regrouped"][format!("w{number}")] = Value::Null;
+    }
+    full["workspaces"].as_array_mut().unwrap().push(space("w2", "Docs", Value::Null, &["t5"]));
+    let mut full = Layout::read(full).unwrap();
+    for pane in ["w1:p1", "w1:p2"] {
+        full = act(&full, json!({"do": "release", "pane": pane})).unwrap().layout;
+    }
+    full = act(&full, json!({"do": "mark", "workspace": "w2", "group": group("Docs", 5)})).unwrap().layout;
+    assert!(full.regrouped.contains_key("w1") && full.regrouped.contains_key("w2"));
+    assert!(full.regrouped.len() <= 501);
+    full = act(&full, json!({"do": "started", "op": "o", "terminal": "t9", "now_ms": 2})).unwrap().layout;
+    assert!(full.space("w1").unwrap().group().is_none());
+
     let mut layout = shop("Shop", group("Shop", 5));
     for _ in 0..2 {
         layout = act(&layout, json!({"do": "group", "workspace": "w1", "group": null})).unwrap().layout;

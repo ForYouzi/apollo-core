@@ -399,6 +399,7 @@ pub fn repair(layout: &Layout, seen: &Seen) -> Repaired {
             adopt(&mut layout, terminal, pane, now_ms);
         }
     }
+    layout.settle_marks();
     give_marks_back(&mut layout, &alive);
     Repaired { layout, kill }
 }
@@ -409,21 +410,19 @@ pub fn repair(layout: &Layout, seen: &Seen) -> Repaired {
 /// What a person said last is in the layout, and counts before any label.
 fn give_marks_back(layout: &mut Layout, alive: &HashMap<&str, &LiveTerminal>) {
     let moved: HashSet<&String> = layout.moved.values().collect();
-    for space in layout.workspaces.iter_mut().filter(|space| space.group.is_null()) {
+    let said = &layout.regrouped;
+    let unmarked = |space: &&mut Space| space.group.is_null() && !said.contains_key(&space.id);
+    for space in layout.workspaces.iter_mut().filter(unmarked) {
         let panes = space.tabs.iter().flat_map(|tab| &tab.panes);
         let mut programs = panes.filter_map(|(id, pane)| Some((id, alive.get(pane.terminal.as_deref()?)?)));
         let Some((_, first)) = programs.clone().next() else { continue };
-        let id = match layout.regrouped.get(&space.id) {
-            Some(said) => said.as_str(),
-            None => first.label(GROUP_LABEL).filter(|id| {
-                programs.all(|(pane, program)| program.label(GROUP_LABEL) == Some(*id) && !moved.contains(pane))
-            }),
-        };
-        let Some(id) = id.filter(|id| is_group_id(id)) else { continue };
-        let name = first.label(GIVEN_SPACE_LABEL).map(str::to_owned);
-        space.name = space.name.take().or(name);
-        // Any other part has a newer name.
-        space.mark(Group::new(id.to_owned(), None, 0));
+        let Some(id) = first.label(GROUP_LABEL).filter(|id| is_group_id(id)) else { continue };
+        if programs.all(|(pane, program)| program.label(GROUP_LABEL) == Some(id) && !moved.contains(pane)) {
+            let name = first.label(GIVEN_SPACE_LABEL).map(str::to_owned);
+            space.name = space.name.take().or(name);
+            // Any other part has a newer name.
+            space.mark(Group::new(id.to_owned(), None, 0));
+        }
     }
 }
 

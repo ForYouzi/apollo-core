@@ -102,12 +102,11 @@ pub fn show(
     random: u64,
 ) -> Result<Vec<(usize, Intent)>, Refused> {
     let (source, there) = (fresh(from, at, real)?, fresh(from, into.0, real)?);
-    let real = real_pane(source.layout, real)?;
+    let (real, terminal) = real_pane(source.layout, real)?;
     let view = view_id(random);
     let content = Box::new(Pane::showing(source.core, &view, there.now_ms));
     let shown = Shown::new(there.core, &view, source.now_ms);
-    let mut writes =
-        vec![(into.0, Intent::Show { content, to: into.1 }), (at, Intent::SeenIn { pane: real.clone(), shown })];
+    let mut writes = vec![(into.0, Intent::Show { content, to: into.1 }), (at, Intent::SeenIn { terminal, shown })];
     writes.extend(hide(from, &(at, real)));
     Ok(writes)
 }
@@ -115,7 +114,7 @@ pub fn show(
 /// The program is seen in its real pane again, and the one that showed it goes.
 pub fn unshow(from: &[Source], (at, real): (usize, &str)) -> Result<Vec<(usize, Intent)>, Refused> {
     let layout = fresh(from, at, real)?.layout;
-    let pane = real_pane(layout, real)?;
+    let (pane, _) = real_pane(layout, real)?;
     let shown = layout.panes().find(|(_, _, id, _)| *id == pane).and_then(|(.., pane)| pane.shown());
     let Some(shown) = shown else { return Ok(Vec::new()) };
     let home = (at, Intent::SeenHome { pane: pane.clone(), view: shown.view });
@@ -150,7 +149,8 @@ pub fn show_tab(
         let shows = Shows { core, view: view.clone(), since_ms: there.now_ms, extra: Extra::new() };
         of.insert(id.to_owned(), shows);
         let shown = Shown::new(there.core, &view, source.now_ms);
-        switches.push((runs, Intent::SeenIn { pane: real.clone(), shown }));
+        let (_, terminal) = real_pane(source.layout, &real)?;
+        switches.push((runs, Intent::SeenIn { terminal, shown }));
         hides.extend(hide(from, &(runs, real)));
     }
     let layout = tab.layout.clone().retain(&mut |pane| of.contains_key(pane));
@@ -165,10 +165,11 @@ fn fresh<'a>(from: &[Source<'a>], at: usize, what: &str) -> Result<Source<'a>, R
     from.get(at).filter(|source| source.fresh).copied().ok_or_else(|| not_found(what))
 }
 
-fn real_pane(layout: &Layout, id: &str) -> Result<String, Refused> {
+/// Its id now, and its program.
+fn real_pane(layout: &Layout, id: &str) -> Result<(String, String), Refused> {
     let id = layout.resolve(id);
-    let found = layout.panes().find(|(_, _, one, pane)| *one == id && pane.terminal.is_some());
-    found.map(|(_, _, id, _)| id.to_owned()).ok_or_else(|| not_found(id))
+    let found = layout.panes().find(|(_, _, one, _)| *one == id);
+    found.and_then(|(_, _, id, pane)| Some((id.to_owned(), pane.terminal.clone()?))).ok_or_else(|| not_found(id))
 }
 
 /// Takes away the pane where this program is seen now. If that machine is away, [`tidy`] does it later.
@@ -205,10 +206,17 @@ pub fn shown_panes(from: &[Source]) -> Vec<(At, At)> {
 }
 
 /// What an older client, or one that died, left behind: a `shown` that is void, and panes that show
-/// nothing any more. Only from layouts that were all read within the last minute, and only what is
-/// older than that: a client can be between two writes, and two layouts are never read at once.
-/// Each of these does nothing when somebody else was faster, so send it again or not.
-pub fn tidy(from: &[Source]) -> Vec<(usize, Intent)> {
+/// nothing any more. It takes two looks at all layouts: each one in `now` was read after all those in
+/// `first`. So what is written between two reads of one look is not taken for left. And only what is
+/// older than a minute: a client can be between two writes. For `now`; each of these does nothing when
+/// something else is there by then.
+pub fn tidy(first: &[Source], now: &[Source]) -> Vec<(usize, Intent)> {
+    let before: Vec<_> = left(first).into_iter().map(|(at, intent)| (first[at].core, intent)).collect();
+    let is_same = |(at, intent): &(usize, Intent)| before.iter().any(|one| *one == (now[*at].core, intent.clone()));
+    left(now).into_iter().filter(is_same).collect()
+}
+
+fn left(from: &[Source]) -> Vec<(usize, Intent)> {
     let seen = shown_panes(from);
     let known = |core: &str| from.iter().find(|source| source.core == core && source.fresh);
     let mut left = Vec::new();
@@ -252,6 +260,10 @@ impl Layout {
         made: &mut Made,
     ) -> Result<(), Refused> {
         let ratio = part(ratio)?;
+        if let Some(pane) = of.values().find_map(|shows| self.pane_with(&shows.view)) {
+            self.name_places(&pane, made);
+            return Ok(());
+        }
         let (target, beside) = self.target(into)?;
         let order: Vec<String> = tree.panes().into_iter().map(str::to_owned).collect();
         if order.iter().collect::<HashSet<_>>().len() != order.len() || order.iter().any(|pane| !of.contains_key(pane))
@@ -271,11 +283,18 @@ impl Layout {
         Ok(())
     }
 
-    pub(crate) fn seen_in(&mut self, pane: &str, shown: Shown) -> Result<(), Refused> {
-        let pane = real_pane(self, pane)?;
-        let space = self.panes().find(|(_, _, id, _)| *id == pane).map(|(space, ..)| space.id.clone());
+    /// The pane with this view. A view is made once, also when its write is sent twice.
+    pub(crate) fn pane_with(&self, view: &str) -> Option<String> {
+        let has = |pane: &Pane| pane.shows().is_some_and(|shows| shows.view == view);
+        self.panes().find(|(.., pane)| has(pane)).map(|(_, _, id, _)| id.to_owned())
+    }
+
+    pub(crate) fn seen_in(&mut self, terminal: &str, shown: Shown) -> Result<(), Refused> {
+        let found = self.panes().find(|(.., pane)| pane.has(terminal));
+        let found = found.map(|(space, _, id, _)| (space.id.clone(), id.to_owned()));
+        let (space, pane) = found.ok_or_else(|| not_found(terminal))?;
         if let Some(entry) = self.pane_mut(&pane) {
-            entry.extra.insert("shown".into(), json!(Shown { space, ..shown }));
+            entry.extra.insert("shown".into(), json!(Shown { space: Some(space), ..shown }));
         }
         Ok(())
     }
@@ -288,9 +307,7 @@ impl Layout {
     }
 
     pub(crate) fn hide(&mut self, view: &str) -> Result<(), Refused> {
-        let has = |pane: &Pane| pane.shows().is_some_and(|shows| shows.view == view);
-        let found = self.panes().find(|(.., pane)| has(pane)).map(|(_, _, id, _)| id.to_owned());
-        let pane = found.ok_or_else(|| not_found(view))?;
+        let pane = self.pane_with(view).ok_or_else(|| not_found(view))?;
         self.remove_pane(&pane);
         self.drop_moved_to(&HashSet::from([pane]));
         Ok(())

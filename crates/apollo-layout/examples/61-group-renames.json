@@ -145,6 +145,13 @@
       "moved": {},
       "next_ws": 3,
       "pending": {},
+      "regrouped": {
+        "w1": {
+          "id": "g-4be1c09a7d2f6635",
+          "name": "store",
+          "named_ms": 2000
+        }
+      },
       "schema": 1,
       "workspaces": [
         {
