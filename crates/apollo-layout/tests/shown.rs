@@ -595,3 +595,24 @@ fn only_the_program_that_was_chosen_is_seen_elsewhere() {
     all[1] = all[1].apply(&started()).unwrap().layout;
     assert!(matches!(all[1].apply(&writes[1].1), Err(Refused::NotFound(_))));
 }
+
+#[test]
+fn a_start_is_seen_there_though_its_neighbour_moved_meanwhile() {
+    let mut all = mixed();
+    act(&mut all[0], &Intent::Show { content: Box::new(Pane::showing("c1", &view_id(3), 5)), to: beside("w1:p1") });
+    let content = json!({"number": 0, "shown": Shown::new("c0", &view_id(3), 5)});
+    act(&mut all[1], &begin(content, json!(beside("w1:p2"))));
+    act(&mut all[1], &Intent::MovePane { pane: "w1:p2".into(), to: own_workspace() });
+    let real = act(&mut all[1], &started());
+    assert_eq!(real.workspace.as_deref(), Some("w2"));
+    assert!(pairs(&all).iter().any(|((at, pane), _)| *at == 1 && Some(pane) == real.pane.as_ref()));
+}
+
+#[test]
+fn a_tab_that_is_only_partly_there_is_not_shown_again() {
+    let mut all = [one_tab("Checkout", &["t1"]), one_tab("api", &["t4", "t5"])];
+    let writes = show_tab(&sources(&all, 5), (1, "w1:t1"), (0, What::Tab("w1:t1".into())), PLACE, 2).unwrap();
+    act(&mut all[0], &writes[0].1);
+    act(&mut all[0], &Intent::Release { pane: "w1:p2".into() });
+    assert_eq!(all[0].apply(&writes[0].1).unwrap_err(), Refused::Changed);
+}

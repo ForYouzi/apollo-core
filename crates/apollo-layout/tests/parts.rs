@@ -397,6 +397,33 @@ fn what_a_person_said_last_about_the_mark_counts_whoever_makes_the_workspace_aga
     let done = act(&now, json!({"do": "started", "op": "o", "terminal": "t9", "now_ms": 2})).unwrap().layout;
     assert_eq!(name(&done), (Some("Store"), Some(marked("Store", 10))));
 
+    // And then it left: its old name doesn't come back.
+    let mut now = act(&begun, json!({"do": "group", "workspace": "w1", "group": group("Store", 10)})).unwrap().layout;
+    now = act(&now, json!({"do": "group", "workspace": "w1", "group": null})).unwrap().layout;
+    for pane in ["w1:p1", "w1:p2"] {
+        now = act(&now, json!({"do": "release", "pane": pane})).unwrap().layout;
+    }
+    let done = act(&now, json!({"do": "started", "op": "o", "terminal": "t9", "now_ms": 2})).unwrap().layout;
+    assert_eq!(name(&done), (None, None));
+
+    // 0.0.4 made it again, and somebody gave it a name there: that is the newest one.
+    let mut by_old =
+        json!(act(&begun, json!({"do": "group", "workspace": "w1", "group": group("Shop", 6)})).unwrap().layout);
+    by_old["workspaces"] = json!([space("w1", "Latest", Value::Null, &["t9"])]);
+    let mut all = [Layout::read(by_old.clone()).unwrap(), shop("Shop", group("Shop", 6))];
+    agree(&mut all, 20);
+    assert!(all.iter().all(|one| name(one) == (Some("Latest"), Some(marked("Latest", 20)))));
+    // Without one it has that of the mark.
+    by_old["workspaces"][0]["name"] = Value::Null;
+    assert_eq!(name(&Layout::read(by_old).unwrap()), (Some("Shop"), Some(marked("Shop", 6))));
+    // This one ended before the workspace had a mark, under its name of then.
+    let plain = read(&[space("w1", "Api", Value::Null, &["t1", "t2"])]);
+    let mut gone = act(&plain, ended).unwrap().layout;
+    gone = act(&gone, json!({"do": "group", "workspace": "w1", "group": group("Shop", 5)})).unwrap().layout;
+    gone = act(&gone, json!({"do": "release", "pane": "w1:p1"})).unwrap().layout;
+    let back = repair(&gone, &Seen { now_ms: 2, ..seen(vec![live("t2", json!({}))]) }).layout;
+    assert_eq!(name(&back), (Some("Shop"), Some(marked("Shop", 5))));
+
     // No list grows without end, and what can still be needed stays.
     let mut full = json!(act(&begun, json!({"do": "group", "workspace": "w1", "group": null})).unwrap().layout);
     for number in 3..=502 {

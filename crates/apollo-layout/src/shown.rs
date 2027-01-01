@@ -84,6 +84,13 @@ impl Pane {
         Shown::deserialize(self.extra.get("shown")?).ok()
     }
 
+    /// What it starts beside can be in another workspace by now.
+    pub(crate) fn leave_space_of_shown(&mut self) {
+        if let Some(shown) = self.extra.get_mut("shown").and_then(|shown| shown.as_object_mut()) {
+            shown.remove("space");
+        }
+    }
+
     /// Whoever starts a program in a new workspace doesn't know its id yet.
     pub(crate) fn set_space_of_shown(&mut self, workspace: &str) {
         if let Some(shown) = self.said_shown().filter(|shown| shown.space.is_none()) {
@@ -260,9 +267,11 @@ impl Layout {
         made: &mut Made,
     ) -> Result<(), Refused> {
         let ratio = part(ratio)?;
-        if let Some(pane) = of.values().find_map(|shows| self.pane_with(&shows.view)) {
-            self.name_places(&pane, made);
-            return Ok(());
+        let there: Vec<_> = of.values().filter_map(|shows| self.pane_with(&shows.view)).collect();
+        if let Some(pane) = there.first() {
+            // The write is sent twice. Somebody can have taken away some of them in between.
+            self.name_places(pane, made);
+            return if there.len() == of.len() { Ok(()) } else { Err(Refused::Changed) };
         }
         let (target, beside) = self.target(into)?;
         let order: Vec<String> = tree.panes().into_iter().map(str::to_owned).collect();

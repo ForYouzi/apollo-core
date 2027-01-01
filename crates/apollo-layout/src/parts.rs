@@ -134,8 +134,12 @@ impl Layout {
             if *said == space.group || !is_known(said) || !is_known(&space.group) {
                 continue;
             }
+            // A name that isn't the one of its mark was given by a client that doesn't know marks.
+            let (name, old) = (a_name(space.name.as_ref()), space.group().and_then(|group| group.name));
             space.group = said.clone();
-            if let Some(group) = space.group() {
+            if let Some(group) = space.group()
+                && name == name.clone().and(old)
+            {
                 space.name = group.name;
             }
         }

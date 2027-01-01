@@ -562,10 +562,14 @@ impl Layout {
             }
         }
         let (known, spaces) = (begun.pane, self.workspaces.len());
+        let home = split_pane_id(&known).map(|(home, _)| home);
+        let has_left = home.is_some_and(|home| self.regrouped.get(home).is_some_and(Value::is_null));
+        content.leave_space_of_shown();
         self.put(Some(known.clone()), content, to, made)?;
         if self.workspaces.len() > spaces
             && let Some(space) = made.workspace.clone().and_then(|space| self.space_mut(&space))
             && space.group.is_null()
+            && !has_left
         {
             match Group::deserialize(&begun.group) {
                 Ok(group) => drop(space.mark(group)),
@@ -656,6 +660,7 @@ impl Layout {
         if !stays {
             content.number = 0;
         }
+        content.set_space_of_shown(&workspace);
         match to {
             Spot::Beside { pane, split, ratio, before } => {
                 let ratio = part(ratio)?;
