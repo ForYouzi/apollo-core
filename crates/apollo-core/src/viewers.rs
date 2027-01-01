@@ -532,6 +532,10 @@ impl Core {
                 },
             };
             applied = true;
+            if t.heard.len() == 256 {
+                t.heard.clear();
+            }
+            t.heard.push((r.clone(), source.cloned()));
             self.status_changed(st, id, change);
             word_changed |= word(st) != was;
         }

@@ -131,3 +131,97 @@ fn a_replay_after_a_crash_leaves_a_suspended_agents_status_alone() {
     remove_root(&root);
     assert_eq!((t.status.map(|s| s.state).as_deref(), t.suspended, t.turn), (Some("working"), true, 0));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn what_the_next_agent_reports_while_core_looks_is_not_cleared_with_the_one_before() {
+    use std::io::{BufRead, Write};
+    use std::os::unix::process::CommandExt;
+    let mut over = std::process::Command::new("true").process_group(0).spawn().unwrap();
+    over.wait().unwrap();
+    let first = over.id() as i32;
+    let mut shell = std::process::Command::new("sh")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    shell.stdin.as_mut().unwrap().write_all(b"sleep 100 & echo $!\n").unwrap();
+    let mut second = String::new();
+    std::io::BufReader::new(shell.stdout.as_mut().unwrap()).read_line(&mut second).unwrap();
+    let second: i32 = second.trim().parse().unwrap();
+
+    let mut after = vec![];
+    // Its first reports, or a late one of the hook before: too old to count, or it only clears a child.
+    let (busy, idle) = (["working:app=first", "blocked:id=sub"], ["idle:app=first"]);
+    let cases: [(&[&str], &[&str], Option<u64>); 5] = [
+        (&busy, &["working:app=second"], None),
+        (&idle, &["working:app=second"], None),
+        (&idle, &["working:app=second", "done:app=second"], None),
+        (&busy, &["working:app=first"], Some(1)),
+        (&busy, &["clear:id=sub"], Some(9)),
+    ];
+    for (before, said, seq) in cases {
+        let (core, root) = test_core();
+        let (id, frames) = held_terminal(&core, shell.id());
+        let hook = |seq| crate::status::Source { name: Some("hook".into()), seq: Some(seq), weak: false };
+        let reports = |said: &[&str]| {
+            let mut parser = ghostty_vt::Terminal::new(1, 1, 0);
+            for said in said {
+                parser.write(format!("\x1b]7501;state={said}\x1b\\").as_bytes());
+            }
+            parser.take_status_reports()
+        };
+        {
+            let mut st = core.lock();
+            for (seq, said) in before.iter().enumerate() {
+                assert!(core.report_status(&mut st, id, &reports(&[*said]), Some(&hook(seq as u64 + 2))));
+            }
+            let t = st.reg.terminals.get_mut(&id).unwrap();
+            (t.front, t.status_of) = (Some(first), Some((first, Some(0))));
+        }
+        let (tx, mut heard) = tokio::sync::mpsc::channel(64);
+        let sink = crate::events::Sink::Plain { tx, behind: Default::default() };
+        core.subscribe(&mut core.lock(), crate::events::Filter::default(), sink);
+        let look = tokio::spawn({
+            let core = core.clone();
+            async move { core.look_in_front(id).await }
+        });
+        let mut asked = 0;
+        while !look.is_finished() {
+            for _ in frames.try_iter() {
+                asked += 1;
+                let mut st = core.lock();
+                if asked == 2 {
+                    let applied = core.report_status(&mut st, id, &reports(said), seq.map(hook).as_ref());
+                    assert_eq!(applied, seq != Some(1));
+                }
+                st.foreground_is(id, proto::Foreground { pgid: second, members: vec![] });
+            }
+            tokio::task::yield_now().await;
+        }
+        // Who waits for the one before hears that its status is gone, and then the next one's.
+        let mut states = vec![];
+        while let Ok(line) = heard.try_recv() {
+            let event = serde_json::from_str::<Value>(&line).unwrap()["params"].take();
+            if event["type"] == "status" {
+                states.push(event["data"]["status"]["app"].as_str().map(String::from));
+            }
+        }
+        let mut st = core.lock();
+        let t = st.reg.terminals[&id].clone();
+        let app = t.status.map(|s| s.app);
+        assert!(states.contains(&None) && states.last() == Some(&app), "{states:?}");
+        assert_eq!(t.status_of.map(|(group, _)| group), app.as_ref().map(|_| second), "whose it is, for the next look");
+        // Nothing is left of the one before: no child, its turn is over, and hooks count from their own start.
+        let next = core.report_status(&mut st, id, &reports(&["working:id=new"]), Some(&hook(1)));
+        after.push((asked, app, t.records.len(), t.turn, next));
+        drop(st);
+        drop(core);
+        remove_root(&root);
+    }
+    unsafe { libc::kill(second, libc::SIGKILL) };
+    let _ = (shell.kill(), shell.wait());
+    let second = || Some("second".into());
+    let turns = [(second(), 1), (second(), 0), (second(), 1), (None, 1), (None, 1)];
+    assert_eq!(after, turns.map(|(app, turn)| (2, app, 0, turn, true)));
+}

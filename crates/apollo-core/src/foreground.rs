@@ -308,12 +308,12 @@ impl Core {
         let named = self.lock().reg.terminals.get(&id).and_then(Terminal::named_group);
         let named_over = named.is_some_and(|group| group != pgid && is_over(group));
         let known = |t: &Terminal| (t.pid, t.front, t.job.clone());
-        let (root, before, was, holds, status_of) = {
+        let (root, before, was, holds, status_of, heard, worked) = {
             let st = self.lock();
             let Some(t) = st.reg.terminals.get(&id).filter(|t| t.is_live()) else { return };
             let (root, before, was) = known(t);
             let holds = before.is_some() || t.progress.is_some() || crate::status::stands(t);
-            (root, before, was, holds, t.status_of)
+            (root, before, was, holds, t.status_of, t.heard.len(), crate::status::working(t))
         };
         // A pipeline's leader can be gone, but the program of the terminal can't: that is a failed look.
         let seen = now.is_some() || (pgid > 0 && Some(pgid as u32) != root);
@@ -338,15 +338,24 @@ impl Core {
             return; // back in front since we asked
         }
         let mut st = self.lock();
-        let same = |t: &&mut Terminal| t.is_live() && known(t) == (root, before, was.clone());
+        let same = |t: &&mut Terminal| t.is_live() && known(t) == (root, before, was.clone()) && t.heard.len() >= heard;
         let Some(t) = st.reg.terminals.get_mut(&id).filter(same) else { return };
+        // What came in since then is of the program that came next, not of the one that is over. A clear
+        // before it is about the old one.
+        let mut since = std::mem::take(&mut t.heard).split_off(heard);
+        let old = since.iter().take_while(|(r, _)| r.state == "clear").count();
+        since.drain(..if over && !at_shell { old } else { since.len() });
         if at_shell && over {
             t.report_seqs.clear(); // the next program's hook counts from its own start
         }
         let mut change = None;
         if over && (t.suspended || crate::status::stands(t)) {
             t.first_task_turn = None;
-            change = Some(crate::status::reset(t));
+            let mut reset = crate::status::reset(t);
+            if !since.is_empty() && !worked && std::mem::take(&mut reset.turn_ended) {
+                t.turn -= 1; // it is the next one that works
+            }
+            change = Some(reset);
         } else if job != was {
             t.suspended = job.is_some();
             t.job = job;
@@ -391,6 +400,19 @@ impl Core {
         }
         if let Some(change) = change {
             self.status_changed(&mut st, id, change);
+        }
+        if !since.is_empty() {
+            let t = st.reg.terminals.get_mut(&id).expect("live terminal");
+            let turn = t.turn;
+            for (report, source) in &since {
+                match source {
+                    Some(source) => drop(crate::status::apply_from(t, report, source)),
+                    None => drop(crate::status::apply(t, report)),
+                }
+            }
+            t.turn = turn; // counted as they came
+            t.status_of = t.front.filter(|_| crate::status::stands(t)).map(|group| (group, start_of(group)));
+            self.status_changed(&mut st, id, crate::status::Change { status: true, ..Default::default() });
         }
         if progress_over {
             self.set_progress(&mut st, id, None);

@@ -174,6 +174,10 @@ pub struct Terminal {
     #[serde(skip)]
     #[schemars(skip)]
     pub(crate) status_of: Option<(i32, Option<u64>)>,
+    /// The reports that counted since core last looked who is in front (private).
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) heard: Vec<(ghostty_vt::StatusReport, Option<crate::status::Source>)>,
     /// What is suspended (private).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
@@ -527,6 +531,7 @@ impl Registry {
                 vacant: false,
                 front: None,
                 status_of: None,
+                heard: Vec::new(),
                 job: None,
                 progress: None,
                 turn: 0,
