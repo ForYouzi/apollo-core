@@ -164,6 +164,32 @@ fn past_a_pane_sizes_stay_and_else_the_pane_gets_an_even_share() {
     near(root(&out), &[("1", (0.3, 1.0)), ("2", (0.225, 1.0)), ("3", (0.225, 1.0)), ("4", (0.25, 1.0))]);
 }
 
+/// This tree with `app` on its outermost split.
+fn with(mut tree: Value, gap: u64) -> Value {
+    tree["app"] = json!({"gap": gap});
+    tree
+}
+
+#[test]
+fn a_row_that_is_still_there_keeps_what_a_client_wrote_on_it() {
+    let row = |first, second, gap| with(json!({"split": "right", "ratio": 0.5, "first": first, "second": second}), gap);
+    let after = |before: Value, pane, to| json!(root(&step(&layout(before), pane, to, &[]).unwrap()));
+    let gaps = |tree: &Value| (tree["app"]["gap"].as_u64(), tree["second"]["app"]["gap"].as_u64());
+    let before = row(tree("1"), with(tree("2/3"), 2), 1);
+    assert_eq!(gaps(&after(before.clone(), "3", Side::Up)), (Some(1), Some(2)), "past the other one in the column");
+    assert_eq!(gaps(&after(before.clone(), "2", Side::Left)), (Some(1), None), "the column is gone");
+    let below = after(before, "3", Side::Down);
+    assert_eq!(
+        (gaps(&below), &below["first"]["app"]),
+        ((None, None), &json!({"gap": 1})),
+        "a new column around the row"
+    );
+    let into = after(row(tree("1"), row(tree("2"), with(tree("3/4"), 2), 9), 1), "2", Side::Right);
+    assert_eq!(gaps(&into), (Some(1), Some(2)), "both are smaller or larger now");
+    let pair = after(row(tree("1"), tree("2|3"), 1), "3", Side::Down);
+    assert_eq!(gaps(&pair), (Some(1), None), "with its neighbour in a new column");
+}
+
 #[test]
 fn a_split_that_does_not_change_keeps_what_is_on_it() {
     let inner = json!({"split": "down", "ratio": 0.123, "first": tree("1"), "second": tree("2"), "app": {"gap": 4}});
@@ -171,6 +197,27 @@ fn a_split_that_does_not_change_keeps_what_is_on_it() {
     let after = step(&layout(before), "4", Side::Left, &[]).unwrap();
     assert_eq!(seen(root(&after)), "((1/2)|4|3)");
     assert_eq!(json!(root(&after))["first"], inner);
+
+    // Only the column changes, not the rows around it.
+    let around = |last: Value| {
+        let row = json!({"split": "right", "ratio": 0.5, "first": tree("2"), "second": last, "app": {"gap": 5}});
+        json!({"split": "right", "ratio": 0.3, "first": tree("1"), "second": row, "app": {"gap": 6}})
+    };
+    let after = step(&layout(around(tree("3/4"))), "4", Side::Up, &[]).unwrap();
+    assert_eq!(json!(root(&after)), around(tree("4/3")));
+}
+
+#[test]
+fn a_long_row_of_narrow_panes_stays_readable() {
+    let row = (2..=60).rev().fold(
+        tree("1"),
+        |rest, pane| json!({"split": "right", "ratio": 0.999, "first": tree(&pane.to_string()), "second": rest}),
+    );
+    let mut now = layout(row);
+    for _ in 0..59 {
+        now = step(&now, "2", Side::Right, &[]).unwrap();
+    }
+    assert!(step(&now, "2", Side::Right, &[]).is_none(), "it went past all of them");
 }
 
 #[test]

@@ -21,22 +21,27 @@ pub enum Side {
 }
 
 /// The places of a row or column, each with its share of it.
-type Places = Vec<(f32, Tree)>;
+type Places = Vec<(f64, Tree)>;
 
 enum Step {
-    Done(Tree),
+    Done,
     /// The pane goes beside what is left here.
-    Beside(Tree, Tree),
+    Beside(Tree),
     /// It was the last on that side: it goes beside the group around this one.
-    Edge(Tree, Tree),
+    Edge(Tree),
 }
 
-fn add_places(tree: Tree, of: Split, share: f32, all: &mut Places) {
+fn take(tree: &mut Tree) -> Tree {
+    std::mem::replace(tree, Tree::leaf(String::new()))
+}
+
+fn add_places(tree: Tree, of: Split, share: f64, all: &mut Places) {
     match tree {
         Tree::Split { split, ratio, first, second, .. } if split == of => {
-            let ratio = ratio.clamp(*RATIO.start(), *RATIO.end());
-            add_places(*first, of, share * ratio, all);
-            add_places(*second, of, share * (1.0 - ratio), all);
+            let ratio = f64::from(ratio.clamp(*RATIO.start(), *RATIO.end()));
+            // Never nothing, however many narrow ones are inside each other.
+            add_places(*first, of, (share * ratio).max(f64::MIN_POSITIVE), all);
+            add_places(*second, of, (share * (1.0 - ratio)).max(f64::MIN_POSITIVE), all);
         }
         tree => all.push((share, tree)),
     }
@@ -48,79 +53,111 @@ fn places(tree: Tree, of: Split) -> Places {
     all
 }
 
-/// A row or column of these, whatever their shares add up to.
-fn group(of: Split, parts: Places) -> Tree {
+/// A row or column of these, whatever their shares add up to, with what clients wrote on it.
+fn group(of: Split, parts: Places, wrote: Extra) -> Tree {
     let mut all = Places::new();
     for (share, tree) in parts {
         add_places(tree, of, share, &mut all);
     }
     let last = all.pop().expect("a group has a place left");
-    let of_two = |(rest, second): (f32, Tree), (share, first): (f32, Tree)| {
-        let ratio = (share / (share + rest)).clamp(*RATIO.start(), *RATIO.end());
-        let ratio = (ratio * 1e6).round() / 1e6;
-        let (first, second) = (Box::new(first), Box::new(second));
-        (share + rest, Tree::Split { split: of, ratio, first, second, extra: Extra::new() })
+    let of_two = |(rest, second): (f64, Tree), (share, first): (f64, Tree)| {
+        let ratio = ((share / (share + rest) * 1e6).round() / 1e6) as f32;
+        let (ratio, first) = (ratio.clamp(*RATIO.start(), *RATIO.end()), Box::new(first));
+        (share + rest, Tree::Split { split: of, ratio, first, second: Box::new(second), extra: Extra::new() })
     };
-    all.into_iter().rev().fold(last, of_two).1
+    let mut tree = all.into_iter().rev().fold(last, of_two).1;
+    if let Tree::Split { split, extra, .. } = &mut tree
+        && *split == of
+    {
+        *extra = wrote;
+    }
+    tree
+}
+
+/// What clients wrote on this row or column: its outermost split stands for all of it.
+fn wrote_on(tree: &Tree, of: Split) -> Extra {
+    match tree {
+        Tree::Split { split, extra, .. } if *split == of => extra.clone(),
+        _ => Extra::new(),
+    }
 }
 
 /// Gives the pane an even share of them, at this place.
 fn insert(all: &mut Places, at: usize, pane: Tree) {
-    let even = all.iter().map(|(share, _)| share).sum::<f32>() / all.len() as f32;
+    let even = all.iter().map(|(share, _)| share).sum::<f64>() / all.len() as f64;
     all.insert(at, (even, pane));
 }
 
 /// The pane in the row or column `of`, which this tree can be already: its first or last place.
 fn beside(of: Split, tree: Tree, pane: Tree, first: bool) -> Tree {
+    let wrote = wrote_on(&tree, of);
     let mut all = places(tree, of);
     let at = if first { 0 } else { all.len() };
     insert(&mut all, at, pane);
-    group(of, all)
+    group(of, all, wrote)
 }
 
-/// A step of the pane `id`, which is in the group `of`. `whole`: that is all of the tab.
-fn step(tree: Tree, of: Split, id: &str, axis: Split, back: bool, whole: bool) -> Step {
-    let mut all = places(tree, of);
-    let at = all.iter().position(|(_, place)| place.panes().contains(&id)).expect("the pane is in it");
-    let (share, place) = all.remove(at);
-    if let Tree::Split { split, .. } = place {
+/// The place in the row or column `of` that has the pane, and how many are before it.
+fn place_of<'a>(tree: &'a mut Tree, of: Split, id: &str) -> (&'a mut Tree, usize) {
+    let in_first = match tree {
+        Tree::Split { split, first, .. } if *split == of => Some(first.panes().contains(&id)),
+        _ => None,
+    };
+    match (tree, in_first) {
+        (Tree::Split { first, .. }, Some(true)) => place_of(first, of, id),
+        (Tree::Split { first, second, .. }, Some(false)) => {
+            let before = places((**first).clone(), of).len();
+            let (place, at) = place_of(second, of, id);
+            (place, before + at)
+        }
+        (tree, _) => (tree, 0),
+    }
+}
+
+/// A step of the pane `id`, which is in this group. Groups that don't change stay as they are, with
+/// what clients wrote on them. `whole`: this is all of the tab.
+fn step(tree: &mut Tree, of: Split, id: &str, axis: Split, back: bool, whole: bool) -> Step {
+    let wrote = wrote_on(tree, of);
+    let (place, at) = place_of(tree, of, id);
+    if let Tree::Split { split, .. } = *place {
         return match step(place, split, id, axis, back, false) {
-            Step::Done(new) => {
-                all.insert(at, (share, new));
-                Step::Done(group(of, all))
-            }
-            Step::Beside(rest, pane) => {
-                all.insert(at, (share, rest));
-                insert(&mut all, if back { at } else { at + 1 }, pane);
-                Step::Done(group(of, all))
-            }
-            Step::Edge(rest, pane) => {
-                all.insert(at, (share, rest));
-                Step::Beside(group(of, all), pane)
+            Step::Done => Step::Done,
+            // The group around it has this place still, with what is left.
+            Step::Edge(pane) => Step::Beside(pane),
+            Step::Beside(pane) => {
+                // What is left can be a row itself, and is part of this one then.
+                let left = places(place.clone(), of).len();
+                let mut all = places(take(tree), of);
+                insert(&mut all, if back { at } else { at + left }, pane);
+                *tree = group(of, all, wrote);
+                Step::Done
             }
         };
     }
+    let mut all = places(take(tree), of);
+    let (share, pane) = all.remove(at);
     if of != axis {
         if !whole || all.len() == 1 {
-            return Step::Beside(group(of, all), place);
+            *tree = group(of, all, wrote);
+            return Step::Beside(pane);
         }
         // The one before it, or after the first one.
-        let (share, near) = all.remove(at.saturating_sub(1));
-        all.insert(at.saturating_sub(1), (share, beside(axis, near, place, back)));
-        return Step::Done(group(of, all));
+        let near = &mut all[at.saturating_sub(1)].1;
+        *near = beside(axis, take(near), pane, back);
+        *tree = group(of, all, wrote);
+        return Step::Done;
     }
     // Without the pane, what was after it is at its place.
     let Some(near) = (if back { at.checked_sub(1) } else { Some(at) }).filter(|near| *near < all.len()) else {
-        return Step::Edge(group(of, all), place);
+        *tree = group(of, all, wrote);
+        return Step::Edge(pane);
     };
-    match all.remove(near) {
-        (wide, there @ Tree::Split { split, .. }) => all.insert(near, (wide, beside(split, there, place, true))),
-        pane => {
-            all.insert(near, pane);
-            all.insert(if back { near } else { near + 1 }, (share, place));
-        }
+    match all[near].1 {
+        Tree::Split { split, .. } => all[near].1 = beside(split, take(&mut all[near].1), pane, true),
+        Tree::Pane { .. } => all.insert(if back { near } else { near + 1 }, (share, pane)),
     }
-    Step::Done(group(of, all))
+    *tree = group(of, all, wrote);
+    Step::Done
 }
 
 impl Tree {
@@ -134,13 +171,13 @@ impl Tree {
             Side::Down => (Split::Down, false),
         };
         let is_unseen = |one: &str| one != id && unseen.contains(one);
-        let seen = self.clone().retain(&mut |one| !is_unseen(one))?;
-        let Self::Split { split, .. } = seen else { return None };
-        let mut new = match step(seen, split, id, axis, back, true) {
-            Step::Done(new) => new,
-            Step::Beside(rest, pane) => beside(axis, rest, pane, back),
-            Step::Edge(..) => return None,
-        };
+        let mut new = self.clone().retain(&mut |one| !is_unseen(one))?;
+        let Self::Split { split, .. } = new else { return None };
+        match step(&mut new, split, id, axis, back, true) {
+            Step::Done => {}
+            Step::Beside(pane) => new = beside(axis, new, pane, back),
+            Step::Edge(_) => return None,
+        }
         for one in self.panes().into_iter().filter(|one| is_unseen(one)) {
             self.put_back(one, id, &mut new);
         }

@@ -466,7 +466,9 @@ impl Layout {
         let known = begun.pane;
         self.put(Some(known.clone()), content, to, made)?;
         // Its program knows this id, and its place can be in another workspace by now.
-        self.note_moved(Some(known), made.pane.clone());
+        if !self.moved.contains_key(&known) && !self.pane_ids().contains(known.as_str()) {
+            self.note_moved(Some(known), made.pane.clone());
+        }
         Ok(Vec::new())
     }
 
@@ -529,9 +531,14 @@ impl Layout {
         };
         // In its workspace it keeps its number too.
         let stays = home.as_ref() == Some(&workspace);
-        let mine = id.filter(|id| split_pane_id(id).is_some_and(|(home, _)| home == workspace));
+        // Another program can have it by now, or an old id of one leads there.
+        let is_free = |id: &str| !self.moved.contains_key(id) && !self.pane_ids().contains(id);
+        let mine = id.filter(|id| split_pane_id(id).is_some_and(|(home, _)| home == workspace) && is_free(id));
         if let Some(mine) = &mine {
             self.reserve(mine);
+        } else {
+            // A workspace that is made again knows nothing of the ids that it gave.
+            self.raise_counters();
         }
         let space = self.space_mut(&workspace).ok_or_else(|| not_found(&workspace))?;
         let id = mine.unwrap_or_else(|| space.take_pane_id());

@@ -65,9 +65,9 @@ A pane goes to another tab or workspace, or one step to a side. A whole tab goes
 | `A`, `B`, `C` side by side | `C` down | `A`, then `B` above `C` |
 | `A`, `B` side by side | `B` right | The same: it is at the edge |
 
-Except for the first case, the pane gets an even share there, and the others keep their proportions. Several steps reach every arrangement. The step to the other side is not always the way back. Panes that a client does not show count as if they were not there.
+Except for the first case, the pane gets an even share there, and the others keep their proportions. A row or column that is still there keeps what a client wrote on its outermost split. Several steps reach every arrangement. The step to the other side is not always the way back. Panes that a client does not show count as if they were not there.
 
-**A whole tab** becomes one side of a new split, beside one pane or beside all of the other tab. Its own splits stay. Its name goes, but a tab with one pane gives that one the name that a person gave the tab. In another workspace its panes get new ids. A workspace goes with its last tab.
+**A whole tab** becomes one side of a new split, beside one pane or beside all of the other tab. Its own splits stay. Its name goes, but a tab with one pane gives that one the name that a person gave the tab, unless the pane has a name. In another workspace its panes get new ids. A workspace goes with its last tab.
 
 ## Programs
 

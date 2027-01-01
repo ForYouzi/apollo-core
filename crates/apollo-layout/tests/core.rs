@@ -116,13 +116,14 @@ impl Line {
         terminal
     }
 
-    /// Its process, and what it is called once core calls it `name`.
+    /// Its process and its labels, once core calls it `name`.
     fn called(&mut self, terminal: &str, name: &str) -> (Value, Value) {
         let end = Instant::now() + Duration::from_secs(20);
         loop {
             let record = self.call("terminal.get", json!({"terminal": terminal}));
             if record["names"]["agent"] == name {
-                return (record["pid"].clone(), record["names"].clone());
+                assert!(record["pid"].is_u64() && record["state"] == "live", "{record}");
+                return (record["pid"].clone(), record["labels"].clone());
             }
             assert!(Instant::now() < end, "{terminal} is not {name}: {}", record["names"]);
             std::thread::sleep(Duration::from_millis(50));
@@ -147,18 +148,27 @@ fn a_tab_goes_into_another_and_its_program_runs_on_under_its_name() {
     let tab: Spot = serde_json::from_value(json!({"new_tab": {"workspace": "w1", "name": "Orders API"}})).unwrap();
     let second = line.start("op2", "Something", tab, &by);
     // Alone in its tab it is called after that.
-    let (pid, _) = line.called(&second, "Orders API");
+    let (pid, labels) = line.called(&second, "Orders API");
+    assert_eq!((&labels["apollo.tab-id"], &labels["apollo.given-tab"]), (&json!("w1:t2"), &json!("Orders API")));
     let (other, _) = line.called(&first, "Shop · Fix the login");
 
     let into = What::Tab("w1:t1".into());
     let merged =
         line.act(&Intent::MergeTab { tab: "w1:t2".into(), into, split: Split::Right, ratio: 0.5, before: false });
     assert_eq!(merged.workspaces[0].tabs.len(), 1);
-    assert_eq!(line.called(&second, "Orders API").0, pid, "the same program");
+    assert_eq!(Line::new(&world).read().0, merged, "what another client reads");
+    // By its pane now: the tab has no name.
+    let (same, labels) = line.called(&second, "Orders API");
+    assert_eq!(same, pid, "the same program");
+    for (name, value) in [("tab-id", "w1:t1"), ("order", "1.2"), ("given-pane", "Orders API"), ("pane", "w1:p2")] {
+        assert_eq!(labels[format!("apollo.{name}")], value, "{name}");
+    }
+    assert!(labels["apollo.given-tab"].is_null(), "{labels}");
     assert_eq!(line.called(&first, "Shop · Fix the login").0, other);
 
     let pane = merged.pane_of(&second).unwrap();
-    let stepped = line.act(&Intent::StepPane { pane, to: Side::Down, unseen: Vec::new() });
-    assert_eq!(line.called(&second, "Orders API").0, pid);
-    assert_eq!(Line::new(&world).read().0, stepped, "what another client reads");
+    let stepped = line.act(&Intent::StepPane { pane, to: Side::Up, unseen: Vec::new() });
+    let (same, labels) = line.called(&second, "Orders API");
+    assert_eq!((same, &labels["apollo.order"]), (pid, &json!("1.1")));
+    assert_eq!(Line::new(&world).read().0, stepped);
 }

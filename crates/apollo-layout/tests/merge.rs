@@ -144,3 +144,22 @@ fn a_program_that_starts_in_that_tab_gets_its_place_and_its_old_id_finds_it() {
         assert_eq!(Some(done.layout.resolve(&known)), done.made.pane.as_deref(), "{to}");
     }
 }
+
+#[test]
+fn a_start_that_lost_its_place_takes_no_id_that_leads_to_another_program() {
+    let by = json!({"computer": "c", "pid": 1, "started_ms": 1});
+    let again = json!({"do": "begin", "op": "o", "content": {"number": 0}, "to": {"again": {"pane": "w2:p1"}}, "by": by, "now_ms": 1});
+    let started = json!({"do": "started", "op": "o", "terminal": "t9", "now_ms": 3});
+    let detach = |pane: &str| json!({"do": "detach", "pane": pane, "now_ms": 2});
+    let (begun, _) = apply(&read(layout()), again).unwrap();
+    let (merged, _) = merge(&begun, "w2:t1", json!({"tab": "w1:t1"})).unwrap();
+    // The program that it was to replace runs on without a pane: with a merge before, and without one.
+    for (without, old) in [(detach("w1:p4"), merged), (detach("w2:p1"), begun)] {
+        let (detached, _) = apply(&old, without).unwrap();
+        let (after, made) = apply(&detached, started.clone()).unwrap();
+        let (place, kept) = (after.pane_of("t9").unwrap(), after.detached[0].pane.clone().unwrap());
+        assert_eq!(made.pane.as_ref(), Some(&place));
+        assert_eq!((after.resolve(&place), after.resolve("w2:p1")), (place.as_str(), kept.as_str()));
+        assert_ne!(place, kept, "two programs, two ids");
+    }
+}
