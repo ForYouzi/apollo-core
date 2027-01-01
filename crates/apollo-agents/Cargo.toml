@@ -1,6 +1,6 @@
 [package]
 name = "apollo-agents"
-version = "0.0.1"
+version = "0.0.2"
 description = "What Apollo TUI and the Apollo app know about coding agents"
 edition.workspace = true
 rust-version = "1.101"

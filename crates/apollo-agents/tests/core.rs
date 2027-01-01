@@ -320,6 +320,51 @@ fn the_hook_of_every_agent_tells_core_its_conversation() {
     assert!(!world.folder.join("other").exists(), "a hook started another program");
 }
 
+/// Claude Code gets the title that a person gave the agent in Apollo, and a new one with the next message.
+#[test]
+fn claude_code_is_called_as_in_apollo() {
+    let Some(world) = World::new("name") else {
+        return;
+    };
+    let hook = session_command(&world.install(Agent::Claude));
+    let (start, _) = input_of(Agent::Claude);
+    let mut message = start.clone();
+    message["hook_event_name"] = json!("UserPromptSubmit");
+    message["session_title"] = json!("Core & Lead");
+    let at = |name: &str| world.folder.join(name).display().to_string();
+    let mut script = String::new();
+    for (n, input) in [&start, &message, &message].into_iter().enumerate() {
+        let (go, out) = (at(&format!("go{n}")), at(&format!("out{n}")));
+        script += &format!("while [ ! -e {go} ]; do sleep 0.05; done\n");
+        script += &format!("printf '%s' {} | {hook} > {out}.new; mv {out}.new {out}\n", quoted(&input.to_string()));
+    }
+    let script = world.write("claude.sh", &(script + "sleep 600\n"));
+    let terminal = world.start(&format!("(exec -a claude bash < {}); exec bash", script.display()));
+    wait_for("it is in front", || {
+        matches!(world.processes(&terminal).look_for(None, &Elsewhere), Sight::InFront(..)).then_some(())
+    });
+    let said = |n: usize, name: &str| {
+        world.call("terminal.label", json!({"terminal": terminal, "labels": {"apollo.name": name}}));
+        wait_for("core calls it so", || {
+            let record = world.call("terminal.get", json!({"terminal": terminal}));
+            (record["names"]["agent"] == name).then_some(())
+        });
+        std::fs::write(at(&format!("go{n}")), "").unwrap();
+        wait_for("the hook ends", || std::fs::read_to_string(at(&format!("out{n}"))).ok())
+    };
+    let hears = |text: String| serde_json::from_str::<Value>(&text).unwrap()["hookSpecificOutput"].take();
+    let first = hears(said(0, "Core & Lead"));
+    assert_eq!(first["sessionTitle"], "Core & Lead");
+    let text = first["additionalContext"].as_str().unwrap();
+    assert!(text.contains(&format!("terminal {terminal}")) && text.contains("Always use `apc`"), "{text}");
+    assert_eq!(said(1, "Core & Lead"), "", "it is called so already");
+    let renamed = hears(said(2, "Boss \"B\""));
+    assert_eq!(
+        (&renamed["hookEventName"], &renamed["sessionTitle"]),
+        (&json!("UserPromptSubmit"), &json!("Boss \"B\""))
+    );
+}
+
 fn ends(pid: u32) {
     let done = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
     assert!(done.unwrap().success());

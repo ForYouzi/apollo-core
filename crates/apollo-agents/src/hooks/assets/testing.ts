@@ -176,7 +176,8 @@ chain=$(ps -A -o pid= -o ppid= -o comm= | awk -v pid=$$ -v test="$FAKE_AGENT" '
   { parent[$1] = $2; name[$1] = $3 }
   END { self = pid; while (pid > 1 && (pid == self || name[pid] ~ /(^|\\/)-?(ba|da|z)?sh$/)) pid = parent[pid]; if (pid <= 1) pid = test; print pid, parent[pid] }')
 labels=$(sed "s/@PID@/\${chain% *}/g; s/@STARTED@/179861095\${chain% *}/g; s/@ABOVE@/\${chain#* }/g" "$dir/labels" 2>/dev/null || printf '{}')
-printf ']}}\\n{"id":2,"jsonrpc":"2.0","result":{"foreground":{"argv":["x"],"pid":1},"labels":%s}}\\n' "$labels"
+names=$(cat "$dir/names" 2>/dev/null || printf 'null')
+printf ']}}\\n{"id":2,"jsonrpc":"2.0","result":{"foreground":{"argv":["x"],"pid":1},"labels":%s,"names":%s,"turn":1}}\\n' "$labels" "$names"
 `;
 
 // Windows starts only real programs, so the same steps are compiled there.
@@ -208,7 +209,8 @@ if (args[0] === "connect") {
   const agent = processes.find(({ argv }) => !/powershell/.test(argv[0]));
   const text = existsSync(join(dir, "labels")) ? readFileSync(join(dir, "labels"), "utf8") : "{}";
   const labels = JSON.parse(text.replaceAll("@PID@", agent.pid).replaceAll("@STARTED@", agent.started_ms).replaceAll("@ABOVE@", agent.parent));
-  console.log(JSON.stringify({ id: 1, result: { processes } }) + "\\n" + JSON.stringify({ id: 2, result: { labels } }));
+  const names = existsSync(join(dir, "names")) ? JSON.parse(readFileSync(join(dir, "names"), "utf8")) : null;
+  console.log(JSON.stringify({ id: 1, result: { processes } }) + "\\n" + JSON.stringify({ id: 2, result: { labels, names } }));
 }
 `;
 
@@ -276,6 +278,10 @@ export function fakeApc() {
     },
     labels(labels: Record<string, string>) {
       writeFileSync(join(dir, "labels"), JSON.stringify(labels));
+    },
+    /** What core calls this agent, and whether a person gave it that name. */
+    names(agent: string, given: boolean) {
+      writeFileSync(join(dir, "names"), JSON.stringify({ agent, cwd: "/a}", folder: "a", given, short: "x" }));
     },
     started(): number {
       return read("calls").split("\x1e").length - 1;

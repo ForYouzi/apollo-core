@@ -4,8 +4,9 @@
 # APOLLO_INTEGRATION_ID=@ID@
 # APOLLO_INTEGRATION_VERSION=@VERSION@
 
-# Tells apollo-core what this agent does and which conversation it has open. It needs only core.
-# It prints nothing that the agent could read, never fails, and never makes it wait for long.
+# Tells apollo-core what this agent does and which conversation it has open, and tells some agents
+# that they run in Apollo and what they are called there. It needs only core, never fails, and never
+# makes the agent wait for long.
 
 param([string]$Action = "session")
 
@@ -81,6 +82,29 @@ function Test-New {
     catch { return $false }
 }
 
+# Claude Code, Codex and Copilot read what the hook prints at the start of a conversation. Claude Code
+# also takes its title from there, and with each message: a new name comes with the next one. Only a
+# name that a person gave, as core makes the others of that title.
+function Write-Introduction {
+    param($Names)
+    if ($Agent -cnotin "claude", "codex", "copilot" -or (Test-Path Env:GROK_SESSION_ID)) { return }
+    if ($event -cin "PostToolUse", "Stop") { return }
+    $title = if ($Names -and $Names.given) { "$($Names.agent)" } else { "" }
+    if ($event -ceq "UserPromptSubmit" -and (-not $title -or $title -ceq (Get-Field session_title))) { return }
+    $called = if ($title) { " People and other agents know you there as `"$title`"." } else { "" }
+    $about = "You run in Apollo, in the terminal $Terminal.$called" + ' Always use `apc` for other agents and for programs that keep running: `apc ls` lists them, `apc send` talks to one, `apc run` starts one, `apc wait` waits for one. Do not use tools of your own for messages between sessions, for helpers or for background commands, unless the person or their instructions ask for them. Read `apc --skill` before you use it for the first time.'
+    $said = if ($Agent -ceq "copilot") { @{ additionalContext = $about } } else {
+        $inner = [ordered]@{ hookEventName = $(if ($event) { $event } else { "SessionStart" }); additionalContext = $about }
+        if ($Agent -ceq "claude" -and $title) { $inner.sessionTitle = $title }
+        @{ hookSpecificOutput = $inner }
+    }
+    # As bytes: the console can have another code page than UTF-8.
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes(($said | ConvertTo-Json -Compress -Depth 4) + "`n")
+    $out = [Console]::OpenStandardOutput()
+    $out.Write($bytes, 0, $bytes.Length)
+    $out.Flush()
+}
+
 # Writes the conversation on the terminal, and gives core the command that opens it again: one that
 # only begins again with the same options, as long as there is nothing to open.
 function Set-Conversation {
@@ -97,11 +121,12 @@ function Set-Conversation {
     # The agent is the nearest one that is no shell.
     $at = 0
     while ($at -lt $above.Count -and (Test-Shell $above[$at])) { $at++ }
-    if ($at -ge $above.Count) { return }
+    if ($at -ge $above.Count) { Write-Introduction; return }
     # Inside of another agent that has a conversation here, this one says nothing.
     foreach ($process in $above | Select-Object -Skip ($at + 1)) {
         if ("$($process.pid)" -eq $labels.'apollo.conversation-pid') { return }
     }
+    Write-Introduction ($answers | Where-Object id -eq 2).result.names
     # Each message of the person comes here, and only the first one is news. The end of an answer only
     # helps when core missed that one.
     if ($Agent -ceq "claude" -and $event -cne "SessionStart") {
