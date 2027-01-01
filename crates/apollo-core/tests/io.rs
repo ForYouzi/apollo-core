@@ -313,7 +313,12 @@ fn what_is_for_a_process_goes_to_it_behind_one_that_started_it() {
     };
     assert!(send(child, "sent")["error"].is_null());
     assert!(write(child, "written\r")["error"].is_null());
-    wait_until("both", || ["sent", "written"].iter().all(|word| text(&s, &t).matches(word).count() == 2));
+    let mut seen = String::new();
+    let both = || {
+        seen = text(&s, &t);
+        ["sent", "written"].iter().all(|word| seen.matches(word).count() == 2)
+    };
+    assert!(comes_within(Duration::from_secs(10), both), "{seen:?}");
     let other = std::process::id() as u64;
     assert_eq!(send(other, "no")["error"]["data"]["kind"], "refused");
     assert_eq!(write(other, "no")["error"]["data"]["kind"], "refused");

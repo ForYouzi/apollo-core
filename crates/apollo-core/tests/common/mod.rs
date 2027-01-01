@@ -436,12 +436,20 @@ pub fn wait_until(what: &str, ok: impl FnMut() -> bool) {
     wait_until_for(what, Duration::from_secs(10), ok);
 }
 
-pub fn wait_until_for(what: &str, timeout: Duration, mut ok: impl FnMut() -> bool) {
+pub fn wait_until_for(what: &str, timeout: Duration, ok: impl FnMut() -> bool) {
+    assert!(comes_within(timeout, ok), "timed out waiting for {what}");
+}
+
+/// For a test that says what it saw instead.
+pub fn comes_within(timeout: Duration, mut ok: impl FnMut() -> bool) -> bool {
     let start = Instant::now();
     while !ok() {
-        assert!(start.elapsed() < timeout, "timed out waiting for {what}");
+        if start.elapsed() >= timeout {
+            return false;
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
+    true
 }
 
 pub fn pid_alive(pid: i64) -> bool {
